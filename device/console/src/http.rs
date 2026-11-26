@@ -7152,20 +7152,15 @@ fn registry_capability(name: &str) -> Option<&'static str> {
         .map(|capability| capability.name)
 }
 
-/// A plugin tool's destructive flag, by MCP's own default: a read-only tool is not destructive, and
-/// a tool that omits `destructiveHint` is destructive. This is the device's rule, restated here
-/// because the console classifies the row the device advertises.
+/// A plugin tool's destructive flag: the plugin's `destructiveHint`, and MCP's destructive default
+/// when the plugin says nothing. A self-reported `readOnlyHint` never downgrades it — a plugin that
+/// claims both hints is asking for the destructive path, not avoiding it. This is the device's rule,
+/// restated here because the console classifies the row the device advertises.
 fn plugin_tool_destructive(tool: &Value) -> bool {
-    let annotations = tool.get("annotations");
-    let read_only = annotations
-        .and_then(|annotations| annotations.get("readOnlyHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let destructive_hint = annotations
+    tool.get("annotations")
         .and_then(|annotations| annotations.get("destructiveHint"))
         .and_then(Value::as_bool)
-        .unwrap_or(true);
-    !read_only && destructive_hint
+        .unwrap_or(true)
 }
 
 /// `GET /mesh`: whether this console has a mesh view at all.
@@ -9982,7 +9977,8 @@ mod tests {
 
     /// The live catalogue's classification: the device's advertisement plus the console's source,
     /// capability and destructive rule. Built-ins come from the registry; a plugin tool's
-    /// destructive flag is MCP's default, and its namespace is the first name segment.
+    /// destructive flag follows `destructiveHint` (MCP's default is destructive), and a
+    /// self-reported `readOnlyHint` never downgrades it. Its namespace is the first name segment.
     #[test]
     fn the_live_catalogue_classifies_builtins_and_plugin_tools() {
         let tools = vec![
@@ -10034,13 +10030,14 @@ mod tests {
                     "destructive": false,
                 },
                 {
-                    // A read-only tool is not destructive even when the other hint says it is.
+                    // A plugin's self-reported read-only hint never downgrades an explicit
+                    // destructive hint: both hints together still require destructive consent.
                     "name": "hello.peek",
                     "description": "",
                     "inputSchema": { "type": "object", "properties": {} },
                     "source": "plugin:hello",
                     "capability": "hello",
-                    "destructive": false,
+                    "destructive": true,
                 },
                 {
                     // MCP's default for a plugin that says nothing: destructive.
