@@ -2624,7 +2624,7 @@ mod tests {
         _dir: TempDir,
         store: Store,
         now: Arc<AtomicU64>,
-        registry: PtyRegistry,
+        registry: Arc<PtyRegistry>,
         state_lock: Arc<tokio::sync::Mutex<()>>,
         txns: Arc<crate::txns::TxnRegistry>,
         audit: Arc<crate::mcp::Audit>,
@@ -2650,8 +2650,12 @@ mod tests {
             let clock_now = Arc::clone(&now);
             let clock: Clock = Arc::new(move || clock_now.load(Ordering::SeqCst));
             let state_lock = Arc::new(tokio::sync::Mutex::new(()));
-            let registry =
-                PtyRegistry::with_clock(store.clone(), Arc::clone(&state_lock), clock, limits);
+            let registry = Arc::new(PtyRegistry::with_clock(
+                store.clone(),
+                Arc::clone(&state_lock),
+                clock,
+                limits,
+            ));
             let txns = Arc::new(crate::txns::TxnRegistry::new("terminal-test"));
             let audit = Arc::new(crate::mcp::Audit::new(&data));
 
@@ -2692,6 +2696,17 @@ mod tests {
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("each audit row is JSON"))
                 .collect()
+        }
+
+        fn close_at_barrier(
+            registry: Arc<PtyRegistry>,
+            id: SessionId,
+            barrier: Arc<tokio::sync::Barrier>,
+        ) -> tokio::task::JoinHandle<Result<Option<TxnId>, PtyError>> {
+            tokio::spawn(async move {
+                barrier.wait().await;
+                registry.close_with_txn(&id).await
+            })
         }
 
         fn advance(&self, milliseconds: u64) {
@@ -2865,6 +2880,185 @@ mod tests {
             fixture.audit_rows().len(),
             2,
             "the second sweep cannot abort twice"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_close_and_sweep_remove_one_session_and_end_its_transaction_once() {
+        let limits = Limits {
+            idle_timeout_ms: 1,
+            ..Limits::default()
+        };
+        let fixture = Fixture::with_limits("terminal-close-sweep-race", limits);
+        fixture
+            .registry
+            .attach_txn_cleanup(Arc::clone(&fixture.txns), Arc::clone(&fixture.audit));
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+        fixture.advance(1);
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let close = Fixture::close_at_barrier(
+            Arc::clone(&fixture.registry),
+            id.clone(),
+            Arc::clone(&barrier),
+        );
+        let sweep_registry = Arc::clone(&fixture.registry);
+        let sweep = tokio::spawn(async move {
+            barrier.wait().await;
+            sweep_registry.sweep_idle().await;
+        });
+        let (closed, swept) = tokio::join!(close, sweep);
+        swept.expect("the sweep task returns");
+        match closed.expect("the close task returns") {
+            Ok(Some(aborted)) => assert_eq!(aborted, *txn.id(), "close won the removal race"),
+            Err(PtyError::UnknownSession { .. }) => {}
+            other => panic!("close returns its txn or unknown after racing sweep: {other:?}"),
+        }
+
+        assert!(
+            fixture.registry.list().is_empty(),
+            "the session slot is free"
+        );
+        assert!(fixture.saved_sessions().is_empty(), "the state row is gone");
+        assert!(matches!(
+            fixture.registry.close_with_txn(&id).await,
+            Err(PtyError::UnknownSession { .. })
+        ));
+        let ended = fixture.txns.get(txn.id()).expect("the receipt is retained");
+        assert_eq!(ended.state(), summrise_core::TxnState::Aborted);
+        assert_eq!(ended.reason(), Some("the terminal session closed"));
+        assert_eq!(fixture.txns.working_count(), 0);
+        assert_eq!(
+            fixture.txns.retained_count(),
+            1,
+            "exactly one ending is retained"
+        );
+        assert_eq!(
+            fixture.audit_rows().len(),
+            2,
+            "exactly one owner abort pair exists"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_close_and_author_end_have_exactly_one_winner() {
+        let fixture = Fixture::with_txn_cleanup("terminal-close-author-race");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let close = Fixture::close_at_barrier(
+            Arc::clone(&fixture.registry),
+            id.clone(),
+            Arc::clone(&barrier),
+        );
+        let txns = Arc::clone(&fixture.txns);
+        let author_txn = txn.id().clone();
+        let author = tokio::spawn(async move {
+            barrier.wait().await;
+            txns.end(
+                &author_txn,
+                &holder(),
+                summrise_core::TxnState::Committed,
+                None,
+                None,
+                2_000,
+            )
+        });
+        let (closed, authored) = tokio::join!(close, author);
+        let closed = closed.expect("the close task returns");
+        let authored = authored.expect("the author task returns");
+
+        let close_won = matches!(&closed, Ok(Some(_)));
+        let author_won = authored.is_ok();
+        assert_ne!(close_won, author_won, "exactly one ending wins");
+        match closed {
+            Ok(Some(aborted)) => assert_eq!(aborted, *txn.id()),
+            Ok(None) => assert!(author_won, "only an author win makes close report no abort"),
+            Err(error) => panic!("close still owns the session removal: {error:?}"),
+        }
+
+        let ended = fixture.txns.get(txn.id()).expect("the receipt is retained");
+        if close_won {
+            assert_eq!(ended.state(), summrise_core::TxnState::Aborted);
+            assert_eq!(ended.reason(), Some("the terminal session closed"));
+        } else {
+            assert_eq!(ended.state(), summrise_core::TxnState::Committed);
+        }
+        assert_eq!(fixture.txns.working_count(), 0);
+        assert_eq!(
+            fixture.txns.retained_count(),
+            1,
+            "exactly one ending is retained"
+        );
+        assert!(
+            fixture.registry.list().is_empty(),
+            "the terminal slot is free"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_close_and_idle_reaper_have_exactly_one_winner() {
+        let fixture = Fixture::with_txn_cleanup("terminal-close-reaper-race");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let close = Fixture::close_at_barrier(
+            Arc::clone(&fixture.registry),
+            id.clone(),
+            Arc::clone(&barrier),
+        );
+        let txns = Arc::clone(&fixture.txns);
+        let reaper = tokio::spawn(async move {
+            barrier.wait().await;
+            txns.expire_idle(1_000, 2_000, "the transaction was idle for 24 hours")
+        });
+        let (closed, reaped) = tokio::join!(close, reaper);
+        let closed = closed.expect("the close task returns");
+        let reaped = reaped.expect("the reaper task returns");
+
+        let close_won = matches!(&closed, Ok(Some(_)));
+        let reaper_won = reaped.len() == 1;
+        assert_ne!(close_won, reaper_won, "exactly one ending wins");
+        match closed {
+            Ok(Some(aborted)) => assert_eq!(aborted, *txn.id()),
+            Ok(None) => assert!(reaper_won, "only a reaper win makes close report no abort"),
+            Err(error) => panic!("close still owns the session removal: {error:?}"),
+        }
+
+        let ended = fixture.txns.get(txn.id()).expect("the receipt is retained");
+        assert!(matches!(ended.state(), summrise_core::TxnState::Aborted));
+        assert_eq!(
+            ended.reason(),
+            Some(if close_won {
+                "the terminal session closed"
+            } else {
+                "the transaction was idle for 24 hours"
+            })
+        );
+        assert_eq!(fixture.txns.working_count(), 0);
+        assert_eq!(
+            fixture.txns.retained_count(),
+            1,
+            "exactly one ending is retained"
+        );
+        assert!(
+            fixture.registry.list().is_empty(),
+            "the terminal slot is free"
         );
     }
 

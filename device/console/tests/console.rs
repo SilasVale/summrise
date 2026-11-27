@@ -14094,6 +14094,70 @@ async fn terminal_close_on_a_new_device_forgets_the_aborted_session_transaction(
     tokio::join!(page, device_side);
 }
 
+/// `txn_aborted: null` still carries the new-device cleanup fact. The console forgets the cached
+/// session transaction without committing it, and the next call opens a fresh transaction.
+#[tokio::test]
+async fn terminal_close_with_null_txn_aborted_still_forgets_the_cached_transaction() {
+    let fixture = Fixture::new("txn-terminal-close-null-abort");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, mut device) =
+        connected_device(&fixture, &server, &signing_key(0xa8)).await;
+    let session = fixture.authenticate().await;
+
+    let page = async {
+        let (status, body) = page_call(
+            &fixture,
+            &session,
+            &device_id,
+            tools_call(1, "terminal.close", json!({ "id": "session-1" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "close: {body}");
+        let (status, body) = page_call(
+            &fixture,
+            &session,
+            &device_id,
+            tools_call(
+                2,
+                "terminal.write",
+                json!({ "id": "session-1", "data": "again" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "next write: {body}");
+    };
+
+    let device_side = async {
+        let (begin, _) = expect_begin(&mut device).await;
+        answer_begin(&mut device, &begin, "txn-1").await;
+        let close = expect_call(&mut device, "terminal.close").await;
+        assert_eq!(frame_txn(&close), Some("txn-1"), "{close}");
+        answer_tool(
+            &mut device,
+            &close,
+            json!({ "closed": true, "txn_aborted": null }),
+        )
+        .await;
+        let next = expect_begin(&mut device).await;
+        assert_eq!(
+            next.0["mcp"]["params"]["arguments"]["session"],
+            json!("session-1"),
+            "the null cleanup fact still clears the old cache: {next:?}"
+        );
+        answer_begin(&mut device, &next.0, "txn-2").await;
+        let write = expect_call(&mut device, "terminal.write").await;
+        assert_eq!(frame_txn(&write), Some("txn-2"), "{write}");
+        answer_tool(
+            &mut device,
+            &write,
+            json!({ "id": "session-1", "written": 5 }),
+        )
+        .await;
+    };
+
+    tokio::join!(page, device_side);
+}
+
 /// A second call on the same session never opens a second transaction: the working record is the
 /// session's, and replacing it would invent a boundary the person never made.
 #[tokio::test]
