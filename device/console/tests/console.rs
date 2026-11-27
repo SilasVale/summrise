@@ -10927,6 +10927,11 @@ async fn the_join_route_names_the_traces_the_machine_still_holds() {
         json!(["a", "b"]),
         "the traces leave in the order the caller asked them: {frame}"
     );
+    assert_eq!(
+        frame_txn(&frame),
+        None,
+        "a new device answers an untagged journal read: {frame}"
+    );
     assert!(
         frame["trace"]
             .as_str()
@@ -10972,6 +10977,12 @@ async fn the_join_route_names_the_traces_the_machine_still_holds() {
     assert!(
         body.get("reason").is_none(),
         "an answered join carries no reason: {body}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), next_json_raw(&mut device))
+            .await
+            .is_err(),
+        "one journal read is one frame: the console opens and commits no transaction"
     );
 }
 
@@ -11381,9 +11392,10 @@ async fn the_journal_read_route_relays_the_machine_s_window_field_by_field() {
         "an absent limit asks for the newest page, and a read from the newest row names no before: \
          {frame}"
     );
-    assert!(
-        frame_txn(&frame).is_some(),
-        "the window read rides the console's device transaction: {frame}"
+    assert_eq!(
+        frame_txn(&frame),
+        None,
+        "a new device's window read needs no console transaction: {frame}"
     );
     assert!(
         frame["trace"]
@@ -11525,9 +11537,10 @@ async fn a_journal_read_before_a_sequence_pages_older_than_it() {
         json!({ "limit": 2, "before_seq": 48 }),
         "the page's page-forward is the device's before_seq: {frame}"
     );
-    assert!(
-        frame_txn(&frame).is_some(),
-        "the read rides the console's device transaction: {frame}"
+    assert_eq!(
+        frame_txn(&frame),
+        None,
+        "the older window is read without a console transaction: {frame}"
     );
     answer(
         &mut device,
@@ -11590,9 +11603,10 @@ async fn a_journal_read_defaults_to_two_hundred_rows_and_refuses_a_limit_outside
             json!({ "limit": requested }),
             "limit={limit:?}: {frame}"
         );
-        assert!(
-            frame_txn(&frame).is_some(),
-            "limit={limit:?} rides the console's device transaction: {frame}"
+        assert_eq!(
+            frame_txn(&frame),
+            None,
+            "limit={limit:?} needs no console transaction: {frame}"
         );
         answer(
             &mut device,
@@ -11716,9 +11730,10 @@ async fn the_journal_day_route_relays_the_day_it_asked_for() {
         json!({ "day_start_ms": 1000, "day_end_ms": 2000 }),
         "the two instants are relayed as whole milliseconds: {frame}"
     );
-    assert!(
-        frame_txn(&frame).is_some(),
-        "the day read rides the console's device transaction: {frame}"
+    assert_eq!(
+        frame_txn(&frame),
+        None,
+        "the day read needs no console transaction: {frame}"
     );
     assert!(
         frame["trace"]
@@ -14101,33 +14116,19 @@ async fn the_terminal_stream_and_poll_carry_the_session_transaction() {
     assert!(body.contains("txn-stream"), "{body}");
 }
 
-/// The journal's join and window are reads the page makes about the record it already draws. They
-/// are machine calls, so they ride the one device-scope transaction — and one begin serves both.
+/// New devices exempt journal diagnostics, so consecutive page reads neither open nor reuse a
+/// console-owned device transaction.
 #[tokio::test]
-async fn the_journal_joins_carry_the_context_transaction() {
-    let fixture = Fixture::new("txn-journal-join");
+async fn the_journal_reads_are_untagged_and_cache_no_device_transaction() {
+    let fixture = Fixture::new("txn-journal-untagged");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
         present_device(&fixture, &server, &signing_key(0xa7)).await;
     let session = fixture.authenticate().await;
-    let short = &device_id[..12];
 
     let device_side = async {
-        let (begin, purpose) = expect_begin(&mut device).await;
-        assert_eq!(
-            begin["mcp"]["params"]["arguments"].get("session"),
-            None,
-            "a journal read is device-scope: {begin}"
-        );
-        assert_eq!(
-            purpose,
-            format!("your console on {short}…"),
-            "the console names the machine it is acting on"
-        );
-        answer_begin(&mut device, &begin, "txn-1").await;
-
         let join = expect_call(&mut device, "journal.get").await;
-        assert_eq!(frame_txn(&join), Some("txn-1"), "{join}");
+        assert_eq!(frame_txn(&join), None, "the join is untagged: {join}");
         answer_tool(
             &mut device,
             &join,
@@ -14145,8 +14146,8 @@ async fn the_journal_joins_carry_the_context_transaction() {
         let read = expect_call(&mut device, "journal.read").await;
         assert_eq!(
             frame_txn(&read),
-            Some("txn-1"),
-            "the same device transaction serves the window read: {read}"
+            None,
+            "the next read neither carries nor opens a cached transaction: {read}"
         );
         answer_tool(
             &mut device,
@@ -14160,6 +14161,12 @@ async fn the_journal_joins_carry_the_context_transaction() {
             }),
         )
         .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), next_json_raw(&mut device))
+                .await
+                .is_err(),
+            "the reads leave no transaction begin or commit behind"
+        );
     };
 
     let page = async {
@@ -14184,6 +14191,51 @@ async fn the_journal_joins_carry_the_context_transaction() {
     };
 
     tokio::join!(page, device_side);
+}
+
+/// An older device still requires a transaction for journal reads. Only that explicit refusal opens
+/// the console's existing tagged fallback; the first probe remains untagged.
+#[tokio::test]
+async fn an_old_device_journal_read_falls_back_to_a_tagged_retry() {
+    let fixture = Fixture::new("txn-journal-old-device");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, mut device) =
+        present_device(&fixture, &server, &signing_key(0xa8)).await;
+    let session = fixture.authenticate().await;
+
+    let device_side = async {
+        let untagged = expect_call(&mut device, "journal.read").await;
+        assert_eq!(frame_txn(&untagged), None, "probe first: {untagged}");
+        answer_refused(
+            &mut device,
+            &untagged,
+            "journal.read: txn_required: this call needs a working transaction",
+        )
+        .await;
+
+        let (begin, _purpose) = expect_begin(&mut device).await;
+        answer_begin(&mut device, &begin, "txn-old-device").await;
+        let tagged = expect_call(&mut device, "journal.read").await;
+        assert_eq!(
+            frame_txn(&tagged),
+            Some("txn-old-device"),
+            "only txn_required activates the old-device fallback: {tagged}"
+        );
+        answer_tool(
+            &mut device,
+            &tagged,
+            journal_read_answer(1, 2, json!([]), false),
+        )
+        .await;
+    };
+
+    let page = send(
+        fixture.app(),
+        get(&format!("/journal/read?device={device_id}"), Some(&session)),
+    );
+    let ((status, body), ()) = tokio::join!(page, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["journal"], json!(true), "{body}");
 }
 
 /// A page call that names no session — Files, Browser, Monitor, Plugins, Forward — rides the one

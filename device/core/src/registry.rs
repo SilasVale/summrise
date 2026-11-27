@@ -124,7 +124,7 @@ pub enum TxnPolicy {
 pub const BOOTSTRAP_TXNS: &[&str] = &["terminal.create"];
 
 /// The tools that need no transaction: the device's own transaction tools, the goal claim and the
-/// read-only catalogue, sixteen over the 56-tool surface.
+/// read-only catalogue, nineteen over the 56-tool surface.
 ///
 /// **The exemption is not "read-only".** `txn.begin` opens the record, `txn.commit` and
 /// `txn.abort` close it, and `terminal.goal` writes a claim; they are exempt because a transaction
@@ -148,6 +148,9 @@ pub const EXEMPT_READ_TXNS: &[&str] = &[
     "runs.list",
     "runs.get",
     "system.process_list",
+    "journal.get",
+    "journal.read",
+    "journal.day",
 ];
 
 /// The three transaction verbs: the protocol's control plane, never withheld by a tool list.
@@ -553,6 +556,17 @@ mod tests {
     }
 
     #[test]
+    fn journal_diagnostics_are_exempt_reads() {
+        for name in ["journal.get", "journal.read", "journal.day"] {
+            assert_eq!(
+                txn_policy(name),
+                Some(TxnPolicy::ExemptRead),
+                "{name} reads the audit record without holding a working transaction"
+            );
+        }
+    }
+
+    #[test]
     fn every_tool_declares_its_transaction_policy() {
         // **ONE TABLE, AND IT IS CHECKED AGAINST THE REGISTRY IN BOTH DIRECTIONS.** The gate refuses
         // a machine call with no working transaction, so a tool with no policy row is a hole: the
@@ -582,6 +596,9 @@ mod tests {
             "runs.list",
             "runs.get",
             "system.process_list",
+            "journal.get",
+            "journal.read",
+            "journal.day",
         ];
         expected.sort_unstable();
         assert_eq!(
@@ -616,8 +633,8 @@ mod tests {
             "the three policies partition the surface"
         );
         assert_eq!(
-            required, 39,
-            "1 Bootstrap + 16 ExemptRead + 39 Required = 56"
+            required, 36,
+            "1 Bootstrap + 19 ExemptRead + 36 Required = 56"
         );
 
         // The other direction: a policy row for a name the registry does not declare is a stale row

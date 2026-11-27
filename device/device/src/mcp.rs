@@ -1036,9 +1036,12 @@ impl DeviceServer {
                 return (Err(CallFailure::Refused(message)), seq);
             }
         };
-        // The gate's argument is not the tool's: the capability's parser never sees it. Only a
-        // Required call treats `txn` this way — `txn.commit`/`txn.abort` name their own record.
-        if resolution.policy == TxnPolicy::Required {
+        // The gate's argument is not the tool's: the capability's parser never sees it. Required
+        // calls carry it for the gate; exempt journal reads also strip an old console's stray tag.
+        // `txn.commit`/`txn.abort` are neither, so their own record argument reaches the capability.
+        if resolution.policy == TxnPolicy::Required
+            || matches!(name, "journal.get" | "journal.read" | "journal.day")
+        {
             arguments.remove(WORKING_TXN_ARG);
         }
         // The purpose `txn.begin`'s live event carries is the caller's claim; the capability's
@@ -3497,6 +3500,52 @@ mod tests {
     fn read_window_of(reply: &Value) -> Value {
         assert_eq!(reply["result"]["isError"], false, "{reply}");
         serde_json::from_str(text_of(reply)).expect("journal.read answers one JSON document")
+    }
+
+    #[tokio::test]
+    async fn an_old_console_journal_txn_argument_is_stripped_before_the_parser() {
+        let (server, config, _bus, _dir) = journaled_server("mcp-journal-old-console-txn");
+        assert!(
+            server
+                .txns()
+                .working_device_scope(&summrise_core::Holder::install())
+                .is_none(),
+            "the old console's stray id is not a working transaction"
+        );
+
+        let reply = server
+            .handle(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "journal.read",
+                        "arguments": { "limit": 5, "txn": "old-console-txn" }
+                    }
+                }),
+                super::Caller::Owner,
+            )
+            .await;
+
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let document: Value =
+            serde_json::from_str(text_of(&reply)).expect("journal.read answers one JSON document");
+        assert_eq!(document["journal"], true, "{document}");
+
+        let lines = audit_lines_of(&config);
+        let begin = audit_half(&lines, "journal.read", "begin");
+        assert_eq!(begin["decision"], "allow", "{begin}");
+        assert!(
+            begin["txn"].is_null(),
+            "the stray txn is not audited: {begin}"
+        );
+        let end = lines
+            .iter()
+            .find(|line| line["event"] == "end" && line["id"] == begin["id"])
+            .expect("the journal read has an end line");
+        assert!(end["txn"].is_null(), "the exempt read has no txn: {end}");
     }
 
     #[tokio::test]

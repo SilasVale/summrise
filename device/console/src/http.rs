@@ -6919,8 +6919,9 @@ fn join_traces(text: &str) -> Result<Vec<String>, ApiError> {
     Ok(traces.into_iter().map(str::to_owned).collect())
 }
 
-/// One console-owned journal read: tagged with the device-scope transaction, retried once when the
-/// device no longer holds it. Like the reads themselves, it writes no audit line and no live row.
+/// One console-owned journal read: untagged first on new devices, with the existing device-scope
+/// tagged fallback only when an older device answers `txn_required`. Like the reads themselves, it
+/// writes no audit line and no live row.
 async fn journal_exchange(
     app: &AppState,
     device_id: &str,
@@ -6929,20 +6930,47 @@ async fn journal_exchange(
     let scope = operator_scope(device_id);
     let auth = RequestAuth::Token(&scope);
     let mut trace = app.channels.mint_trace();
-    let txn = tag_request(app, device_id, &mut request, true).await?;
     let mut answer = journal_send(app, device_id, &request, &auth, &trace).await;
     if let Ok(reply) = &answer {
-        if let Some(stale) = txn.as_deref().filter(|_| transaction_gone(reply)) {
-            forget_console_txn(app, device_id, stale).await;
-            if let Some(arguments) = request_arguments_mut(&mut request) {
-                arguments.remove(WORKING_TXN_ARG);
-            }
+        let required = begin_refusal(reply).is_some_and(|message| message.contains("txn_required"));
+        if required {
+            let txn = tag_journal_request(app, device_id, &mut request).await?;
             trace = app.channels.mint_trace();
-            tag_request(app, device_id, &mut request, true).await?;
             answer = journal_send(app, device_id, &request, &auth, &trace).await;
+            if let Ok(reply) = &answer {
+                if let Some(stale) = txn.as_deref().filter(|_| transaction_gone(reply)) {
+                    forget_console_txn(app, device_id, stale).await;
+                    if let Some(arguments) = request_arguments_mut(&mut request) {
+                        arguments.remove(WORKING_TXN_ARG);
+                    }
+                    trace = app.channels.mint_trace();
+                    tag_journal_request(app, device_id, &mut request).await?;
+                    answer = journal_send(app, device_id, &request, &auth, &trace).await;
+                }
+            }
         }
     }
     answer
+}
+
+/// Attach the console's device-scope transaction for an old device's journal fallback.
+///
+/// Journal reads are exempt in the current policy table, so [`tag_request`] deliberately leaves them
+/// alone. This compatibility path asks for the same cached transaction directly and keeps the stale
+/// transaction retry that the normal tagged exchange uses.
+async fn tag_journal_request(
+    app: &AppState,
+    device_id: &str,
+    request: &mut Value,
+) -> Result<Option<String>, TxnUnavailable> {
+    let Some(arguments) = request_arguments_mut(request) else {
+        return Ok(None);
+    };
+    let txn = device_txn(app, device_id).await?;
+    if let Some(txn) = &txn {
+        arguments.insert(WORKING_TXN_ARG.to_owned(), json!(txn));
+    }
+    Ok(txn)
 }
 
 /// Send one journal read and bound the answer like every other console call.
