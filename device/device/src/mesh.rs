@@ -1049,7 +1049,7 @@ mod tests {
     #[tokio::test]
     async fn a_mesh_required_call_without_a_transaction_is_refused_before_the_capability() {
         let mut pair = pair("mesh-txn-required").await;
-        let grant = grant_for(&pair.target.peer_id(), &["journal.read"], now_ms() + 60_000);
+        let grant = grant_for(&pair.target.peer_id(), &["plugins.logs"], now_ms() + 60_000);
 
         let reply = pair
             .ask(
@@ -1057,7 +1057,7 @@ mod tests {
                     "jsonrpc": "2.0",
                     "id": 107,
                     "method": "tools/call",
-                    "params": { "name": "journal.read", "arguments": { "limit": 1 } },
+                    "params": { "name": "plugins.logs", "arguments": { "namespace": "hello" } },
                 }),
                 Some(grant),
             )
@@ -1083,7 +1083,7 @@ mod tests {
         );
         let lines = audit_lines(&pair.target.config);
         assert_eq!(lines[0]["decision"], "deny", "{lines:?}");
-        assert_eq!(lines[0]["tool"], "journal.read");
+        assert_eq!(lines[0]["tool"], "plugins.logs");
         assert!(
             lines[0]["txn"].is_null(),
             "no transaction was resolved: {lines:?}"
