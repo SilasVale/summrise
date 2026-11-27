@@ -65,11 +65,14 @@ use nix::unistd::Pid;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serialport::{DataBits, Parity as SerialParity, SerialPort, StopBits};
 use summrise_core::{
-    may_write_goal, Goal, GoalError, Holder, HolderKind, SessionKind, SessionRow, SessionState,
+    may_write_goal, Goal, GoalError, Holder, HolderKind, SessionKind, SessionRef, SessionRow,
+    SessionState, TxnId,
 };
 
 use crate::capabilities::ssh;
+use crate::mcp::{record_owner_abort, Audit};
 use crate::store::Store;
+use crate::txns::TxnRegistry;
 
 /// How many sessions one device may have live at once.
 pub const MAX_SESSIONS: usize = 16;
@@ -1077,6 +1080,14 @@ impl Drop for Session {
     }
 }
 
+/// Why a terminal lifecycle cleanup ends a session transaction.
+pub(crate) const TERMINAL_CLOSE_REASON: &str = "the terminal session closed";
+
+struct TxnCleanup {
+    txns: Arc<TxnRegistry>,
+    audit: Arc<Audit>,
+}
+
 /// The device's terminal sessions: local pseudo-terminals, remote SSH shells and serial lines.
 pub struct PtyRegistry {
     sessions: Mutex<HashMap<SessionId, Session>>,
@@ -1096,6 +1107,9 @@ pub struct PtyRegistry {
     /// The process's event bus, attached once the process has one. A registry without it is silent,
     /// which is what tests and standalone callers want.
     bus: OnceLock<Arc<summrise_bus::Bus>>,
+    /// The process's transaction registry and audit log, attached once by the MCP service. A
+    /// standalone registry without them still closes sessions; it simply has no transactions to end.
+    txn_cleanup: OnceLock<Arc<TxnCleanup>>,
 }
 
 impl PtyRegistry {
@@ -1128,7 +1142,13 @@ impl PtyRegistry {
             clock,
             limits,
             bus: OnceLock::new(),
+            txn_cleanup: OnceLock::new(),
         }
+    }
+
+    /// Attach the process's transaction registry and audit log. The first attach wins.
+    pub(crate) fn attach_txn_cleanup(&self, txns: Arc<TxnRegistry>, audit: Arc<Audit>) {
+        let _ = self.txn_cleanup.set(Arc::new(TxnCleanup { txns, audit }));
     }
 
     /// Attach the process's event bus. The first attach wins; a second is ignored.
@@ -1570,18 +1590,47 @@ impl PtyRegistry {
     }
 
     /// Close a session, kill its child and remove its row from the state document.
+    ///
+    /// This compatibility wrapper keeps the original `Result<()>` shape. Callers that need to know
+    /// whether the device ended a session transaction use [`Self::close_with_txn`].
     pub async fn close(&self, id: &SessionId) -> Result<(), PtyError> {
+        self.close_with_txn(id).await.map(|_| ())
+    }
+
+    /// Close a session and report the working session transaction the device aborted, if any.
+    ///
+    /// The session/state locks are released before the transaction registry is touched. The session
+    /// removal elects exactly one cleanup winner when close and sweep race; `abort_session` elects
+    /// exactly one ending winner when an author ends concurrently. Audit is best effort and happens
+    /// after the registry has already freed the slot.
+    pub async fn close_with_txn(&self, id: &SessionId) -> Result<Option<TxnId>, PtyError> {
         let state_guard = self.state_lock.lock().await;
         let session = lock(&self.sessions).remove(id).ok_or_else(|| unknown(id))?;
         let result = self.remove_rows(&[id.as_str().to_owned()]);
         // Drop the session outside the state lock: the child's exit and the reader's wake-up do not
-        // need to hold the audit lock.
+        // need to hold the audit lock. Both locks are gone before cleanup takes the txn lock.
         drop(state_guard);
         drop(session);
+        let aborted = self.abort_closed_session(id).await;
         if result.is_ok() {
             self.publish("session.closed", serde_json::json!({ "id": id.as_str() }));
         }
-        result
+        result?;
+        Ok(aborted)
+    }
+
+    /// End a closed session's working transaction and best-effort audit the synthetic owner abort.
+    async fn abort_closed_session(&self, id: &SessionId) -> Option<TxnId> {
+        let cleanup = self.txn_cleanup.get()?;
+        let now_ms = (self.clock)().min(i64::MAX as u64) as i64;
+        let receipt = cleanup.txns.abort_session(
+            &SessionRef::new(id.as_str()),
+            TERMINAL_CLOSE_REASON,
+            now_ms,
+        )?;
+        let txn = receipt.txn.clone();
+        record_owner_abort(&cleanup.audit, &receipt, TERMINAL_CLOSE_REASON, now_ms).await;
+        Some(txn)
     }
 
     /// The live sessions, oldest first.
@@ -1630,15 +1679,16 @@ impl PtyRegistry {
             return;
         }
 
-        let ids: Vec<String> = expired
-            .iter()
-            .map(|session| session.id.as_str().to_owned())
-            .collect();
-        if let Err(error) = self.remove_rows(&ids) {
+        let ids: Vec<SessionId> = expired.iter().map(|session| session.id.clone()).collect();
+        let row_ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+        if let Err(error) = self.remove_rows(&row_ids) {
             eprintln!("summrise-device: the sweeper could not update the state document: {error}");
         }
         drop(state_guard);
         drop(expired);
+        for id in ids {
+            self.abort_closed_session(&id).await;
+        }
     }
 
     /// Remove rows for terminal sessions this registry is not running.
@@ -2575,6 +2625,9 @@ mod tests {
         store: Store,
         now: Arc<AtomicU64>,
         registry: PtyRegistry,
+        state_lock: Arc<tokio::sync::Mutex<()>>,
+        txns: Arc<crate::txns::TxnRegistry>,
+        audit: Arc<crate::mcp::Audit>,
     }
 
     impl Fixture {
@@ -2596,19 +2649,49 @@ mod tests {
             let now = Arc::new(AtomicU64::new(1_000));
             let clock_now = Arc::clone(&now);
             let clock: Clock = Arc::new(move || clock_now.load(Ordering::SeqCst));
-            let registry = PtyRegistry::with_clock(
-                store.clone(),
-                Arc::new(tokio::sync::Mutex::new(())),
-                clock,
-                limits,
-            );
+            let state_lock = Arc::new(tokio::sync::Mutex::new(()));
+            let registry =
+                PtyRegistry::with_clock(store.clone(), Arc::clone(&state_lock), clock, limits);
+            let txns = Arc::new(crate::txns::TxnRegistry::new("terminal-test"));
+            let audit = Arc::new(crate::mcp::Audit::new(&data));
 
             Fixture {
                 _dir: dir,
                 store,
                 now,
                 registry,
+                state_lock,
+                txns,
+                audit,
             }
+        }
+
+        fn with_txn_cleanup(label: &str) -> Fixture {
+            let fixture = Fixture::new(label);
+            fixture
+                .registry
+                .attach_txn_cleanup(Arc::clone(&fixture.txns), Arc::clone(&fixture.audit));
+            fixture
+        }
+
+        fn begin_session_txn(&self, id: &SessionId) -> summrise_core::Txn {
+            self.txns
+                .begin(
+                    holder(),
+                    "terminal session work",
+                    Some(summrise_core::SessionRef::new(id.as_str())),
+                    None,
+                    self.now.load(Ordering::SeqCst) as i64,
+                )
+                .expect("the session transaction begins")
+        }
+
+        fn audit_rows(&self) -> Vec<Value> {
+            fs::read_to_string(self._dir.join("data").join("events.jsonl"))
+                .expect("the cleanup audit is on disk")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("each audit row is JSON"))
+                .collect()
         }
 
         fn advance(&self, milliseconds: u64) {
@@ -2649,6 +2732,450 @@ mod tests {
         let closed = subscription.next().await.expect("session.closed");
         assert_eq!(closed.kind, "session.closed");
         assert_eq!(closed.payload["id"], id.as_str());
+    }
+
+    #[tokio::test]
+    async fn terminal_close_reports_no_aborted_transaction_as_null() {
+        let fixture = Fixture::new("terminal-close-no-txn-answer");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+
+        let body = call(
+            &fixture.registry,
+            &holder(),
+            "terminal.close",
+            json!({ "id": id.as_str() })
+                .as_object()
+                .expect("object")
+                .clone(),
+        )
+        .await
+        .ok()
+        .expect("the capability closes the session");
+
+        let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
+        assert_eq!(answer["closed"], true);
+        assert_eq!(
+            answer
+                .get("txn_aborted")
+                .expect("the close answer names txn_aborted"),
+            &Value::Null,
+            "a close with no session transaction explicitly reports no abort: {answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn close_with_txn_aborts_once_frees_the_slot_and_audits_the_owner() {
+        let fixture = Fixture::with_txn_cleanup("terminal-close-abort");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+
+        let aborted = fixture
+            .registry
+            .close_with_txn(&id)
+            .await
+            .expect("the session closes");
+
+        assert_eq!(aborted, Some(txn.id().clone()));
+        let ended = fixture.txns.get(txn.id()).expect("the receipt is retained");
+        assert_eq!(ended.state(), summrise_core::TxnState::Aborted);
+        assert_eq!(ended.reason(), Some("the terminal session closed"));
+        assert_eq!(fixture.txns.working_count(), 0);
+        assert!(
+            fixture.registry.list().is_empty(),
+            "the terminal slot is free"
+        );
+        assert!(fixture.saved_sessions().is_empty(), "the state row is gone");
+        assert!(fixture.registry.close_with_txn(&id).await.is_err());
+
+        let rows = fixture.audit_rows();
+        assert_eq!(
+            rows.len(),
+            2,
+            "exactly one owner abort pair exists: {rows:?}"
+        );
+        let begin = rows
+            .iter()
+            .find(|row| row["event"] == "begin" && row["tool"] == "txn.abort")
+            .expect("the owner abort authorization is audited");
+        assert_eq!(begin["decision"], "allow");
+        assert_eq!(begin["transport"], "panel");
+        assert_eq!(begin["txn"], txn.id().as_str());
+        assert_eq!(begin["args"], "reason=the terminal session closed");
+        let end = rows
+            .iter()
+            .find(|row| row["event"] == "end" && row["id"] == begin["id"])
+            .expect("the owner abort end is audited");
+        assert_eq!(end["outcome"], "aborted");
+        assert_eq!(end["txn"], txn.id().as_str());
+    }
+
+    #[tokio::test]
+    async fn close_with_txn_without_a_transaction_returns_none_and_writes_no_audit() {
+        let fixture = Fixture::with_txn_cleanup("terminal-close-no-txn");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+
+        assert_eq!(
+            fixture.registry.close_with_txn(&id).await.expect("close"),
+            None
+        );
+        assert!(fixture.registry.close_with_txn(&id).await.is_err());
+        assert!(!fixture._dir.join("data").join("events.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn idle_sweep_aborts_the_expired_session_transaction_once() {
+        let limits = Limits {
+            idle_timeout_ms: 50,
+            ..Limits::default()
+        };
+        let fixture = Fixture::with_limits("terminal-sweep-abort", limits);
+        fixture
+            .registry
+            .attach_txn_cleanup(Arc::clone(&fixture.txns), Arc::clone(&fixture.audit));
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+        fixture.advance(50);
+
+        fixture.registry.sweep_idle().await;
+        fixture.registry.sweep_idle().await;
+
+        let ended = fixture.txns.get(txn.id()).expect("the receipt is retained");
+        assert_eq!(ended.state(), summrise_core::TxnState::Aborted);
+        assert_eq!(ended.reason(), Some("the terminal session closed"));
+        assert_eq!(fixture.txns.working_count(), 0);
+        assert!(fixture.registry.list().is_empty());
+        assert!(fixture.saved_sessions().is_empty());
+        assert_eq!(
+            fixture.audit_rows().len(),
+            2,
+            "the second sweep cannot abort twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_close_audit_failure_does_not_prevent_cleanup() {
+        let fixture = Fixture::new("terminal-close-audit-blocked");
+        fs::write(fixture._dir.join("blocked"), b"a file, not a directory")
+            .expect("the audit path is blocked");
+        let audit = Arc::new(crate::mcp::Audit::new(&fixture._dir.join("blocked")));
+        fixture
+            .registry
+            .attach_txn_cleanup(Arc::clone(&fixture.txns), audit);
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+
+        assert_eq!(
+            fixture.registry.close_with_txn(&id).await.expect("close"),
+            Some(txn.id().clone())
+        );
+        assert_eq!(
+            fixture.txns.get(txn.id()).map(|record| record.state()),
+            Some(summrise_core::TxnState::Aborted)
+        );
+        assert_eq!(fixture.txns.working_count(), 0);
+        assert!(fixture.registry.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn terminal_close_releases_terminal_locks_before_aborting_the_transaction() {
+        let fixture = Fixture::with_txn_cleanup("terminal-close-lock-order");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+
+        // `begin_with_goal` holds the transaction registry lock while its synchronous goal callback
+        // runs. Park that callback, then close: a correct close removes the session and releases the
+        // state/session locks before it waits for this transaction lock.
+        let txns = Arc::clone(&fixture.txns);
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let blocker = std::thread::spawn(move || {
+            let _ = txns.begin_with_goal(
+                holder(),
+                "hold the transaction registry lock",
+                None,
+                2_000,
+                || -> Result<Option<summrise_core::Goal>, std::convert::Infallible> {
+                    let _ = locked_tx.send(());
+                    release_rx
+                        .recv()
+                        .expect("the test releases the transaction lock");
+                    Ok(None)
+                },
+            );
+        });
+        locked_rx.recv().expect("the transaction lock is held");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (removed, locks_free, aborted) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the close thread has a runtime");
+                let result = runtime.block_on(fixture.registry.close_with_txn(&id));
+                let _ = done_tx.send(result);
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let removed = loop {
+                if fixture.registry.list().is_empty() {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let locks_free = loop {
+                if fixture.state_lock.try_lock().is_ok()
+                    && fixture.registry.sessions.try_lock().is_ok()
+                {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+
+            // Always release the registry lock, including when an assertion above will fail, so a
+            // regression reports its lock-order violation instead of hanging the test process.
+            let _ = release_tx.send(());
+            let aborted = done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the close thread returns")
+                .expect("close");
+            (removed, locks_free, aborted)
+        });
+        blocker.join().expect("the lock holder exits");
+
+        assert!(
+            removed,
+            "close waited for the transaction lock before removing the session"
+        );
+        assert!(
+            locks_free,
+            "close held a terminal lock while waiting for the transaction lock"
+        );
+        assert_eq!(aborted, Some(txn.id().clone()));
+    }
+
+    #[tokio::test]
+    async fn idle_sweep_releases_terminal_locks_before_aborting_the_transaction() {
+        let limits = Limits {
+            idle_timeout_ms: 1,
+            ..Limits::default()
+        };
+        let fixture = Fixture::with_limits("terminal-sweep-lock-order", limits);
+        fixture
+            .registry
+            .attach_txn_cleanup(Arc::clone(&fixture.txns), Arc::clone(&fixture.audit));
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+        fixture.advance(1);
+
+        let txns = Arc::clone(&fixture.txns);
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let blocker = std::thread::spawn(move || {
+            let _ = txns.begin_with_goal(
+                holder(),
+                "hold the transaction registry lock",
+                None,
+                2_000,
+                || -> Result<Option<summrise_core::Goal>, std::convert::Infallible> {
+                    let _ = locked_tx.send(());
+                    release_rx
+                        .recv()
+                        .expect("the test releases the transaction lock");
+                    Ok(None)
+                },
+            );
+        });
+        locked_rx.recv().expect("the transaction lock is held");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (removed, locks_free) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the sweep thread has a runtime");
+                runtime.block_on(fixture.registry.sweep_idle());
+                let _ = done_tx.send(());
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let removed = loop {
+                if fixture.registry.list().is_empty() {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let locks_free = loop {
+                if fixture.state_lock.try_lock().is_ok()
+                    && fixture.registry.sessions.try_lock().is_ok()
+                {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+
+            let _ = release_tx.send(());
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the sweep thread returns");
+            (removed, locks_free)
+        });
+        blocker.join().expect("the lock holder exits");
+
+        assert!(
+            removed,
+            "sweep waited for the transaction lock before removing the session"
+        );
+        assert!(
+            locks_free,
+            "sweep held a terminal lock while waiting for the transaction lock"
+        );
+        assert_eq!(
+            fixture.txns.get(txn.id()).map(|record| record.state()),
+            Some(summrise_core::TxnState::Aborted)
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_close_reports_the_aborted_transaction_id() {
+        let fixture = Fixture::with_txn_cleanup("terminal-close-abort-answer");
+        let id = fixture
+            .registry
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the session opens");
+        let txn = fixture.begin_session_txn(&id);
+
+        let body = call(
+            &fixture.registry,
+            &holder(),
+            "terminal.close",
+            json!({ "id": id.as_str() })
+                .as_object()
+                .expect("object")
+                .clone(),
+        )
+        .await
+        .ok()
+        .expect("the capability closes the session");
+        let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
+
+        assert_eq!(answer["closed"], true);
+        assert_eq!(answer["txn_aborted"], txn.id().as_str());
+        assert_eq!(
+            fixture.txns.get(txn.id()).map(|record| record.state()),
+            Some(summrise_core::TxnState::Aborted)
+        );
+    }
+
+    #[tokio::test]
+    async fn service_with_terminal_attaches_the_live_transaction_registry_to_close_cleanup() {
+        let fixture = Fixture::new("terminal-close-service-wiring");
+        let config = crate::config::Config {
+            install: fixture._dir.join("install"),
+            data: fixture._dir.join("data"),
+            port: 0,
+            token_file: fixture._dir.join("token"),
+            files_root: fixture._dir.join("workspace"),
+            files_shared_root: None,
+            release_version: None,
+            release_sha: None,
+            release_channel: None,
+            supervised: false,
+            console_url: None,
+            console_token_file: None,
+            console_allow_plaintext: false,
+            mesh_broker: None,
+            mesh_relay: None,
+            mesh_stun: None,
+        };
+        let audit = Arc::new(crate::mcp::Audit::new(&config.data));
+        let plugins = Arc::new(crate::plugins::host::PluginHost::load(&config.data));
+        let (_service, terminal, _browser, txns) = crate::mcp::service_with_terminal(
+            &config,
+            Limits::default(),
+            audit,
+            None,
+            None,
+            crate::restart::none(),
+            plugins,
+            None,
+            None,
+            "terminal-service-test",
+        );
+        let id = terminal
+            .create(holder(), None, CreateTarget::Pty { shell: None }, 24, 80)
+            .await
+            .expect("the service's terminal opens");
+        let txn = txns
+            .begin(
+                holder(),
+                "work through the real service wiring",
+                Some(summrise_core::SessionRef::new(id.as_str())),
+                None,
+                1_000,
+            )
+            .expect("the service's transaction begins");
+
+        let body = call(
+            &terminal,
+            &holder(),
+            "terminal.close",
+            json!({ "id": id.as_str() })
+                .as_object()
+                .expect("object")
+                .clone(),
+        )
+        .await
+        .ok()
+        .expect("the service's capability closes the session");
+        let answer: Value = serde_json::from_str(&body).expect("the close answer is JSON");
+
+        assert_eq!(answer["txn_aborted"], txn.id().as_str());
+        assert_eq!(
+            txns.get(txn.id()).map(|record| record.state()),
+            Some(summrise_core::TxnState::Aborted),
+            "the service attached the same registry its MCP calls use"
+        );
     }
 
     /// The default test door: the device's own, as the direct /mcp client arrives.
@@ -5330,11 +5857,15 @@ pub async fn call(
         "terminal.close" => {
             let arguments: PtyIdArgs = parse(arguments, tool)?;
             let id = session_id(tool, &arguments.id)?;
-            terminal
-                .close(&id)
+            let txn_aborted = terminal
+                .close_with_txn(&id)
                 .await
                 .map_err(|error| refused(tool, error))?;
-            Ok(json!({ "closed": true }).to_string())
+            Ok(json!({
+                "closed": true,
+                "txn_aborted": txn_aborted.map(|txn| txn.as_str().to_owned()),
+            })
+            .to_string())
         }
         "terminal.list" => {
             let sessions: Vec<Value> = terminal

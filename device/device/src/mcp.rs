@@ -327,6 +327,7 @@ pub(crate) fn service_with_terminal(
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
+    terminal.attach_txn_cleanup(Arc::clone(&txns), Arc::clone(&server.audit));
     spawn_txn_reaper(Arc::clone(&txns), Arc::clone(&server.audit));
     if let Some(bus) = &bus {
         terminal.attach_bus(Arc::clone(bus));
@@ -5356,6 +5357,18 @@ mod tests {
         assert!(session["goal"].is_null(), "no goal was declared: {session}");
         let closed = client.call("terminal.close", json!({ "id": id })).await;
         assert_eq!(closed["result"]["isError"], false, "{closed}");
+        let closed: Value = serde_json::from_str(text_of(&closed)).expect("close is JSON");
+        assert_eq!(
+            closed["txn_aborted"]
+                .as_str()
+                .expect("close names the aborted transaction"),
+            client
+                .session_txns
+                .get(&id)
+                .map(String::as_str)
+                .expect("the session transaction is cached"),
+            "close reports the session transaction it aborted: {closed}"
+        );
 
         let listed = client.call("terminal.list", json!({})).await;
         let sessions: Value = serde_json::from_str(text_of(&listed)).expect("list is JSON");
@@ -5377,8 +5390,8 @@ mod tests {
             .await;
         assert_eq!(after["result"]["isError"], true, "{after}");
         assert!(
-            text_of(&after).contains("unknown or has been closed"),
-            "a closed id is a typed refusal: {after}"
+            text_of(&after).contains("txn_ended"),
+            "close aborted the session transaction, so its next tagged call is refused as ended: {after}"
         );
     }
 
@@ -5972,6 +5985,18 @@ mod tests {
 
         let closed = client.call("terminal.close", json!({ "id": id })).await;
         assert_eq!(closed["result"]["isError"], false, "{closed}");
+        let closed: Value = serde_json::from_str(text_of(&closed)).expect("close is JSON");
+        assert_eq!(
+            closed["txn_aborted"]
+                .as_str()
+                .expect("close names the aborted transaction"),
+            client
+                .session_txns
+                .get(&id)
+                .map(String::as_str)
+                .expect("the session transaction is cached"),
+            "close reports the session transaction it aborted: {closed}"
+        );
         let listed = client.call("terminal.list", json!({})).await;
         let sessions: Value = serde_json::from_str(text_of(&listed)).expect("list is JSON");
         assert_eq!(sessions, json!([]), "a closed session is not listed");
@@ -5981,8 +6006,8 @@ mod tests {
             .await;
         assert_eq!(after["result"]["isError"], true, "{after}");
         assert!(
-            text_of(&after).contains("unknown or has been closed"),
-            "a closed id is a typed refusal: {after}"
+            text_of(&after).contains("txn_ended"),
+            "close aborted the session transaction, so its next tagged call is refused as ended: {after}"
         );
 
         let _ = nix::unistd::close(pair.master);
@@ -10279,43 +10304,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_commit_after_close_does_not_report_the_goal_as_cleared() {
-        let device = start("mcp-gate-close-commit").await;
-        let mut client = Client::authorized(&device);
-        client.initialize().await;
-        let id = json_of(
-            &client
-                .call_raw("terminal.create", json!({ "kind": "pty" }))
-                .await,
-        )["id"]
+    async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
+        let (server, _config, _dir) = console_server("mcp-gate-close-abort");
+        server
+            .terminal
+            .attach_txn_cleanup(Arc::clone(&server.txns), Arc::clone(&server.audit));
+        let created = call_as(
+            &server,
+            super::Caller::Owner,
+            "terminal.create",
+            json!({ "kind": "pty" }),
+        )
+        .await;
+        let id = json_of(&created)["id"]
             .as_str()
             .expect("a session id")
             .to_owned();
-        let txn = txn_id_of(
-            &client
-                .call_raw(
-                    "txn.begin",
-                    json!({
-                        "session": id,
-                        "purpose": "work that outlives its shell",
-                        "goal": "the umbrella stays",
-                    }),
-                )
-                .await,
-        );
-        let closed = client.call_raw("terminal.close", json!({ "id": id })).await;
+        let begun = call_as(
+            &server,
+            super::Caller::Owner,
+            "txn.begin",
+            json!({
+                "session": id,
+                "purpose": "work that outlives its shell",
+                "goal": "the umbrella stays",
+            }),
+        )
+        .await;
+        let txn = txn_id_of(&begun);
+        let closed = call_as(
+            &server,
+            super::Caller::Owner,
+            "terminal.close",
+            json!({ "id": id, "txn": txn }),
+        )
+        .await;
         assert_eq!(closed["result"]["isError"], false, "{closed}");
+        let closed = json_of(&closed);
+        assert_eq!(closed["txn_aborted"], txn);
 
-        // The session is gone, so there is no goal to read — but that is not a clear. The receipt
-        // keeps the snapshot the begin took and does not claim the umbrella changed.
-        let receipt = json_of(&client.call_raw("txn.commit", json!({ "txn": txn })).await);
+        // The session is gone, so there is no goal to read — but that is not a clear. The aborted
+        // record keeps the snapshot the begin took and does not claim the umbrella changed.
+        let record = server
+            .txns()
+            .get(&summrise_core::TxnId::new(&txn))
+            .expect("the aborted record is retained");
+        assert_eq!(record.state(), TxnState::Aborted);
+        assert_eq!(record.reason(), Some("the terminal session closed"));
         assert_eq!(
-            receipt["goal_at_start"]["text"], "the umbrella stays",
-            "{receipt}"
+            record.goal_at_start().map(|goal| goal.text()),
+            Some("the umbrella stays"),
+            "the aborted record keeps its start snapshot"
         );
+
+        let committed = call_as(
+            &server,
+            super::Caller::Owner,
+            "txn.commit",
+            json!({ "txn": txn }),
+        )
+        .await;
+        assert_eq!(committed["result"]["isError"], true, "{committed}");
         assert!(
-            receipt.get("goal_at_end").is_none(),
-            "a closed session is not a cleared goal: {receipt}"
+            text_of(&committed).contains("txn_ended"),
+            "an already aborted record cannot be committed: {committed}"
         );
     }
 

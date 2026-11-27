@@ -5981,8 +5981,8 @@ mod tests {
             "create, write, read and close each wrote their authorization line: {lines:?}"
         );
         // Creating the session is the Bootstrap call: it has no transaction because it is what
-        // makes one possible. Every other panel operation opens a transaction of its own, and the
-        // request that opened it ends it before answering.
+        // makes one possible. Write and read commit their own records; close aborts the
+        // session-bound record as part of terminal cleanup.
         assert!(
             panel_ops[0]["txn"].is_null() && panel_ops[0]["bootstrap"] == true,
             "the create is the Bootstrap call: {lines:?}"
@@ -5992,25 +5992,31 @@ mod tests {
             let txn = line["txn"]
                 .as_str()
                 .unwrap_or_else(|| panic!("a panel operation names its transaction: {lines:?}"));
-            let ending = lines
+            let close = line["tool"] == "terminal.close";
+            let ending_tool = if close { "txn.abort" } else { "txn.commit" };
+            let begin = lines
                 .iter()
                 .find(|other| {
-                    other["tool"] == "txn.commit"
+                    other["tool"] == ending_tool
                         && other["txn"] == json!(txn)
                         && other["event"] == "begin"
-                })
-                .and_then(|begin| {
-                    lines
-                        .iter()
-                        .find(|end| end["event"] == "end" && end["id"] == begin["id"])
                 })
                 .unwrap_or_else(|| {
                     panic!("the request that opened {txn} also recorded its ending: {lines:?}")
                 });
-            assert_eq!(
-                ending["outcome"], "committed",
-                "the panel's ending declares the state: {ending}"
-            );
+            let ending = lines
+                .iter()
+                .find(|end| end["event"] == "end" && end["id"] == begin["id"])
+                .unwrap_or_else(|| panic!("the ending has an end row: {lines:?}"));
+            if close {
+                assert_eq!(ending["outcome"], "aborted", "{ending}");
+                assert_eq!(
+                    begin["args"], "reason=the terminal session closed",
+                    "{begin}"
+                );
+            } else {
+                assert_eq!(ending["outcome"], "committed", "{ending}");
+            }
             endings += 1;
         }
         assert_eq!(
@@ -6029,7 +6035,8 @@ mod tests {
 
     /// **THE PANEL'S TRANSACTION IS ITS OWN.** A panel operation is gated like any other machine
     /// call, and the panel must not borrow a client's record: it begins `by: panel` for the session
-    /// it acts on, writes the id into every audit row, and commits it when it closes the session.
+    /// it acts on and writes the id into every audit row. Write/read commit their records; closing
+    /// the session aborts the close call's session-bound record.
     ///
     /// Ruling 2 makes that transaction **session-bound**, not device-scope: every panel operation
     /// after the create acts on a session, and the gate refuses a device-scope transaction on a
@@ -6130,11 +6137,20 @@ mod tests {
                 "the purpose is the panel's own: {}",
                 record.purpose()
             );
-            assert_eq!(
-                record.state(),
-                TxnState::Committed,
-                "the request committed the record it opened"
-            );
+            if line["tool"] == "terminal.close" {
+                assert_eq!(
+                    record.state(),
+                    TxnState::Aborted,
+                    "close aborted the session transaction it opened"
+                );
+                assert_eq!(record.reason(), Some("the terminal session closed"));
+            } else {
+                assert_eq!(
+                    record.state(),
+                    TxnState::Committed,
+                    "the request committed the record it opened"
+                );
+            }
             assert_eq!(
                 record.calls(),
                 1,
@@ -7340,8 +7356,9 @@ mod tests {
     #[tokio::test]
     async fn activity_closed_session_goal_is_unavailable() {
         let fixture = fixture("activity-closed-goal", Some(&token_hex()));
+        let (app, txns) = fixture.app_and_txns();
         let http = client();
-        let server = PanelServer::start(fixture.app()).await;
+        let server = PanelServer::start(app).await;
         let mut mcp = McpClient::start(&server.base_url, &token_hex()).await;
         let created = mcp
             .call(
@@ -7359,9 +7376,17 @@ mod tests {
         let txn = begun["txn"].as_str().unwrap();
         mcp.call("terminal.write", json!({"id": session, "data": "\n"}))
             .await;
-        mcp.call("terminal.close", json!({"id": session})).await;
-        let receipt = mcp.call("txn.commit", json!({"txn": txn})).await;
-        assert_eq!(receipt["goal_at_start"]["text"], "original session goal");
+        let closed = mcp.call("terminal.close", json!({"id": session})).await;
+        assert_eq!(closed["txn_aborted"], txn);
+        let record = txns
+            .get(&TxnId::new(txn))
+            .expect("the aborted transaction is retained");
+        assert_eq!(record.state(), TxnState::Aborted);
+        assert_eq!(record.reason(), Some("the terminal session closed"));
+        assert_eq!(
+            record.goal_at_start().map(|goal| goal.text()),
+            Some("original session goal")
+        );
 
         let (status, html) = get_text(
             &http,

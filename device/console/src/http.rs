@@ -3789,6 +3789,17 @@ async fn forget_console_txn(app: &AppState, device_id: &str, txn: &str) {
     }
 }
 
+/// Whether a successful `terminal.close` answer carries the new cleanup fact.
+///
+/// The field's presence is the compatibility signal: `txn_aborted: null` still means the device
+/// owns session cleanup, so the console forgets its cache without sending a redundant commit. An
+/// older device omits the field and keeps the legacy post-close commit path.
+fn terminal_close_reports_txn_cleanup(reply: &Reply) -> bool {
+    tool_text(reply)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|body| body.get("txn_aborted").is_some())
+}
+
 /// End the session-bound transaction a closed session left open.
 async fn close_session_txn(app: &AppState, device_id: &str, session: &str) {
     let entry = app.txns.entry(device_id);
@@ -3796,6 +3807,16 @@ async fn close_session_txn(app: &AppState, device_id: &str, session: &str) {
     if let Some(open) = open {
         commit_console_txn(app, device_id, &open.id).await;
     }
+}
+
+/// Forget the session-bound transaction a new device already ended during `terminal.close`.
+async fn forget_session_txn(app: &AppState, device_id: &str, session: &str) {
+    app.txns
+        .entry(device_id)
+        .lock()
+        .await
+        .session
+        .remove(session);
 }
 
 /// The one working device-scope transaction for this machine, begun lazily.
@@ -4614,12 +4635,16 @@ async fn proxy_reply(
                 ),
             },
         };
-        // A session that closed successfully ends its transaction: the record's calls are a
-        // closed stretch of work, and leaving it working would make the next session's txn
-        // collide with a record no one is still adding to.
+        // A session that closed successfully ends its transaction. New devices abort the
+        // session-bound record themselves and say so in the first text JSON; old devices omit that
+        // fact and retain the legacy post-close commit.
         if ok && tool.as_deref() == Some("terminal.close") {
             if let Some(session) = call_session.as_deref() {
-                close_session_txn(app, device_id, session).await;
+                if terminal_close_reports_txn_cleanup(&reply) {
+                    forget_session_txn(app, device_id, session).await;
+                } else {
+                    close_session_txn(app, device_id, session).await;
+                }
             }
         }
         // The row's words match the form's for the one failure a person causes by typing a
