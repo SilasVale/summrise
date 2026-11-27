@@ -309,7 +309,7 @@ pub(crate) struct SessionFacts {
 /// `retained` is the honest answer to "does a receipt exist here?": a group read only from the
 /// audit survives a restart, but its receipt does not. The counters are the device's totals (the
 /// registry's own), never a count of the rows a bounded window happens to carry.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct TxnFact {
     pub(crate) id: String,
     pub(crate) purpose: String,
@@ -327,6 +327,12 @@ pub(crate) struct TxnFact {
 }
 
 impl TxnFact {
+    /// Only a live record this process still holds may be ended from the panel. An audit-only group
+    /// has no addressable working record, and an ended receipt is not a recovery target.
+    pub(crate) fn can_abort(&self) -> bool {
+        self.retained && self.state == "working"
+    }
+
     /// The receipt as the drift rule may read it: the declared ending and the device's own counts.
     ///
     /// The purpose, the reason and the goals are the author's text; the shared rule is arithmetic
@@ -372,6 +378,18 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
     }
 }
 
+/// The shared Owner recovery form for the panel Timeline and the Activity ledger. A transaction is a
+/// record, not an atomic operation: the button ends the record; it does not roll work back.
+pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
+    html! {
+        form method="post" action=(format!("/api/panel/txns/{id}/abort")) class="txn-abort" {
+            input type="hidden" name="panel_token" value=(panel_token);
+            p class="hint" { "Ends this working transaction record. It does not undo work already done." }
+            button type="submit" { "Abort transaction" }
+        }
+    }
+}
+
 /// Everything the panel shows, read from the same sources `/api/panel` reads.
 #[derive(Debug)]
 pub(crate) struct PanelFacts {
@@ -401,9 +419,9 @@ pub(crate) struct PanelFacts {
     /// The console this machine is linked to, when `console.json` names one.
     pub(crate) console_url: Option<String>,
     pub(crate) sessions: Vec<SessionFacts>,
-    /// The transactions the audit names: this process's records (working and retained endings, the
-    /// receipts the timeline shows) and, with `retained: false`, a group read only from the audit —
-    /// present so the page can say the receipt is gone, never as a receipt with zero counts.
+    /// Every working registry record plus the transactions the audit names: this process's retained
+    /// endings and, with `retained: false`, groups read only from the audit — present so the page can
+    /// say the receipt is gone, never as a receipt with zero counts.
     pub(crate) txns: Vec<TxnFact>,
     /// This boot's panel token: the page carries it in its meta tag and its form.
     pub(crate) panel_token: String,
@@ -875,7 +893,7 @@ fn render(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
                                     }
                                 } @else {
                                     @for day in &fold.visible {
-                                        (timeline_day(day, &facts.txns))
+                                        (timeline_day(day, &facts.txns, &facts.panel_token))
                                     }
                                     @if fold.rest_rows > 0 {
                                         details class="timeline-rest" {
@@ -885,7 +903,7 @@ fn render(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
                                             }
                                             div class="timeline-rest-body" {
                                                 @for day in &fold.rest {
-                                                    (timeline_day(day, &facts.txns))
+                                                    (timeline_day(day, &facts.txns, &facts.panel_token))
                                                 }
                                             }
                                         }
@@ -1342,7 +1360,7 @@ fn fold_timeline(days: Vec<TimelineDay>, visible_rows: usize) -> TimelineFold {
 /// The rows keep the record's newest-first order, and a receipt (or the honest absence of one) sits
 /// after the calls of its group. A row with no `txn` field is not folded into a transaction it never
 /// named: it is a group of its own that says so.
-fn timeline_day(day: &TimelineDay, txns: &[TxnFact]) -> Markup {
+fn timeline_day(day: &TimelineDay, txns: &[TxnFact], panel_token: &str) -> Markup {
     html! {
         section class="timeline-day" {
             h2 class="timeline-day-label" { (day.label) }
@@ -1397,6 +1415,9 @@ fn timeline_day(day: &TimelineDay, txns: &[TxnFact]) -> Markup {
                                 span class="receipt-drift-label" { "drift" }
                                 " " (sentence)
                             }
+                        }
+                        @if fact.can_abort() {
+                            (txn_abort_form(&fact.id, panel_token))
                         }
                     } @else {
                         p class="timeline-txn-head" {
@@ -3157,5 +3178,73 @@ mod tests {
             receipt_drift(&clean).is_none(),
             "a clean receipt draws no hint: {clean}"
         );
+    }
+
+    #[test]
+    fn the_timeline_offers_owner_abort_only_for_retained_working_transactions() {
+        let mut facts = facts();
+        let at = 1_761_566_400_000u64;
+        let mut audit = Vec::new();
+        let mut txns = Vec::new();
+        for (index, (id, state, retained)) in [
+            ("txn-working", "working", true),
+            ("txn-committed", "committed", true),
+            ("txn-aborted", "aborted", true),
+            ("txn-unretained", "working", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let call = index as u64 + 10;
+            let mut begin = begin(call, at + index as u64 * 10_000, "host.facts", "panel");
+            begin["txn"] = json!(id);
+            let mut end = end(
+                call,
+                at + index as u64 * 10_000 + 1_000,
+                true,
+                None,
+                "panel",
+            );
+            end["txn"] = json!(id);
+            audit.extend([begin, end]);
+            txns.push(TxnFact {
+                id: id.to_owned(),
+                purpose: format!("purpose for {id}"),
+                author: "the install door".to_owned(),
+                session: None,
+                state: state.to_owned(),
+                reason: None,
+                started_at_ms: at + index as u64 * 10_000,
+                ended_at_ms: (state != "working").then_some(at + index as u64 * 10_000 + 1_000),
+                calls: 1,
+                failures: 0,
+                refusals: 0,
+                duration_ms: 1_000,
+                retained,
+            });
+        }
+        facts.audit = Some(audit);
+        facts.txns = txns;
+
+        let html = page(&facts).into_string();
+        let action = r#"action="/api/panel/txns/txn-working/abort""#;
+        let start = html
+            .find(action)
+            .expect("the retained working fact offers abort");
+        let form = &html[start..]
+            .split_once("</form>")
+            .expect("the abort form closes")
+            .0;
+        assert!(form.contains(&format!(
+            r#"name="panel_token" value="{}""#,
+            facts.panel_token
+        )));
+        assert_eq!(html.matches(r#"action="/api/panel/txns/"#).count(), 1);
+        for id in ["txn-committed", "txn-aborted", "txn-unretained"] {
+            assert!(
+                !html.contains(&format!(r#"action="/api/panel/txns/{id}/abort""#)),
+                "{id} must not offer abort: {html}"
+            );
+        }
     }
 }

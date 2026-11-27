@@ -474,7 +474,6 @@ impl TxnRegistry {
     }
 
     /// Every working record, independent of whether its begin row remains in the audit tail.
-    #[allow(dead_code)] // Task 4's panel transaction list consumes the live registry.
     pub(crate) fn working(&self) -> Vec<Txn> {
         self.lock()
             .txns
@@ -595,7 +594,6 @@ impl TxnRegistry {
     }
 
     /// How many transactions are working, for production health and the backstop's own assertion.
-    #[allow(dead_code)] // Task 4's health capacity fact consumes this count.
     pub(crate) fn working_count(&self) -> usize {
         self.lock()
             .txns

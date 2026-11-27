@@ -545,10 +545,10 @@ pub(crate) struct ActivityFacts {
     /// This boot's id, carried in every cursor so a cursor from a previous process cannot name a
     /// row in this one's numbering.
     pub(crate) boot: u64,
-    /// This boot's panel token; the page carries it only in its meta tag.
+    /// This boot's panel token; the loopback page carries it in its meta tag and Owner-abort forms.
     pub(crate) panel_token: String,
-    /// The transactions the audit names: this process's records and, with `retained: false`, a group
-    /// whose receipt is gone. Both pages read the same list, so they cannot disagree.
+    /// Every working registry record plus the transactions the audit names: this process's retained
+    /// records and, with `retained: false`, groups whose receipts are gone. Both pages share the list.
     pub(crate) txns: Vec<panel::TxnFact>,
     /// The live terminal sessions, with their holders and goals, for the rail.
     pub(crate) sessions: Vec<panel::SessionFacts>,
@@ -1657,6 +1657,7 @@ fn ledger_entry(
     expanded: bool,
     selected: Option<&str>,
     reveal: bool,
+    panel_token: &str,
 ) -> Markup {
     let state = ledger_state(group);
     let state_class = format!("chip ledger-chip state-{state}");
@@ -1711,6 +1712,9 @@ fn ledger_entry(
                 summary { "Evidence — Said, Did, Left" }
                 @if !expanded { (work_observation(group)) }
                 (ledger_spread(group))
+            }
+            @if group.retained && group.is_working() {
+                (panel::txn_abort_form(&group.id, panel_token))
             }
         }
     }
@@ -2049,12 +2053,12 @@ fn session_ledger(
                 p class="ledger-empty" { "No transaction recorded for this session yet." }
             } @else {
                 @for group in members.iter().filter(|group| expanded == Some(group.id.as_str())) {
-                    (ledger_entry(group, true, Some(id), facts.selected_txn.as_deref() == Some(group.id.as_str())))
+                    (ledger_entry(group, true, Some(id), facts.selected_txn.as_deref() == Some(group.id.as_str()), &facts.panel_token))
                 }
                 @if !earlier.is_empty() {
                     details class="work-history" data-transactions=(earlier.len()) data-failures=(failures) {
                         summary { "Earlier work · " (count_noun(earlier.len() as u64, "transaction")) " · " (count_noun(failures, "failure")) }
-                        @for group in earlier { (ledger_entry(group, false, Some(id), false)) }
+                        @for group in earlier { (ledger_entry(group, false, Some(id), false, &facts.panel_token)) }
                     }
                 }
             }
@@ -2134,7 +2138,7 @@ fn other_activity(
                         }
                     }
                     @for group in &machine {
-                        (ledger_entry(group, expanded.as_deref() == Some(group.id.as_str()), selected, facts.selected_txn.as_deref() == Some(group.id.as_str())))
+                        (ledger_entry(group, expanded.as_deref() == Some(group.id.as_str()), selected, facts.selected_txn.as_deref() == Some(group.id.as_str()), &facts.panel_token))
                     }
                 }
             }
@@ -2148,7 +2152,7 @@ fn other_activity(
                         "These transactions cannot say whether they worked on a session or on the machine: the receipt that carried the scope is not retained."
                     }
                     @for group in &unscoped {
-                        (ledger_entry(group, expanded.as_deref() == Some(group.id.as_str()), selected, facts.selected_txn.as_deref() == Some(group.id.as_str())))
+                        (ledger_entry(group, expanded.as_deref() == Some(group.id.as_str()), selected, facts.selected_txn.as_deref() == Some(group.id.as_str()), &facts.panel_token))
                     }
                 }
             }
@@ -3288,6 +3292,47 @@ mod tests {
             1,
             "one entry of the session's ledger is expanded: {session_ledger}"
         );
+    }
+
+    #[test]
+    fn the_panel_activity_ledger_offers_owner_abort_only_for_retained_working_transactions() {
+        let at = BOOT + 10_000;
+        let mut txns = vec![
+            txn("txn-working", "recover this work", None, "working", at),
+            txn(
+                "txn-committed",
+                "finished work",
+                None,
+                "committed",
+                at + 10_000,
+            ),
+            txn("txn-aborted", "stopped work", None, "aborted", at + 20_000),
+        ];
+        let mut orphan = txn("txn-unretained", "old work", None, "working", at + 30_000);
+        orphan.retained = false;
+        txns.push(orphan);
+        let facts = ledger(Vec::new(), txns, vec![], None);
+        let html = page(&facts).into_string();
+
+        let action = r#"action="/api/panel/txns/txn-working/abort""#;
+        let start = html
+            .find(action)
+            .expect("the retained working entry offers abort");
+        let form = &html[start..]
+            .split_once("</form>")
+            .expect("the abort form closes")
+            .0;
+        assert!(form.contains(&format!(
+            r#"name="panel_token" value="{}""#,
+            facts.panel_token
+        )));
+        assert_eq!(html.matches(r#"action="/api/panel/txns/"#).count(), 1);
+        for id in ["txn-committed", "txn-aborted", "txn-unretained"] {
+            assert!(
+                !html.contains(&format!(r#"action="/api/panel/txns/{id}/abort""#)),
+                "{id} must not offer abort: {html}"
+            );
+        }
     }
 
     #[test]

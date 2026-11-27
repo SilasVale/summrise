@@ -21,7 +21,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use summrise_core::{
     authorize, ApprovalState, Ctx, Decision, DenyReason, Holder, SessionRef, SessionState, Subject,
-    ToolCall, Transport, TxnId, TxnState,
+    ToolCall, Transport, TxnError, TxnId, TxnState, MAX_OPEN_TXNS,
 };
 
 #[cfg(test)]
@@ -183,6 +183,10 @@ fn router_with(
         // writes a request file the scheduler consumes; it does not contact the mirror itself.
         .route("/api/panel/update", post(panel_update))
         .route("/api/panel", get(panel_snapshot))
+        // Working transaction details are for the operator at this machine, not public health.
+        .route("/api/panel/txns", get(panel_txns))
+        // The explicit Owner recovery action: loopback, this boot's panel token, audit before end.
+        .route("/api/panel/txns/:id/abort", post(panel_txn_abort))
         // One run's facts for the transcript's expand. The journal keeps a capped summary and the
         // runs history keeps no output bodies; this route answers the full command line and the
         // exit facts, and says the byte counts rather than inventing output it does not have.
@@ -472,6 +476,8 @@ async fn health(State(app): State<AppState>) -> Response {
             version: app.release.version.clone(),
             channel: app.release.channel.clone(),
             pid: std::process::id(),
+            txns_working: app.txns.working_count(),
+            txns_max: MAX_OPEN_TXNS,
         })
         .into_response(),
         Err(error) => {
@@ -493,7 +499,7 @@ async fn health(State(app): State<AppState>) -> Response {
 /// The desktop polls this path every 30 s (`device/desktop-electron/src/main.ts:878`) and hands the
 /// raw body to the shell policy's `refreshTrayHealth`, so the shape here is that policy's contract,
 /// not this file's taste: `release`, `uptime_secs` and `live_sessions` are read by its committed
-/// wasm, and the four fields `Health` already publishes are kept so one document describes the
+/// wasm, and the identity fields `Health` already publishes are kept so one document describes the
 /// device. `cpu_pct`/`mem_pct` are deliberately absent: the legacy agent sampled them, this process
 /// has no sampler, and a number invented here would be worse than the field the policy keeps.
 ///
@@ -513,6 +519,8 @@ async fn status(State(app): State<AppState>) -> Response {
                 .iter()
                 .filter(|row| !matches!(row.state, SessionState::Reaped | SessionState::Closed))
                 .count(),
+            txns_working: app.txns.working_count(),
+            txns_max: MAX_OPEN_TXNS,
         })
         .into_response(),
         Err(error) => {
@@ -810,7 +818,9 @@ fn row_author(line: &serde_json::Value) -> String {
     }
 }
 
-/// Every transaction the audit names, with the receipt this process still holds.
+/// Every working transaction and every transaction the audit names, with the receipt this process
+/// still holds. Working ids are seeded from the registry so a rotated-out `txn.begin` cannot hide a
+/// recovery target.
 ///
 /// A transaction's group is its row's `txn` field. When the registry has the record, its counters
 /// are the device's totals and `retained` is true. When it does not (a restart, or eviction past the
@@ -827,6 +837,14 @@ fn txn_facts(
 
     let lines = audit.unwrap_or(&[]);
     let mut ids: Vec<String> = Vec::new();
+    // The live registry is authoritative for working records. Their declaration row may have
+    // rotated out of the bounded audit tail, but the operator must still be able to see and end them.
+    for txn in app.txns.working() {
+        let id = txn.id().as_str().to_owned();
+        if !ids.iter().any(|seen| seen == &id) {
+            ids.push(id);
+        }
+    }
     // The declaration's own row, by the call id its ending shares: the purpose and the author of a
     // registry-less transaction are still in the tail when that row is.
     let mut claim_by_call: HashMap<u64, (String, String)> = HashMap::new();
@@ -1102,6 +1120,129 @@ async fn panel_run(
             error_response(StatusCode::NOT_FOUND, "unknown_run", None)
         }
         Err(_) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "run_unreadable", None),
+    }
+}
+
+/// `GET /api/panel/txns`: every working transaction, including one whose `txn.begin` row has
+/// rotated out of the bounded audit tail. Loopback-only because purposes, sessions and authors are
+/// operator details; public health carries only the used/max counts.
+async fn panel_txns(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    Json(serde_json::json!({
+        "txns_working": app.txns.working_count(),
+        "txns_max": MAX_OPEN_TXNS,
+        "txns": txn_facts(&app, None, now_ms),
+    }))
+    .into_response()
+}
+
+/// `POST /api/panel/txns/:id/abort`: an explicit Owner recovery action. The authorization audit row
+/// is durable before the registry changes; if it cannot be written, the working record is untouched.
+async fn panel_txn_abort(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Bytes,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    let form_token = std::str::from_utf8(&body).ok().and_then(|body| {
+        body.split('&')
+            .find_map(|field| field.strip_prefix("panel_token="))
+    });
+    let authorized = app.panel_authorized(&headers)
+        || form_token.is_some_and(|presented| app.panel_token_matches(presented));
+    if !authorized {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+
+    let id = TxnId::new(id);
+    let Some(txn) = app.txns.get(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_txn", None);
+    };
+    if !txn.is_working() {
+        return error_response(StatusCode::CONFLICT, "txn_ended", None);
+    }
+    let goal_now = crate::txns::goal_now(&app.terminal, &txn);
+    let at_ms = now_ms();
+    let audit_id = app.audit.next_id();
+    if !app
+        .audit
+        .begin(
+            audit_id,
+            at_ms,
+            "txn.abort",
+            "allow",
+            crate::mcp::Arrival::Panel,
+            None,
+            None,
+            Some(PANEL_TXN_ABORT_REASON),
+            Some(id.as_str()),
+            false,
+        )
+        .await
+    {
+        return panel_not_audited();
+    }
+
+    match app.txns.end(
+        &id,
+        &Holder::panel(),
+        TxnState::Aborted,
+        Some(PANEL_TXN_ABORT_REASON),
+        goal_now,
+        at_ms,
+    ) {
+        Ok(receipt) => {
+            app.audit
+                .end(
+                    audit_id,
+                    at_ms,
+                    true,
+                    None,
+                    crate::mcp::Arrival::Panel,
+                    None,
+                    None,
+                    Some("aborted"),
+                    None,
+                    Some(id.as_str()),
+                )
+                .await;
+            Json(receipt.to_json()).into_response()
+        }
+        Err(error) => {
+            let (status, code) = match error {
+                TxnError::Unknown => (StatusCode::NOT_FOUND, "unknown_txn"),
+                TxnError::Ended => (StatusCode::CONFLICT, "txn_ended"),
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "txn_abort_failed"),
+            };
+            app.audit
+                .end(
+                    audit_id,
+                    at_ms,
+                    false,
+                    Some(code),
+                    crate::mcp::Arrival::Panel,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(id.as_str()),
+                )
+                .await;
+            error_response(status, code, None)
+        }
     }
 }
 
@@ -1950,6 +2091,8 @@ struct PanelUpdateForm {
     panel_token: Option<String>,
 }
 
+const PANEL_TXN_ABORT_REASON: &str = "ended from the device panel";
+
 /// `POST /api/panel/update`: ask the scheduler to check now.
 ///
 /// The gates are the enrollment form's: loopback and this boot's panel token. The answer is a
@@ -2143,6 +2286,9 @@ struct Health {
     version: String,
     channel: String,
     pid: u32,
+    /// Count-only capacity: purposes, sessions and authors are not public health data.
+    txns_working: usize,
+    txns_max: usize,
 }
 
 /// `GET /api/status`: the lifecycle facts the desktop tray's 30 s poll parses.
@@ -2158,6 +2304,9 @@ struct Status {
     uptime_secs: Option<u64>,
     /// Rows the state document carries that are not `reaped` or `closed`.
     live_sessions: usize,
+    /// Count-only capacity, with no transaction declaration or attribution.
+    txns_working: usize,
+    txns_max: usize,
 }
 
 /// The degraded health answer: the process serves, but it is not ready to do its job.
@@ -2618,6 +2767,257 @@ mod tests {
                     .map(|line| serde_json::from_str(line).unwrap())
                     .collect()
             }
+
+            fn working(&self, purpose: &str, session: Option<&str>) -> TxnId {
+                self.txns
+                    .begin(
+                        Holder::install(),
+                        purpose,
+                        session.map(SessionRef::new),
+                        None,
+                        now_ms(),
+                    )
+                    .expect("the fixture has capacity")
+                    .id()
+                    .clone()
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_txns_lists_every_working_record_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-txns-working").await;
+            let first = fixture.working("private panel purpose", Some("session-1"));
+            let second = fixture.working("machine work", None);
+            let before = fixture.audit().len();
+
+            let (status, value) =
+                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["txns_working"], 2);
+            assert_eq!(value["txns_max"], MAX_OPEN_TXNS);
+            let listed = value["txns"].as_array().expect("a working list");
+            assert_eq!(
+                listed.len(),
+                2,
+                "the registry, not the audit tail, supplies the list: {value}"
+            );
+            let session_txn = listed
+                .iter()
+                .find(|fact| fact["id"] == first.as_str())
+                .expect("the session-bound working record is listed");
+            assert_eq!(session_txn["state"], "working");
+            assert_eq!(session_txn["purpose"], "private panel purpose");
+            assert_eq!(session_txn["session"], "session-1");
+            assert_eq!(session_txn["retained"], true);
+            assert!(listed.iter().any(|fact| fact["id"] == second.as_str()));
+            assert_eq!(fixture.audit().len(), before, "a read writes no audit");
+
+            let mut remote = get("/api/panel/txns", None);
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "loopback_only");
+        }
+
+        #[tokio::test]
+        async fn panel_txns_includes_a_working_record_whose_begin_row_is_not_retained() {
+            let fixture = RouteFixture::new("panel-txns-no-begin").await;
+            let id = fixture.working("survives audit rotation", None);
+            fs::write(
+                fixture.fixture.config.data.join("events.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({"id": 7, "ts_ms": now_ms() as u64, "event": "begin", "tool": "host.facts", "decision": "allow", "transport": "panel"})
+                ),
+            )
+            .expect("an unrelated bounded audit tail is written");
+
+            let (status, value) =
+                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(
+                value["txns"]
+                    .as_array()
+                    .expect("a working list")
+                    .iter()
+                    .any(|fact| {
+                        fact["id"] == id.as_str()
+                            && fact["purpose"] == "survives audit rotation"
+                            && fact["state"] == "working"
+                            && fact["retained"] == true
+                    }),
+                "the working record is seeded from the registry even without txn.begin: {value}"
+            );
+        }
+
+        fn abort_form(id: &TxnId, panel_token: Option<&str>) -> Request<Body> {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(format!("/api/panel/txns/{id}/abort"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(token) = panel_token {
+                request = request.header(PANEL_TOKEN_HEADER, token);
+            }
+            peer(
+                request
+                    .body(Body::from(format!(
+                        "panel_token={}",
+                        panel_token.unwrap_or_default()
+                    )))
+                    .expect("the abort request builds"),
+            )
+        }
+
+        #[tokio::test]
+        async fn panel_txn_abort_rejects_missing_wrong_and_remote_authorization_without_changes() {
+            let fixture = RouteFixture::new("panel-txn-abort-denied").await;
+            let id = fixture.working("keep working", None);
+            let before = fixture.audit().len();
+            let wrong = "0".repeat(64);
+            for token in [None, Some(wrong.as_str())] {
+                let (status, value) = send(fixture.app.clone(), abort_form(&id, token)).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+                assert_eq!(value["error"], "unauthorized");
+                assert_eq!(
+                    fixture.txns.get(&id).expect("the record remains").state(),
+                    TxnState::Working
+                );
+                assert_eq!(
+                    fixture.audit().len(),
+                    before,
+                    "a denied abort writes no audit"
+                );
+            }
+
+            let mut remote = abort_form(&id, Some(&fixture.token));
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 11], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "loopback_only");
+            assert_eq!(
+                fixture.txns.get(&id).expect("the record remains").state(),
+                TxnState::Working
+            );
+            assert_eq!(
+                fixture.audit().len(),
+                before,
+                "a remote abort writes no audit"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_txn_abort_audits_authorization_then_returns_the_receipt() {
+            let fixture = RouteFixture::new("panel-txn-abort-ok").await;
+            let id = fixture.working("recover this work", None);
+            let before = fixture.audit().len();
+
+            let mut request = abort_form(&id, Some(&fixture.token));
+            request.headers_mut().remove(PANEL_TOKEN_HEADER);
+            let (status, value) = send(fixture.app.clone(), request).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["txn"], id.as_str());
+            assert_eq!(value["state"], "aborted");
+            assert_eq!(value["reason"], "ended from the device panel");
+            assert_eq!(
+                value["by"]["kind"], "install",
+                "the receipt keeps the declaration's author; the audit records the panel Owner"
+            );
+            let record = fixture.txns.get(&id).expect("the receipt is retained");
+            assert_eq!(record.state(), TxnState::Aborted);
+            assert_eq!(fixture.txns.working_count(), 0);
+
+            let rows = &fixture.audit()[before..];
+            assert_eq!(rows.len(), 2, "one authorization pair: {rows:?}");
+            assert_eq!(rows[0]["event"], "begin");
+            assert_eq!(rows[0]["tool"], "txn.abort");
+            assert_eq!(rows[0]["decision"], "allow");
+            assert_eq!(rows[0]["transport"], "panel");
+            assert_eq!(rows[0]["txn"], id.as_str());
+            assert_eq!(rows[1]["event"], "end");
+            assert_eq!(rows[1]["id"], rows[0]["id"]);
+            assert_eq!(rows[1]["ok"], true);
+            assert_eq!(rows[1]["outcome"], "aborted");
+            assert_eq!(rows[1]["txn"], id.as_str());
+        }
+
+        #[tokio::test]
+        async fn panel_txn_abort_accepts_the_panel_header_without_a_form_body() {
+            let fixture = RouteFixture::new("panel-txn-abort-header").await;
+            let id = fixture.working("header authorized work", None);
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/api/panel/txns/{id}/abort"))
+                .header(PANEL_TOKEN_HEADER, &fixture.token)
+                .body(Body::empty())
+                .expect("the header-only abort request builds");
+
+            let (status, value) = send(fixture.app.clone(), peer(request)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["state"], "aborted");
+            assert_eq!(fixture.txns.working_count(), 0);
+        }
+
+        #[tokio::test]
+        async fn panel_txn_abort_refuses_unknown_and_ended_ids_without_a_receipt() {
+            let fixture = RouteFixture::new("panel-txn-abort-absence").await;
+            let ended = fixture.working("already finished", None);
+            fixture
+                .txns
+                .end(
+                    &ended,
+                    &Holder::install(),
+                    TxnState::Committed,
+                    None,
+                    None,
+                    now_ms(),
+                )
+                .expect("the author ends the record");
+            let before = fixture.audit().len();
+
+            for (id, expected_status, expected_error) in [
+                (
+                    TxnId::new("txn-missing"),
+                    StatusCode::NOT_FOUND,
+                    "unknown_txn",
+                ),
+                (ended, StatusCode::CONFLICT, "txn_ended"),
+            ] {
+                let (status, value) =
+                    send(fixture.app.clone(), abort_form(&id, Some(&fixture.token))).await;
+                assert_eq!(status, expected_status, "{value}");
+                assert_eq!(value["error"], expected_error);
+                assert!(value.get("txn").is_none() && value.get("state").is_none());
+                assert_eq!(
+                    fixture.audit().len(),
+                    before,
+                    "an absent target writes no abort audit"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_txn_abort_refuses_before_ending_when_audit_is_unwritable() {
+            let fixture = RouteFixture::new("panel-txn-abort-audit").await;
+            let id = fixture.working("must remain working", None);
+            let path = fixture.fixture.config.data.join("events.jsonl");
+            fs::write(&path, "").expect("the audit starts writable");
+            let backup = fixture.fixture.config.data.join("events.before-block");
+            fs::rename(&path, &backup).expect("the audit is moved aside");
+            fs::create_dir(&path).expect("the audit path is occupied");
+
+            let (status, value) =
+                send(fixture.app.clone(), abort_form(&id, Some(&fixture.token))).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(value["error"], "audit_unwritable");
+            assert_eq!(
+                fixture.txns.get(&id).expect("the record remains").state(),
+                TxnState::Working
+            );
+            assert_eq!(fixture.txns.working_count(), 1);
         }
 
         struct Events {
@@ -4545,6 +4945,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn health_and_status_expose_only_working_transaction_capacity() {
+        let fixture = fixture("health-txn-capacity", None);
+        let (app, txns) = fixture.app_and_txns();
+        txns.begin(
+            Holder::install(),
+            "purpose must stay private",
+            Some(SessionRef::new("session-must-stay-private")),
+            None,
+            now_ms(),
+        )
+        .expect("the fixture has capacity");
+
+        for path in ["/api/health", "/api/status"] {
+            let (status, body) = send(app.clone(), get(path, None)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["txns_working"], 1, "{path}: {body}");
+            assert_eq!(body["txns_max"], summrise_core::MAX_OPEN_TXNS);
+            for private in ["purpose", "session", "author", "by", "txns"] {
+                assert!(
+                    body.get(private).is_none(),
+                    "{path} leaks {private}: {body}"
+                );
+            }
+            assert!(!body.to_string().contains("purpose must stay private"));
+            assert!(!body.to_string().contains("session-must-stay-private"));
+        }
+    }
+
+    #[tokio::test]
     async fn health_reports_the_release_version_not_the_crate_version() {
         let fixture = fixture_with_release(
             "health-release",
@@ -4789,10 +5218,12 @@ mod tests {
                 "pid",
                 "release",
                 "status",
+                "txns_max",
+                "txns_working",
                 "uptime_secs",
                 "version"
             ],
-            "the tray's policy reads these seven and nothing else is promised: {body}"
+            "the tray's policy reads its lifecycle facts plus count-only transaction capacity: {body}"
         );
     }
 
