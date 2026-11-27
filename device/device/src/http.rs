@@ -1296,6 +1296,7 @@ impl Drop for PanelCall<'_> {
         if self.reserved {
             if !self.started {
                 if let Some(txn) = &self.txn {
+                    self.app.txns.touch(txn, now_ms());
                     self.app.txns.record_refusal(txn);
                 }
             }
@@ -1452,6 +1453,7 @@ async fn panel_call_begin<'a>(
         .await
     {
         if let Some(txn) = &call.txn {
+            app.txns.touch(txn, now_ms());
             app.txns.record_refusal(txn);
         }
         let _ = call.release(Some("the panel's authorization line could not be written"));
@@ -1464,6 +1466,7 @@ async fn panel_call_begin<'a>(
         return Err(PanelCallError::AuditUnwritable);
     }
     if let Some(txn) = &call.txn {
+        app.txns.touch(txn, now_ms());
         app.txns.record_call(txn);
     }
     call.started = true;
@@ -1509,6 +1512,7 @@ async fn panel_call_end(app: &AppState, mut call: PanelCall<'_>, error_kind: Opt
     call.outcome = Some(error_kind.is_none());
     if error_kind.is_some() {
         if let Some(txn) = &call.txn {
+            app.txns.touch(txn, now_ms());
             app.txns.record_failure(txn);
         }
     }

@@ -49,7 +49,7 @@ use crate::config::{Config, Release};
 use crate::plugins::host::PluginHost;
 use crate::restart;
 use crate::store::Store;
-use crate::txns::TxnRegistry;
+use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
 
 /// The base64 engine the file tools use: the standard alphabet, padded, as every client library emits.
 pub(crate) const BASE64: base64::engine::general_purpose::GeneralPurpose =
@@ -72,6 +72,9 @@ pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// The terminal size `terminal.create` uses when the caller names none.
 /// The largest the audit file may become before it is rotated to `events.1.jsonl`.
 const AUDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The exact declaration an idle reap writes on the receipt and its owner-abort audit pair.
+const TXN_IDLE_REASON: &str = "the transaction was idle for 24 hours";
 
 /// How much of a tool name an audit line keeps.
 ///
@@ -324,6 +327,7 @@ pub(crate) fn service_with_terminal(
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
+    spawn_txn_reaper(Arc::clone(&txns), Arc::clone(&server.audit));
     if let Some(bus) = &bus {
         terminal.attach_bus(Arc::clone(bus));
         server.plugins.attach_bus(Arc::clone(bus));
@@ -357,6 +361,85 @@ pub(crate) fn service_with_terminal(
         browser,
         txns,
     )
+}
+
+/// Start the device's idle-transaction reaper.
+///
+/// The task holds only a weak reference to the registry, so dropping the service and its returned
+/// registry ends the loop at the next tick. Audit I/O happens after the registry lock is released.
+fn spawn_txn_reaper(txns: Arc<TxnRegistry>, audit: Arc<Audit>) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        eprintln!(
+            "summrise-device: no Tokio runtime; the transaction idle reaper is not running in this process"
+        );
+        return;
+    };
+    let weak = Arc::downgrade(&txns);
+    handle.spawn(async move {
+        let mut ticker =
+            tokio::time::interval(std::time::Duration::from_millis(TXN_REAP_INTERVAL_MS));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let Some(txns) = weak.upgrade() else {
+                break;
+            };
+            reap_idle(&txns, &audit, crate::http::now_ms()).await;
+        }
+    });
+}
+
+/// One deterministic reaper pass: end idle records first, then best-effort audit each owner abort.
+async fn reap_idle(txns: &TxnRegistry, audit: &Audit, now_ms: i64) {
+    let cutoff_ms = now_ms.saturating_sub(TXN_IDLE_TIMEOUT_MS);
+    let receipts = txns.expire_idle(cutoff_ms, now_ms, TXN_IDLE_REASON);
+    for receipt in receipts {
+        record_owner_abort(audit, &receipt, TXN_IDLE_REASON, now_ms).await;
+    }
+}
+
+/// Write the synthetic panel-owner `txn.abort` pair for an automatic cleanup.
+///
+/// Cleanup has already changed the registry. A missing authorization row is logged and returns;
+/// neither it nor a failed end row can leave the transaction working or stop later receipts.
+pub(crate) async fn record_owner_abort(audit: &Audit, receipt: &Receipt, reason: &str, at_ms: i64) {
+    let id = audit.next_id();
+    let args = format!("reason={reason}");
+    if !audit
+        .begin(
+            id,
+            at_ms,
+            "txn.abort",
+            "allow",
+            Arrival::Panel,
+            None,
+            None,
+            Some(&args),
+            Some(receipt.txn.as_str()),
+            false,
+        )
+        .await
+    {
+        eprintln!(
+            "summrise-device: could not audit owner abort for {}: the authorization line was not written",
+            receipt.txn.as_str()
+        );
+        return;
+    }
+    audit
+        .end(
+            id,
+            at_ms,
+            true,
+            None,
+            Arrival::Panel,
+            None,
+            None,
+            Some(crate::txns::state_name(receipt.state)),
+            None,
+            Some(receipt.txn.as_str()),
+        )
+        .await;
 }
 
 pub(crate) async fn limit_request_body(request: Request<Body>, next: Next) -> Response {
@@ -1075,6 +1158,7 @@ impl DeviceServer {
             .await
         {
             if let Some(txn) = &admitted {
+                self.txns.touch(txn, crate::http::now_ms());
                 self.txns.record_refusal(txn);
             }
             let seq = self.publish_call_event(
@@ -1098,6 +1182,7 @@ impl DeviceServer {
             );
         }
         if let Some(txn) = &admitted {
+            self.txns.touch(txn, crate::http::now_ms());
             self.txns.record_call(txn);
         }
 
@@ -1155,6 +1240,7 @@ impl DeviceServer {
                 data,
             }) => {
                 if let Some(txn) = &admitted {
+                    self.txns.touch(txn, crate::http::now_ms());
                     self.txns.record_failure(txn);
                 }
                 self.audit_end(
@@ -1212,6 +1298,7 @@ impl DeviceServer {
                     ToolError::Declined { .. } => unreachable!("handled above"),
                 };
                 if let Some(txn) = &admitted {
+                    self.txns.touch(txn, crate::http::now_ms());
                     self.txns.record_failure(txn);
                 }
                 self.audit_end(
@@ -1415,20 +1502,13 @@ impl DeviceServer {
         trace: &str,
         subject: Option<Value>,
     ) -> Option<u64> {
+        let now_ms = crate::http::now_ms();
         if let Some(txn) = counted {
+            self.txns.touch(txn, now_ms);
             self.txns.record_refusal(txn);
         }
         self.audit_begin(
-            id,
-            crate::http::now_ms(),
-            tool,
-            decision,
-            arrival,
-            peer,
-            token_id,
-            args,
-            audit_txn,
-            false,
+            id, now_ms, tool, decision, arrival, peer, token_id, args, audit_txn, false,
         )
         .await;
         self.audit_end(
@@ -2369,7 +2449,7 @@ mod tests {
 
     use base64::Engine as _;
 
-    use summrise_core::CAPABILITIES;
+    use summrise_core::{Holder, SessionRef, TxnState, CAPABILITIES};
 
     use super::BASE64;
 
@@ -6422,6 +6502,94 @@ mod tests {
         assert_eq!(
             super::summarize_args("terminal.goal", clear.as_object().expect("object")),
             Some("session=session-3 action=clear".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn reaper_audits_idle_abort_with_panel_owner() {
+        let dir = TempDir::new("txn-reaper-audit");
+        let audit = Arc::new(super::Audit::new(&dir.join("data")));
+        let txns = Arc::new(crate::txns::TxnRegistry::new("reaper"));
+        let txn = txns
+            .begin(
+                Holder::install(),
+                "abandoned work",
+                Some(SessionRef::new("session-1")),
+                None,
+                1,
+            )
+            .expect("the transaction begins");
+
+        super::reap_idle(&txns, &audit, 86_400_001).await;
+
+        assert_eq!(
+            txns.get(txn.id()).map(|record| record.state()),
+            Some(TxnState::Aborted),
+            "cleanup happens before the best-effort audit"
+        );
+        let raw = fs::read_to_string(dir.join("data").join("events.jsonl"))
+            .expect("the owner abort audit is on disk");
+        let rows: Vec<Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each audit row is JSON"))
+            .collect();
+        assert_eq!(
+            rows.len(),
+            2,
+            "one owner abort has exactly two audit rows: {rows:?}"
+        );
+        let begin = rows
+            .iter()
+            .find(|row| row["event"] == "begin" && row["tool"] == "txn.abort")
+            .expect("the owner abort has a begin row");
+        assert_eq!(begin["decision"], "allow");
+        assert_eq!(begin["transport"], "panel");
+        assert_eq!(begin["txn"], txn.id().as_str());
+        assert_eq!(
+            begin["args"],
+            "reason=the transaction was idle for 24 hours"
+        );
+        assert_eq!(begin["ts_ms"], 86_400_001);
+        let end = rows
+            .iter()
+            .find(|row| row["event"] == "end" && row["id"] == begin["id"])
+            .expect("the owner abort's end row pairs by id");
+        assert_eq!(end["ok"], true);
+        assert_eq!(end["outcome"], "aborted");
+        assert_eq!(end["transport"], "panel");
+        assert_eq!(end["txn"], txn.id().as_str());
+        assert_eq!(end["ts_ms"], 86_400_001);
+    }
+
+    #[tokio::test]
+    async fn reaper_audit_failure_does_not_prevent_idle_cleanup() {
+        let dir = TempDir::new("txn-reaper-audit-blocked");
+        fs::write(dir.join("blocked"), b"a file, not a directory")
+            .expect("the audit path is blocked");
+        let audit = Arc::new(super::Audit::new(&dir.join("blocked")));
+        let txns = Arc::new(crate::txns::TxnRegistry::new("reaper"));
+        let txn = txns
+            .begin(
+                Holder::install(),
+                "abandoned work",
+                Some(SessionRef::new("session-1")),
+                None,
+                1,
+            )
+            .expect("the transaction begins");
+
+        super::reap_idle(&txns, &audit, 86_400_001).await;
+
+        let ended = txns.get(txn.id()).expect("the record is retained");
+        assert_eq!(ended.state(), TxnState::Aborted);
+        assert_eq!(
+            ended.reason(),
+            Some("the transaction was idle for 24 hours")
+        );
+        assert_eq!(
+            txns.working_count(),
+            0,
+            "the slot is freed despite audit failure"
         );
     }
 
