@@ -77,14 +77,15 @@ Audit recorded `device disconnected 502` followed by operator calls refused `503
 4. Verify from the console: `/fleet` shows the device online with `0.3.271`; then `terminal.list`
    through `/mcp` answers.
 5. Only after all three are back: rebuild the release with a **one-machine canary** — publish, watch
-   that single device return healthy, and only then let the rest see it (the watch/withdraw guard is
-   `scripts/canary-watch.sh`, added with this record).
+   that single device return healthy, and only then let the rest see it (the watch guard is
+   `scripts/canary-watch.sh`; withdrawal is explicit via `--withdraw <previous-version> --yes`).
 
 ## What changes in the procedure
 
 - **A canary release is watched, not announced.** `scripts/canary-watch.sh` polls one named device for
-  a bounded time after a publish and re-signs the channel pointer back to the previous version if the
-  device does not come back with the new one. Publishing and watching become one command.
+  a bounded time after a publish; the watch is read-only and never withdraws the pointer automatically.
+  Withdrawal is deliberate: `--withdraw <previous-version> --yes` reuses an existing signed previous
+  document in the mirror; with no such document, publish a fix-forward 2.x release instead (forward-only).
 - **A sidecar is copied with every artifact.** `publish-canary.bash` wrote it only into the target
   directory; the mirror now gets `summrise-device-<version>.sidecar.json` beside the exe, because the
   operator's own 0.3.271 publish had one and this one did not.
