@@ -78,19 +78,19 @@ not by name.
 
 The landing page (`landing/`, live at `https://summrise.saisi.online`) reads the newest **published**
 GitHub release at load and links to it; it never hardcodes a version. Readings measured
-**2026-12-02 (UTC), recorded 2026-12-03** — re-check before relying on them; the full record is the
-[2.0.32 release notes](release-notes-2026-12-03-2.0.32.md):
+**2026-12-02T22:50–23:49Z, recorded 2026-12-03** — re-check before relying on them; the full record is the
+[2.0.33 release notes](release-notes-2026-12-03-2.0.33.md):
 
 | what | reading |
 |---|---|
-| public canary installer pointer | `https://console.saisi.online/installers/release-canary.json` → HTTP 200, 605 B, `version 2.0.32`, channel `canary`; pointer bytes sha256 `cca98501b9c777d1a7fbd4b1d24810552607941536fd7ec9be6b5aab7bed6e96` (`cca98501…`), device exe sha256 `24157272e2f4eaa352012320ad95bd0d1b56c2b2ab2d46a643de42bddea89e95` (24,283,136 B) |
-| public canary installer leaves | base `https://console.saisi.online/installers/releases/v2.0.32/canary/`; **16/16** leaves HEAD 200 with exact declared sizes, incl. `SummriseSetup-2.0.32-canary.exe` (93,366,689 B) and 7 sidecars; READY → SHA256SUMS → artifact and pointer → device-exe hash chains intact. All 16 GitHub assets re-verified byte-for-byte through the `api.github.com` octet-stream endpoint after github.com web downloads were blocked |
-| devices | DESKTOP-9VH92BJ and DESKTOP-84T3LIN both on **2.0.32/canary** (`current/previous` 2.0.32/2.0.31, `rolledBack: []`) from the official HTTPS pointer `https://console.saisi.online/installers/release-canary.json` (upgraded 2026-12-02T22:22–22:39Z); DESKTOP-CPH4KB2 remains offline at 2.0.0, untouched |
-| console | 9VH92BJ console **2.0.32**: local + public `/health` and page meta `console-version=2.0.32`; installer staged into `C:\SummriseConsole\installer\` (`SummriseSetup-2.0.32-canary.exe`, 93,366,689 B), `/installer` reports 2.0.32 |
-| private canary mirror (historical) | `http://100.85.163.159:18100/release-canary.json` still names **2.0.24**; both devices were re-pointed off it to the official public pointer, so no device polls it any more |
-| published GitHub release | **v2.0.32** (tag object `ab2127ad…`, peeled `2d11ea92…`), **16 assets**; draft `466959396` is public (`draft=false`, `prerelease=true`, `published_at=2026-12-02T22:15:28Z`). The first finalize stopped at `HTTP transport failed` after publish, before promotion; pointer promotion was completed by a Lead-authorized, single-call trusted-adapter CAS from `1b40fd32…` to `cca98501…` (no retry, no hand edit) |
-| failed attempts (retained) | tags **v2.0.27 / v2.0.28 / v2.0.29** kept forward-only, never rewritten; there is no `v2.0.30` tag. Two finalize Refusals (`HTTP transport failed`, then `main/tag/source SHA differs`) are retained in evidence; finalizer transport hardening is planned |
-| post-tag content (2.0.33) | `776611db…` (files-diff test-driver fix) landed on main **after** v2.0.32 was cut; it is not in the shipped 2.0.32 assets |
+| public canary installer pointer | `https://console.saisi.online/installers/release-canary.json` → HTTP 200, 605 B, `version 2.0.33`, channel `canary`; pointer bytes sha256 `2b41e1798c3f2181b376c8c8edc0b89c5481553428816ed4800f69025eeeb21c` (`2b41e179…`), device exe sha256 `c564845d4ab1f961a93c6d0588ec0169199b6ad4254fa17d05476159be94f7c3` (24,283,136 B) |
+| public canary installer leaves | base `https://console.saisi.online/installers/releases/v2.0.33/canary/`; **16/16** leaves HEAD 200 with exact declared sizes, incl. `SummriseSetup-2.0.33-canary.exe` (93,370,213 B) and 7 sidecars; READY → SHA256SUMS → artifact and pointer → device-exe hash chains intact. `public-asset-source.json` records 11 assets fetched via the `api.github.com` asset endpoint after github.com web downloads were transport-blocked |
+| devices | DESKTOP-9VH92BJ and DESKTOP-84T3LIN both on **2.0.33/canary** (`current/previous` 2.0.33/2.0.32, `rolledBack: []`, `host.facts.update.current=2.0.33`) from the official HTTPS pointer `https://console.saisi.online/installers/release-canary.json` (upgraded 2026-12-02T23:34–23:47Z, one restart each); DESKTOP-CPH4KB2 remains offline at 2.0.0, untouched |
+| console | 9VH92BJ console **2.0.33**: local + public `/health`, `/fleet` and page meta `console-version=2.0.33`; installer staged into `C:\SummriseConsole\installer\` (`SummriseSetup-2.0.33-canary.exe`, 93,370,213 B), `/installer` reports 2.0.33 |
+| private canary mirror (historical) | `http://100.85.163.159:18100/release-canary.json` still names **2.0.24**; no device polls it any more |
+| published GitHub release | **v2.0.33** (tag object `0becaa9d…`, peeled `b0621103…`), **16 assets**; release `467026873` is public (`draft=false`, `prerelease=true`, `published_at=2026-12-02T23:28:14Z`). A single finalize (`PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`) promoted the pointer from `cca98501…` to `2b41e179…` with the new API asset fallback; no Refusal, no retry |
+| failed attempts (retained) | tags **v2.0.27 / v2.0.28 / v2.0.29** kept forward-only, never rewritten; there is no `v2.0.30` tag. The 2.0.32 transport Refusal is retained in evidence; the transport fallback was implemented, reviewed, integrated and exercised in 2.0.33 |
+| shipped content (2.0.33) | `b0621103…` finalizer transport fallback + `776611db…` files-diff TOCTOU flake fix, both inside tag v2.0.33 (supersedes the 2.0.32 post-tag note) |
 
 The 2026-10-28 table that used to sit here is history only: it named `v0.3.12` as the published
 release, `0.3.152` on the canary mirror and `0.3.153` on the console, and noted this branch was 226
