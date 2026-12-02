@@ -238,9 +238,14 @@ fn update_outcome(outcome: UpdateOutcome) -> &'static str {
 
 /// What the launcher's records say, for display.
 ///
-/// `current` is the generation the launcher boots, `pending` a pair staged and not yet proven, and
-/// `previous` the pair a failed update returns to. Only `version` and `channel` are read from each
-/// `<install>/baseline/<generation>/baseline.json`.
+/// `current` is the running release. On a versioned install (`<install>/current.txt` is present) it
+/// is `{version, channel}` from `<install>/versions/<name>/summrise-device.json`, where `<name>` is
+/// named by the pointer — the baseline generation sidecar is deliberately not used there, because a
+/// pointer-only upgrade leaves it frozen at an older release. A legacy flat install (no pointer)
+/// keeps reporting the launcher's `baseline/current/baseline.json` generation. `previous` and
+/// `pending` remain baseline generations: a pair a failed update returns to and a pair staged and
+/// not yet proven, from `<install>/baseline/<generation>/baseline.json`. Only `version` and
+/// `channel` are read from a sidecar.
 ///
 /// `last_swap` is the launcher's last swap result and `repairs` the newest restores it made from a
 /// baseline generation; both are read from the launcher's files under the install root.
@@ -248,10 +253,12 @@ fn update_outcome(outcome: UpdateOutcome) -> &'static str {
 /// This does not verify the sidecar's signature. The launcher verified it before it wrote the pair;
 /// this reports what the launcher wrote, a fact for the console and not a trust decision. A missing,
 /// unreadable or malformed sidecar is `null` for that generation, and one bad file never hides the
-/// other two.
+/// other two. A pointer that is invalid falls back to the legacy generation state; a valid pointer
+/// whose version sidecar is missing, unreadable or malformed is `null` rather than the stale
+/// baseline value.
 fn update_state(install: &Path) -> serde_json::Value {
     serde_json::json!({
-        "current": generation_state(install, "current"),
+        "current": current_state(install),
         "previous": generation_state(install, "previous"),
         "pending": generation_state(install, "pending"),
         "last_swap": last_swap(install),
@@ -376,6 +383,74 @@ fn generation_state(install: &Path, generation: &str) -> serde_json::Value {
         "version": sidecar.version,
         "channel": sidecar.channel,
     })
+}
+
+/// The running release's `{version, channel}`, or `null` when a versioned install's sidecar cannot
+/// be read or parsed.
+///
+/// `current.txt` names the release a versioned install boots; the launcher writes it on every
+/// pointer-only upgrade but never rotates `baseline/current/baseline.json`, so the generation
+/// sidecar is frozen at the last baseline rotation and must not be reported as the running version.
+/// A flat install has no pointer and keeps the legacy generation value. A present-but-invalid
+/// pointer is treated as no valid pointer (legacy fallback); a valid pointer whose version sidecar
+/// is missing, unreadable or malformed is `null` — never the stale baseline value.
+fn current_state(install: &Path) -> serde_json::Value {
+    let Ok(text) = std::fs::read_to_string(install.join(crate::update::CURRENT_POINTER)) else {
+        return generation_state(install, "current");
+    };
+    let Some(name) = pointer_version_name(&text) else {
+        return generation_state(install, "current");
+    };
+    let Ok(text) = std::fs::read_to_string(crate::update::version_sidecar_path(install, &name))
+    else {
+        return serde_json::Value::Null;
+    };
+    let Ok(sidecar) = serde_json::from_str::<SidecarVersion>(&text) else {
+        return serde_json::Value::Null;
+    };
+    serde_json::json!({
+        "version": sidecar.version,
+        "channel": sidecar.channel,
+    })
+}
+
+/// The version-directory name a pointer line names, or `None` when the line is not a valid pointer.
+///
+/// Mirrors the launcher's `parse_pointer`/`validate_version_name` (`device/launch/src/lib.rs`): trim
+/// the line; empty or multi-line is invalid; a leading `versions/` or `versions\` (ASCII
+/// case-insensitive) plus one separator is optional; only the last path component is used. The name
+/// must be non-empty, at most 128 bytes, and contain no leading dot, trailing dot or space, control
+/// character, or Windows reserved character (`/ \ : * ? " < > |`). Refusing these names is what keeps
+/// an attacker-writable pointer from being interpolated into a path outside `versions/`.
+fn pointer_version_name(text: &str) -> Option<String> {
+    let line = text.trim();
+    if line.is_empty() || line.contains('\n') || line.contains('\r') {
+        return None;
+    }
+    let name = if let Some(head) = line.get(..8) {
+        if head.eq_ignore_ascii_case("versions") {
+            let rest = &line[8..];
+            rest.strip_prefix('/')
+                .or_else(|| rest.strip_prefix('\\'))
+                .unwrap_or(rest)
+        } else {
+            line
+        }
+    } else {
+        line
+    };
+    if name.is_empty()
+        || name.len() > 128
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    {
+        return None;
+    }
+    Some(name.to_owned())
 }
 
 /// The session a process is in — where the helper landed, and what a capture would target.
@@ -549,6 +624,132 @@ mod tests {
     /// One line of the launcher's repair log, as `append_repair_record` writes it.
     fn repair_line(ts_ms: u64, from: &str, sha256: &str) -> String {
         format!(r#"{{"ts_ms":{ts_ms},"kind":"repaired","from":"{from}","sha256":"{sha256}"}}"#)
+    }
+
+    /// Write a versioned install's pointer, as `commit_version` does.
+    fn write_pointer(install: &Path, text: &str) {
+        std::fs::create_dir_all(install).expect("the install directory is creatable");
+        std::fs::write(install.join(crate::update::CURRENT_POINTER), text)
+            .expect("the pointer is writable");
+    }
+
+    /// Write one version's signed sidecar, as `commit_version` does.
+    fn write_version_sidecar(install: &Path, name: &str, sidecar: &str) {
+        let directory = crate::update::version_dir(install, name);
+        std::fs::create_dir_all(&directory).expect("the version directory is creatable");
+        std::fs::write(directory.join(crate::update::VERSION_SIDECAR), sidecar)
+            .expect("the version sidecar is writable");
+    }
+
+    #[test]
+    fn a_versioned_pointer_overrides_the_stale_baseline_current() {
+        let dir = TempDir::new("update-state-pointer-override");
+        let install = dir.join("install");
+        // The baseline sidecar was last rotated at 2.0.19; the pointer-only upgrade to 2.0.31
+        // never touched it. Report the running release, not the frozen generation.
+        write_sidecar(
+            &install,
+            "current",
+            r#"{"version":"2.0.19","channel":"stable","sha256":"00","signature":"00"}"#,
+        );
+        write_pointer(&install, "2.0.31\n");
+        write_version_sidecar(
+            &install,
+            "2.0.31",
+            r#"{"version":"2.0.31","channel":"canary","sha256":"11","signature":"11"}"#,
+        );
+
+        let update = update_state(&install);
+        assert_eq!(
+            update,
+            serde_json::json!({
+                "current": { "version": "2.0.31", "channel": "canary" },
+                "previous": null,
+                "pending": null,
+                "last_swap": null,
+                "repairs": [],
+            }),
+            "{update}"
+        );
+        // Only version and channel cross into the facts; the launcher's evidence does not.
+        assert!(update["current"].get("sha256").is_none(), "{update}");
+        assert!(update["current"].get("signature").is_none(), "{update}");
+    }
+
+    #[test]
+    fn a_pointer_with_versions_prefix_and_crlf_names_the_running_release() {
+        for spelling in ["versions\\2.0.31\r\n", "versions/2.0.31\n", "2.0.31\r\n"] {
+            let dir = TempDir::new("update-state-pointer-spelling");
+            let install = dir.join("install");
+            write_sidecar(
+                &install,
+                "current",
+                r#"{"version":"2.0.19","channel":"stable"}"#,
+            );
+            write_pointer(&install, spelling);
+            write_version_sidecar(
+                &install,
+                "2.0.31",
+                r#"{"version":"2.0.31","channel":"canary"}"#,
+            );
+
+            let update = update_state(&install);
+            assert_eq!(
+                update["current"]["version"], "2.0.31",
+                "{spelling:?}: {update}"
+            );
+            assert_eq!(
+                update["current"]["channel"], "canary",
+                "{spelling:?}: {update}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_pointer_with_a_missing_or_malformed_version_sidecar_is_null() {
+        let dir = TempDir::new("update-state-pointer-bad-sidecar");
+        let install = dir.join("install");
+        write_sidecar(
+            &install,
+            "current",
+            r#"{"version":"2.0.19","channel":"stable"}"#,
+        );
+        write_pointer(&install, "2.0.31\n");
+
+        // (a) a valid pointer with no `versions/` directory at all.
+        let update = update_state(&install);
+        assert!(update["current"].is_null(), "{update}");
+        assert_ne!(update["current"]["version"], "2.0.19", "{update}");
+
+        // (b) a torn sidecar is unreadable, not a reason to fall back to the stale baseline.
+        write_version_sidecar(&install, "2.0.31", r#"{"version":"2.0.3"#);
+        let update = update_state(&install);
+        assert!(update["current"].is_null(), "{update}");
+        assert_ne!(update["current"]["version"], "2.0.19", "{update}");
+    }
+
+    #[test]
+    fn an_invalid_pointer_falls_back_to_the_legacy_generation_state() {
+        for pointer in ["..\n", "", "2.0.19\n2.0.31\n", "versions/../2.0.31\n"] {
+            let dir = TempDir::new("update-state-invalid-pointer");
+            let install = dir.join("install");
+            write_sidecar(
+                &install,
+                "current",
+                r#"{"version":"2.0.19","channel":"stable"}"#,
+            );
+            write_pointer(&install, pointer);
+
+            let update = update_state(&install);
+            assert_eq!(
+                update["current"]["version"], "2.0.19",
+                "{pointer:?}: {update}"
+            );
+            assert_eq!(
+                update["current"]["channel"], "stable",
+                "{pointer:?}: {update}"
+            );
+        }
     }
 
     #[test]
