@@ -176,9 +176,18 @@ finalize 全链路，公共 canary 安装包指针由 2.0.20 提升到 2.0.31，
   `https://console.saisi.online/installers/release-canary.json`（129 B，sha `aefead80…`）；两台
   `/api/health` ok / 2.0.31/canary，落盘 exe sha `659c04ef…`，`previous.txt=2.0.24`、旧 exe 保留、
   `rolledBack: []`，启动检查即 applied，无回滚。证据 `devices-2.0.31.md`。
-- **console**：公共 console 页与 `/health` 仍为 `2.0.24`（`public-verify-2.0.31.md` §4、
-  `devices-2.0.31.md`）；9VH 的 2.0.31 升级进行中，证据 `console-2.0.31.md` 尚缺，暂不记为已升级。
+- **console（已升级）**：`console-upgrade-031` 将 DESKTOP-9VH92BJ 本地 console 由 2.0.24 升到官方
+  公共 2.0.31/canary —— 落盘 exe 8,591,872 B，sha256
+  `727c98085b1103e6945fad9711eb39eaee557c1425b186903a945c1eaab160ac`（== 公共 inventory），
+  升级前 exe 备份为 `summrise-console.exe.bak-2.0.24`（sha `3cd09588…81e87`）；计划任务
+  `SummriseConsole` `State=Running`；deploy cmd 仅运行一次，exit 0。本地 `/health` 与公共
+  `https://console.saisi.online/health` 均 HTTP 200 / `version=2.0.31`，公共页 meta 为
+  `<meta name="console-version" content="2.0.31" />`、无 `2.0.20`。证据 `console-2.0.31.md`。
+- **最终 fleet 状态**：DESKTOP-9VH92BJ console + device 均 **2.0.31**，DESKTOP-84T3LIN device **2.0.31**；
+  DESKTOP-CPH4KB2 离线、未触碰（仍为 2.0.0）。公共 canary 指针版本 **2.0.31**、605 B，sha256
+  `1b40fd320cbfd947866e98d9ca351b50ef90976790094b1fc7c627dfd718e33c`；16/16 leaves HEAD 200
+  且大小全匹配、7/7 sidecar、READY→SHA256SUMS→资产哈希链通过（`public-verify-2.0.31.md`）。
 - **失败 tag 保留**：v2.0.27/28/29 仍是 pushed annotated 失败记录，forward-only、未删未改；
   v2.0.31 为全新周期，未复用/重跑/改写这些 tag（见 §8/§9）。
-- **证据**：`.superpowers/sdd/round36-release/{execute-2.0.31.md,finalize-2.0.31e.md,integrate-target-fix.md,devices-2.0.31.md,public-verify-2.0.31.md}`、
+- **证据**：`.superpowers/sdd/round36-release/{execute-2.0.31.md,finalize-2.0.31e.md,integrate-target-fix.md,devices-2.0.31.md,public-verify-2.0.31.md,console-2.0.31.md}`、
   `.superpowers/worktrees/release-0273/.superpowers/sdd/round36-release/panel-interaction-fix.md`。
