@@ -63,3 +63,21 @@ type "C:\Program Files\Summrise\current.txt"  # 2.0.31
 
 ## 10. 保留的失败 tag
 v2.0.27/28/29 仍为 pushed annotated 失败记录，forward-only、未删未改；v2.0.31 为全新周期。
+
+## 11. Post-release fixes (unreleased, target 2.0.32)
+
+以下改动在 2.0.31 的 tag → CI → installer → draft → finalize 链路**之后**才进入 `main`；
+未进入 2.0.31 已发布资产与公共 canary 指针，**尚未部署到任何设备或 console**。
+已部署的 2.0.31 fleet（两台设备 + 9VH92BJ console）不受影响，无需回滚或重刷；这些内容归入下一版 2.0.32。
+
+| 项目 | 源 commit → main commit | 状态（仅记证据支持的事实） | 证据 |
+| --- | --- | --- | --- |
+| host facts 显示正在运行的版本化安装，取代陈旧的 `update.current` cosmetic 展示字段 | `f936df49` → `f7abd870` | 已集成；review **APPROVE**；31 个 host 测试通过，fmt/clippy 全绿 | `.superpowers/sdd/round36-release/integrate-hostfacts-fix.md`、`review-hostfacts-fix.md` |
+| console 部署脚本 installer staging：新增 `--installer-base/--installer-url/--installer-sha256`，按摘要校验官方 setup | `11788734` → `cf560cb7` | 已集成；review **APPROVE**（先前六项 finding 全关闭，仅余 1 项不阻塞 cosmetic nit）；独立 harness **30/30** 断言 PASS | `integrate-deploy-script-fix.md`、`review-console-deploy-installer2.md` |
+| console busy 计时测试稳定化：等待 busy audit 信号而非 wall-clock sleep | `8846d25c` → `23c6594e` | 已集成；review **APPROVE**；实现者 **20/20**、集成后 3/3 目标测试 + **32/32** 模块测试、fmt 绿 | `integrate-console-busy-flake.md`、`review-console-busy-flake-fix.md` |
+| `panel-workspace-files-diff` 浏览器门禁失败（`the diff request was not held in flight`） | 只做调查：`files-diff-failure-r9.md`（task-161） | 定性为 **test-driver 时序 flake**（CI 负载下 CDP `hold` 的 TOCTOU 竞争），非产品缺陷、非 `d77aac34`/`2cdee1c7` 回归；确定性 driver 修复 `dbd8ea7e` 位于 `fix/files-diff-hold` worktree，**pending integration**（未进 main） | `files-diff-failure-r9.md`、`implement-files-diff-fix.md` |
+
+说明：§7 的 `/installer` 0.3.291 → 2.0.31 是 9VH92BJ 上**已部署**的人工 staging（2026-12-02）；
+上表第二项修复的是部署脚本本身（防止下次升级再次漏 stage），两者不互相替代。四份集成/调查证据均已在等待窗口内落盘并纳入上表，无缺失项被当作已集成。
+
+相关提交：[f7abd870（host facts）](https://github.com/SilasVale/summrise/commit/f7abd87024842a2928e6a6f051842df72a1023b9)、[cf560cb7（deploy staging）](https://github.com/SilasVale/summrise/commit/cf560cb7ef99574e966f9c2d647a4b5f9e3be29e)、[23c6594e（busy flake）](https://github.com/SilasVale/summrise/commit/23c6594eae67f79e4c6ed81197d533306eb3cbb8)。
