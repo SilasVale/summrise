@@ -365,6 +365,9 @@ impl BrokerServer {
                 .first_pipe_instance(true)
                 .create(&endpoint)
                 .map_err(|_| BrokerBindError)?;
+            // The spawned listener re-creates pipe instances for the life of the broker, so it
+            // owns its own copy of the endpoint; the handle returned below keeps the original.
+            let listener_endpoint = endpoint.clone();
             tokio::spawn(async move {
                 let mut pipe = first;
                 let mut connections = JoinSet::new();
@@ -373,7 +376,7 @@ impl BrokerServer {
                         break;
                     }
                     let instance = pipe;
-                    let next = match ServerOptions::new().create(&endpoint) {
+                    let next = match ServerOptions::new().create(&listener_endpoint) {
                         Ok(pipe) => pipe,
                         Err(_) => break,
                     };

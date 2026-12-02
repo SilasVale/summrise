@@ -3487,6 +3487,7 @@ mod tests {
                 "runs.exec",
                 "runs.list",
                 "runs.get",
+                "runs.status",
                 "system.process_list",
                 "system.process_kill",
                 "system.net_test",
@@ -7821,7 +7822,18 @@ mod tests {
             ("monitor.status", Required::new(&["id"], &[])),
             (
                 "runs.exec",
-                Required::new(&["command"], &["args", "shell", "cwd", "timeout_ms", "env"]),
+                Required::new(
+                    &["command"],
+                    &[
+                        "args",
+                        "shell",
+                        "cwd",
+                        "timeout_ms",
+                        "env",
+                        "idempotency_key",
+                        "wait",
+                    ],
+                ),
             ),
             ("runs.list", Required::new(&[], &["limit"])),
             ("runs.get", Required::new(&["id"], &[])),
