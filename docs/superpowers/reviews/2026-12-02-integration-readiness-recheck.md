@@ -230,3 +230,52 @@ Evidence, all under gitignored `.superpowers/sdd/round32-integration/`:
 `b61c1cb8`). `main` remained at `8a6092cf`; the main worktree's pre-existing WIP was untouched; no
 other agent's worktree was checked out or modified; nothing was pushed, deployed, force-merged, or
 built. Merge/push/deploy remain operator-only actions.
+
+---
+
+## 9. Round-33 addendum: hash-proven ancestor repair (2026-12-02)
+
+Five of the six corrupt ancestors were **reconstructed, not guessed**. Each candidate was accepted
+only when `sha1("commit " + len(bytes) + "\0" + bytes)` equalled the lost id. Parent, committer time
+and message came from the creation reflog line; the tree id came from an exhaustive search over all
+27,672 locally known object ids; the cherry-pick's author time and full body came verbatim from its
+readable source commit `b574570`. Full method, rejected variants and raw bytes:
+`.superpowers/sdd/round33-ancestors/`.
+
+| Object | Type | Verdict |
+|---|---|---|
+| `41194f1a…` | commit | **RECOVERED** `41194f1a285cd2b25825d2672d3c35935e671ed1` (532-byte cherry-pick, full body) |
+| `349f294f…` | commit | **RECOVERED** `349f294f68598a3d8c1f1702a807dadf96ded68b` (322 bytes) |
+| `891ef542…` | commit | **RECOVERED** `891ef542cec5bc3d5c0fdad1559d5bbe1f7ad6bc` (310 bytes) |
+| `3812aa32…` | commit | **RECOVERED** `3812aa32a93ed005153813bdb704534edcd39b61` (307 bytes) |
+| `12a6a68c…` | commit | **RECOVERED** `12a6a68cd0863bf54cd961e25b9169da9063ad9e` (311 bytes) |
+| `1ab211f0…` | **tree** (`040000 device` in tree `769b1689…`) | **UNPROVEN** — loose file is 144 zero bytes; no readable duplicate, no pack copy, and no `write-tree` from any of the 42 worktrees' `device/` or `device/device/` matched. Original left in place; archived copy in `objects-quarantine/`. |
+
+`git cat-file -t` now says `commit` for all five; `fsck --full` error lines fell from 1,896 to 1,233.
+
+**Merge recheck:** new scratch branch/worktree `integration-recheck2` at `8a6092cf`; round-32
+`integration-recheck` untouched. Seven previously blocked branches, in dependency order:
+
+| Branch | Result | Detail |
+|---|---|---|
+| `feat/kiln-compile-plugin` | FAILED | corrupt `1b1983f8…` (out of scope) |
+| `feat/kiln-v11` | FAILED | corrupt `1b1983f8…` (out of scope) |
+| `feat/recoverable-runs` | **CLEAN** | 69 files, `c00800d3` |
+| `feat/verifiable-receipts` | FAILED | corrupt `7ec0c640…` (out of scope) |
+| `feat/console-run-recovery` | **CLEAN** | 23 files, `a2af9e6e` |
+| `feat/exit-durable-runs` | FAILED | corrupt `805f4104…` (out of scope) |
+| `feat/honest-journal-rows` | **CLEAN** | 4 files, `05028d40` |
+
+CLEAN 3 / CONFLICT 0 / FAILED 4 (round 32: CLEAN 0 / FAILED 7 for these seven). `1ab211f0…` no
+longer blocks: from base `8a6092cf` the recoverable-runs merge avoids its orphaned tree chain.
+
+**Remaining blockers:** the tree `1ab211f0…`; three further corrupt ancestors (`1b1983f8…`,
+`7ec0c640…`, `805f4104…`, outside the six-object scope); and four recovered commits whose own
+root trees are corrupt (`f547e0cc…`, `abdfdab…`, `adf19ec…`, `829add17…`) — no worktree proof was
+found for those trees, so they were not repaired. §7's six unreadable blobs are unchanged.
+
+**Fallback (recorded, not implemented):** operator fetch from the canonical remote to replace the
+remaining corrupt objects; if no remote copy exists, a tree-level synthetic integration from the
+readable branch tips, explicitly labelled as not representing the lost intermediate history.
+No conflict resolution, force operation, push or build was performed. `main` stayed at `8a6092cf`;
+`git show-ref --heads` emitted zero bytes of stderr.
