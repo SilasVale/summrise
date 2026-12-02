@@ -180,7 +180,7 @@ fn router_with_browser(
             Arc::clone(&baselines),
         );
     let browser = browser_override.unwrap_or(browser);
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     PANEL_TEST_TERMINAL.with(|slot| *slot.borrow_mut() = Some(Arc::downgrade(&terminal)));
     if let Some(bus) = &bus {
         let _ = bus.publish("device.started", serde_json::json!({ "port": config.port }));
@@ -2214,7 +2214,8 @@ struct PanelTestControl {
 }
 
 // Weak capture observes the constructor's actual service, without adding a product API or DTO.
-#[cfg(all(test, unix))]
+// Shared by the Unix-only panel-call tests and the cross-platform panel browser-api tests.
+#[cfg(test)]
 thread_local! {
     static PANEL_TEST_TERMINAL: std::cell::RefCell<Option<std::sync::Weak<terminal::PtyRegistry>>> =
         const { std::cell::RefCell::new(None) };

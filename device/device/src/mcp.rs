@@ -2658,7 +2658,8 @@ mod tests {
 
     use super::BASE64;
 
-    #[cfg(target_os = "linux")]
+    // The Device fixture's browser field is compiled on every target; only the Chrome-launching
+    // round-trip test below is Linux-only.
     use crate::capabilities::browser;
     use crate::capabilities::{monitor, runs, terminal};
     use crate::config::Config;
