@@ -1563,7 +1563,10 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
         // Overflow clips descendants, not an element's own control boundary or focus outline.
         if (current === node && kind !== 'text') { clipX = false; clipY = false; }
         if (!clipX && !clipY) continue;
-        if (cs.overflowClipMargin && cs.overflowClipMargin !== '0px') throw new Error('contrast: unsupported clipping geometry');
+        // Chromium 159 UA-defaults <img> to `overflow-clip-margin: content-box`, a zero-length
+        // visual-box offset that is geometrically identical to the initial `0px`. Accept only
+        // that zero case; a nonzero margin or a different box can change the painted clip region.
+        if (cs.overflowClipMargin && !cs.overflowClipMargin.split(/\s+/).every((token) => token === 'content-box' || /^0(?:\.0+)?(?:px)?$/.test(token))) throw new Error('contrast: unsupported clipping geometry');
         if (!['block', 'flow-root', 'flex', 'grid', 'inline-block', 'inline-flex', 'inline-grid', 'list-item'].includes(cs.display)) throw new Error(`contrast: unsupported overflow clipping box ${cs.display}`);
         // A fixed/absolute descendant can escape an overflow ancestor that is outside its containing block.
         // Ignoring an uncertain clip keeps the possible painted region larger; it cannot waive a shadow.
@@ -2098,7 +2101,10 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
         // Overflow clips descendants, not an element's own control boundary or focus outline.
         if (current === node && kind !== 'text') { clipX = false; clipY = false; }
         if (!clipX && !clipY) continue;
-        if (cs.overflowClipMargin && cs.overflowClipMargin !== '0px') throw new Error('contrast: unsupported clipping geometry');
+        // Chromium 159 UA-defaults <img> to `overflow-clip-margin: content-box`, a zero-length
+        // visual-box offset that is geometrically identical to the initial `0px`. Accept only
+        // that zero case; a nonzero margin or a different box can change the painted clip region.
+        if (cs.overflowClipMargin && !cs.overflowClipMargin.split(/\s+/).every((token) => token === 'content-box' || /^0(?:\.0+)?(?:px)?$/.test(token))) throw new Error('contrast: unsupported clipping geometry');
         if (!['block', 'flow-root', 'flex', 'grid', 'inline-block', 'inline-flex', 'inline-grid', 'list-item'].includes(cs.display)) throw new Error(`contrast: unsupported overflow clipping box ${cs.display}`);
         // A fixed/absolute descendant can escape an overflow ancestor that is outside its containing block.
         // Ignoring an uncertain clip keeps the possible painted region larger; it cannot waive a shadow.
