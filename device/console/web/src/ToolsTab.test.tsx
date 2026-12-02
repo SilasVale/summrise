@@ -26,6 +26,10 @@ const mocked = vi.mocked(callTool);
 
 const GRANT: Grant = { deviceId: "dev-workshop", envelope: { token: "envelope" } };
 
+// Every run request carries one random UUID key. Assert its shape in the exact request comparisons:
+// the field is required, but its value is minted at call time.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 const workshop: Device = {
   id: "dev-workshop",
   name: "workshop",
@@ -278,7 +282,7 @@ describe("the run form under Tools", () => {
     expect(mocked.mock.calls[0]).toEqual([
       GRANT,
       "runs.exec",
-      { command: "echo", args: ["hello"], timeout_ms: 60_000 }
+      { command: "echo", args: ["hello"], timeout_ms: 60_000, idempotency_key: expect.stringMatching(UUID) }
     ]);
 
     // A completed run still opens its record: the id, the exit and the retained output.
@@ -305,7 +309,8 @@ describe("the run form under Tools", () => {
     expect(mocked.mock.calls[0][2]).toEqual({
       command: "echo a && echo b",
       shell: true,
-      timeout_ms: 60_000
+      timeout_ms: 60_000,
+      idempotency_key: expect.stringMatching(UUID)
     });
   });
 
@@ -357,7 +362,8 @@ describe("the run form under Tools", () => {
       command: "echo",
       args: ["hi"],
       cwd: "docs",
-      timeout_ms: 60_000
+      timeout_ms: 60_000,
+      idempotency_key: expect.stringMatching(UUID)
     });
 
     // The second run waits for the first to settle, then leaves the box empty.
@@ -369,7 +375,9 @@ describe("the run form under Tools", () => {
 
     await waitFor(() => expect(mocked).toHaveBeenCalledTimes(2));
     const second = mocked.mock.calls[1][2] as Record<string, unknown>;
-    expect(second).toEqual({ command: "echo", args: ["hi"], timeout_ms: 60_000 });
+    expect(second).toEqual({
+      command: "echo", args: ["hi"], timeout_ms: 60_000, idempotency_key: expect.stringMatching(UUID)
+    });
     expect(second).not.toHaveProperty("cwd");
   });
 
@@ -385,7 +393,8 @@ describe("the run form under Tools", () => {
     expect(mocked.mock.calls[0][2]).toEqual({
       command: "echo",
       args: ["hello"],
-      timeout_ms: 120_000
+      timeout_ms: 120_000,
+      idempotency_key: expect.stringMatching(UUID)
     });
   });
 
@@ -460,7 +469,10 @@ describe("the run form under Tools", () => {
     fireEvent.submit(form);
     fireEvent.submit(form);
     expect(mocked).toHaveBeenCalledTimes(1);
-    expect(mocked.mock.calls[0]).toEqual([GRANT, "runs.exec", { command: "uname", args: ["-a"], timeout_ms: 60_000 }]);
+    expect(mocked.mock.calls[0]).toEqual([
+      GRANT, "runs.exec",
+      { command: "uname", args: ["-a"], timeout_ms: 60_000, idempotency_key: expect.stringMatching(UUID) }
+    ]);
     expect(screen.getByRole("button", { name: "Running…" })).toBeDisabled();
     finish(JSON.stringify(RESULT));
     await screen.findByText("Result");

@@ -10165,8 +10165,8 @@ async fn a_token_can_scope_a_plugin_tool_the_device_advertises() {
     let (_, list) = send(fixture.app(), get("/tokens", Some(&session))).await;
     assert_eq!(list[0]["tools"], json!(["files.read", "hello.greet"]));
 
-    // The plugin name is a string in the existing `tools` list; the only field a plugin token adds
-    // to the record is the door every token now carries.
+    // The plugin name is a string in the existing `tools` list; the fields a plugin token adds are
+    // the door every token now carries and the owner every token is bound to.
     let text = fs::read_to_string(fixture.config.data.join("tokens.json"))
         .expect("the token file is written");
     let stored: Value = serde_json::from_str(&text).expect("the token file is JSON");
@@ -10187,6 +10187,7 @@ async fn a_token_can_scope_a_plugin_tool_the_device_advertises() {
             "id",
             "kind",
             "name",
+            "owner_hex",
             "tools"
         ],
         "a plugin tool adds no field to the record: {stored}"

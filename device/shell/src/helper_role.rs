@@ -1,0 +1,289 @@
+//! Native role admission and lifetime. The parent handle is never reopened by PID.
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
+
+struct Handle(HANDLE);
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+pub struct PinnedParent {
+    handle: Handle,
+}
+fn denied() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "helper owner identity unavailable",
+    )
+}
+fn created(handle: HANDLE) -> io::Result<u64> {
+    let mut creation: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exit = creation;
+    let mut kernel = creation;
+    let mut user = creation;
+    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
+}
+pub fn session_id() -> io::Result<u32> {
+    let mut session = 0;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(session)
+}
+impl PinnedParent {
+    pub fn discover(
+        expected_image: &Path,
+        expected_session: u32,
+        child_created_at: u64,
+    ) -> io::Result<Self> {
+        if expected_session == 0 {
+            return Err(denied());
+        }
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = Handle(snapshot);
+        let mut row: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        row.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = unsafe { Process32FirstW(snapshot.0, &mut row) };
+        let parent_pid = loop {
+            if found == 0 {
+                return Err(denied());
+            }
+            if row.th32ProcessID == std::process::id() {
+                break row.th32ParentProcessID;
+            }
+            found = unsafe { Process32NextW(snapshot.0, &mut row) };
+        };
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                parent_pid,
+            )
+        };
+        if handle == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let handle = Handle(handle);
+        let mut session = 0;
+        let mut image = [0u16; 32768];
+        let mut len = image.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(handle.0, 0, image.as_mut_ptr(), &mut len) } == 0
+            || unsafe { ProcessIdToSessionId(parent_pid, &mut session) } == 0
+            || session != expected_session
+            || created(handle.0)? > child_created_at
+            || unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT
+        {
+            return Err(denied());
+        }
+        let actual = std::fs::canonicalize(PathBuf::from(String::from_utf16_lossy(
+            &image[..len as usize],
+        )))?;
+        let expected = std::fs::canonicalize(expected_image)?;
+        if !actual
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
+        {
+            return Err(denied());
+        }
+        Ok(Self { handle })
+    }
+    pub fn watch(self: Arc<Self>) -> io::Result<()> {
+        std::thread::Builder::new()
+            .name("helper-parent".into())
+            .spawn(move || {
+                unsafe {
+                    WaitForSingleObject(self.handle.0, u32::MAX);
+                }
+                // Independent of lease waits, token reads, and pending HTTP/capture I/O. Only this
+                // process exits; browser descendants keep their own lifetime and profile.
+                crate::note("helper role: parent exited");
+                std::process::exit(0);
+            })?;
+        Ok(())
+    }
+}
+
+pub fn production_lease_name() -> Vec<u16> {
+    wide("Local\\SummriseShell")
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+pub struct RoleLease {
+    _handle: Handle,
+}
+impl RoleLease {
+    pub fn acquire(name: &[u16], timeout: Duration) -> io::Result<Option<Self>> {
+        if name.last() != Some(&0) || name[..name.len().saturating_sub(1)].contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid lease name",
+            ));
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let raw = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+            let error = unsafe { GetLastError() };
+            if raw == 0 {
+                return Err(io::Error::from_raw_os_error(error as i32));
+            }
+            let handle = Handle(raw);
+            if error != ERROR_ALREADY_EXISTS {
+                return Ok(Some(Self { _handle: handle }));
+            }
+            // Old trays create an unowned mutex: acquiring it would admit two owners. The name's
+            // existence is the lease. Close every competing handle before waiting for its removal.
+            drop(handle);
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(
+                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+}
+
+enum RegistrationSource {
+    Production,
+    #[cfg(test)]
+    Fixture(crate::helper_runtime::RegistrationConfig),
+}
+pub struct RoleContext {
+    registration: RegistrationSource,
+    lease: Vec<u16>,
+    expected_image: PathBuf,
+}
+impl RoleContext {
+    fn production() -> io::Result<Self> {
+        let image = std::env::current_exe()?;
+        let root = image.parent().ok_or_else(denied)?;
+        Ok(Self {
+            registration: RegistrationSource::Production,
+            lease: production_lease_name(),
+            expected_image: root.join("desktop").join("SummriseDesktop.exe"),
+        })
+    }
+    #[cfg(test)]
+    pub fn fixture(root: &Path, run_id: &str, device_addr: &str) -> io::Result<Self> {
+        if run_id.is_empty()
+            || !run_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return Err(denied());
+        }
+        let root = std::fs::canonicalize(root)?;
+        let addr: std::net::SocketAddr = device_addr.parse().map_err(|_| denied())?;
+        if !addr.ip().is_loopback() {
+            return Err(denied());
+        }
+        Ok(Self {
+            registration: RegistrationSource::Fixture(crate::helper_runtime::RegistrationConfig {
+                token_file: root.join("token.fixture"),
+                device_addr: addr.to_string(),
+                interval: Duration::from_millis(100),
+            }),
+            lease: wide(&format!("Local\\SummriseHelperFixture.{run_id}.Shell")),
+            expected_image: root.join("desktop").join("SummriseDesktop.exe"),
+        })
+    }
+}
+pub fn run() -> i32 {
+    match RoleContext::production() {
+        Ok(context) => run_in_context(context),
+        Err(_) => 77,
+    }
+}
+fn pin(expected: &Path) -> io::Result<Arc<PinnedParent>> {
+    let session = session_id()?;
+    let parent =
+        PinnedParent::discover(expected, session, created(unsafe { GetCurrentProcess() })?)?;
+    Ok(Arc::new(parent))
+}
+pub fn run_in_context(context: RoleContext) -> i32 {
+    let parent = match pin(&context.expected_image) {
+        Ok(p) => p,
+        Err(_) => return 77,
+    };
+    run_pinned(context, parent)
+}
+#[cfg(test)]
+pub fn run_fixture(context: RoleContext) -> i32 {
+    run_in_context(context)
+}
+fn run_pinned(context: RoleContext, parent: Arc<PinnedParent>) -> i32 {
+    if parent.watch().is_err() {
+        return 70;
+    }
+    if std::thread::Builder::new()
+        .name("helper-stdin".into())
+        .spawn(|| {
+            let mut buffer = [0; 256];
+            while matches!(io::stdin().read(&mut buffer), Ok(n) if n > 0) {}
+            crate::note("helper role: stdin ended");
+            std::process::exit(0);
+        })
+        .is_err()
+    {
+        return 70;
+    }
+    let _lease = match RoleLease::acquire(&context.lease, Duration::from_secs(8)) {
+        Ok(Some(l)) => l,
+        Ok(None) => return 73,
+        Err(_) => return 70,
+    };
+    // Resolve production port/config I/O only after both independent lifetime watchers are armed.
+    // A supplied fixture configuration has its own variant and can never fall back to production.
+    let config = match context.registration {
+        RegistrationSource::Production => crate::helper_runtime::RegistrationConfig::production(),
+        #[cfg(test)]
+        RegistrationSource::Fixture(config) => config,
+    };
+    let _registration = match crate::helper_runtime::Registration::start(config) {
+        Ok(r) => r,
+        Err(_) => return 70,
+    };
+    if io::stdout()
+        .write_all(b"ready\n")
+        .and_then(|_| io::stdout().flush())
+        .is_err()
+    {
+        return 70;
+    }
+    crate::note(&format!(
+        "helper role: ready pid={} session={}",
+        std::process::id(),
+        session_id().unwrap_or(0)
+    ));
+    loop {
+        std::thread::park();
+    }
+}

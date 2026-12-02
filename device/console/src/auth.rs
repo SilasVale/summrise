@@ -16,6 +16,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::hex;
+use crate::workspace::{Workspace, WorkspaceId};
 
 /// How long a session token is valid.
 ///
@@ -37,6 +38,9 @@ pub(crate) struct Session {
     /// The value a server-rendered form echoes back. It lives in the session (server memory),
     /// never in the cookie, so a cross-site request cannot read it.
     pub(crate) csrf: [u8; 32],
+    /// The workspace this session was minted for. A cookie from another workspace is not a
+    /// credential here, even though its hash and csrf are well formed.
+    pub(crate) workspace: WorkspaceId,
 }
 
 /// A fresh session token from the OS CSPRNG.
@@ -75,6 +79,26 @@ pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::Workspace;
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn tempdir(tag: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("summrise-auth-{}-{}", std::process::id(), tag));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("temp dir");
+        path
+    }
+
+    fn write_rows(data: &Path, rows: &[Value]) {
+        fs::write(
+            sessions_path(data),
+            serde_json::to_vec(rows).expect("rows serialize"),
+        )
+        .expect("sessions file");
+    }
 
     #[test]
     fn equal_secrets_match_and_one_changed_byte_does_not() {
@@ -93,6 +117,185 @@ mod tests {
     fn two_sessions_are_different_tokens() {
         assert_ne!(new_session_token(), new_session_token());
     }
+
+    /// A token hash comparison must look at every byte, including the last one.
+    #[test]
+    fn a_token_hash_still_walks_all_32_bytes() {
+        use sha2::Digest;
+
+        let hash: [u8; 32] = sha2::Sha256::digest(b"session-token").into();
+        let mut last = hash;
+        last[31] ^= 0x01;
+        let mut first = hash;
+        first[0] ^= 0x80;
+        assert!(constant_time_eq(&hash, &hash));
+        assert!(
+            !constant_time_eq(&hash, &last),
+            "a flipped last byte is refused"
+        );
+        assert!(
+            !constant_time_eq(&hash, &first),
+            "a flipped first byte is refused"
+        );
+    }
+
+    /// A session file written before sessions had an owner is adopted into the workspace loading
+    /// it and rewritten once, with the same 0600/no-backup writer as every credential file.
+    #[test]
+    fn a_session_without_an_owner_is_migrated_once() {
+        let data = tempdir("adopt");
+        let local = Workspace::fixture(7);
+        let token_hash = [0x11; 32];
+        let csrf = [0x22; 32];
+        write_rows(
+            &data,
+            &[json!({
+                "token_hash": hex::encode(&token_hash),
+                "csrf": hex::encode(&csrf),
+                "expires_at_ms": 9_000u64,
+            })],
+        );
+
+        let sessions = load_sessions_for(&data, 1_000, &local.id);
+        assert_eq!(sessions.len(), 1, "a legacy session is not dropped");
+        assert_eq!(
+            sessions[0].workspace, local.id,
+            "it joins the loading workspace"
+        );
+        assert_eq!(sessions[0].token_hash, token_hash);
+        assert_eq!(sessions[0].csrf, csrf);
+
+        let first = fs::read(sessions_path(&data)).expect("the file is rewritten");
+        let rewritten: Value = serde_json::from_slice(&first).expect("valid JSON");
+        assert_eq!(
+            rewritten[0]["workspace"],
+            json!(local.id.as_hex()),
+            "the adopted owner is persisted once"
+        );
+        assert!(
+            !data.join("sessions.json.bak").exists(),
+            "no backup of a session file"
+        );
+
+        let second = load_sessions_for(&data, 1_000, &local.id);
+        assert_eq!(second.len(), 1, "a second load is stable");
+        assert_eq!(second[0].workspace, local.id);
+        assert_eq!(
+            fs::read(sessions_path(&data)).expect("still readable"),
+            first,
+            "no second rewrite is needed"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    /// A session owned by B is invisible to A; a refused load never rewrites B's row away.
+    #[test]
+    fn a_session_from_b_is_not_reused_by_a() {
+        let data = tempdir("cross");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+        write_rows(
+            &data,
+            &[
+                json!({
+                    "token_hash": hex::encode(&[0x33; 32]),
+                    "csrf": hex::encode(&[0x44; 32]),
+                    "expires_at_ms": 9_000u64,
+                    "workspace": b.id.as_hex(),
+                }),
+                json!({
+                    "token_hash": hex::encode(&[0x55; 32]),
+                    "csrf": hex::encode(&[0x66; 32]),
+                    "expires_at_ms": 9_000u64,
+                    "workspace": a.id.as_hex(),
+                }),
+            ],
+        );
+
+        let from_a = load_sessions_for(&data, 1_000, &a.id);
+        assert_eq!(from_a.len(), 1, "A sees only its own session");
+        assert_eq!(from_a[0].workspace, a.id);
+        assert_eq!(from_a[0].token_hash, [0x55; 32]);
+
+        let from_b = load_sessions_for(&data, 1_000, &b.id);
+        assert_eq!(from_b.len(), 1, "B sees only its own session");
+        assert_eq!(from_b[0].token_hash, [0x33; 32]);
+
+        let raw: Value = serde_json::from_slice(&fs::read(sessions_path(&data)).expect("file"))
+            .expect("valid JSON");
+        assert_eq!(
+            raw.as_array().expect("array").len(),
+            2,
+            "both rows stay on disk"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    /// A login code is bound to the workspace that wrote it: A spends it, a replay and B fail.
+    #[test]
+    fn a_login_code_is_spent_in_its_workspace_only() {
+        let data = tempdir("code-owner");
+        let a = Workspace::fixture(3);
+        let b = Workspace::fixture(4);
+        // The issuer records its workspace in workspace.json; a code written from there belongs to A.
+        fs::write(
+            data.join("workspace.json"),
+            json!({ "id": a.id.as_hex(), "name": "fixture" }).to_string(),
+        )
+        .expect("a fixture workspace on disk");
+
+        let code = crate::store::LoginCode {
+            code: "c".repeat(64),
+            expires_at_ms: 2_000,
+        };
+        crate::store::write_login_code(&data, &code).expect("the code is written");
+        assert!(
+            crate::store::spend_login_code_for(&data, &code.code, 1_000, &a.id).is_ok(),
+            "A spends its own code"
+        );
+        assert!(
+            crate::store::spend_login_code_for(&data, &code.code, 1_000, &a.id).is_err(),
+            "a replay fails"
+        );
+
+        crate::store::write_login_code(&data, &code).expect("a fresh code");
+        assert!(
+            crate::store::spend_login_code_for(&data, &code.code, 1_000, &b.id).is_err(),
+            "B cannot spend A's code"
+        );
+        assert!(
+            data.join("login.code").exists(),
+            "a cross-workspace refusal does not burn the code"
+        );
+        assert!(
+            crate::store::spend_login_code_for(&data, &code.code, 1_000, &a.id).is_ok(),
+            "and A still can"
+        );
+
+        // A code file from before workspaces existed is adopted once, then rewritten with its owner.
+        fs::write(
+            data.join("login.code"),
+            json!({ "code": code.code, "expires_at_ms": 2_000u64 }).to_string(),
+        )
+        .expect("a legacy code file");
+        assert!(
+            crate::store::spend_login_code_for(&data, "wrong", 1_000, &a.id).is_err(),
+            "a wrong code is refused"
+        );
+        let stored: Value =
+            serde_json::from_slice(&fs::read(data.join("login.code")).expect("file"))
+                .expect("JSON");
+        assert_eq!(
+            stored["workspace"],
+            json!(a.id.as_hex()),
+            "the legacy code is adopted once"
+        );
+        assert!(
+            crate::store::spend_login_code_for(&data, &code.code, 1_000, &a.id).is_ok(),
+            "and then spends"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
 }
 
 /// The file a console restart reads sessions back from.
@@ -106,27 +309,67 @@ struct StoredSession {
     token_hash: String,
     csrf: String,
     expires_at_ms: u64,
+    /// Missing in files written before sessions had owners; adopted at load time.
+    #[serde(default)]
+    workspace: Option<String>,
 }
 
-/// Read the sessions a previous run left, dropping anything malformed or expired.
-pub(crate) fn load_sessions(data: &Path, now_ms: u64) -> Vec<Session> {
+/// Read the sessions a previous run left for `workspace`, dropping anything malformed, expired or
+/// owned by another workspace.
+///
+/// A row with no owner was written before workspaces existed. It is adopted into `workspace` **at
+/// load time**, never from an id cached earlier — `Workspace::local` re-reads `workspace.json` on
+/// every call, so a malformed file that was quarantined and re-minted between two loads cannot
+/// orphan an earlier adoption. Adoption rewrites the whole file once through the credential writer
+/// (0600, no `.bak`), preserving every row including sessions owned by other workspaces: historical
+/// data is never silently reclassified or dropped.
+pub(crate) fn load_sessions_for(data: &Path, now_ms: u64, workspace: &WorkspaceId) -> Vec<Session> {
     let Ok(text) = std::fs::read_to_string(sessions_path(data)) else {
         return Vec::new();
     };
-    let Ok(rows) = serde_json::from_str::<Vec<StoredSession>>(&text) else {
+    let Ok(mut rows) = serde_json::from_str::<Vec<StoredSession>>(&text) else {
         eprintln!("summrise-console: the session file is not readable JSON; starting signed out");
         return Vec::new();
     };
-    rows.iter()
+
+    let own_hex = workspace.as_hex();
+    let adopted = rows
+        .iter_mut()
+        .filter(|row| row.workspace.is_none())
+        .map(|row| row.workspace = Some(own_hex.clone()))
+        .count();
+    if adopted > 0 {
+        if let Err(error) = save_stored_sessions(data, &rows) {
+            // The in-memory adoption still stands; only the on-disk rewrite needs a retry on the
+            // next load. No token, hash or id is printed.
+            eprintln!("summrise-console: legacy sessions could not be persisted: {error}");
+        }
+    }
+
+    rows.into_iter()
+        .filter(|row| row.workspace.as_deref() == Some(own_hex.as_str()))
         .filter_map(|row| {
             Some(Session {
                 token_hash: hex::decode_32(&row.token_hash)?,
                 csrf: hex::decode_32(&row.csrf)?,
                 expires_at_ms: row.expires_at_ms,
+                workspace: *workspace,
             })
         })
         .filter(|session| session.expires_at_ms > now_ms)
         .collect()
+}
+
+/// Read the sessions the local workspace owns. The wrapper exists so every caller that has no
+/// request-level principal yet resolves the workspace at load time rather than caching an id.
+pub(crate) fn load_sessions(data: &Path, now_ms: u64) -> Vec<Session> {
+    match Workspace::local(data) {
+        Ok(workspace) => load_sessions_for(data, now_ms, &workspace.id),
+        Err(_) => {
+            eprintln!("summrise-console: no local workspace is available; starting signed out");
+            Vec::new()
+        }
+    }
 }
 
 /// Write the sessions, atomically, so a crash mid-write cannot leave a half file behind.
@@ -142,7 +385,12 @@ pub(crate) fn save_sessions(data: &Path, sessions: &[Session]) -> std::io::Resul
             token_hash: hex::encode(&session.token_hash),
             csrf: hex::encode(&session.csrf),
             expires_at_ms: session.expires_at_ms,
+            workspace: Some(session.workspace.as_hex()),
         })
         .collect();
-    crate::store::write_json_atomic_without_backup(&sessions_path(data), &rows)
+    save_stored_sessions(data, &rows)
+}
+
+fn save_stored_sessions(data: &Path, rows: &[StoredSession]) -> std::io::Result<()> {
+    crate::store::write_json_atomic_without_backup(&sessions_path(data), rows)
 }

@@ -124,7 +124,7 @@ pub enum TxnPolicy {
 pub const BOOTSTRAP_TXNS: &[&str] = &["terminal.create"];
 
 /// The tools that need no transaction: the device's own transaction tools, the goal claim and the
-/// read-only catalogue, nineteen over the 56-tool surface.
+/// read-only catalogue, twenty over the 57-tool surface.
 ///
 /// **The exemption is not "read-only".** `txn.begin` opens the record, `txn.commit` and
 /// `txn.abort` close it, and `terminal.goal` writes a claim; they are exempt because a transaction
@@ -147,6 +147,7 @@ pub const EXEMPT_READ_TXNS: &[&str] = &[
     "plugins.inspect",
     "runs.list",
     "runs.get",
+    "runs.status",
     "system.process_list",
     "journal.get",
     "journal.read",
@@ -240,7 +241,7 @@ mod tests {
             14,
             "fourteen capabilities declare the surface"
         );
-        assert_eq!(tools.len(), 56, "the surface is 56 tools");
+        assert_eq!(tools.len(), 57, "the surface is 57 tools");
         assert_eq!(
             tools,
             [
@@ -278,6 +279,7 @@ mod tests {
                 "runs.exec",
                 "runs.list",
                 "runs.get",
+                "runs.status",
                 "system.process_list",
                 "system.process_kill",
                 "system.net_test",
@@ -315,7 +317,7 @@ mod tests {
         // row at all. **One of those, `system.process_kill`, is destructive** — a kill signal that
         // anyone could send through a token that never consented, with the flag that authorizes it
         // unasserted.
-        let expected: [(&str, bool); 56] = [
+        let expected: [(&str, bool); 57] = [
             ("files.read", false),
             ("files.write", true),
             ("files.mkdir", false),
@@ -353,6 +355,7 @@ mod tests {
             ("runs.exec", true),
             ("runs.list", false),
             ("runs.get", false),
+            ("runs.status", false),
             ("host.facts", false),
             ("host.restart", true),
             ("screen.capture", false),
@@ -595,6 +598,7 @@ mod tests {
             "plugins.inspect",
             "runs.list",
             "runs.get",
+            "runs.status",
             "system.process_list",
             "journal.get",
             "journal.read",
@@ -612,7 +616,7 @@ mod tests {
             .flat_map(|capability| capability.tools)
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(declared.len(), 56, "the surface is 56 tools");
+        assert_eq!(declared.len(), 57, "the surface is 57 tools");
 
         let mut required = 0;
         for name in &declared {
@@ -634,7 +638,7 @@ mod tests {
         );
         assert_eq!(
             required, 36,
-            "1 Bootstrap + 19 ExemptRead + 36 Required = 56"
+            "1 Bootstrap + 20 ExemptRead + 36 Required = 57"
         );
 
         // The other direction: a policy row for a name the registry does not declare is a stale row

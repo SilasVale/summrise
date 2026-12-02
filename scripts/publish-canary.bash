@@ -181,8 +181,12 @@ cargo xwin build --release --target "$target" -p summrise-launch -p summrise-dev
 bin="target/$target/release"
 mkdir -p "$out"
 
+for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe summrise-helper.exe; do
+    [[ -f "$bin/$file" ]] || { echo "publish-canary: required executable was not built: $file" >&2; exit 1; }
+done
+
 if [[ -n "$authenticode_signer" ]]; then
-    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe; do
+    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe summrise-helper.exe; do
         sign_file "$bin/$file"
     done
 fi

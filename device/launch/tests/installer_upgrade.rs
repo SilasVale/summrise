@@ -781,7 +781,8 @@ fn the_installer_grants_users_execute_on_every_desktop_replacement() {
          block {block_at}..{block_end}, extraction {extraction_at}, ACE {ace_at}"
     );
     assert!(
-        NSI.contains("taskkill /F /IM SummriseDesktop.exe"),
+        include_str!("../../installer/runtime-stop.nsh")
+            .contains("taskkill /F /IM SummriseDesktop.exe"),
         "the old tray must be closed before its image is replaced"
     );
 }

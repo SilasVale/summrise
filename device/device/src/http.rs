@@ -7,18 +7,19 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Form, Query, State};
+use axum::extract::{ConnectInfo, Form, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use summrise_core::txn::WorkSessionId;
 use summrise_core::{
     authorize, ApprovalState, Ctx, Decision, DenyReason, Holder, SessionRef, SessionState, Subject,
     ToolCall, Transport, TxnError, TxnId, TxnState, MAX_OPEN_TXNS,
@@ -28,10 +29,11 @@ use summrise_core::{
 use summrise_core::Goal;
 
 use crate::activity;
-use crate::capabilities::{self, browser, terminal};
+use crate::capabilities::{self, browser, files, terminal};
 use crate::config::{Config, Release};
 use crate::helper;
 use crate::panel;
+use crate::panel_workspace;
 use crate::plugins::host::PluginHost;
 use crate::restart;
 use crate::store::{Store, EVENT_TAIL};
@@ -63,8 +65,8 @@ pub(crate) fn router_with_limits(
     config: &Config,
     store: Store,
     limits: terminal::Limits,
-) -> Router {
-    router_with(
+) -> (Router, Arc<browser::BrowserRegistry>) {
+    let (app, browser, _txns) = router_with(
         config,
         store,
         limits,
@@ -76,8 +78,8 @@ pub(crate) fn router_with_limits(
         None,
         None,
         "test",
-    )
-    .0
+    );
+    (app, browser)
 }
 
 // The router's dependencies are listed once, here, in the order the features landed; a struct would
@@ -105,6 +107,43 @@ fn router_with(
     Arc<browser::BrowserRegistry>,
     Arc<crate::txns::TxnRegistry>,
 ) {
+    router_with_browser(
+        config,
+        store,
+        limits,
+        console,
+        mesh,
+        helper,
+        restart,
+        plugins,
+        update_check,
+        bus,
+        txn_boot,
+        None,
+    )
+}
+
+/// The same router with an optional explicit Browser registry. Production always passes `None`;
+/// tests use a headless-only registry pinned to a fixture executable.
+#[allow(clippy::too_many_arguments)]
+fn router_with_browser(
+    config: &Config,
+    store: Store,
+    limits: terminal::Limits,
+    console: Option<crate::console::ConsoleEndpoint>,
+    mesh: Option<crate::mesh::MeshLink>,
+    helper: Option<Arc<helper::Helper>>,
+    restart: restart::Hook,
+    plugins: Arc<PluginHost>,
+    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
+    bus: Option<Arc<summrise_bus::Bus>>,
+    txn_boot: &str,
+    browser_override: Option<Arc<browser::BrowserRegistry>>,
+) -> (
+    Router,
+    Arc<browser::BrowserRegistry>,
+    Arc<crate::txns::TxnRegistry>,
+) {
     // The MCP service and the panel share one terminal registry, so a session an MCP client opened
     // is the session the panel lists. `/mcp` is the same secret as `/api/state`: the gate runs before
     // the MCP service sees the request, so an unauthenticated caller cannot even start a handshake.
@@ -123,6 +162,7 @@ fn router_with(
         bus.clone(),
         txn_boot,
     );
+    let browser = browser_override.unwrap_or(browser);
     #[cfg(all(test, unix))]
     PANEL_TEST_TERMINAL.with(|slot| *slot.borrow_mut() = Some(Arc::downgrade(&terminal)));
     if let Some(bus) = &bus {
@@ -134,6 +174,7 @@ fn router_with(
         release: config.release(),
         helper,
         data: config.data.clone(),
+        files_root: config.files_root.clone(),
         port: config.port,
         panel_token: mint_panel_token(),
         // This process's id, fixed for the life of the router: a transcript cursor names it so a
@@ -143,6 +184,7 @@ fn router_with(
         supervised: config.supervised,
         restart,
         terminal,
+        browser: Arc::clone(&browser),
         txns: Arc::clone(&txns),
         bus,
     };
@@ -183,10 +225,39 @@ fn router_with(
         // writes a request file the scheduler consumes; it does not contact the mirror itself.
         .route("/api/panel/update", post(panel_update))
         .route("/api/panel", get(panel_snapshot))
+        // The AI workspace's bounded JSON projection: loopback plus this boot's panel token.
+        .route("/api/panel/workspace", get(panel_workspace_api))
+        // The Operations pane's bounded read: the same session-isolated projection, narrowed to the
+        // Task 4 operation families. Loopback and this boot's panel token, like the workspace read.
+        .route("/api/panel/ops", get(panel_ops_api))
+        // The Files pane's read-only listing: one workspace root, relative paths only, and entries
+        // as names/kinds/lengths — no bytes, no shared root and no host path.
+        .route("/api/panel/files", get(panel_files_api))
+        // The Files pane's read-only, byte-bounded preview of one UTF-8 file. Same loopback/token
+        // gate and one workspace root, but it returns a first-bytes window, never a directory page.
+        .route("/api/panel/files/preview", get(panel_files_preview_api))
+        // The panel's Browser controls share the MCP service's registry. Reads may poll; only the
+        // four operator actions enter the audit, and none of these routes exposes arbitrary CDP.
+        .route("/api/panel/browser", get(panel_browser))
+        .route("/api/panel/browser/open", post(panel_browser_open))
+        .route("/api/panel/browser/navigate", post(panel_browser_navigate))
+        .route("/api/panel/browser/close", post(panel_browser_close))
+        .route("/api/panel/browser/stop", post(panel_browser_stop))
+        .route("/api/panel/browser/cast", get(panel_browser_cast))
+        .route(
+            "/api/panel/browser/screenshot",
+            get(panel_browser_screenshot),
+        )
+        .route(
+            "/api/panel/browser/cast/stop",
+            post(panel_browser_cast_stop),
+        )
         // Working transaction details are for the operator at this machine, not public health.
         .route("/api/panel/txns", get(panel_txns))
         // The explicit Owner recovery action: loopback, this boot's panel token, audit before end.
         .route("/api/panel/txns/:id/abort", post(panel_txn_abort))
+        // End the selected Session's working record without closing its live resources.
+        .route("/api/panel/session/:id/end", post(panel_session_end))
         // One run's facts for the transcript's expand. The journal keeps a capped summary and the
         // runs history keeps no output bodies; this route answers the full command line and the
         // exit facts, and says the byte counts rather than inventing output it does not have.
@@ -237,6 +308,15 @@ fn router_with(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     PANEL_TERMINAL_JS,
+                )
+            }),
+        )
+        .route(
+            "/panel/panel-workspace.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    PANEL_WORKSPACE_JS,
                 )
             }),
         )
@@ -389,6 +469,9 @@ struct AppState {
     helper: Option<Arc<helper::Helper>>,
     /// The data directory enrollment writes `console.json` and `console-token.json` under.
     data: PathBuf,
+    /// The sandboxed workspace the panel's Files pane lists. The shared root is deliberately absent:
+    /// the panel's V1 listing names one root, so no request can ask for the other.
+    files_root: PathBuf,
     /// The port the listener binds. The rendered panel prints the MCP endpoint from it; the page
     /// cannot ask the browser its origin because the page is built before a browser sees it.
     port: u16,
@@ -410,6 +493,9 @@ struct AppState {
     /// The live terminal sessions, shared with the MCP service: the panel lists the same sessions an
     /// MCP client created, because they are the same machine's terminals.
     terminal: Arc<terminal::PtyRegistry>,
+    /// The live Browser registry, shared with the MCP service and retained by the run loop for
+    /// shutdown. A panel poll and an MCP call therefore address the same Chrome pages and casts.
+    browser: Arc<browser::BrowserRegistry>,
     /// The process's transactions, shared with the MCP service: a panel operation is grouped under
     /// the same record a client's call would be.
     txns: Arc<crate::txns::TxnRegistry>,
@@ -562,7 +648,7 @@ async fn local_panel(
 
     // The same page `/panel` renders, from the same facts: the HTML file is gone, and there is one
     // place a panel section is written.
-    Html(panel::page(&panel_facts(&app)).into_string()).into_response()
+    Html(panel::page(&panel_facts(&app), None, &app.boot.to_string()).into_string()).into_response()
 }
 
 /// The header the panel's script sends the token in. A cross-site page cannot set a custom header
@@ -574,6 +660,7 @@ const PANEL_TOKEN_HEADER: &str = "x-summrise-panel";
 struct PanelQuery {
     enrolled: Option<String>,
     error: Option<String>,
+    session: Option<String>,
 }
 
 /// `GET /panel`: the panel rendered from [`panel::PanelFacts`] instead of `panel.html`.
@@ -591,15 +678,33 @@ async fn panel_page(
     }
 
     let facts = panel_facts(&app);
+    let source_boot = app.boot.to_string();
     let markup = if let Some(error) = query.error {
-        panel::enroll_result(&facts, panel::EnrollOutcome::Failed(error))
+        panel::enroll_result(
+            &facts,
+            panel::EnrollOutcome::Failed(error),
+            query.session.as_deref(),
+            &source_boot,
+        )
     } else if query.enrolled.as_deref() == Some("1") {
-        panel::enroll_result(&facts, panel::EnrollOutcome::Enrolled)
+        panel::enroll_result(
+            &facts,
+            panel::EnrollOutcome::Enrolled,
+            query.session.as_deref(),
+            &source_boot,
+        )
     } else {
-        panel::page(&facts)
+        panel::page(&facts, query.session.as_deref(), &source_boot)
     };
 
     Html(markup.into_string()).into_response()
+}
+
+/// The AI workspace's optional Session selection and bounded event page.
+#[derive(Deserialize)]
+struct WorkspaceQuery {
+    session: Option<String>,
+    limit: Option<u64>,
 }
 
 /// The transcript's query string: the stream's cursor and page size, the transaction it expands,
@@ -663,7 +768,7 @@ async fn activity_api(
     let rows = facts
         .audit
         .as_deref()
-        .map(|audit| activity::rows(audit, facts.now_ms))
+        .map(|audit| activity::rows(audit, facts.now_ms, facts.boot))
         .unwrap_or_default();
     let after = query.after.as_deref().and_then(|text| {
         activity::parse_cursor(text)
@@ -685,6 +790,435 @@ async fn activity_api(
     .into_response()
 }
 
+/// `GET /api/panel/workspace?session=<id|machine>&limit=<n>`: the AI workspace's JSON projection.
+///
+/// Loopback and this boot's panel token, like the other panel reads. The event page defaults to
+/// fifty calls and clamps to `1..=50`; the projection keeps whole-window counts and says when the
+/// audit or the requested page is truncated.
+async fn panel_workspace_api(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<WorkspaceQuery>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+
+    let limit = query
+        .limit
+        .unwrap_or(panel_workspace::WORKSPACE_EVENTS as u64)
+        .clamp(1, panel_workspace::WORKSPACE_EVENTS as u64) as usize;
+    let facts = panel_facts(&app);
+    Json(panel_workspace::project(
+        &facts,
+        query.session.as_deref(),
+        limit,
+        &app.boot.to_string(),
+    ))
+    .into_response()
+}
+
+/// `GET /api/panel/ops?session=<id|machine>&limit=<n>`: the bounded Operations view.
+///
+/// Same gates as `/api/panel/workspace`: a loopback peer and this boot's panel token. The view is a
+/// filtered slice of that already session-isolated projection; this handler never re-attributes a
+/// row. Only `session` and `limit` are accepted, at most once each, and the page clamps to `1..=50`.
+async fn panel_ops_api(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+
+    let (session, limit) = match panel_ops_query(raw.as_deref()) {
+        Ok(query) => query,
+        Err(()) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "bad_query",
+                Some("the request named an unknown or malformed parameter".to_owned()),
+            )
+        }
+    };
+    let limit = limit
+        .unwrap_or(crate::panel_ops::OPS_MAX_ROWS as u64)
+        .clamp(1, crate::panel_ops::OPS_MAX_ROWS as u64) as usize;
+    let facts = panel_facts(&app);
+    Json(crate::panel_ops::project(
+        &facts,
+        session.as_deref(),
+        limit,
+        &app.boot.to_string(),
+    ))
+    .into_response()
+}
+
+/// The Operations query: `session` and `limit` only, each at most once, both strictly decoded.
+/// A duplicate, an unknown key, a malformed escape or a non-numeric limit is refused, not ignored.
+fn panel_ops_query(raw: Option<&str>) -> Result<(Option<String>, Option<u64>), ()> {
+    let Some(raw) = raw else {
+        return Ok((None, None));
+    };
+    let mut session = None;
+    let mut limit = None;
+    for pair in raw.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = panel_files_decode(key)?;
+        let value = panel_files_decode(value)?;
+        match key.as_str() {
+            "session" if session.is_none() => session = Some(value),
+            "limit" if limit.is_none() => limit = Some(value.parse::<u64>().map_err(|_| ())?),
+            _ => return Err(()),
+        }
+    }
+    Ok((session, limit))
+}
+
+/// `GET /api/panel/files?path=<relative path>`: the Files pane's read-only directory listing.
+///
+/// The answer names one workspace root by a literal label — never a path — plus a normalized
+/// relative path echoed back. Entries come from [`files::list`]: sorted by name, capped at
+/// [`files::MAX_LIST_ENTRIES`] with a typed refusal rather than a truncated prefix, and carrying
+/// only a name, a kind and a length. File bytes, symlink targets, non-UTF-8 names and every host
+/// path stay out of the wire format.
+///
+/// Loopback and this boot's panel token, like the other panel reads. A query this API cannot parse
+/// is its own 400 with the panel's error shape, not the extractor's plain-text rejection.
+async fn panel_files_api(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+
+    // The only parameter is `path`; an unknown one (the MCP capability's `root`, say) is refused
+    // rather than ignored, so no request can even look like it selects another root. The query is
+    // decoded strictly: a percent-encoding that is not UTF-8 is a bad request, not a lossy name.
+    let path = match panel_files_query(raw.as_deref()) {
+        Ok(path) => path,
+        Err(()) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "bad_query",
+                Some("the request named an unknown or malformed parameter".to_owned()),
+            )
+        }
+    };
+    if path.contains('\0') {
+        // A NUL cannot name anything on disk; it is a malformed request, not a filesystem refusal.
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "bad_path",
+            Some("the path must stay inside the workspace".to_owned()),
+        );
+    }
+
+    match files::list(&app.files_root, Path::new(&path)) {
+        Ok(entries) => Json(FilesListing {
+            root: "workspace",
+            path: files_relative_path(Path::new(&path)),
+            entries: entries.into_iter().map(FilesEntry::from).collect(),
+            truncated: false,
+        })
+        .into_response(),
+        Err(error) => panel_files_refusal(error),
+    }
+}
+
+/// Parse the Files listing's one parameter from the raw query: `path` once, as strict UTF-8.
+///
+/// A missing parameter is the root. Anything else — another parameter name (the MCP capability's
+/// `root` selector, for one), a duplicate `path`, a malformed `%` escape or a percent-encoded byte
+/// sequence that is not UTF-8 — is a bad request, never a silently lossy name.
+fn panel_files_query(raw: Option<&str>) -> Result<String, ()> {
+    let Some(raw) = raw else {
+        return Ok(String::new());
+    };
+    let mut path = None;
+    for pair in raw.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if panel_files_decode(key)? != "path" || path.is_some() {
+            return Err(());
+        }
+        path = Some(panel_files_decode(value)?);
+    }
+    Ok(path.unwrap_or_default())
+}
+
+/// Percent-decode one query component as strict UTF-8, with `+` read as a space (form encoding).
+fn panel_files_decode(component: &str) -> Result<String, ()> {
+    let bytes = component.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => decoded.push(b' '),
+            b'%' => {
+                let high = *bytes.get(index + 1).ok_or(())?;
+                let low = *bytes.get(index + 2).ok_or(())?;
+                decoded.push((files_hex(high).ok_or(())? << 4) | files_hex(low).ok_or(())?);
+                index += 3;
+                continue;
+            }
+            byte => decoded.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8(decoded).map_err(|_| ())
+}
+
+fn files_hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The wire document: one bounded page of one directory.
+#[derive(Serialize)]
+struct FilesListing {
+    /// Always the literal `workspace`: the panel's V1 listing offers one root and no other.
+    root: &'static str,
+    /// The normalized relative path the listing is of; `""` is the root itself.
+    path: String,
+    entries: Vec<FilesEntry>,
+    /// Always `false` today. A directory over the cap is refused, never cut; the field is here so a
+    /// later page window can report a cut without changing the document's shape.
+    truncated: bool,
+}
+
+/// One directory entry, as the panel renders it: no bytes, no path, no link target.
+#[derive(Serialize)]
+struct FilesEntry {
+    name: String,
+    kind: &'static str,
+    len: u64,
+}
+
+impl From<files::Entry> for FilesEntry {
+    fn from(entry: files::Entry) -> Self {
+        Self {
+            name: entry.name,
+            kind: files_kind(entry.kind),
+            len: entry.len,
+        }
+    }
+}
+
+fn files_kind(kind: files::Kind) -> &'static str {
+    match kind {
+        files::Kind::File => "file",
+        files::Kind::Directory => "directory",
+        files::Kind::Other => "other",
+    }
+}
+
+/// The echo path, normalized: only normal components survive [`files::list`]'s validation, and the
+/// separators are `/` on every host so the panel reads one spelling.
+fn files_relative_path(path: &Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => part.to_str(),
+            // Validation already refused `..` and absolute paths; a `.` is not echoed.
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Map the capability's typed refusal to the panel's error shape. The capability's own sentence is
+/// never echoed: it can tell what the filesystem said, while this API's vocabulary is fixed.
+fn panel_files_refusal(error: files::FilesError) -> Response {
+    use files::FilesError;
+
+    let (status, code, sentence) = match error {
+        FilesError::Absolute
+        | FilesError::Parent
+        | FilesError::OutsideRoot
+        | FilesError::AlternateSpelling => (
+            StatusCode::BAD_REQUEST,
+            "bad_path",
+            "the path must stay inside the workspace",
+        ),
+        FilesError::NonUtf8Name => (
+            StatusCode::BAD_REQUEST,
+            "invalid_name",
+            "a name in the directory cannot be listed",
+        ),
+        FilesError::NotFound => (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "the workspace has no such directory",
+        ),
+        FilesError::NotADirectory => (
+            StatusCode::BAD_REQUEST,
+            "not_a_directory",
+            "the path is not a directory",
+        ),
+        FilesError::TooManyEntries { .. } => (
+            StatusCode::BAD_REQUEST,
+            "too_many_entries",
+            "the directory has too many entries to list",
+        ),
+        // A listing reads no file and creates nothing; if one of these ever surfaced it would be a
+        // bug. An internal error says so without putting a filesystem detail on the wire.
+        FilesError::NotText
+        | FilesError::NotAFile
+        | FilesError::MissingParent
+        | FilesError::NoName
+        | FilesError::AlreadyExists
+        | FilesError::TooLarge { .. }
+        | FilesError::Io(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "files_unavailable",
+            "the workspace could not be read",
+        ),
+    };
+    error_response(status, code, Some(sentence.to_owned()))
+}
+
+/// The largest first-bytes window the panel preview will read. A longer file is shown truncated,
+/// never refused: the caller sees `truncated: true` and knows it is not looking at the whole file.
+pub(crate) const PREVIEW_MAX_BYTES: usize = 64 * 1024;
+
+/// `GET /api/panel/files/preview?path=<relative file>`: a bounded UTF-8 view of one workspace file.
+///
+/// The answer names the workspace by the literal `workspace` label, never a host path. It carries
+/// the normalized relative path, the `utf8` encoding, the byte count, an honest truncation flag and
+/// the first-bytes text. No write field and no second byte field exist on this wire shape.
+///
+/// The gate and query are the listing's: loopback peer, this boot's token, and `path` as the only
+/// parameter. A `root` selector is refused rather than ignored, so no request can even look like it
+/// picks a second root. A malformed query is this API's own 400, not the extractor's plain text.
+async fn panel_files_preview_api(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+
+    let path = match panel_files_query(raw.as_deref()) {
+        Ok(path) => path,
+        Err(()) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "bad_query",
+                Some("the request named an unknown or malformed parameter".to_owned()),
+            )
+        }
+    };
+    if path.contains('\0') {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "bad_path",
+            Some("the path must stay inside the workspace".to_owned()),
+        );
+    }
+
+    match files::read_preview(&app.files_root, Path::new(&path), PREVIEW_MAX_BYTES) {
+        Ok(preview) => Json(FilePreview {
+            root: "workspace",
+            path: files_relative_path(Path::new(&path)),
+            encoding: "utf8",
+            bytes: preview.bytes,
+            truncated: preview.truncated,
+            text: preview.text,
+        })
+        .into_response(),
+        Err(error) => panel_files_preview_refusal(error),
+    }
+}
+
+/// The preview's wire document: one bounded window of one file, never bytes for writing back.
+#[derive(Serialize)]
+struct FilePreview {
+    /// Always the literal `workspace`: the panel's V1 preview offers one root and no other.
+    root: &'static str,
+    /// The normalized relative path that was previewed; separators are `/` on every host.
+    path: String,
+    /// Always `utf8`; a file that is not text is refused, not decoded lossily or as base64.
+    encoding: &'static str,
+    bytes: usize,
+    truncated: bool,
+    text: String,
+}
+
+/// Map the preview's typed refusals to this API's fixed vocabulary. The capability's own sentence
+/// can name what the filesystem said, so it never reaches the wire; every refusal is a fixed word
+/// and sentence with no host path, byte dump or symlink target.
+fn panel_files_preview_refusal(error: files::FilesError) -> Response {
+    use files::FilesError;
+
+    let (status, code, sentence) = match error {
+        FilesError::Absolute
+        | FilesError::Parent
+        | FilesError::NonUtf8Name
+        | FilesError::AlternateSpelling
+        | FilesError::NotAFile => (
+            StatusCode::BAD_REQUEST,
+            "bad_path",
+            "the path must stay inside the workspace",
+        ),
+        FilesError::OutsideRoot => (
+            StatusCode::BAD_REQUEST,
+            "outside_workspace",
+            "the path resolves outside the workspace",
+        ),
+        FilesError::NotText => (
+            StatusCode::BAD_REQUEST,
+            "not_text",
+            "the file is not UTF-8 text",
+        ),
+        FilesError::TooLarge { .. } => (
+            StatusCode::BAD_REQUEST,
+            "too_large",
+            "the file is too large to preview",
+        ),
+        FilesError::NotFound => (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "the workspace has no such file",
+        ),
+        // A preview opens one file and creates nothing; if one of these surfaced it would be a bug.
+        // An internal error says so without putting a filesystem detail on the wire.
+        FilesError::MissingParent
+        | FilesError::NoName
+        | FilesError::AlreadyExists
+        | FilesError::NotADirectory
+        | FilesError::TooManyEntries { .. }
+        | FilesError::Io(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "files_unavailable",
+            "the workspace could not be read",
+        ),
+    };
+    error_response(status, code, Some(sentence.to_owned()))
+}
+
 /// The transcript's facts: the panel's bounded audit tail, read once per request, plus this boot's
 /// token and id and the instant a running call's duration is measured to.
 fn activity_facts(
@@ -703,9 +1237,12 @@ fn activity_facts(
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0);
 
+    let txns = txn_facts(app, audit.as_deref(), now_ms);
+    let sessions = session_facts(app, audit.as_deref(), &txns);
+
     activity::ActivityFacts {
-        txns: txn_facts(app, audit.as_deref(), now_ms),
-        sessions: session_facts(app, audit.as_deref()),
+        txns,
+        sessions,
         selected_txn: selected_txn.map(str::to_owned),
         selected_session: selected_session.map(str::to_owned),
         host: crate::console::host_name().unwrap_or_else(|| "this machine".to_owned()),
@@ -721,7 +1258,11 @@ fn activity_facts(
 
 /// The live sessions as the pages show them: the registry's holder and goal, the working
 /// transaction, and the newest call the bounded record carries for that session.
-fn session_facts(app: &AppState, audit: Option<&[serde_json::Value]>) -> Vec<panel::SessionFacts> {
+fn session_facts(
+    app: &AppState,
+    audit: Option<&[serde_json::Value]>,
+    txns: &[panel::TxnFact],
+) -> Vec<panel::SessionFacts> {
     app.terminal
         .list()
         .into_iter()
@@ -734,7 +1275,7 @@ fn session_facts(app: &AppState, audit: Option<&[serde_json::Value]>) -> Vec<pan
             let last = audit.and_then(|lines| {
                 lines.iter().rev().find_map(|line| {
                     let tool = line.get("tool").and_then(serde_json::Value::as_str)?;
-                    if row_session(app, line).as_deref() != Some(id) {
+                    if crate::panel_workspace::session_for_row(line, txns).as_deref() != Some(id) {
                         return None;
                     }
                     let at_ms = line
@@ -762,40 +1303,6 @@ fn session_facts(app: &AppState, audit: Option<&[serde_json::Value]>) -> Vec<pan
             }
         })
         .collect()
-}
-
-/// The session an audit row worked on, from the row's own fields.
-///
-/// The retained transaction supplies a session for machine work as well as terminal work. Only
-/// terminal tools may fall back to their flattened `session=<id>` argument (including exempt goal
-/// operations); another tool's `id` or session-looking command text is never a session reference.
-fn row_session(app: &AppState, line: &serde_json::Value) -> Option<String> {
-    let tool = line.get("tool").and_then(serde_json::Value::as_str)?;
-    // Declarations describe the work; they must not replace its last actual call (the panel
-    // commits its implicit transaction immediately after each operation).
-    if tool.starts_with("txn.") {
-        return None;
-    }
-    if let Some(session) = line
-        .get("txn")
-        .and_then(serde_json::Value::as_str)
-        .filter(|txn| !txn.is_empty())
-        .and_then(|txn| app.txns.get(&TxnId::new(txn)))
-        .and_then(|txn| txn.session().map(|session| session.as_str().to_owned()))
-    {
-        return Some(session);
-    }
-    if !tool.starts_with("terminal.") {
-        return None;
-    }
-    line.get("args")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|args| {
-            args.split_whitespace()
-                .find_map(|part| part.strip_prefix("session="))
-                .filter(|session| !session.is_empty())
-        })
-        .map(str::to_owned)
 }
 
 /// The door a row names, as a person reads it: the author of a claim the tail still carries.
@@ -887,6 +1394,7 @@ fn txn_facts(
                 purpose: txn.purpose().to_owned(),
                 author: panel::holder_label(txn.by()),
                 session: txn.session().map(|session| session.as_str().to_owned()),
+                work_session: txn.work_session().map(|work| work.as_str().to_owned()),
                 state: crate::txns::state_name(txn.state()).to_owned(),
                 reason: txn.reason().map(str::to_owned),
                 started_at_ms: started,
@@ -929,6 +1437,8 @@ fn txn_facts(
             purpose,
             author,
             session: None,
+            // The receipt is gone; no work id is invented for an audit-only group.
+            work_session: None,
             state: "unknown".to_owned(),
             reason: None,
             started_at_ms: started,
@@ -1041,7 +1551,6 @@ fn panel_facts(app: &AppState) -> panel::PanelFacts {
             }
             Err(_) => (Vec::new(), None, false),
         };
-    let sessions = session_facts(app, audit.as_deref());
     let data_dir = app.data.display().to_string();
     let (token_file, token_command) = panel::token_facts(&data_dir);
     let console_url = std::fs::read_to_string(app.data.join("console.json"))
@@ -1060,6 +1569,7 @@ fn panel_facts(app: &AppState) -> panel::PanelFacts {
         .unwrap_or(0);
 
     let txns = txn_facts(app, audit.as_deref(), rendered_at_ms);
+    let sessions = session_facts(app, audit.as_deref(), &txns);
     panel::PanelFacts {
         version: app.release.version.clone(),
         channel: app.release.channel.clone(),
@@ -1073,7 +1583,6 @@ fn panel_facts(app: &AppState) -> panel::PanelFacts {
         events,
         audit,
         audit_truncated,
-        rendered_at_ms,
         console_attempt: crate::console::last_attempt(),
         console_url,
         sessions,
@@ -1143,6 +1652,99 @@ async fn panel_txns(
         "txns": txn_facts(&app, None, now_ms),
     }))
     .into_response()
+}
+
+/// `POST /api/panel/session/:id/end`: commit the Session's working record, leaving Terminal and
+/// Browser resources alive. The authorization audit row is durable before the registry changes.
+async fn panel_session_end(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if !peer.ip().is_loopback() || !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    if !panel_session_known(&app, &id) {
+        return error_response(StatusCode::NOT_FOUND, "unknown_session", None);
+    }
+    // A `work-` id resolves through the recorded work session; every other id keeps the terminal
+    // session path. Neither falls back to a different record.
+    let txn_id = match work_session_id(&id) {
+        Some(work) => app.txns.working_on_work(&work),
+        None => app.txns.working_on(&SessionRef::new(id.as_str())),
+    };
+    let Some(txn_id) = txn_id else {
+        return error_response(StatusCode::CONFLICT, "no_working_session", None);
+    };
+    let Some(txn) = app.txns.get(&txn_id) else {
+        return error_response(StatusCode::CONFLICT, "no_working_session", None);
+    };
+    let goal_now = crate::txns::goal_now(&app.terminal, &txn);
+    let at_ms = now_ms();
+    let audit_id = app.audit.next_id();
+    let args = format!("purpose={}", txn.purpose());
+    if !app
+        .audit
+        .begin(
+            audit_id,
+            at_ms,
+            "txn.commit",
+            "allow",
+            crate::mcp::Arrival::Panel,
+            None,
+            None,
+            Some(&args),
+            Some(txn_id.as_str()),
+            false,
+        )
+        .await
+    {
+        return panel_not_audited();
+    }
+    match app.txns.end(
+        &txn_id,
+        &Holder::panel(),
+        TxnState::Committed,
+        None,
+        goal_now,
+        at_ms,
+    ) {
+        Ok(receipt) => {
+            app.audit
+                .end(
+                    audit_id,
+                    at_ms,
+                    true,
+                    None,
+                    crate::mcp::Arrival::Panel,
+                    None,
+                    None,
+                    Some("committed"),
+                    None,
+                    Some(txn_id.as_str()),
+                )
+                .await;
+            Json(receipt.to_json()).into_response()
+        }
+        Err(_) => {
+            app.audit
+                .end(
+                    audit_id,
+                    at_ms,
+                    false,
+                    Some("no_working_session"),
+                    crate::mcp::Arrival::Panel,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(txn_id.as_str()),
+                )
+                .await;
+            error_response(StatusCode::CONFLICT, "no_working_session", None)
+        }
+    }
 }
 
 /// `POST /api/panel/txns/:id/abort`: an explicit Owner recovery action. The authorization audit row
@@ -1288,6 +1890,8 @@ const PANEL_XTERM_FIT: &str = include_str!("../assets/addon-fit.js");
 /// The panel's own terminal glue, kept apart from the emulator: this is the file that speaks
 /// `/api/terminal/*` and knows the page's element ids.
 const PANEL_TERMINAL_JS: &str = include_str!("../assets/panel-terminal.js");
+/// The workspace's bounded audit poll, Follow behavior and target-aware Browser cast loop.
+const PANEL_WORKSPACE_JS: &str = include_str!("../assets/panel-workspace.js");
 
 /// `GET /api/terminal`: the live terminal sessions, read-only, for the panel's list.
 async fn panel_terminal(
@@ -2008,6 +2612,462 @@ async fn panel_terminal_close(
     }
 }
 
+#[derive(Deserialize)]
+struct PanelBrowserOpen {
+    url: Option<String>,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PanelBrowserNavigate {
+    target: Option<String>,
+    url: Option<String>,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PanelBrowserTarget {
+    target: Option<String>,
+    session: Option<String>,
+}
+
+/// The Browser gate is deliberately identical to Terminal's: the listener is loopback, and a
+/// request that reached this handler another way still needs this boot's panel token.
+fn panel_browser_allowed(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    peer.ip().is_loopback() && app.panel_authorized(headers)
+}
+
+fn panel_browser_value(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// A work id names a recorded device-scope transaction, never a terminal session. The spelling check
+/// is only a namespace split — the id must still resolve through the registry or the audit to be
+/// "known"; a plausible but unrecorded `work-<boot>-<n>` stays unknown.
+fn work_session_id(id: &str) -> Option<WorkSessionId> {
+    id.starts_with("work-").then(|| WorkSessionId::new(id))
+}
+
+fn panel_session_known(app: &AppState, session: &str) -> bool {
+    if let Some(work) = work_session_id(session) {
+        if app.txns.working_on_work(&work).is_some() {
+            return true;
+        }
+        return read_audit_tail(&app.data.join("events.jsonl"), panel::TIMELINE_LINES)
+            .ok()
+            .map(|tail| {
+                let txns = txn_facts(app, Some(&tail.lines), now_ms().max(0) as u64);
+                txns.iter()
+                    .any(|txn| txn.work_session.as_deref() == Some(session))
+            })
+            .unwrap_or(false);
+    }
+    app.terminal
+        .list()
+        .iter()
+        .any(|entry| entry.id.as_str() == session)
+        || app
+            .txns
+            .working()
+            .iter()
+            .any(|txn| txn.session().is_some_and(|entry| entry.as_str() == session))
+        || read_audit_tail(&app.data.join("events.jsonl"), panel::TIMELINE_LINES)
+            .ok()
+            .map(|tail| {
+                let txns = txn_facts(app, Some(&tail.lines), now_ms().max(0) as u64);
+                txns.iter()
+                    .any(|txn| txn.session.as_deref() == Some(session))
+            })
+            .unwrap_or(false)
+}
+
+fn panel_browser_scope<'a>(
+    app: &AppState,
+    value: Option<&'a str>,
+) -> Result<Option<&'a str>, Box<Response>> {
+    let Some(session) = panel_browser_value(value) else {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session",
+            None,
+        )));
+    };
+    if session == "machine" {
+        return Ok(None);
+    }
+    // A work id records whose browser/files calls they were; it is never a browser target's owner.
+    if work_session_id(session).is_some() {
+        return Err(Box::new(error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_session",
+            None,
+        )));
+    }
+    if panel_session_known(app, session) {
+        Ok(Some(session))
+    } else {
+        Err(Box::new(error_response(
+            StatusCode::NOT_FOUND,
+            "unknown_session",
+            None,
+        )))
+    }
+}
+
+/// A target's explicit owner is Session evidence without a Terminal, working transaction, or audit
+/// row. Keep the existing evidence check for every other target so its refusal semantics do not move.
+fn panel_browser_scope_for_target<'a>(
+    app: &AppState,
+    value: Option<&'a str>,
+    target: &str,
+) -> Result<Option<&'a str>, Box<Response>> {
+    let Some(session) = panel_browser_value(value) else {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session",
+            None,
+        )));
+    };
+    if session == "machine" {
+        return Ok(None);
+    }
+    if app.browser.target_owned_by(target, session) {
+        Ok(Some(session))
+    } else {
+        panel_browser_scope(app, Some(session))
+    }
+}
+
+async fn panel_browser_target(
+    app: &AppState,
+    target: &str,
+    session: Option<&str>,
+) -> Result<(), Box<Response>> {
+    app.browser
+        .validate_target_for_session(target, session)
+        .await
+        .map_err(|error| Box::new(panel_browser_error_response(error)))
+}
+
+fn panel_browser_error(error: browser::BrowserError) -> (StatusCode, &'static str, String) {
+    let detail = error.to_string();
+    match error {
+        browser::BrowserError::UnknownTarget => (StatusCode::NOT_FOUND, "unknown_target", detail),
+        browser::BrowserError::TargetSessionMismatch => {
+            (StatusCode::FORBIDDEN, "target_session_mismatch", detail)
+        }
+        browser::BrowserError::Stopped => (StatusCode::CONFLICT, "browser_stopped", detail),
+        _ => (StatusCode::BAD_GATEWAY, "browser_unavailable", detail),
+    }
+}
+
+fn panel_browser_error_response(error: browser::BrowserError) -> Response {
+    let (status, code, detail) = panel_browser_error(error);
+    error_response(status, code, Some(detail))
+}
+
+fn panel_browser_error_kind(error: &browser::BrowserError) -> &'static str {
+    if matches!(error, browser::BrowserError::UnknownTarget) {
+        "refused"
+    } else {
+        "failed"
+    }
+}
+
+/// Match Console's BrowserPane: Chrome's own pages and non-page targets cannot be driven or shown
+/// as a workspace tab, even though Chrome includes them in `/json/list`.
+fn panel_browser_targets(targets: &[browser::TargetInfo]) -> Vec<serde_json::Value> {
+    const INTERNAL_SCHEMES: [&str; 5] = [
+        "chrome://",
+        "chrome-untrusted://",
+        "devtools://",
+        "edge://",
+        "about:",
+    ];
+    targets
+        .iter()
+        .filter(|target| {
+            target.kind == "page"
+                && !INTERNAL_SCHEMES
+                    .iter()
+                    .any(|scheme| target.url.to_lowercase().starts_with(scheme))
+        })
+        .map(|target| {
+            serde_json::json!({
+                "id": target.id,
+                "title": target.title,
+                "url": target.url,
+                "type": target.kind,
+            })
+        })
+        .collect()
+}
+
+fn panel_browser_cast_json(target: &str, frame: &browser::CastFrame) -> serde_json::Value {
+    let padding = frame
+        .data
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'=')
+        .count();
+    let bytes = (frame.data.len() / 4)
+        .saturating_mul(3)
+        .saturating_sub(padding);
+    serde_json::json!({
+        "target": target,
+        "data": frame.data,
+        "bytes": bytes,
+        "at_ms": frame.at_ms,
+        "stream": true,
+    })
+}
+
+fn panel_browser_screenshot_json(
+    target: &str,
+    screenshot: &browser::Screenshot,
+    at_ms: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "target": target,
+        "data": screenshot.data,
+        "bytes": screenshot.bytes,
+        "at_ms": at_ms,
+        "stream": false,
+    })
+}
+
+async fn panel_browser(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<PanelBrowserTarget>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let session = match panel_browser_scope(&app, query.session.as_deref()) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    match app.browser.list_for_session(session).await {
+        Ok(targets) => Json(serde_json::json!({
+            "targets": panel_browser_targets(&targets),
+        }))
+        .into_response(),
+        Err(error) => panel_browser_error_response(error),
+    }
+}
+
+async fn panel_browser_open(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PanelBrowserOpen>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let Some(url) = panel_browser_value(body.url.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_url", None);
+    };
+    let session = match panel_browser_scope(&app, body.session.as_deref()) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    let call = match panel_call_begin(&app, "browser.open", None).await {
+        Ok(call) => call,
+        Err(error) => return error.response(),
+    };
+    match app
+        .browser
+        .open_owned(url, session.map(str::to_owned))
+        .await
+    {
+        Ok(target) => {
+            panel_call_end(&app, call, None).await;
+            Json(serde_json::json!({ "target": target, "url": url })).into_response()
+        }
+        Err(error) => {
+            panel_call_end(&app, call, Some(panel_browser_error_kind(&error))).await;
+            panel_browser_error_response(error)
+        }
+    }
+}
+
+async fn panel_browser_navigate(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PanelBrowserNavigate>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let Some(target) = panel_browser_value(body.target.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
+    };
+    let Some(url) = panel_browser_value(body.url.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_url", None);
+    };
+    let session = match panel_browser_scope_for_target(&app, body.session.as_deref(), target) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    if let Err(response) = panel_browser_target(&app, target, session).await {
+        return *response;
+    }
+    let call = match panel_call_begin(&app, "browser.navigate", None).await {
+        Ok(call) => call,
+        Err(error) => return error.response(),
+    };
+    match app.browser.navigate_for_session(target, url, session).await {
+        Ok(()) => {
+            panel_call_end(&app, call, None).await;
+            Json(serde_json::json!({
+                "navigated": true,
+                "target": target,
+                "url": url,
+            }))
+            .into_response()
+        }
+        Err(error) => {
+            panel_call_end(&app, call, Some(panel_browser_error_kind(&error))).await;
+            panel_browser_error_response(error)
+        }
+    }
+}
+
+async fn panel_browser_close(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PanelBrowserTarget>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let Some(target) = panel_browser_value(body.target.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
+    };
+    let session = match panel_browser_scope_for_target(&app, body.session.as_deref(), target) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    if let Err(response) = panel_browser_target(&app, target, session).await {
+        return *response;
+    }
+    let call = match panel_call_begin(&app, "browser.close", None).await {
+        Ok(call) => call,
+        Err(error) => return error.response(),
+    };
+    match app.browser.close_for_session(target, session).await {
+        Ok(()) => {
+            panel_call_end(&app, call, None).await;
+            Json(serde_json::json!({ "closed": true, "target": target })).into_response()
+        }
+        Err(error) => {
+            panel_call_end(&app, call, Some(panel_browser_error_kind(&error))).await;
+            panel_browser_error_response(error)
+        }
+    }
+}
+
+async fn panel_browser_stop(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let call = match panel_call_begin(&app, "browser.shutdown", None).await {
+        Ok(call) => call,
+        Err(error) => return error.response(),
+    };
+    let stopped = app.browser.shutdown().await;
+    panel_call_end(&app, call, None).await;
+    Json(serde_json::json!({ "stopped": stopped })).into_response()
+}
+
+async fn panel_browser_cast(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<PanelBrowserTarget>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let Some(target) = panel_browser_value(query.target.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
+    };
+    let session = match panel_browser_scope_for_target(&app, query.session.as_deref(), target) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    if let Err(response) = panel_browser_target(&app, target, session).await {
+        return *response;
+    }
+    match app.browser.cast_for_session(target, session).await {
+        Ok(frame) => Json(panel_browser_cast_json(target, &frame)).into_response(),
+        Err(error) => panel_browser_error_response(error),
+    }
+}
+
+async fn panel_browser_screenshot(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<PanelBrowserTarget>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let Some(target) = panel_browser_value(query.target.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
+    };
+    let session = match panel_browser_scope_for_target(&app, query.session.as_deref(), target) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    if let Err(response) = panel_browser_target(&app, target, session).await {
+        return *response;
+    }
+    match app.browser.screenshot_for_session(target, session).await {
+        Ok(screenshot) => Json(panel_browser_screenshot_json(
+            target,
+            &screenshot,
+            now_ms().max(0) as u64,
+        ))
+        .into_response(),
+        Err(error) => panel_browser_error_response(error),
+    }
+}
+
+async fn panel_browser_cast_stop(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PanelBrowserTarget>,
+) -> Response {
+    if !panel_browser_allowed(&app, peer, &headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
+    }
+    let Some(target) = panel_browser_value(body.target.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_target", None);
+    };
+    let session = match panel_browser_scope_for_target(&app, body.session.as_deref(), target) {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    if let Err(response) = panel_browser_target(&app, target, session).await {
+        return *response;
+    }
+    let stopped = app.browser.cast_stop(target).await;
+    Json(serde_json::json!({ "stopped": stopped, "target": target })).into_response()
+}
+
 /// The panel's enrollment request, as the page sends it. `force` and `allow_plaintext` are the two
 /// operator decisions the form exposes; the URL/code rules are `enroll`'s, not duplicated here.
 #[derive(Deserialize)]
@@ -2641,6 +3701,32 @@ mod tests {
             (app, txns)
         }
 
+        /// The same router with an explicit Browser registry. The returned Arc proves which registry
+        /// the panel received; production `router_with` always takes its ordinary no-override path.
+        fn app_and_txns_with_browser(
+            &self,
+            browser: Arc<browser::BrowserRegistry>,
+        ) -> (
+            Router,
+            Arc<browser::BrowserRegistry>,
+            Arc<crate::txns::TxnRegistry>,
+        ) {
+            router_with_browser(
+                &self.config,
+                self.store.clone(),
+                terminal::Limits::default(),
+                None,
+                None,
+                None,
+                restart::none(),
+                Arc::new(PluginHost::load(&self.config.data)),
+                None,
+                None,
+                "test",
+                Some(browser),
+            )
+        }
+
         /// The same router with a helper identity, for the registration test.
         fn app_with_helper(&self, helper: Arc<crate::helper::Helper>) -> Router {
             self.app_with(Some(helper), restart::none())
@@ -2780,6 +3866,31 @@ mod tests {
                     .expect("the fixture has capacity")
                     .id()
                     .clone()
+            }
+
+            /// An `AppState` sharing this fixture's registry, so `txn_facts` can be read directly.
+            fn app_state(&self) -> AppState {
+                AppState {
+                    token: None,
+                    store: self.fixture.store.clone(),
+                    release: self.fixture.config.release(),
+                    helper: None,
+                    data: self.fixture.config.data.clone(),
+                    files_root: self.fixture.config.files_root.clone(),
+                    port: 0,
+                    panel_token: self.token.clone(),
+                    boot: 1,
+                    audit: Arc::new(crate::mcp::Audit::new(&self.fixture.config.data)),
+                    supervised: false,
+                    restart: restart::none(),
+                    terminal: self.terminal.clone(),
+                    browser: Arc::new(browser::BrowserRegistry::new(
+                        &self.fixture.config.data,
+                        &self.fixture.config.install,
+                    )),
+                    txns: self.txns.clone(),
+                    bus: None,
+                }
             }
         }
 
@@ -2997,6 +4108,288 @@ mod tests {
                     "an absent target writes no abort audit"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn panel_session_end_requires_panel_token_and_loopback_without_mutation() {
+            let fixture = RouteFixture::new("panel-session-end-auth").await;
+            let id = fixture.working("must remain working", Some("session-a"));
+            let before = fixture.audit().len();
+            let path = "/api/panel/session/session-a/end".to_owned();
+
+            let missing = Request::builder()
+                .method("POST")
+                .uri(&path)
+                .body(Body::empty())
+                .unwrap();
+            let (status, value) = send(fixture.app.clone(), peer(missing)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value["error"], "panel_only");
+
+            let mut remote = fixture.request("POST", &path, None);
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value["error"], "panel_only");
+            assert_eq!(
+                fixture.txns.get(&id).expect("record remains").state(),
+                TxnState::Working
+            );
+            assert_eq!(fixture.audit().len(), before);
+        }
+
+        #[tokio::test]
+        async fn panel_session_end_distinguishes_unknown_and_no_working_session() {
+            let fixture = RouteFixture::new("panel-session-end-absence").await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("POST", "/api/panel/session/session-missing/end", None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+            assert_eq!(value["error"], "unknown_session");
+
+            let live = fixture.open().await;
+            let before = fixture.audit().len();
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("POST", &format!("/api/panel/session/{live}/end"), None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{value}");
+            assert_eq!(value["error"], "no_working_session");
+            assert_eq!(
+                fixture.audit().len(),
+                before,
+                "refused endings write no commit audit"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_session_end_commits_once_returns_receipt_and_keeps_terminal_live() {
+            let fixture = RouteFixture::new("panel-session-end-commit").await;
+            let session = fixture.open().await;
+            let id = fixture.working("finish the recorded work", Some(&session));
+            let before = fixture.audit().len();
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("POST", &format!("/api/panel/session/{session}/end"), None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["txn"], id.as_str());
+            assert_eq!(value["state"], "committed");
+            assert_eq!(
+                fixture.txns.get(&id).expect("receipt retained").state(),
+                TxnState::Committed
+            );
+            assert_eq!(fixture.txns.working_on(&SessionRef::new(&session)), None);
+            let audit = fixture.audit();
+            let rows = &audit[before..];
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert_eq!(rows[0]["tool"], "txn.commit");
+            assert_eq!(rows[0]["event"], "begin");
+            assert_eq!(rows[1]["event"], "end");
+            assert_eq!(rows[1]["outcome"], "committed");
+
+            let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(value["sessions"]
+                .as_array()
+                .expect("sessions")
+                .iter()
+                .any(|entry| entry["id"] == session.as_str()));
+            let after = fixture.audit().len();
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("POST", &format!("/api/panel/session/{session}/end"), None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{value}");
+            assert_eq!(value["error"], "no_working_session");
+            assert_eq!(
+                fixture.audit().len(),
+                after,
+                "a second End cannot commit twice"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_session_end_refuses_before_commit_when_audit_is_unwritable() {
+            let fixture = RouteFixture::new("panel-session-end-audit").await;
+            let id = fixture.working("must remain working", Some("session-a"));
+            let path = fixture.fixture.config.data.join("events.jsonl");
+            fs::write(&path, "").expect("audit starts writable");
+            let backup = fixture
+                .fixture
+                .config
+                .data
+                .join("events.before-session-end");
+            fs::rename(&path, &backup).expect("audit moves aside");
+            fs::create_dir(&path).expect("audit path is occupied");
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("POST", "/api/panel/session/session-a/end", None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{value}");
+            assert_eq!(value["error"], "audit_unwritable");
+            assert_eq!(
+                fixture.txns.get(&id).expect("record remains").state(),
+                TxnState::Working
+            );
+        }
+
+        #[tokio::test]
+        async fn txn_facts_carry_work_session_only_for_live_records() {
+            let fixture = RouteFixture::new("panel-t3-txn-facts").await;
+            let txn_id = fixture.working("browser-only work", None);
+            let work = fixture
+                .txns
+                .get(&txn_id)
+                .unwrap()
+                .work_session()
+                .unwrap()
+                .as_str()
+                .to_owned();
+            assert!(work.starts_with("work-"), "{work}");
+
+            let lines = vec![
+                json!({"id":1,"ts_ms":1_000,"event":"begin","tool":"txn.begin","args":"purpose=browser-only work","txn":txn_id.as_str(),"transport":"loopback"}),
+                json!({"id":2,"ts_ms":1_001,"event":"begin","tool":"browser.open","txn":txn_id.as_str(),"transport":"loopback"}),
+                json!({"id":3,"ts_ms":1_002,"event":"end","ok":true,"txn":txn_id.as_str(),"transport":"loopback"}),
+                json!({"id":4,"ts_ms":2_000,"event":"begin","tool":"txn.begin","args":"purpose=old work","txn":"txn-gone","transport":"loopback"}),
+                json!({"id":5,"ts_ms":2_001,"event":"begin","tool":"files.read","txn":"txn-gone","transport":"loopback"}),
+            ];
+            let facts = txn_facts(&fixture.app_state(), Some(&lines), 3_000);
+            let live = facts
+                .iter()
+                .find(|fact| fact.id == txn_id.as_str())
+                .expect("the live record is listed");
+            assert!(live.retained);
+            assert_eq!(live.work_session.as_deref(), Some(work.as_str()));
+            let audit_only = facts
+                .iter()
+                .find(|fact| fact.id == "txn-gone")
+                .expect("the audit-only record is listed");
+            assert!(!audit_only.retained);
+            assert_eq!(audit_only.work_session, None);
+        }
+
+        #[tokio::test]
+        async fn panel_workspace_selects_events_by_recorded_work_id() {
+            let fixture = RouteFixture::new("panel-t3-workspace-select").await;
+            let txn_id = fixture.working("browser-only work", None);
+            let work = fixture
+                .txns
+                .get(&txn_id)
+                .unwrap()
+                .work_session()
+                .unwrap()
+                .as_str()
+                .to_owned();
+
+            write_audit(
+                &fixture.fixture,
+                &[
+                    json!({"id":1,"ts_ms":1_000,"event":"begin","tool":"txn.begin","args":"purpose=browser-only work","txn":txn_id.as_str(),"transport":"loopback"}),
+                    json!({"id":2,"ts_ms":1_001,"event":"begin","tool":"browser.open","txn":txn_id.as_str(),"transport":"loopback"}),
+                    json!({"id":3,"ts_ms":1_002,"event":"end","ok":true,"txn":txn_id.as_str(),"transport":"loopback"}),
+                    json!({"id":4,"ts_ms":2_000,"event":"begin","tool":"browser.open","transport":"loopback"}),
+                    json!({"id":5,"ts_ms":2_001,"event":"end","ok":true,"transport":"loopback"}),
+                ],
+            );
+
+            let path = format!("/api/panel/workspace?session={work}");
+            let (status, value) =
+                send(fixture.app.clone(), fixture.request("GET", &path, None)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["missing_session"], false, "{value}");
+            assert_eq!(value["selected_session"], work, "{value}");
+            let events = value["events"].as_array().expect("workspace events");
+            assert_eq!(events.len(), 1, "{value}");
+            assert_eq!(events[0]["session"], work, "{value}");
+            let sessions = value["sessions"].as_array().expect("workspace sessions");
+            let work_session = sessions
+                .iter()
+                .find(|session| session["id"] == work)
+                .expect("the work session is listed");
+            assert_eq!(work_session["kind"], "work");
+
+            let wrong = "/api/panel/workspace?session=work-deadbeef-999";
+            let (status, value) =
+                send(fixture.app.clone(), fixture.request("GET", wrong, None)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["missing_session"], true, "{value}");
+            assert_eq!(
+                value["events"].as_array().expect("workspace events").len(),
+                0,
+                "{value}"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_session_end_commits_a_work_record() {
+            let fixture = RouteFixture::new("panel-t3-work-end").await;
+            let txn_id = fixture.working("browser-only work", None);
+            let work = fixture
+                .txns
+                .get(&txn_id)
+                .unwrap()
+                .work_session()
+                .unwrap()
+                .as_str()
+                .to_owned();
+            let before = fixture.audit().len();
+
+            let path = format!("/api/panel/session/{work}/end");
+            let (status, value) =
+                send(fixture.app.clone(), fixture.request("POST", &path, None)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["txn"], txn_id.as_str());
+            assert_eq!(value["state"], "committed");
+            assert_eq!(
+                fixture.txns.get(&txn_id).unwrap().state(),
+                TxnState::Committed
+            );
+            assert_eq!(fixture.txns.working_count(), 0);
+            let audit = fixture.audit();
+            let rows = &audit[before..];
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert_eq!(rows[0]["tool"], "txn.commit");
+            assert_eq!(rows[0]["txn"], txn_id.as_str());
+            assert_eq!(rows[1]["event"], "end");
+            assert_eq!(rows[1]["outcome"], "committed");
+        }
+
+        #[tokio::test]
+        async fn browser_and_terminal_endpoints_refuse_work_ids() {
+            let fixture = RouteFixture::new("panel-t3-refuse-work").await;
+            let _ = fixture.working("browser-only work", None);
+            let work = fixture
+                .txns
+                .working()
+                .first()
+                .unwrap()
+                .work_session()
+                .unwrap()
+                .as_str()
+                .to_owned();
+
+            let path = format!("/api/panel/browser?session={work}");
+            let (status, value) =
+                send(fixture.app.clone(), fixture.request("GET", &path, None)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+            assert_eq!(value["error"], "unknown_session");
+
+            let path = format!("/api/terminal/{work}/read");
+            let (status, value) =
+                send(fixture.app.clone(), fixture.request("GET", &path, None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+            assert_eq!(value["error"], "invalid_session");
         }
 
         #[tokio::test]
@@ -3761,6 +5154,7 @@ mod tests {
                     release: fixture.config.release(),
                     helper: None,
                     data: fixture.config.data.clone(),
+                    files_root: fixture.config.files_root.clone(),
                     port: 0,
                     panel_token: "test-panel-token".to_owned(),
                     boot: 1,
@@ -3771,6 +5165,10 @@ mod tests {
                         fixture.store.clone(),
                         Arc::new(tokio::sync::Mutex::new(())),
                         terminal::Limits::default(),
+                    )),
+                    browser: Arc::new(browser::BrowserRegistry::new(
+                        &fixture.config.data,
+                        &fixture.config.install,
                     )),
                     txns: Arc::new(crate::txns::TxnRegistry::new("close-panel")),
                     bus: None,
@@ -4013,18 +5411,1979 @@ mod tests {
         }
     }
 
+    mod panel_workspace_api {
+        use super::*;
+
+        struct WorkspaceApiFixture {
+            app: Router,
+            token: String,
+            _fixture: Fixture,
+            _txns: Arc<crate::txns::TxnRegistry>,
+        }
+
+        impl WorkspaceApiFixture {
+            async fn new(label: &str) -> Self {
+                let fixture = fixture(label, None);
+                fixture.store.save(&fixture.store.initial()).unwrap();
+                let (app, txns) = fixture.app_and_txns();
+                txns.begin(
+                    Holder::install(),
+                    "workspace session",
+                    Some(SessionRef::new("session-a")),
+                    None,
+                    now_ms(),
+                )
+                .expect("the workspace fixture has transaction capacity");
+
+                let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
+                assert_eq!(status, StatusCode::OK);
+                let token = panel_meta(&html).expect("the panel supplies its boot token");
+
+                let mut lines = Vec::new();
+                for index in 0_u64..55 {
+                    let id = index * 2 + 1;
+                    let at = 1_700_000_000_000 + index * 1_000;
+                    lines.push(call_begin(
+                        id,
+                        at,
+                        "terminal.write",
+                        Some("session=session-a command=echo workspace"),
+                    ));
+                    lines.push(call_end(id, at + 1, true, None));
+                }
+                for index in 0_u64..2 {
+                    let id = index * 2 + 1_000;
+                    let at = 1_700_000_100_000 + index * 1_000;
+                    lines.push(call_begin(id, at, "files.read", Some("path=/tmp/notes")));
+                    lines.push(call_end(id, at + 1, true, None));
+                }
+                write_audit(&fixture, &lines);
+
+                Self {
+                    app,
+                    token,
+                    _fixture: fixture,
+                    _txns: txns,
+                }
+            }
+
+            fn request(&self, query: &str, token: Option<&str>, remote: bool) -> Request<Body> {
+                let mut request = Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/panel/workspace{query}"));
+                if let Some(token) = token {
+                    request = request.header(PANEL_TOKEN_HEADER, token);
+                }
+                let mut request = request.body(Body::empty()).expect("the request builds");
+                if remote {
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+                    request
+                } else {
+                    loopback(request)
+                }
+            }
+
+            async fn get(&self, query: &str) -> (StatusCode, Value) {
+                send(
+                    self.app.clone(),
+                    self.request(query, Some(&self.token), false),
+                )
+                .await
+            }
+        }
+
+        fn loopback(mut request: Request<Body>) -> Request<Body> {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
+            request
+        }
+
+        #[tokio::test]
+        async fn panel_workspace_api_requires_panel_token_and_loopback_peer() {
+            let fixture = WorkspaceApiFixture::new("panel-workspace-api-auth").await;
+
+            let (status, value) = send(fixture.app.clone(), fixture.request("", None, false)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value["error"], "unauthorized");
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("", Some(&fixture.token), true),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value["error"], "loopback_only");
+        }
+
+        #[tokio::test]
+        async fn panel_workspace_api_default_response_is_bounded_and_complete() {
+            let fixture = WorkspaceApiFixture::new("panel-workspace-api-default").await;
+
+            let (status, value) = fixture.get("").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let events = value["events"].as_array().expect("workspace events");
+            assert_eq!(events.len(), 50, "the default window is capped: {value}");
+            assert_eq!(value["schema_version"], 1);
+            let source_boot = events[0]["source_boot"]
+                .as_str()
+                .expect("every workspace event names its source boot");
+            assert!(!source_boot.is_empty(), "source boot is present: {value}");
+            for event in events {
+                assert_eq!(event["source_boot"], source_boot);
+                assert_eq!(
+                    event["key"],
+                    format!("{source_boot}:{}", event["id"].as_u64().unwrap())
+                );
+            }
+            assert!(value.get("panel_token").is_none());
+            assert!(
+                value["sessions"].is_array(),
+                "sessions are present: {value}"
+            );
+            assert_eq!(value["counts"]["calls"], 55);
+            assert_eq!(value["truncated"], true);
+            assert_eq!(value["audit_unreadable"], false);
+        }
+
+        #[tokio::test]
+        async fn panel_workspace_api_clamps_requested_limits() {
+            let fixture = WorkspaceApiFixture::new("panel-workspace-api-limits").await;
+
+            let (status, value) = fixture.get("?session=session-a&limit=999").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(
+                value["events"].as_array().expect("workspace events").len(),
+                50
+            );
+            assert_eq!(value["counts"]["calls"], 55);
+            assert_eq!(value["truncated"], true);
+
+            let (status, value) = fixture.get("?session=session-a&limit=0").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(
+                value["events"].as_array().expect("workspace events").len(),
+                1
+            );
+            assert_eq!(value["counts"]["calls"], 55);
+            assert_eq!(value["truncated"], true);
+        }
+
+        #[tokio::test]
+        async fn panel_workspace_api_unknown_session_is_explicitly_missing() {
+            let fixture = WorkspaceApiFixture::new("panel-workspace-api-missing").await;
+
+            let (status, value) = fixture.get("?session=unknown").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["missing_session"], true);
+            assert_eq!(value["selected_session"], Value::Null);
+            assert!(value["events"]
+                .as_array()
+                .expect("workspace events")
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn panel_workspace_api_machine_view_excludes_session_work() {
+            let fixture = WorkspaceApiFixture::new("panel-workspace-api-machine").await;
+
+            let (status, value) = fixture.get("?session=machine").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["machine_work"], true);
+            assert_eq!(value["selected_session"], Value::Null);
+            assert_eq!(value["missing_session"], false);
+            let events = value["events"].as_array().expect("workspace events");
+            assert_eq!(events.len(), 2);
+            assert!(events.iter().all(|event| event["session"].is_null()));
+            assert_eq!(value["counts"]["calls"], 2);
+        }
+    }
+
+    mod panel_ops_api {
+        use super::*;
+
+        /// The Operations view reads the same audit and transaction facts as the workspace API. One
+        /// fixture per test keeps its own store, registry and boot token.
+        struct OpsApiFixture {
+            app: Router,
+            token: String,
+            work: String,
+            _fixture: Fixture,
+            _txns: Arc<crate::txns::TxnRegistry>,
+        }
+
+        impl OpsApiFixture {
+            async fn new(label: &str) -> Self {
+                let fixture = fixture(label, None);
+                fixture.store.save(&fixture.store.initial()).unwrap();
+                let (app, txns) = fixture.app_and_txns();
+                let session_txn = txns
+                    .begin(
+                        Holder::install(),
+                        "terminal work",
+                        Some(SessionRef::new("session-a")),
+                        None,
+                        now_ms(),
+                    )
+                    .expect("the ops fixture has transaction capacity");
+                let work_txn = txns
+                    .begin(Holder::install(), "browser-only work", None, None, now_ms())
+                    .expect("the ops fixture has transaction capacity");
+                let work = txns
+                    .get(work_txn.id())
+                    .unwrap()
+                    .work_session()
+                    .unwrap()
+                    .as_str()
+                    .to_owned();
+
+                let mut lines = Vec::new();
+                let mut session_row = |id, at, tool, ok, outcome: &str| {
+                    let mut line = call_begin(id, at, tool, None);
+                    line["txn"] = json!(session_txn.id().as_str());
+                    lines.push(line);
+                    lines.push(call_end(id, at + 1, ok, None));
+                    let _ = outcome;
+                };
+                session_row(1, 1_700_000_000_000, "runs.exec", true, "exit 0");
+                session_row(2, 1_700_000_001_000, "monitor.probe", false, "failed");
+                session_row(8, 1_700_000_007_000, "browser.open", true, "opened");
+
+                let mut work_row = |id, at, tool, decision, ok| {
+                    let mut line = call_begin(id, at, tool, None);
+                    line["txn"] = json!(work_txn.id().as_str());
+                    line["decision"] = json!(decision);
+                    lines.push(line);
+                    lines.push(call_end(id, at + 1, ok, None));
+                };
+                work_row(3, 1_700_000_002_000, "forward.add", "deny", false);
+                work_row(4, 1_700_000_003_000, "state.get", "allow", true);
+
+                let mut capture = call_begin(5, 1_700_000_004_000, "screen.capture", None);
+                capture["decision"] = json!("deny");
+                lines.push(capture);
+                lines.push(call_end(5, 1_700_000_004_001, false, None));
+                lines.push(call_begin(6, 1_700_000_005_000, "runs.list", None));
+                lines.push(call_end(6, 1_700_000_005_001, true, None));
+                lines.push(call_begin(7, 1_700_000_006_000, "terminal.write", None));
+                lines.push(call_end(7, 1_700_000_006_001, true, None));
+                write_audit(&fixture, &lines);
+
+                let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
+                assert_eq!(status, StatusCode::OK);
+                let token = panel_meta(&html).expect("the panel supplies its boot token");
+
+                Self {
+                    app,
+                    token,
+                    work,
+                    _fixture: fixture,
+                    _txns: txns,
+                }
+            }
+
+            fn request(&self, query: &str, token: Option<&str>, remote: bool) -> Request<Body> {
+                let mut request = Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/panel/ops{query}"));
+                if let Some(token) = token {
+                    request = request.header(PANEL_TOKEN_HEADER, token);
+                }
+                let mut request = request.body(Body::empty()).expect("the request builds");
+                if remote {
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+                } else {
+                    request = loopback(request);
+                }
+                request
+            }
+
+            async fn get(&self, query: &str) -> (StatusCode, Value) {
+                let response = send_raw(
+                    self.app.clone(),
+                    self.request(query, Some(&self.token), false),
+                )
+                .await;
+                (
+                    response.0,
+                    serde_json::from_str(&response.1).unwrap_or(Value::Null),
+                )
+            }
+        }
+
+        fn loopback(mut request: Request<Body>) -> Request<Body> {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
+            request
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_requires_panel_token_and_loopback_peer() {
+            let fixture = OpsApiFixture::new("panel-ops-api-auth").await;
+
+            for token in [None, Some("a-wrong-token")] {
+                let response = send_raw(
+                    fixture.app.clone(),
+                    fixture.request("?session=machine", token, false),
+                )
+                .await;
+                assert_eq!(response.0, StatusCode::FORBIDDEN, "{}", response.1);
+                let value = serde_json::from_str::<Value>(&response.1).unwrap();
+                assert_eq!(value["error"], "unauthorized");
+            }
+
+            let response = send_raw(
+                fixture.app.clone(),
+                fixture.request("?session=machine", Some(&fixture.token), true),
+            )
+            .await;
+            assert_eq!(response.0, StatusCode::FORBIDDEN, "{}", response.1);
+            let value = serde_json::from_str::<Value>(&response.1).unwrap();
+            assert_eq!(value["error"], "loopback_only");
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_selects_only_the_requested_sessions_operations() {
+            let fixture = OpsApiFixture::new("panel-ops-api-session").await;
+
+            let (status, value) = fixture.get("?session=session-a").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["schema_version"], 1);
+            assert_eq!(value["session"], "session-a");
+            assert_eq!(value["machine_work"], false);
+            assert_eq!(value["missing_session"], false);
+            let rows = value["operations"].as_array().expect("operation rows");
+            assert_eq!(rows.len(), 2, "{value}");
+            assert_eq!(rows[0]["tool"], "monitor.probe");
+            assert_eq!(rows[0]["summary"], "Probed an endpoint");
+            assert_eq!(rows[0]["status"], "failed");
+            assert_eq!(rows[1]["tool"], "runs.exec");
+            for row in rows {
+                assert_eq!(row["session"], "session-a");
+            }
+            assert!(value.to_string().find(&fixture.token).is_none());
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_machine_returns_only_unattributed_operations() {
+            let fixture = OpsApiFixture::new("panel-ops-api-machine").await;
+
+            let (status, value) = fixture.get("?session=machine").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["machine_work"], true);
+            assert_eq!(value["session"], Value::Null);
+            let rows = value["operations"].as_array().expect("operation rows");
+            assert_eq!(rows.len(), 2, "{value}");
+            assert_eq!(
+                rows[0]["tool"], "runs.list",
+                "newest-first across the filtered window"
+            );
+            assert_eq!(rows[1]["tool"], "screen.capture");
+            assert_eq!(rows[1]["status"], "refused");
+            for row in rows {
+                assert_eq!(row["session"], Value::Null, "{row}");
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_work_session_keeps_its_own_operations() {
+            let fixture = OpsApiFixture::new("panel-ops-api-work").await;
+
+            let (status, value) = fixture.get(&format!("?session={}", fixture.work)).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["session"], fixture.work);
+            let rows = value["operations"].as_array().expect("operation rows");
+            assert_eq!(rows.len(), 2, "{value}");
+            assert_eq!(rows[0]["tool"], "state.get");
+            assert_eq!(rows[0]["status"], "ok");
+            assert_eq!(rows[1]["tool"], "forward.add");
+            assert_eq!(rows[1]["status"], "refused");
+            for row in rows {
+                assert_eq!(row["session"], fixture.work);
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_unknown_session_is_explicit_with_no_rows() {
+            let fixture = OpsApiFixture::new("panel-ops-api-missing").await;
+
+            let (status, value) = fixture.get("?session=work-deadbeef-999").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["missing_session"], true);
+            assert_eq!(value["session"], Value::Null);
+            assert_eq!(
+                value["operations"]
+                    .as_array()
+                    .expect("operation rows")
+                    .len(),
+                0
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_clamps_the_limit_to_one_through_fifty() {
+            let fixture = OpsApiFixture::new("panel-ops-api-limit").await;
+
+            let (status, value) = fixture.get("?session=machine&limit=0").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(
+                value["operations"]
+                    .as_array()
+                    .expect("operation rows")
+                    .len(),
+                1
+            );
+
+            let (status, value) = fixture.get("?session=machine&limit=999").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(
+                value["operations"]
+                    .as_array()
+                    .expect("operation rows")
+                    .len()
+                    <= 50
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_ops_api_refuses_unknown_and_duplicate_parameters() {
+            let fixture = OpsApiFixture::new("panel-ops-api-query").await;
+
+            for query in [
+                "?session=machine&root=workspace",
+                "?session=machine&session=session-a",
+                "?session=machine&limit=oops",
+                "?session=machine&limit=1&limit=2",
+            ] {
+                let (status, value) = fixture.get(query).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {value}");
+                assert_eq!(value["error"], "bad_query", "{query}");
+            }
+            assert_eq!(
+                panel_ops_query(Some("session=machine&limit=2")),
+                Ok((Some("machine".to_owned()), Some(2)))
+            );
+        }
+    }
+
+    mod panel_files_api {
+        use super::*;
+
+        /// One fixture per test: the app, this boot's panel token, and the workspace the listing is
+        /// sandboxed to. Requests are `GET /api/panel/files` with the token in the panel header.
+        struct FilesApiFixture {
+            app: Router,
+            token: String,
+            root: PathBuf,
+            _fixture: Fixture,
+        }
+
+        impl FilesApiFixture {
+            async fn new(label: &str) -> Self {
+                let fixture = fixture(label, None);
+                fixture.store.save(&fixture.store.initial()).unwrap();
+                let root = fixture.config.files_root.clone();
+                fs::write(root.join("bravo.txt"), b"second").expect("the second file fixture");
+                fs::write(root.join("alpha.txt"), b"first").expect("the first file fixture");
+                fs::create_dir(root.join("sub")).expect("the subdirectory fixture");
+                fs::write(root.join("sub").join("inner.txt"), b"inner")
+                    .expect("the nested file fixture");
+                let app = fixture.app();
+                let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
+                assert_eq!(status, StatusCode::OK, "{html}");
+                let token = panel_meta(&html).expect("the panel supplies its boot token");
+                Self {
+                    app,
+                    token,
+                    root,
+                    _fixture: fixture,
+                }
+            }
+
+            /// The request the panel's script would send: loopback, this boot's token in the panel
+            /// header, and a raw query already carrying its leading `?` (or empty).
+            fn request(&self, query: &str, token: Option<&str>, remote: bool) -> Request<Body> {
+                let mut request = Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/panel/files{query}"));
+                if let Some(token) = token {
+                    request = request.header(PANEL_TOKEN_HEADER, token);
+                }
+                let mut request = request
+                    .body(Body::empty())
+                    .expect("the files request builds");
+                if remote {
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+                    request
+                } else {
+                    loopback(request)
+                }
+            }
+
+            async fn get(&self, query: &str) -> (StatusCode, Value) {
+                send(
+                    self.app.clone(),
+                    self.request(query, Some(&self.token), false),
+                )
+                .await
+            }
+
+            async fn get_raw(&self, query: &str) -> (StatusCode, String) {
+                send_raw(
+                    self.app.clone(),
+                    self.request(query, Some(&self.token), false),
+                )
+                .await
+            }
+        }
+
+        fn loopback(mut request: Request<Body>) -> Request<Body> {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
+            request
+        }
+
+        /// The panel names the workspace by its literal label; no response may carry a host path.
+        fn assert_no_host_path(body: &str, root: &Path) {
+            let root_text = root.to_str().expect("the fixture root is UTF-8");
+            assert!(
+                !body.contains(root_text),
+                "the body carries the absolute root: {body}"
+            );
+            let host = root
+                .parent()
+                .and_then(Path::to_str)
+                .expect("the fixture directory is UTF-8");
+            assert!(
+                !body.contains(host),
+                "the body carries the host directory: {body}"
+            );
+        }
+
+        /// The refusal sentences are this API's own fixed vocabulary: the capability's sentence can
+        /// name what the filesystem said, so it never reaches the wire.
+        const REFUSAL_SENTENCES: [&str; 5] = [
+            "the path must stay inside the workspace",
+            "the request named an unknown or malformed parameter",
+            "the workspace has no such directory",
+            "the path is not a directory",
+            "the directory has too many entries to list",
+        ];
+
+        #[tokio::test]
+        async fn panel_files_api_requires_panel_token_and_loopback_peer() {
+            let fixture = FilesApiFixture::new("panel-files-auth").await;
+            let wrong = "0".repeat(64);
+
+            for token in [None, Some(wrong.as_str())] {
+                let (status, value) =
+                    send(fixture.app.clone(), fixture.request("", token, false)).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+                assert_eq!(value, json!({ "error": "unauthorized" }));
+            }
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("", Some(&fixture.token), true),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value, json!({ "error": "loopback_only" }));
+        }
+
+        #[tokio::test]
+        async fn panel_files_api_lists_the_root_sorted_without_absolute_paths() {
+            let fixture = FilesApiFixture::new("panel-files-root").await;
+            let (status, body) = fixture.get_raw("").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the listing is JSON");
+
+            assert_eq!(value["root"], "workspace");
+            assert_eq!(value["path"], "", "the empty path lists the root itself");
+            assert_eq!(value["truncated"], false);
+
+            let entries = value["entries"].as_array().expect("the entries array");
+            let facts: Vec<(&str, &str, u64)> = entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["name"].as_str().expect("a name"),
+                        entry["kind"].as_str().expect("a kind"),
+                        entry["len"].as_u64().expect("a length"),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                facts,
+                vec![
+                    ("alpha.txt", "file", 5),
+                    ("bravo.txt", "file", 6),
+                    ("sub", "directory", 0),
+                ],
+                "the capability sorts by name and kinds are the wire words: {value}"
+            );
+            assert_no_host_path(&body, &fixture.root);
+            assert!(
+                !body.contains('\u{FFFD}'),
+                "no replacement character stands in for a name: {body}"
+            );
+            assert!(
+                !body.contains("\"content\""),
+                "the listing carries no file bytes: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_files_api_lists_a_subdirectory_and_echoes_a_normalised_path() {
+            let fixture = FilesApiFixture::new("panel-files-sub").await;
+
+            let (status, value) = fixture.get("?path=sub").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["path"], "sub");
+            let entries = value["entries"].as_array().expect("the entries array");
+            assert_eq!(entries.len(), 1, "{value}");
+            assert_eq!(entries[0]["name"], "inner.txt");
+            assert_eq!(entries[0]["kind"], "file");
+            assert_eq!(entries[0]["len"], 5);
+
+            let (status, value) = fixture.get("?path=./sub/").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(
+                value["path"], "sub",
+                "the echo is normalised, not echoed raw"
+            );
+            assert_eq!(value["entries"][0]["name"], "inner.txt");
+        }
+
+        #[tokio::test]
+        async fn panel_files_api_refuses_bad_paths_without_host_detail() {
+            let fixture = FilesApiFixture::new("panel-files-refusals").await;
+
+            for (query, expected_status, expected_code) in [
+                ("?path=..", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=/etc", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=a/../../etc", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=..%2Fetc", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=a%00b", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=a%FFb", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=%", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=%0", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=%GG", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=sub&path=sub", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=sub&limit=1", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?root=shared", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=missing", StatusCode::NOT_FOUND, "not_found"),
+                (
+                    "?path=alpha.txt",
+                    StatusCode::BAD_REQUEST,
+                    "not_a_directory",
+                ),
+            ] {
+                let (status, body) = fixture.get_raw(query).await;
+                assert_eq!(status, expected_status, "{query}: {body}");
+                let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+                assert_eq!(value["error"], expected_code, "{query}: {value}");
+                assert_no_host_path(&body, &fixture.root);
+                let detail = value["detail"].as_str().expect("a fixed sentence");
+                assert!(
+                    REFUSAL_SENTENCES.contains(&detail),
+                    "{query}: the capability's own message never reaches the wire: {detail}"
+                );
+                let mut keys: Vec<&str> = value
+                    .as_object()
+                    .expect("a refusal object")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                keys.sort_unstable();
+                assert_eq!(
+                    keys,
+                    ["detail", "error"],
+                    "{query}: the refusal shape is exact: {value}"
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn panel_files_api_refuses_an_escaping_symlink_and_a_non_utf8_name() {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::symlink;
+
+            let fixture = FilesApiFixture::new("panel-files-hostile").await;
+            let outside = fixture._fixture._dir.join("outside");
+            fs::create_dir_all(&outside).expect("the outside directory fixture");
+            fs::write(outside.join("secret.txt"), b"do not list").expect("the outside secret");
+            symlink(&outside, fixture.root.join("escape")).expect("the escaping symlink");
+            fs::create_dir(fixture.root.join("odd")).expect("the odd-name directory");
+            fs::write(
+                fixture
+                    .root
+                    .join("odd")
+                    .join(OsStr::from_bytes(b"bad\xffname")),
+                b"x",
+            )
+            .expect("the non-UTF-8 name fixture");
+
+            // A symlink is listed at its parent as itself; its target is never named or followed.
+            let (status, value) = fixture.get("").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let escape = value["entries"]
+                .as_array()
+                .expect("the entries array")
+                .iter()
+                .find(|entry| entry["name"] == "escape")
+                .expect("the symlink is listed by its own name");
+            assert_eq!(escape["kind"], "other");
+            assert_eq!(escape["len"], 0);
+
+            let (status, body) = fixture.get_raw("?path=escape").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+            assert_eq!(value["error"], "bad_path");
+            assert!(
+                !body.contains("secret") && !body.contains("outside"),
+                "an escaping target is never named: {body}"
+            );
+
+            let (status, body) = fixture.get_raw("?path=odd").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+            assert_eq!(value["error"], "invalid_name");
+            assert!(
+                !body.contains("bad"),
+                "a name that is not UTF-8 is never echoed: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_files_api_refuses_a_directory_over_the_cap_instead_of_truncating() {
+            let fixture = FilesApiFixture::new("panel-files-cap").await;
+            let many = fixture.root.join("many");
+            fs::create_dir(&many).expect("the oversized directory fixture");
+            for index in 0..=capabilities::files::MAX_LIST_ENTRIES {
+                fs::write(many.join(format!("entry-{index:05}.txt")), b"")
+                    .expect("an entry fixture");
+            }
+
+            let (status, body) = fixture.get_raw("?path=many").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+            assert_eq!(value["error"], "too_many_entries");
+            assert!(
+                value.get("entries").is_none(),
+                "a refused listing carries no prefix: {value}"
+            );
+            assert!(
+                !body.contains("entry-"),
+                "no partial listing leaks out: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_files_api_answer_is_bounded_and_has_no_read_or_write_fields() {
+            let fixture = FilesApiFixture::new("panel-files-bounded").await;
+            let (status, value) = fixture.get("").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+
+            let object = value.as_object().expect("the answer is an object");
+            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["entries", "path", "root", "truncated"]);
+
+            let entries = value["entries"].as_array().expect("the entries array");
+            assert!(entries.len() <= capabilities::files::MAX_LIST_ENTRIES);
+            for entry in entries {
+                let mut keys: Vec<&str> = entry
+                    .as_object()
+                    .expect("an entry is an object")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                keys.sort_unstable();
+                assert_eq!(
+                    keys,
+                    ["kind", "len", "name"],
+                    "an entry carries no bytes, path or target: {entry}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_files_api_never_lists_or_names_the_shared_root() {
+            let mut fixture = fixture("panel-files-shared", None);
+            fixture.store.save(&fixture.store.initial()).unwrap();
+            let shared = fixture._dir.join("shared");
+            fs::create_dir_all(&shared).expect("the shared root fixture");
+            fs::write(shared.join("operator-secret.txt"), b"shared bytes")
+                .expect("the shared secret fixture");
+            fixture.config.files_shared_root = Some(shared.clone());
+            fs::write(fixture.config.files_root.join("workspace.txt"), b"here")
+                .expect("the workspace fixture");
+
+            let app = fixture.app();
+            let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            let token = panel_meta(&html).expect("the panel supplies its boot token");
+            let request = |query: &str| {
+                let request = Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/panel/files{query}"))
+                    .header(PANEL_TOKEN_HEADER, &token)
+                    .body(Body::empty())
+                    .expect("the files request builds");
+                loopback(request)
+            };
+
+            let (status, body) = send_raw(app.clone(), request("")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(
+                !body.contains("operator-secret") && !body.contains("shared bytes"),
+                "the shared root is neither listed nor read: {body}"
+            );
+            assert_no_host_path(&body, &fixture.config.files_root);
+            assert!(
+                !body.contains(shared.to_str().expect("the shared root is UTF-8")),
+                "the shared root path is never named: {body}"
+            );
+
+            let (status, body) = send_raw(app, request("?root=shared")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+            assert_eq!(
+                value["error"], "bad_query",
+                "a root selector is not a parameter this API accepts"
+            );
+        }
+
+        /// The preview route shares the panel gate and the one-parameter query, but serves bytes.
+        impl FilesApiFixture {
+            fn preview_request(
+                &self,
+                query: &str,
+                token: Option<&str>,
+                remote: bool,
+            ) -> Request<Body> {
+                let mut request = Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/panel/files/preview{query}"));
+                if let Some(token) = token {
+                    request = request.header(PANEL_TOKEN_HEADER, token);
+                }
+                let mut request = request
+                    .body(Body::empty())
+                    .expect("the preview request builds");
+                if remote {
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+                    request
+                } else {
+                    loopback(request)
+                }
+            }
+
+            async fn preview_get(&self, query: &str) -> (StatusCode, Value) {
+                send(
+                    self.app.clone(),
+                    self.preview_request(query, Some(&self.token), false),
+                )
+                .await
+            }
+
+            async fn preview_get_raw(&self, query: &str) -> (StatusCode, String) {
+                send_raw(
+                    self.app.clone(),
+                    self.preview_request(query, Some(&self.token), false),
+                )
+                .await
+            }
+        }
+
+        /// The preview's own fixed refusal sentences; the capability's words never reach the wire.
+        const PREVIEW_REFUSAL_SENTENCES: [&str; 7] = [
+            "the path must stay inside the workspace",
+            "the request named an unknown or malformed parameter",
+            "the path resolves outside the workspace",
+            "the file is not UTF-8 text",
+            "the file is too large to preview",
+            "the workspace has no such file",
+            "the workspace could not be read",
+        ];
+
+        #[test]
+        fn preview_cap_is_sixty_four_kib() {
+            assert_eq!(PREVIEW_MAX_BYTES, 64 * 1024);
+        }
+
+        #[tokio::test]
+        async fn preview_requires_panel_token_and_loopback_peer() {
+            let fixture = FilesApiFixture::new("panel-preview-auth").await;
+            let wrong = "0".repeat(64);
+
+            for token in [None, Some(wrong.as_str())] {
+                let (status, value) = send(
+                    fixture.app.clone(),
+                    fixture.preview_request("?path=alpha.txt", token, false),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+                assert_eq!(value, json!({ "error": "unauthorized" }));
+            }
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.preview_request("?path=alpha.txt", Some(&fixture.token), true),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+            assert_eq!(value, json!({ "error": "loopback_only" }));
+        }
+
+        #[tokio::test]
+        async fn preview_answers_utf8_text_with_the_documented_shape() {
+            let fixture = FilesApiFixture::new("panel-preview-utf8").await;
+            fs::write(fixture.root.join("hello.txt"), "hello\n").expect("the text fixture");
+
+            let (status, body) = fixture.preview_get_raw("?path=hello.txt").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the preview is JSON");
+            assert_eq!(
+                value,
+                json!({
+                    "root": "workspace",
+                    "path": "hello.txt",
+                    "encoding": "utf8",
+                    "bytes": 6,
+                    "truncated": false,
+                    "text": "hello\n",
+                })
+            );
+            let mut keys: Vec<&str> = value
+                .as_object()
+                .expect("the answer is an object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["bytes", "encoding", "path", "root", "text", "truncated"]
+            );
+            assert_no_host_path(&body, &fixture.root);
+            assert!(
+                !body.contains("write") && !body.contains("content"),
+                "a preview carries no write field or second byte field: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn preview_echoes_a_normalised_path() {
+            let fixture = FilesApiFixture::new("panel-preview-path").await;
+            let (status, value) = fixture.preview_get("?path=./sub/inner.txt").await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["root"], "workspace");
+            assert_eq!(value["path"], "sub/inner.txt");
+            assert_eq!(value["text"], "inner");
+            assert_eq!(value["bytes"], 5);
+            assert_eq!(value["truncated"], false);
+        }
+
+        #[tokio::test]
+        async fn preview_truncates_a_file_over_the_cap() {
+            let fixture = FilesApiFixture::new("panel-preview-cap").await;
+            let content = "a".repeat(PREVIEW_MAX_BYTES + 16);
+            fs::write(fixture.root.join("big.txt"), &content).expect("the oversized fixture");
+
+            let (status, body) = fixture.preview_get_raw("?path=big.txt").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the preview is JSON");
+            assert_eq!(value["path"], "big.txt");
+            assert_eq!(value["encoding"], "utf8");
+            assert_eq!(value["bytes"], PREVIEW_MAX_BYTES);
+            assert_eq!(value["truncated"], true);
+            assert_eq!(
+                value["text"].as_str().expect("text is a string").len(),
+                PREVIEW_MAX_BYTES
+            );
+            assert_eq!(value["text"], "a".repeat(PREVIEW_MAX_BYTES));
+            assert_no_host_path(&body, &fixture.root);
+        }
+
+        #[tokio::test]
+        async fn preview_refuses_non_utf8_content_as_not_text() {
+            let fixture = FilesApiFixture::new("panel-preview-not-text").await;
+            fs::write(fixture.root.join("binary.bin"), b"ok\xff\xfe").expect("the binary fixture");
+
+            let (status, body) = fixture.preview_get_raw("?path=binary.bin").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+            assert_eq!(value["error"], "not_text");
+            assert!(
+                PREVIEW_REFUSAL_SENTENCES.contains(&value["detail"].as_str().expect("a sentence")),
+                "the fixed vocabulary is used, not the capability's words: {value}"
+            );
+            let mut keys: Vec<&str> = value
+                .as_object()
+                .expect("a refusal object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["detail", "error"], "{value}");
+            assert_no_host_path(&body, &fixture.root);
+            assert!(!body.contains('\u{FFFD}'), "no byte dump: {body}");
+        }
+
+        #[tokio::test]
+        async fn preview_refuses_bad_paths_without_host_detail() {
+            let fixture = FilesApiFixture::new("panel-preview-refusals").await;
+
+            for (query, expected_status, expected_code) in [
+                ("?path=/etc/passwd", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=..", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=../alpha.txt", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=..%2Falpha.txt", StatusCode::BAD_REQUEST, "bad_path"),
+                (
+                    "?path=sub/../../alpha.txt",
+                    StatusCode::BAD_REQUEST,
+                    "bad_path",
+                ),
+                ("?path=a%00b", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=sub", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=", StatusCode::BAD_REQUEST, "bad_path"),
+                ("?path=a%FFb", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=%", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=%GG", StatusCode::BAD_REQUEST, "bad_query"),
+                (
+                    "?path=alpha.txt&path=bravo.txt",
+                    StatusCode::BAD_REQUEST,
+                    "bad_query",
+                ),
+                (
+                    "?path=alpha.txt&limit=1",
+                    StatusCode::BAD_REQUEST,
+                    "bad_query",
+                ),
+                ("?root=shared", StatusCode::BAD_REQUEST, "bad_query"),
+                ("?path=missing.txt", StatusCode::NOT_FOUND, "not_found"),
+            ] {
+                let (status, body) = fixture.preview_get_raw(query).await;
+                assert_eq!(status, expected_status, "{query}: {body}");
+                let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+                assert_eq!(value["error"], expected_code, "{query}: {value}");
+                assert_no_host_path(&body, &fixture.root);
+                let detail = value["detail"].as_str().expect("a fixed sentence");
+                assert!(
+                    PREVIEW_REFUSAL_SENTENCES.contains(&detail),
+                    "{query}: the fixed vocabulary is used: {detail}"
+                );
+                let mut keys: Vec<&str> = value
+                    .as_object()
+                    .expect("a refusal object")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                keys.sort_unstable();
+                assert_eq!(keys, ["detail", "error"], "{query}: {value}");
+            }
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn preview_refuses_an_escaping_symlink_without_naming_its_target() {
+            use std::os::unix::fs::symlink;
+
+            let fixture = FilesApiFixture::new("panel-preview-symlink").await;
+            let outside = fixture._fixture._dir.join("outside");
+            fs::create_dir_all(&outside).expect("the outside directory fixture");
+            fs::write(outside.join("secret.txt"), b"do not read").expect("the outside secret");
+            symlink(outside.join("secret.txt"), fixture.root.join("escape"))
+                .expect("the escaping file symlink");
+
+            let (status, body) = fixture.preview_get_raw("?path=escape").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let value: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+            assert_eq!(value["error"], "outside_workspace");
+            assert!(
+                !body.contains("secret.txt")
+                    && !body.contains(outside.to_str().expect("the outside path is UTF-8")),
+                "the escaping target is never named: {body}"
+            );
+            assert_no_host_path(&body, &fixture.root);
+        }
+    }
+
+    mod panel_browser_api {
+        use super::*;
+
+        struct BrowserApiFixture {
+            app: Router,
+            token: String,
+            browser: Arc<browser::BrowserRegistry>,
+            terminal: Arc<terminal::PtyRegistry>,
+            txns: Arc<crate::txns::TxnRegistry>,
+            _fixture: Fixture,
+        }
+
+        impl BrowserApiFixture {
+            async fn new(label: &str) -> Self {
+                let fixture = fixture(label, None);
+                let chrome = install_failing_chrome(&fixture);
+                Self::with_chrome(fixture, chrome).await
+            }
+
+            async fn with_chrome(fixture: Fixture, chrome: PathBuf) -> Self {
+                fixture.store.save(&fixture.store.initial()).unwrap();
+                let browser = Arc::new(browser::BrowserRegistry::with_chrome(
+                    &fixture.config.data,
+                    chrome,
+                ));
+                let (app, routed_browser, txns) =
+                    fixture.app_and_txns_with_browser(Arc::clone(&browser));
+                assert!(
+                    Arc::ptr_eq(&browser, &routed_browser),
+                    "the panel router must retain the exact headless-only fixture registry"
+                );
+                let terminal = PANEL_TEST_TERMINAL
+                    .with(|slot| {
+                        slot.borrow_mut()
+                            .take()
+                            .and_then(|terminal| terminal.upgrade())
+                    })
+                    .expect("the actual router retains its real terminal service");
+                let (status, html) = send_raw(app.clone(), local(get("/panel", None))).await;
+                assert_eq!(status, StatusCode::OK);
+                let token = panel_meta(&html).expect("the panel supplies its boot token");
+                Self {
+                    app,
+                    token,
+                    browser,
+                    terminal,
+                    txns,
+                    _fixture: fixture,
+                }
+            }
+
+            fn request(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<Value>,
+                token: Option<&str>,
+                remote: bool,
+            ) -> Request<Body> {
+                let mut request = Request::builder().method(method).uri(path);
+                if let Some(token) = token {
+                    request = request.header(PANEL_TOKEN_HEADER, token);
+                }
+                let mut request = if let Some(body) = body {
+                    request
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .expect("the request builds")
+                } else {
+                    request.body(Body::empty()).expect("the request builds")
+                };
+                if remote {
+                    request
+                        .extensions_mut()
+                        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+                    request
+                } else {
+                    local(request)
+                }
+            }
+
+            async fn call(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<Value>,
+            ) -> (StatusCode, Value) {
+                send(
+                    self.app.clone(),
+                    self.request(method, path, body, Some(&self.token), false),
+                )
+                .await
+            }
+
+            async fn session(&self) -> String {
+                let (status, value) = self
+                    .call(
+                        "POST",
+                        "/api/terminal/create",
+                        Some(json!({"kind": "pty", "shell": "/bin/cat"})),
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{value}");
+                value["id"].as_str().expect("a live session id").to_owned()
+            }
+
+            async fn list(&self, session: &str) -> Vec<String> {
+                let (status, value) = self
+                    .call(
+                        "GET",
+                        &format!("/api/panel/browser?session={session}"),
+                        None,
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{value}");
+                value["targets"]
+                    .as_array()
+                    .expect("targets")
+                    .iter()
+                    .filter_map(|target| target["id"].as_str().map(str::to_owned))
+                    .collect()
+            }
+
+            fn audit(&self) -> Vec<Value> {
+                fs::read_to_string(self._fixture.config.data.join("events.jsonl"))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect()
+            }
+        }
+
+        fn local(mut request: Request<Body>) -> Request<Body> {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
+            request
+        }
+
+        /// A fixture-local executable that exits before DevTools answers. It is pinned into an
+        /// explicit headless-only registry, so inherited browser environment cannot escape the test.
+        fn install_failing_chrome(fixture: &Fixture) -> PathBuf {
+            let current = fixture.config.install.join("browser").join("current");
+            fs::create_dir_all(&current).expect("the fixture browser directory is creatable");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+
+                let chrome = current.join("chrome");
+                fs::write(&chrome, "#!/bin/sh\nexit 1\n").expect("the fake Chrome is written");
+                fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755))
+                    .expect("the fake Chrome is executable");
+                chrome
+            }
+            #[cfg(not(unix))]
+            {
+                let chrome = current.join("chrome.exe");
+                fs::write(&chrome, b"not a Windows executable")
+                    .expect("the fake Chrome is written");
+                chrome
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_browser_api_requires_panel_token_and_loopback_peer() {
+            let fixture = BrowserApiFixture::new("panel-browser-api-auth").await;
+            let routes = [
+                ("GET", "/api/panel/browser", None),
+                (
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(json!({"url": "https://example.com"})),
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/navigate",
+                    Some(json!({"target": "target-a", "url": "https://example.com"})),
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/close",
+                    Some(json!({"target": "target-a"})),
+                ),
+                ("POST", "/api/panel/browser/stop", None),
+                ("GET", "/api/panel/browser/cast?target=target-a", None),
+                ("GET", "/api/panel/browser/screenshot?target=target-a", None),
+                (
+                    "POST",
+                    "/api/panel/browser/cast/stop",
+                    Some(json!({"target": "target-a"})),
+                ),
+            ];
+
+            for (method, path, body) in routes {
+                let (status, value) = send(
+                    fixture.app.clone(),
+                    fixture.request(method, path, body.clone(), None, false),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
+                assert_eq!(value["error"], "panel_only", "{method} {path}: {value}");
+
+                let (status, value) = send(
+                    fixture.app.clone(),
+                    fixture.request(method, path, body, Some(&fixture.token), true),
+                )
+                .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
+                assert_eq!(value["error"], "panel_only", "{method} {path}: {value}");
+            }
+        }
+
+        #[tokio::test]
+        async fn panel_browser_api_rejects_empty_inputs_before_launching_chrome() {
+            let fixture = BrowserApiFixture::new("panel-browser-api-validation").await;
+            let cases: [(&str, &str, Option<Value>, &str); 8] = [
+                (
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(json!({"url": "  ", "session": "machine"})),
+                    "invalid_url",
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/navigate",
+                    Some(json!({"target": "", "url": "https://example.com", "session": "machine"})),
+                    "invalid_target",
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/navigate",
+                    Some(json!({"target": "target-a", "url": "", "session": "machine"})),
+                    "invalid_url",
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/close",
+                    Some(json!({"target": "  ", "session": "machine"})),
+                    "invalid_target",
+                ),
+                (
+                    "GET",
+                    "/api/panel/browser/cast?session=machine",
+                    None,
+                    "invalid_target",
+                ),
+                (
+                    "GET",
+                    "/api/panel/browser/cast?target=&session=machine",
+                    None,
+                    "invalid_target",
+                ),
+                (
+                    "GET",
+                    "/api/panel/browser/screenshot?target=&session=machine",
+                    None,
+                    "invalid_target",
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/cast/stop",
+                    Some(json!({"target": "", "session": "machine"})),
+                    "invalid_target",
+                ),
+            ];
+
+            for (method, path, body, code) in cases {
+                let (status, value) = fixture.call(method, path, body).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {value}");
+                assert_eq!(value["error"], code, "{method} {path}: {value}");
+            }
+            assert!(fixture.audit().is_empty(), "validation does not dispatch");
+        }
+
+        #[tokio::test]
+        async fn panel_browser_api_requires_an_explicit_session_scope() {
+            let fixture = BrowserApiFixture::new("panel-browser-api-session-required").await;
+            for (method, path, body) in [
+                ("GET", "/api/panel/browser".to_owned(), None),
+                (
+                    "POST",
+                    "/api/panel/browser/open".to_owned(),
+                    Some(json!({"url": "https://example.com"})),
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/navigate".to_owned(),
+                    Some(json!({"target": "target-a", "url": "https://example.com"})),
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/close".to_owned(),
+                    Some(json!({"target": "target-a"})),
+                ),
+                (
+                    "GET",
+                    "/api/panel/browser/cast?target=target-a".to_owned(),
+                    None,
+                ),
+                (
+                    "GET",
+                    "/api/panel/browser/screenshot?target=target-a".to_owned(),
+                    None,
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/cast/stop".to_owned(),
+                    Some(json!({"target": "target-a"})),
+                ),
+            ] {
+                let (status, value) = fixture.call(method, &path, body).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {value}");
+                assert_eq!(value["error"], "invalid_session", "{value}");
+            }
+            assert!(
+                fixture.audit().is_empty(),
+                "scope validation does not dispatch or audit"
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn panel_browser_api_target_ownership_is_sufficient_session_evidence() {
+            let Some(chrome) = browser::chrome_or_skip() else {
+                return;
+            };
+            let _gate = browser::launch_gate().await;
+            let fixture = BrowserApiFixture::with_chrome(
+                fixture("panel-browser-api-owner-only-evidence", None),
+                chrome,
+            )
+            .await;
+            let session = "session-owned-only";
+            let wrong_session = "session-owned-only-wrong";
+            let target = fixture
+                .browser
+                .open_owned(
+                    "data:text/html,<title>ownership only</title>",
+                    Some(session.to_owned()),
+                )
+                .await
+                .expect("the registry records target ownership without other Session evidence");
+
+            assert!(
+                fixture
+                    .terminal
+                    .list()
+                    .iter()
+                    .all(|entry| entry.id.as_str() != session),
+                "the owning Session has no live Terminal"
+            );
+            assert!(
+                fixture
+                    .txns
+                    .working()
+                    .iter()
+                    .all(|txn| txn.session().map(|entry| entry.as_str()) != Some(session)),
+                "the owning Session has no working transaction"
+            );
+            assert!(
+                fixture
+                    .audit()
+                    .iter()
+                    .all(|row| !row.to_string().contains(session)),
+                "the owning Session has no audit row"
+            );
+
+            let (status, value) = fixture
+                .call(
+                    "GET",
+                    &format!("/api/panel/browser/screenshot?target={target}&session={session}"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["target"], target);
+            assert_eq!(value["stream"], false);
+            assert!(!value["data"].as_str().expect("screenshot data").is_empty());
+
+            let (status, value) = fixture
+                .call(
+                    "GET",
+                    &format!("/api/panel/browser/cast?target={target}&session={wrong_session}"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+            assert_eq!(value["error"], "unknown_session", "{value}");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn panel_browser_api_isolates_targets_by_session_and_machine_work() {
+            let Some(chrome) = browser::chrome_or_skip() else {
+                return;
+            };
+            let _gate = browser::launch_gate().await;
+            let fixture = BrowserApiFixture::with_chrome(
+                fixture("panel-browser-api-owned-targets", None),
+                chrome,
+            )
+            .await;
+            let session_a = fixture.session().await;
+            let session_b = fixture.session().await;
+            let open = |session: &str, title: &str| json!({"url": format!("data:text/html,<title>{title}</title>"), "session": session});
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(open(&session_a, "A")),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let target_a = value["target"].as_str().expect("A target").to_owned();
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(open(&session_b, "B")),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let target_b = value["target"].as_str().expect("B target").to_owned();
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(open("machine", "Machine")),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            let machine_target = value["target"].as_str().expect("Machine target").to_owned();
+            let pre_change_target = fixture
+                .browser
+                .open("data:text/html,<title>Pre-change</title>")
+                .await
+                .expect("an unattributed registry caller opens a tab");
+
+            assert_eq!(fixture.list(&session_a).await, vec![target_a.clone()]);
+            assert_eq!(fixture.list(&session_b).await, vec![target_b.clone()]);
+            let machine_ids = fixture.list("machine").await;
+            assert!(
+                machine_ids.contains(&machine_target) && machine_ids.contains(&pre_change_target)
+            );
+            assert!(!machine_ids.contains(&target_a) && !machine_ids.contains(&target_b));
+
+            for (method, path, body) in [
+                (
+                    "POST",
+                    "/api/panel/browser/navigate".to_owned(),
+                    Some(
+                        json!({"target": target_a, "url": "data:text/html,<title>cross</title>", "session": session_b}),
+                    ),
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/close".to_owned(),
+                    Some(json!({"target": target_a, "session": session_b})),
+                ),
+                (
+                    "GET",
+                    format!("/api/panel/browser/cast?target={target_a}&session={session_b}"),
+                    None,
+                ),
+                (
+                    "GET",
+                    format!("/api/panel/browser/screenshot?target={target_a}&session={session_b}"),
+                    None,
+                ),
+            ] {
+                let (status, value) = fixture.call(method, &path, body).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
+                assert_eq!(value["error"], "target_session_mismatch", "{value}");
+            }
+            assert_eq!(
+                fixture.list(&session_a).await,
+                vec![target_a.clone()],
+                "cross-Session actions did not touch A"
+            );
+
+            let (status, value) = fixture
+                .call(
+                    "GET",
+                    &format!("/api/panel/browser/cast?target={target_a}&session={session_a}"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["target"], target_a);
+            let (status, value) = fixture
+                .call(
+                    "GET",
+                    &format!("/api/panel/browser/screenshot?target={target_a}&session={session_a}"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["target"], target_a);
+
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(json!({"url": "data:text/html,<title>unknown</title>", "session": "session-missing"})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+            assert_eq!(value["error"], "unknown_session");
+
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/close",
+                    Some(json!({"target": target_b, "session": session_b})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            // Chrome's target list lags Target.closeTarget. Ownership is removed before that list
+            // settles, so wait for this exact target in the registry's unfiltered list to disappear.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while fixture
+                .browser
+                .list_existing()
+                .await
+                .expect("the live Browser target list reads")
+                .iter()
+                .any(|target| target.id == target_b)
+            {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the closed Browser target did not leave Chrome's unfiltered target list"
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/close",
+                    Some(json!({"target": target_b, "session": session_b})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+            assert_eq!(value["error"], "unknown_target");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn panel_browser_api_stale_read_paused_before_stop_cannot_relaunch_chrome() {
+            let Some(chrome) = browser::chrome_or_skip() else {
+                return;
+            };
+            let _gate = browser::launch_gate().await;
+            let fixture = BrowserApiFixture::with_chrome(
+                fixture("panel-browser-api-stale-read", None),
+                chrome,
+            )
+            .await;
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(
+                        json!({"url": "data:text/html,<title>stale</title>", "session": "machine"}),
+                    ),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(fixture.browser.pid().is_some());
+
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let paused_app = fixture.app.clone().layer(middleware::from_fn({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move |request: Request<Body>, next: axum::middleware::Next| {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    async move {
+                        if request.uri().path() == "/api/panel/browser" {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        next.run(request).await
+                    }
+                }
+            }));
+            let request = fixture.request(
+                "GET",
+                "/api/panel/browser?session=machine",
+                None,
+                Some(&fixture.token),
+                false,
+            );
+            let stale = tokio::spawn(async move { send(paused_app, request).await });
+            entered.notified().await;
+            let (status, value) = fixture.call("POST", "/api/panel/browser/stop", None).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(fixture.browser.pid().is_none(), "real Stop ended Chrome");
+            release.notify_one();
+            let (status, value) = stale.await.expect("the stale read finishes");
+            assert_eq!(status, StatusCode::CONFLICT, "{value}");
+            assert_eq!(value["error"], "browser_stopped");
+            assert!(
+                fixture.browser.pid().is_none(),
+                "the released stale read recreated Chrome"
+            );
+        }
+
+        #[tokio::test]
+        async fn panel_browser_api_maps_launch_failure_and_audits_only_actions() {
+            let fixture = BrowserApiFixture::new("panel-browser-api-launch").await;
+
+            let (status, value) = fixture
+                .call("GET", "/api/panel/browser?session=machine", None)
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{value}");
+            assert_eq!(value["error"], "browser_stopped");
+
+            let (status, value) = fixture
+                .call(
+                    "POST",
+                    "/api/panel/browser/open",
+                    Some(json!({"url": "https://example.com", "session": "machine"})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
+            assert_eq!(value["error"], "browser_unavailable");
+            assert!(value["detail"].as_str().is_some_and(
+                |detail| detail.contains("the browser did not start: chrome exited with")
+            ));
+
+            for (method, path, body) in [
+                (
+                    "POST",
+                    "/api/panel/browser/navigate",
+                    Some(
+                        json!({"target": "target-a", "url": "https://example.com", "session": "machine"}),
+                    ),
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/close",
+                    Some(json!({"target": "target-a", "session": "machine"})),
+                ),
+            ] {
+                let (status, value) = fixture.call(method, path, body).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{method} {path}: {value}");
+                assert_eq!(value["error"], "browser_stopped");
+            }
+            let (status, value) = fixture.call("POST", "/api/panel/browser/stop", None).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["stopped"], false);
+
+            for (method, path, body) in [
+                (
+                    "GET",
+                    "/api/panel/browser/cast?target=target-a&session=machine",
+                    None,
+                ),
+                (
+                    "GET",
+                    "/api/panel/browser/screenshot?target=target-a&session=machine",
+                    None,
+                ),
+                (
+                    "POST",
+                    "/api/panel/browser/cast/stop",
+                    Some(json!({"target": "target-a", "session": "machine"})),
+                ),
+            ] {
+                let _ = fixture.call(method, path, body).await;
+            }
+
+            let audit = fixture.audit();
+            let tools: Vec<&str> = audit
+                .iter()
+                .filter(|line| line["event"] == "begin" && line["transport"] == "panel")
+                .filter_map(|line| line["tool"].as_str())
+                .collect();
+            assert_eq!(
+                tools,
+                ["browser.open", "browser.shutdown"],
+                "polling and cast cleanup leave no audit rows: {audit:?}"
+            );
+        }
+
+        #[test]
+        fn panel_browser_api_maps_unknown_target_and_unavailable_errors() {
+            let (status, code, detail) = panel_browser_error(browser::BrowserError::Stopped);
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(code, "browser_stopped");
+            assert_eq!(detail, "the browser is stopped; open a tab to start it");
+
+            let (status, code, detail) = panel_browser_error(browser::BrowserError::UnknownTarget);
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(code, "unknown_target");
+            assert_eq!(
+                detail,
+                "the target is not an open page in this browser; use browser.list"
+            );
+
+            let cases = [
+                (
+                    browser::BrowserError::ChromeNotFound,
+                    "no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable",
+                ),
+                (
+                    browser::BrowserError::Spawn {
+                        path: "/fake/chrome".to_owned(),
+                        message: "permission denied".to_owned(),
+                    },
+                    "cannot start /fake/chrome: permission denied",
+                ),
+                (
+                    browser::BrowserError::Launch("chrome exited".to_owned()),
+                    "the browser did not start: chrome exited",
+                ),
+                (
+                    browser::BrowserError::Timeout {
+                        method: "Page.navigate",
+                        timeout_ms: 10_000,
+                    },
+                    "Page.navigate did not answer within 10000 ms",
+                ),
+                (
+                    browser::BrowserError::Protocol {
+                        method: "Page.navigate",
+                        message: "no target".to_owned(),
+                    },
+                    "Page.navigate failed: no target",
+                ),
+            ];
+            for (error, expected_detail) in cases {
+                let (status, code, detail) = panel_browser_error(error);
+                assert_eq!(status, StatusCode::BAD_GATEWAY);
+                assert_eq!(code, "browser_unavailable");
+                assert_eq!(detail, expected_detail);
+            }
+        }
+
+        #[test]
+        fn panel_browser_api_filters_chrome_internal_targets_like_the_console() {
+            let targets = vec![
+                browser::TargetInfo {
+                    id: "page-a".to_owned(),
+                    title: "Example".to_owned(),
+                    url: "https://example.com".to_owned(),
+                    kind: "page".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "newtab".to_owned(),
+                    title: "New Tab".to_owned(),
+                    url: "chrome://newtab/".to_owned(),
+                    kind: "page".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "untrusted".to_owned(),
+                    title: "Omnibox".to_owned(),
+                    url: "CHROME-UNTRUSTED://new-tab-page".to_owned(),
+                    kind: "page".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "devtools".to_owned(),
+                    title: "DevTools".to_owned(),
+                    url: "devtools://devtools/bundled/inspector.html".to_owned(),
+                    kind: "page".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "edge".to_owned(),
+                    title: "Edge".to_owned(),
+                    url: "edge://newtab/".to_owned(),
+                    kind: "page".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "blank".to_owned(),
+                    title: "Blank".to_owned(),
+                    url: "about:blank".to_owned(),
+                    kind: "page".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "worker".to_owned(),
+                    title: "Worker".to_owned(),
+                    url: "https://example.com/sw.js".to_owned(),
+                    kind: "service_worker".to_owned(),
+                },
+                browser::TargetInfo {
+                    id: "page-b".to_owned(),
+                    title: "HTTP".to_owned(),
+                    url: "http://example.net".to_owned(),
+                    kind: "page".to_owned(),
+                },
+            ];
+
+            assert_eq!(
+                panel_browser_targets(&targets),
+                vec![
+                    json!({
+                        "id": "page-a",
+                        "title": "Example",
+                        "url": "https://example.com",
+                        "type": "page",
+                    }),
+                    json!({
+                        "id": "page-b",
+                        "title": "HTTP",
+                        "url": "http://example.net",
+                        "type": "page",
+                    }),
+                ]
+            );
+        }
+
+        #[test]
+        fn panel_browser_api_frame_json_names_the_requested_target() {
+            let frame = browser::CastFrame {
+                data: "aGVsbG8=".to_owned(),
+                width: 640,
+                height: 480,
+                at_ms: 123,
+            };
+            assert_eq!(
+                panel_browser_cast_json("target-a", &frame),
+                json!({
+                    "target": "target-a",
+                    "data": "aGVsbG8=",
+                    "bytes": 5,
+                    "at_ms": 123,
+                    "stream": true,
+                })
+            );
+
+            let screenshot = browser::Screenshot {
+                data: "iVBORw0KGgo=".to_owned(),
+                bytes: 8,
+            };
+            assert_eq!(
+                panel_browser_screenshot_json("target-b", &screenshot, 456),
+                json!({
+                    "target": "target-b",
+                    "data": "iVBORw0KGgo=",
+                    "bytes": 8,
+                    "at_ms": 456,
+                    "stream": false,
+                })
+            );
+        }
+    }
+
     // A missing case or a fixture served as placeholder HTML would hide a whole browser scenario.
     #[tokio::test]
     async fn device_ui_fixture_manifest_serves_current_renderers() {
         let fixture = fixture("device-ui-contract", Some(&token_hex()));
         let app = device_ui_fixture_app(
-            &fixture,
+            fixture.app(),
             Arc::new(Mutex::new(json!({"panel":"/panel","activity":"/activity"}))),
+            Arc::new(Mutex::new("f".repeat(64))),
         );
         let (status, manifest) = send(app.clone(), get("/__ui-fixtures/manifest", None)).await;
         assert_eq!(status, StatusCode::OK, "browser matrix manifest must exist");
         let cases = manifest["cases"].as_array().expect("named browser cases");
-        assert_eq!(cases.len(), 15);
+        assert_eq!(cases.len(), 22);
         for case in cases {
             let (status, html) =
                 send_raw(app.clone(), get(case["url"].as_str().unwrap(), None)).await;
@@ -4046,8 +7405,14 @@ mod tests {
                 "panel-normal" => "https://console.example.test",
                 "panel-first" => "id=\"enroll-form\"",
                 "panel-empty" => "No call has been recorded on this device.",
-                "panel-unreadable" => "id=\"timeline-unreadable\"",
+                "panel-unreadable" => "id=\"workspace-unreadable\"",
                 "panel-bounded-long" => "The newest 200 lines; older lines are not shown.",
+                "panel-workspace-working" => "Opened https://example.test/workspace",
+                "panel-workspace-machine" => "Ran a command",
+                "panel-workspace-empty" => "No call has been recorded on this device.",
+                "panel-workspace-browser" => "id=\"browser-frame\"",
+                "panel-workspace-files" => "id=\"files-list\"",
+                "panel-workspace-bounded-long" => "https://example.test/very-long-url-",
                 "activity-working" => "data-state=\"working\"",
                 "activity-refused" => "class=\"current-refusal\"",
                 "activity-closed-failure" => "data-goal=\"unavailable\"",
@@ -4058,6 +7423,7 @@ mod tests {
                 "activity-no-session-recorded" => "data-state=\"rows\"",
                 "activity-unreadable" => "data-state=\"unreadable\"",
                 "activity-multi-long" => "session-fixture-second-distinguishable",
+                "activity-missing-session" => "data-missing-session=\"session-fixture-missing\"",
                 other => panic!("unexpected browser case {other}"),
             };
             assert!(
@@ -4065,6 +7431,39 @@ mod tests {
                 "{} must render its named scenario",
                 case["name"]
             );
+            match case["name"].as_str().unwrap() {
+                "panel-workspace-working" => {
+                    assert!(html.contains("data-session=\"session-fixture-current\""));
+                    assert!(html.contains("terminal.write"));
+                    assert!(html.contains("browser.open"));
+                    assert!(html.contains("id=\"follow-current\""));
+                }
+                "panel-workspace-machine" => {
+                    assert!(html.contains("Machine work"));
+                    assert!(!html.contains("data-session=\"session-fixture-current\""));
+                }
+                "panel-workspace-empty" => {
+                    assert!(html.contains("id=\"workspace-empty\""));
+                    assert!(!html.contains("data-event-id="));
+                }
+                "panel-workspace-browser" => {
+                    assert!(html.contains("id=\"browser-targets\""));
+                    assert!(html.contains("id=\"browser-address\""));
+                    assert!(html.contains("id=\"browser-frame\""));
+                }
+                "panel-workspace-files" => {
+                    assert!(html.contains("data-view=\"files\""));
+                    assert!(html.contains("id=\"files-breadcrumbs\""));
+                    assert!(html.contains("id=\"files-status\""));
+                    assert!(html.contains("id=\"files-retry\""));
+                    assert!(!html.contains("available in a later stage"));
+                }
+                "panel-workspace-bounded-long" => {
+                    assert!(html.contains("command=printf"));
+                    assert!(html.contains("path=/tmp/directory"));
+                }
+                _ => {}
+            }
         }
         assert_eq!(
             send_raw(fixture.app(), get("/__ui-fixtures/manifest", None))
@@ -4081,6 +7480,12 @@ mod tests {
         ("panel-empty", "panel"),
         ("panel-unreadable", "panel"),
         ("panel-bounded-long", "panel"),
+        ("panel-workspace-working", "panel"),
+        ("panel-workspace-machine", "panel"),
+        ("panel-workspace-empty", "panel"),
+        ("panel-workspace-browser", "panel"),
+        ("panel-workspace-files", "panel"),
+        ("panel-workspace-bounded-long", "panel"),
         ("activity-working", "activity"),
         ("activity-refused", "activity"),
         ("activity-closed-failure", "activity"),
@@ -4091,6 +7496,7 @@ mod tests {
         ("activity-no-session-recorded", "activity"),
         ("activity-unreadable", "activity"),
         ("activity-multi-long", "activity"),
+        ("activity-missing-session", "activity"),
     ];
     const UI_FIXTURE_NOW: u64 = 1_790_000_600_000;
 
@@ -4116,6 +7522,7 @@ mod tests {
             purpose: "Inspect the isolated workspace and report observed results".into(),
             author: "fixture author".into(),
             session: Some("session-fixture-current".into()),
+            work_session: None,
             state: state.into(),
             reason: (state == "aborted").then(|| "The attempt did not achieve its purpose".into()),
             started_at_ms: UI_FIXTURE_NOW - 60_000,
@@ -4158,7 +7565,6 @@ mod tests {
             events: Vec::new(),
             audit: Some(device_ui_audit("txn-fixture-current", false, false)),
             audit_truncated: false,
-            rendered_at_ms: UI_FIXTURE_NOW,
             console_attempt: None,
             console_url: Some("https://console.example.test".into()),
             sessions: vec![device_ui_session("session-fixture-current")],
@@ -4166,6 +7572,72 @@ mod tests {
             panel_token: "f".repeat(64),
         };
         match name {
+            "panel-workspace-working" => {
+                facts.audit = Some(vec![
+                    json!({"id":1,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"terminal.write",
+                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current",
+                        "args":"session=session-fixture-current command=cargo test"}),
+                    json!({"id":1,"ts_ms":UI_FIXTURE_NOW-1_500,"event":"end","ok":true,
+                        "outcome":"characters written","transport":"loopback","txn":"txn-fixture-current"}),
+                    json!({"id":2,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"begin","tool":"browser.open",
+                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current",
+                        "args":"url=https://example.test/workspace"}),
+                    json!({"id":2,"ts_ms":UI_FIXTURE_NOW-500,"event":"end","ok":true,
+                        "outcome":"opened","transport":"loopback","txn":"txn-fixture-current"}),
+                ]);
+            }
+            "panel-workspace-machine" => {
+                facts.sessions.clear();
+                facts.txns.clear();
+                facts.audit = Some(vec![
+                    json!({"id":3,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"runs.exec",
+                        "decision":"allow","transport":"loopback","args":"command=cargo test --manifest-path device/Cargo.toml"}),
+                    json!({"id":3,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"end","ok":true,
+                        "outcome":"exit status 0","transport":"loopback"}),
+                ]);
+            }
+            "panel-workspace-empty" => {
+                facts.sessions.clear();
+                facts.txns.clear();
+                facts.audit = Some(Vec::new());
+            }
+            "panel-workspace-browser" => {
+                facts.sessions.clear();
+                facts.txns.clear();
+                facts.audit = Some(vec![
+                    json!({"id":4,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"terminal.write",
+                        "decision":"allow","transport":"loopback","args":"command=inspect-workspace"}),
+                    json!({"id":4,"ts_ms":UI_FIXTURE_NOW-1_500,"event":"end","ok":true,
+                        "outcome":"characters written","transport":"loopback"}),
+                    json!({"id":5,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"begin","tool":"browser.navigate",
+                        "decision":"allow","transport":"loopback","args":"url=https://example.test/browser"}),
+                    json!({"id":5,"ts_ms":UI_FIXTURE_NOW-500,"event":"end","ok":true,
+                        "outcome":"loaded","transport":"loopback"}),
+                ]);
+            }
+            "panel-workspace-bounded-long" => {
+                let url = format!(
+                    "https://example.test/very-long-url-{}",
+                    "segment".repeat(28)
+                );
+                let command = format!("printf '%s' '{}'", "command".repeat(30));
+                let path = format!("/tmp/{}/notes.txt", "directory".repeat(25));
+                facts.sessions[0].shell = path.clone();
+                facts.audit = Some(vec![
+                    json!({"id":6,"ts_ms":UI_FIXTURE_NOW-3_000,"event":"begin","tool":"terminal.write",
+                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current","args":format!("command={command}")}),
+                    json!({"id":6,"ts_ms":UI_FIXTURE_NOW-2_500,"event":"end","ok":true,
+                        "outcome":"characters written","transport":"loopback","txn":"txn-fixture-current"}),
+                    json!({"id":7,"ts_ms":UI_FIXTURE_NOW-2_000,"event":"begin","tool":"browser.open",
+                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current","args":format!("url={url}")}),
+                    json!({"id":7,"ts_ms":UI_FIXTURE_NOW-1_500,"event":"end","ok":true,
+                        "outcome":"opened","transport":"loopback","txn":"txn-fixture-current"}),
+                    json!({"id":8,"ts_ms":UI_FIXTURE_NOW-1_000,"event":"begin","tool":"files.write",
+                        "decision":"allow","transport":"loopback","txn":"txn-fixture-current","args":format!("path={path}")}),
+                    json!({"id":8,"ts_ms":UI_FIXTURE_NOW-500,"event":"end","ok":true,
+                        "outcome":"bytes written","transport":"loopback","txn":"txn-fixture-current"}),
+                ]);
+            }
             "panel-first" => {
                 facts.console_url = None;
                 facts.sessions.clear();
@@ -4308,46 +7780,74 @@ mod tests {
                         }),
                 );
             }
+            "activity-missing-session" => {
+                // An explicit `?session=` the record does not name selects nothing
+                // (`select_session` returns None for an unknown explicit id), so the page states
+                // the missing session as its title while the known session stays in the rail.
+                facts.selected_session = Some("session-fixture-missing".into());
+            }
             _ => {}
         }
         facts
     }
 
-    fn device_ui_fixture_app(fixture: &Fixture, live: Arc<Mutex<Value>>) -> Router {
+    fn device_ui_fixture_app(
+        app: Router,
+        live: Arc<Mutex<Value>>,
+        panel_token: Arc<Mutex<String>>,
+    ) -> Router {
         let manifest = axum::routing::get(move || {
             let live = live.lock().expect("fixture manifest").clone();
             async move {
                 let cases: Vec<Value> = DEVICE_UI_CASES
                     .iter()
                     .map(|(name, kind)| {
-                        json!({
+                        let mut item = json!({
                             "name": name,
                             "url": format!("/__ui-fixtures/{name}"),
                             "kind": kind,
                             "expectedH1Count": 1,
-                        })
+                        });
+                        if *name == "panel-workspace-files" {
+                            item["view"] = json!("files");
+                        }
+                        item
                     })
                     .collect();
                 Json(json!({"cases": cases, "live": live}))
             }
         });
-        fixture
-            .app()
-            .route("/__ui-fixtures/manifest", manifest)
-            .route(
-                "/__ui-fixtures/:name",
-                axum::routing::get(device_ui_fixture_page),
-            )
+        let page_token = panel_token.clone();
+        app.route("/__ui-fixtures/manifest", manifest).route(
+            "/__ui-fixtures/:name",
+            axum::routing::get(
+                move |axum::extract::Path(name): axum::extract::Path<String>| {
+                    let token = page_token.lock().expect("fixture page token").clone();
+                    device_ui_fixture_page(name, token)
+                },
+            ),
+        )
     }
 
-    async fn device_ui_fixture_page(
-        axum::extract::Path(name): axum::extract::Path<String>,
-    ) -> Response {
+    async fn device_ui_fixture_page(name: String, panel_token: String) -> Response {
         let Some((_, kind)) = DEVICE_UI_CASES.iter().find(|(case, _)| *case == name) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         let html = if *kind == "panel" {
-            panel::page(&device_ui_panel_case(&name))
+            let mut facts = device_ui_panel_case(&name);
+            if name == "panel-workspace-files" {
+                // This fixture exercises the real Files endpoint, so its page must carry the same
+                // boot token as the router rather than the synthetic token used by frozen fixtures.
+                facts.panel_token = panel_token;
+            }
+            let requested = match name.as_str() {
+                "panel-workspace-working" => Some("session-fixture-current"),
+                "panel-workspace-machine" | "panel-workspace-browser" | "panel-workspace-files" => {
+                    Some("machine")
+                }
+                _ => None,
+            };
+            panel::page(&facts, requested, "acceptance-boot")
         } else {
             activity::page(&device_ui_activity_case(&name))
         };
@@ -4650,14 +8150,72 @@ mod tests {
         let install_token = mint_panel_token();
         let fixture = fixture("device-ui-browser", Some(&install_token));
         fixture.saved_state();
+        let files_root = fixture.config.files_root.clone();
+        fs::create_dir_all(files_root.join("docs/nested")).expect("Files fixture directories");
+        fs::create_dir_all(files_root.join("empty")).expect("Files empty fixture directory");
+        fs::write(files_root.join("README.md"), b"fixture notes\n")
+            .expect("Files fixture root file");
+        fs::write(files_root.join("docs/guide.md"), b"nested guide\n")
+            .expect("Files fixture nested file");
+        for index in 0..40 {
+            fs::write(
+                files_root
+                    .join("docs/nested")
+                    .join(format!("note-{index:02}.txt")),
+                b"nested fixture\n",
+            )
+            .expect("Files fixture long-list file");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("private-symlink-target", files_root.join("workspace-link"))
+            .expect("Files fixture other entry");
         let live = Arc::new(Mutex::new(
             json!({"panel":"/panel","root":"/","activity":"/activity"}),
         ));
+        let chrome = std::env::var_os("CHROME")
+            .into_iter()
+            .chain(
+                [
+                    "google-chrome",
+                    "google-chrome-stable",
+                    "chromium",
+                    "chromium-browser",
+                ]
+                .map(std::ffi::OsString::from),
+            )
+            .find(|candidate| {
+                std::process::Command::new(candidate)
+                    .arg("--version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            })
+            .map(PathBuf::from)
+            .expect("the real-browser gate needs an installed headless Chromium");
+        let browser = Arc::new(browser::BrowserRegistry::with_chrome(
+            &fixture.config.data,
+            chrome,
+        ));
+        let (app, routed_browser, _txns) = fixture.app_and_txns_with_browser(Arc::clone(&browser));
+        assert!(
+            Arc::ptr_eq(&browser, &routed_browser),
+            "the acceptance router must retain the exact headless-only fixture registry"
+        );
+        let fixture_panel_token = Arc::new(Mutex::new(String::new()));
         let server = DeviceUiServer(
-            PanelServer::start(device_ui_fixture_app(&fixture, Arc::clone(&live))).await,
+            PanelServer::start(device_ui_fixture_app(
+                app,
+                Arc::clone(&live),
+                Arc::clone(&fixture_panel_token),
+            ))
+            .await,
         );
         let http = client();
         let panel_token = served_token(&http, &server.0).await;
+        *fixture_panel_token
+            .lock()
+            .expect("fixture page token handoff") = panel_token.clone();
         let seed = device_ui_seed(&server.0, &install_token).await;
         *live.lock().expect("browser live handoff") = seed;
 
@@ -5687,10 +9245,9 @@ mod tests {
         assert_eq!(list["sessions"], serde_json::json!([]));
     }
 
-    /// The panel's Timeline is built from `panel_facts`, and an orphan there is a `retained: false`
-    /// fact: the page must say the receipt is gone and print none of the zero counters it carries.
+    /// The workspace keeps an orphan transaction id as evidence without inventing a receipt.
     #[tokio::test]
-    async fn the_panel_timeline_says_an_orphan_receipt_is_not_retained() {
+    async fn the_panel_workspace_keeps_an_orphan_transaction_without_a_receipt() {
         let fixture = fixture("panel-orphan-receipt", None);
         write_audit(&fixture, &orphan_audit());
         let client = client();
@@ -5699,12 +9256,8 @@ mod tests {
         let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
-            html.contains("fix the parser"),
-            "the claim from the audit's begin row is still in the tail: {html}"
-        );
-        assert!(
-            html.contains("receipt not retained"),
-            "the production fact for an orphan says its receipt is gone: {html}"
+            html.contains("data-txn=\"txn-gone\""),
+            "the workspace keeps the orphan transaction id as evidence: {html}"
         );
         assert!(
             !html.contains("0 calls · 0 failures · 0 refused"),
@@ -5799,10 +9352,10 @@ mod tests {
         );
     }
 
-    /// A panel operation audits `args: None`, so the session card's "last call" cannot come from a
-    /// `session=` argument. It is attributed by the row's `txn` to the registry's session.
+    /// A panel operation audits `args: None`, so the workspace summary's "last call" cannot come
+    /// from a `session=` argument. It is attributed by the row's `txn` to the registry's session.
     #[tokio::test]
-    async fn the_session_card_finds_a_call_the_panel_wrote() {
+    async fn the_workspace_summary_finds_a_call_the_panel_wrote() {
         let fixture = fixture("panel-session-last-call", None);
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
@@ -5834,21 +9387,22 @@ mod tests {
 
         let (status, html) = get_text(&client, &format!("{}/panel", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
-        let marker = format!(r#"class="session-card" data-session="{id}""#);
-        let start = html.find(&marker).expect("the panel lists the session");
+        let start = html
+            .find("class=\"workspace-session-summary\"")
+            .expect("the workspace summarizes the selected session");
         let end = start
             + html[start..]
-                .find("</article>")
-                .expect("the session card closes");
-        let card = &html[start..end];
+                .find("</div>")
+                .expect("the session summary closes");
+        let summary = &html[start..end];
 
         assert!(
-            card.contains("Last call") && card.contains("terminal.write"),
-            "the panel's own write is the session's last call: {card}"
+            summary.contains("Last call") && summary.contains("terminal.write"),
+            "the panel's own write is the session's last call: {summary}"
         );
         assert!(
-            !card.contains("No call recorded in this window."),
-            "the card no longer claims the window holds no call: {card}"
+            !summary.contains("No call recorded in this window."),
+            "the summary no longer claims the window holds no call: {summary}"
         );
     }
 
@@ -7140,6 +10694,7 @@ mod tests {
             release: fixture.config.release(),
             helper: None,
             data: fixture.config.data.clone(),
+            files_root: fixture.config.files_root.clone(),
             port: 0,
             panel_token: "test-panel-token".to_owned(),
             boot: 1,
@@ -7147,6 +10702,10 @@ mod tests {
             supervised: false,
             restart: restart::none(),
             terminal: device.terminal_registry(),
+            browser: Arc::new(browser::BrowserRegistry::new(
+                &fixture.config.data,
+                &fixture.config.install,
+            )),
             txns: Arc::clone(device.txns()),
             bus: None,
         };
@@ -7344,12 +10903,21 @@ mod tests {
                 )),
                 "{label}: {entry}"
             );
-            assert!(
-                entry.contains(&format!(
-                    "Observed in this window: 1 call · 1 failure · {refusals} refused"
-                )),
-                "{label}: {entry}"
-            );
+            // The window line is printed only where the bounded window differs from the receipt's
+            // totals; a clean failure has the same numbers on the summary line and is not repeated.
+            if refusals > 0 {
+                assert!(
+                    entry.contains(&format!(
+                        "Observed in this window: 1 call · 1 failure · {refusals} refused"
+                    )),
+                    "{label}: {entry}"
+                );
+            } else {
+                assert!(
+                    !entry.contains("Observed in this window:"),
+                    "{label}: the window counts only repeat the receipt: {entry}"
+                );
+            }
         }
     }
 
@@ -8178,7 +11746,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_panel_timeline_reads_the_device_own_audit() {
+    async fn the_panel_workspace_reads_the_device_own_audit() {
         let fixture = fixture("panel-timeline", None);
         let mut text = String::new();
         for index in 0..250u64 {
@@ -8212,20 +11780,19 @@ mod tests {
             html.contains("The newest 200 lines; older lines are not shown."),
             "the route tells the page the read was cut: {html}"
         );
-        let newest = if 249 % 2 == 0 {
-            "host.facts"
-        } else {
-            "runs.exec"
-        };
         assert!(
-            html.contains(&format!(r#"<span class="timeline-tool">{newest}</span>"#)),
-            "the newest call is in the record: {html}"
+            html.contains("id=\"workspace-events\""),
+            "the device audit feeds the workspace activity pane: {html}"
         );
         assert!(
-            html.contains(r#"<span class="chip fail">failed</span>"#),
-            "the audit's `ok: false` is a failed row: {html}"
+            html.contains("data-status=\"failed\""),
+            "the audit's `ok: false` is a failed workspace event: {html}"
         );
-        assert!(html.contains(r#"<span class="timeline-caller">loopback</span>"#));
+        assert!(
+            html.contains("Ran a command"),
+            "the newest command is drawn with its natural-language summary: {html}"
+        );
+        assert!(!html.contains("<li class=\"timeline-row"));
     }
 
     #[tokio::test]
@@ -8511,7 +12078,7 @@ mod tests {
     #[tokio::test]
     async fn the_panel_serves_its_own_terminal_assets() {
         // The terminal is xterm now, embedded in this binary; a build without the assets is a page
-        // whose terminal never opens. These are the three routes the page asks for.
+        // whose terminal never opens. These are the page's embedded script and sheet routes.
         let fixture = fixture("panel-assets", None);
         for (path, content_type, marker) in [
             (
@@ -8529,6 +12096,11 @@ mod tests {
                 "/panel/panel-terminal.js",
                 "text/javascript; charset=utf-8",
                 "term-host",
+            ),
+            (
+                "/panel/panel-workspace.js",
+                "text/javascript; charset=utf-8",
+                "browser-targets",
             ),
         ] {
             let response = fixture

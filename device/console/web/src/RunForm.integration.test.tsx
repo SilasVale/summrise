@@ -101,3 +101,192 @@ describe("a real MCP response reaches the run form", () => {
     expect(screen.getByRole("button", { name: "Run" })).toBeEnabled();
   });
 });
+
+// A 503 whose body is a JSON-RPC error reaches callTool as an outcome-unknown ToolError: the console
+// heard the refusal, but not whether the device started the command. This is the send a retry must
+// carry the SAME key on.
+function uncertainSend(): Response {
+  return new Response(JSON.stringify({ error: { code: -32000, message: "device did not answer" } }), {
+    status: 503, headers: { "content-type": "application/json" }
+  });
+}
+
+/** The key is an argument of the tools/call the browser sent, inside the mocked fetch body. */
+function sentKey(call: unknown): string | undefined {
+  const init = (call as [string, RequestInit])[1];
+  const body = JSON.parse(String(init.body));
+  return body?.request?.params?.arguments?.idempotency_key as string | undefined;
+}
+
+function stubUuid() {
+  let minted = 0;
+  const randomUUID = vi.fn(() => `key-${++minted}`);
+  vi.stubGlobal("crypto", {
+    getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto),
+    randomUUID
+  });
+  return () => minted;
+}
+
+describe("one idempotency key per run attempt", () => {
+  it("a second submit reuses the same key within one attempt", async () => {
+    const minted = stubUuid();
+    wire.mockResolvedValueOnce(uncertainSend()).mockResolvedValueOnce(completed(SUCCESS));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    await waitFor(() => expect(wire).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeEnabled());
+    const firstKey = sentKey(wire.mock.calls[0]);
+    expect(firstKey).toBe("key-1");
+    expect(minted()).toBe(1);
+
+    // The first send's outcome is unknown, so the operator presses Run again: no new key.
+    submit();
+    await waitFor(() => expect(wire).toHaveBeenCalledTimes(2));
+    const secondKey = sentKey(wire.mock.calls[1]);
+    expect(secondKey).toBe(firstKey);
+    expect(secondKey).toBe("key-1");
+    expect(minted()).toBe(1);
+  });
+
+  it("a new request gets a new key", async () => {
+    const minted = stubUuid();
+    wire.mockResolvedValueOnce(completed(SUCCESS))
+      .mockResolvedValueOnce(completed({ ...SUCCESS, id: "run-second" }));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    expect(await screen.findByText("run-success")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeEnabled());
+    const firstKey = sentKey(wire.mock.calls[0]);
+    expect(firstKey).toBe("key-1");
+
+    // The first attempt finished; changing the command is a fresh request, so it gets a fresh key.
+    submit("second-test");
+    await waitFor(() => expect(wire).toHaveBeenCalledTimes(2));
+    const secondKey = sentKey(wire.mock.calls[1]);
+    expect(secondKey).toBe("key-2");
+    expect(secondKey).not.toBe(firstKey);
+    expect(minted()).toBe(2);
+  });
+});
+
+/**
+ * A 502 can arrive after the device already answered: the MCP error body still carries the device's
+ * own run id, but the console cannot tell whether the command started. That is an uncertain answer,
+ * not a refusal — the honest next action is a bounded status read on that id, never a blind retry.
+ */
+function uncertainAnswer(id: string): Response {
+  return new Response(JSON.stringify({
+    error: { code: -32000, message: JSON.stringify({ id, state: "accepted", accepted: true }) }
+  }), { status: 502, headers: { "content-type": "application/json" } });
+}
+function statusAnswer(read: unknown): Response {
+  return response({ content: [{ type: "text", text: JSON.stringify(read) }], isError: false });
+}
+const SUCCEEDED_READ = {
+  id: "run-uncertain", state: "succeeded", exit_code: 0, output: "Bearer srm_secret",
+  cursor: 0, next_cursor: null, truncated: true, pruned: false, history_recorded: true
+};
+const UNKNOWN_READ = {
+  id: "run-uncertain", state: "unknown", exit_code: null, output: "",
+  cursor: 0, next_cursor: null, truncated: false, pruned: false, history_recorded: false
+};
+
+describe("Check status after an uncertain answer", () => {
+  it("an outcome_unknown answer offers a status check, not a retry", async () => {
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    expect(await screen.findByRole("button", { name: "Check status" })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("may have run");
+    // No completed result was observed, so no result panel claims a run we cannot confirm.
+    expect(screen.queryByText("Result")).not.toBeInTheDocument();
+    expect(wire).toHaveBeenCalledTimes(1);
+  });
+
+  it("a succeeded status read shows the observed exit once", async () => {
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockResolvedValueOnce(statusAnswer(SUCCEEDED_READ));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    expect(await screen.findByText("The run completed with exit 0")).toBeInTheDocument();
+    // The exit is named once, in the observed-state sentence — not again as a RunResult fact.
+    expect(screen.getAllByText(/exit 0/)).toHaveLength(1);
+    expect(screen.queryByText(/srm_secret/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Duration")).not.toBeInTheDocument();
+    expect(screen.queryByText("Output")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check status" })).not.toBeInTheDocument();
+  });
+
+  it("an unknown status read never says succeeded, failed or complete", async () => {
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockResolvedValueOnce(statusAnswer(UNKNOWN_READ));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    expect(await screen.findByText("The result is not confirmed")).toBeInTheDocument();
+    for (const word of ["succeeded", "failed", "complete", "exit 0", "Duration", "Output", "stdout"]) {
+      expect(screen.queryByText(new RegExp(word, "i"))).not.toBeInTheDocument();
+    }
+    // The error sentence honestly uses the word "result"; only the Result *panel* is forbidden.
+    expect(screen.queryByText("Result", { exact: true })).not.toBeInTheDocument();
+    // An unconfirmed state is not terminal: the operator may check again, but never re-run to find out.
+    expect(screen.getByRole("button", { name: "Check status" })).toBeInTheDocument();
+    expect(wire).toHaveBeenCalledTimes(2);
+  });
+
+  it("an accepted status read says not recorded without a result", async () => {
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockResolvedValueOnce(statusAnswer({ id: "run-uncertain", state: "accepted", accepted: true }));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    expect(await screen.findByText("The device accepted this run; the result is not recorded yet"))
+      .toBeInTheDocument();
+    for (const word of ["exit", "Duration", "Output", "stdout", "succeeded", "failed"]) {
+      expect(screen.queryByText(new RegExp(word, "i"))).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText("Result", { exact: true })).not.toBeInTheDocument();
+    // `accepted` is not terminal: the operator may check again, but never re-run to find out.
+    expect(screen.getByRole("button", { name: "Check status" })).toBeInTheDocument();
+  });
+
+  it("only one status read is in flight for two clicks", async () => {
+    let finish!: (answer: Response) => void;
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    await waitFor(() => expect(wire).toHaveBeenCalledTimes(2));
+    const checking = screen.getByRole("button", { name: "Checking…" });
+    expect(checking).toBeDisabled();
+    fireEvent.click(checking);
+    expect(wire).toHaveBeenCalledTimes(2);
+    await act(async () => { finish(statusAnswer(UNKNOWN_READ)); });
+    expect(await screen.findByText("The result is not confirmed")).toBeInTheDocument();
+  });
+
+  it("a status answer that lands after the device changed is discarded", async () => {
+    let finish!: (answer: Response) => void;
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    const view = render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    await waitFor(() => expect(wire).toHaveBeenCalledTimes(2));
+    view.rerender(<RunForm grant={{ ...GRANT, envelope: { renewed: true } }} />);
+    await act(async () => { finish(statusAnswer(SUCCEEDED_READ)); });
+    expect(screen.queryByText("The run completed with exit 0")).not.toBeInTheDocument();
+    expect(screen.queryByText(/srm_secret/)).not.toBeInTheDocument();
+  });
+});

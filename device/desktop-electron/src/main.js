@@ -65,6 +65,7 @@ const electron_1 = require("electron");
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
 const http = __importStar(require("http"));
+const helper_host_1 = require("./helper-host");
 const summrise_url_policy_1 = require("./summrise_url_policy");
 const summrise_shell_policy_1 = require("./summrise_shell_policy");
 // THE TWO EMBEDDED VIEWS ARE ONE MODULE, INSTANTIATED TWICE. `embedded-slot.ts` holds the pattern
@@ -115,11 +116,33 @@ const device_port_1 = require("./device-port");
 // TRAY-FIRST: a local app that is already running should not put a window on someone's desktop at
 // login. It starts in the notification area; clicking the icon (or a second launch) opens the device.
 const START_VISIBLE = process.argv.includes("--show") || process.env.SUMMRISE_START_VISIBLE === "1";
-/** `--browser`/`--harness` open the thin host window on that tab (the tray is hidden by Windows 11 by
- *  default and the deploy needs to photograph the panes). A SECOND instance routes them too. `--panel`
- *  is gone: the default page is `/activity`, and the tray's "Open panel" is the door to `/panel`. */
-const BOOT_TAB = process.argv.includes("--harness") ? "harness" :
-    process.argv.includes("--browser") ? "browser" : null;
+let phase = "waiting";
+const startupIntents = [];
+if (process.argv.includes("--fallback"))
+    startupIntents.push("fallback");
+if (process.argv.includes("--harness"))
+    startupIntents.push("harness");
+else if (process.argv.includes("--browser"))
+    startupIntents.push("browser");
+let helperHost;
+let shutdown;
+const stopUi = [];
+function dispatchIntent(intent) {
+    if (phase !== "running")
+        return;
+    if (intent === "fallback")
+        openFallbackShell();
+    else if (intent === "main")
+        focusMain();
+    else
+        openHost(intent);
+}
+function requestIntent(intent) {
+    if (phase === "waiting")
+        startupIntents.push(intent);
+    else
+        dispatchIntent(intent);
+}
 const device_page_1 = require("./device-page");
 // THE FALLBACK TRIGGER IS ITS OWN MODULE: the path derivation and the detached `--panel` spawn are
 // testable without Electron, and this file owns only WHEN to call them (a tray row or `--fallback`).
@@ -247,6 +270,8 @@ function ipcHandle(channel, fn) {
     electron_1.ipcMain.handle(channel, (e, ...args) => {
         if (!frameOk(e))
             return FORBIDDEN_FRAME;
+        if (phase !== "running")
+            return FORBIDDEN_FRAME;
         return fn(...args);
     });
 }
@@ -304,21 +329,22 @@ function createHostWindow() {
         }
         catch { /* the view may already be gone */ }
     });
-    host.once("ready-to-show", () => { hostReady = true; });
+    host.once("ready-to-show", () => { if (phase === "running")
+        hostReady = true; });
     return host;
 }
 /** Open the host window on a tab: create it if needed, reload it on that tab, then show/focus. The
  *  side effect is the contract: Browser and Harness are reachable even when Windows 11 hides the
  *  tray icon, and the deploy can photograph either pane. */
 function openHost(tab) {
-    if (!electron_1.app.isReady())
+    if (phase !== "running" || !electron_1.app.isReady())
         return;
     hostTab = tab;
     if (!hostWin || hostWin.isDestroyed())
         hostWin = createHostWindow();
     void hostWin.loadFile(hostPageFile, { query: { tab } }).catch(() => { });
     const reveal = () => {
-        if (!hostWin || hostWin.isDestroyed())
+        if (phase !== "running" || !hostWin || hostWin.isDestroyed())
             return;
         hostWin.setTitle("Summrise Browser");
         hostWin.show();
@@ -330,7 +356,7 @@ function openHost(tab) {
         hostWin.once("ready-to-show", reveal);
 }
 function focusMain() {
-    if (!win || win.isDestroyed())
+    if (phase !== "running" || !win || win.isDestroyed())
         return;
     if (win.isMinimized())
         win.restore();
@@ -344,6 +370,8 @@ function focusMain() {
  *  The path is `process.execPath`'s sibling (the installed `summrise-shell.exe`), not a config value.
  *  A missing shell is a visible dialog rather than a dead click; a spawn failure is the same door. */
 function openFallbackShell() {
+    if (phase === "closing" || phase === "quit-ready")
+        return;
     const result = (0, fallback_shell_1.launchFallbackShell)({ execPath: process.execPath });
     if (result.ok) {
         console.log(`[summrise] fallback shell opened: ${result.path}${result.pid ? ` (pid ${result.pid})` : ""}`);
@@ -360,13 +388,13 @@ if (!gotTheLock) {
 else {
     electron_1.app.on("second-instance", (_event, argv) => {
         if (argv.includes("--fallback"))
-            openFallbackShell();
+            requestIntent("fallback");
         else if (argv.includes("--harness"))
-            openHost("harness");
+            requestIntent("harness");
         else if (argv.includes("--browser"))
-            openHost("browser");
+            requestIntent("browser");
         else
-            focusMain();
+            requestIntent("main");
     });
 }
 // CDP must be enabled before app ready — pass it through Chromium switches.
@@ -402,7 +430,7 @@ function offerTraySettingsOnce() {
     catch { /* the hint is a courtesy; a machine that refuses it still has a working tray */ }
 }
 function showTrayHintIfPending() {
-    if (!trayHintPending)
+    if (phase !== "running" || !trayHintPending)
         return;
     trayHintPending = false;
     try {
@@ -418,7 +446,7 @@ function showTrayHintIfPending() {
             defaultId: 0,
             cancelId: 1,
         }).then((choice) => {
-            if (choice.response === 0)
+            if (phase === "running" && choice.response === 0)
                 void electron_1.shell.openExternal("ms-settings:taskbar");
         });
     }
@@ -568,6 +596,11 @@ const httpServer = http.createServer((req, res) => {
     // THE REQUEST PARSE AND THE ROUTER ARE THE POLICY CRATE'S. `controlPath` resolves the request target
     // against the loopback base the way `new URL(req.url, "http://127.0.0.1")` did, and a malformed
     // request target answers `undefined` instead of throwing out of this listener.
+    if (phase !== "running") {
+        res.writeHead(503);
+        res.end();
+        return;
+    }
     const pathname = (0, summrise_shell_policy_1.controlPath)(req.url) ?? "";
     const send = (obj, code = 200) => {
         // A CLIENT THAT HUNG UP MUST NOT MAKE A LATE ANSWER THROW. The self-check branch below answers
@@ -662,17 +695,32 @@ if (gotTheLock) {
         iconReport["appUserModelId"] = K.AUMID_SET_FAILED;
     }
     electron_1.app.whenReady().then(async () => {
+        if (phase !== "waiting")
+            return;
         // Custom-port installs: pin every origin predicate + probe/load URL to the agent's actual bind
         // port BEFORE any window or probe exists.
         (0, summrise_url_policy_1.setAgentPort)(bootAgentPort());
         // The harness view's door, pinned the same way and for the same reason: a predicate that ran
         // before this line would check a port nothing is listening on.
         (0, summrise_url_policy_1.setDshPort)(bootDshPort());
-        // `--fallback` is the explicit argv door to the installed Rust shell, checked ONCE here and never
-        // derived from the boot state. It runs BEFORE the host windows so an explicit fallback does not
-        // wait on (or depend on) this host's device-page load; a normal start never reaches it.
-        if (process.argv.includes("--fallback"))
-            openFallbackShell();
+        helperHost = (0, helper_host_1.startHelperHost)({ execPath: process.execPath });
+        const admission = await helperHost.ready;
+        if (phase !== "waiting")
+            return;
+        if (process.platform === "win32" && admission !== "ready") {
+            // Only an already explicit window-only request survives failed native admission.
+            for (const intent of startupIntents.splice(0))
+                if (intent === "fallback")
+                    openFallbackShell();
+            const detail = admission === "owner-conflict"
+                ? "Another native Summrise owner is already running. Quit it before starting Summrise Desktop."
+                : "The installed summrise-helper.exe could not establish native ownership. Repair the Summrise installation and start it again.";
+            console.error(`[summrise] ${detail}`);
+            electron_1.dialog.showErrorBox("Summrise native helper", detail);
+            electron_1.app.quit();
+            return;
+        }
+        phase = "running";
         // ── THE HOST WINDOW: created ONCE, after the ports are pinned and BEFORE the browser slot's
         // eager `ensure()` (the slot's window getter is this window, and a view created before it would
         // have nothing to attach to). It stays hidden until the tray's Browser/Harness rows, a second
@@ -718,7 +766,7 @@ if (gotTheLock) {
         });
         // The other half of show:false — the first paint shows the window. Registered in the same tick as
         // the constructor, before any load can happen, so there is no window in which the event is missed.
-        win.once("ready-to-show", () => { if (START_VISIBLE)
+        win.once("ready-to-show", () => { if (phase === "running" && START_VISIBLE)
             win?.show(); });
         win.on("focus", () => { showTrayHintIfPending(); });
         // A device page may link within its own origin (the offline file is the other admitted document);
@@ -734,20 +782,23 @@ if (gotTheLock) {
         // or about:blank, snap it straight back to the requested device page.
         let snappingBack = false;
         win.webContents.on("did-navigate", (_e, url) => {
-            if (snappingBack)
+            if (phase !== "running" || snappingBack)
                 return;
             if ((0, device_page_1.isDevicePage)(url, (0, summrise_url_policy_1.agentBase)()) || isOfflinePage(url) || url === K.ABOUT_BLANK)
                 return;
             console.log((0, summrise_shell_policy_1.tripwireLog)(url));
             snappingBack = true;
             win?.loadURL(devicePageUrl()).catch(() => { }).finally(() => {
+                if (phase !== "running")
+                    return;
                 setTimeout(() => { snappingBack = false; }, TRIPWIRE_BACKOFF_MS);
             });
         });
         // A target=_blank from a device page must NOT get a preload-bearing window; route it to a
         // sandboxed browser session instead.
         win.webContents.setWindowOpenHandler(({ url }) => {
-            (0, browser_sessions_1.browserOpen)(url);
+            if (phase === "running")
+                (0, browser_sessions_1.browserOpen)(url);
             return { action: "deny" };
         });
         // ── THE DEVICE-PAGE LOAD LOOP ────────────────────────────────────────────────────────────────
@@ -764,11 +815,16 @@ if (gotTheLock) {
                 retryTimer = null;
             }
         };
+        stopUi.push(cancelRetry);
         const loadDevicePage = () => {
+            if (phase !== "running")
+                return;
             cancelRetry();
             void win?.loadURL(devicePageUrl()).catch(() => { });
         };
         const loadOfflinePage = (force = false) => {
+            if (phase !== "running")
+                return;
             // DO NOT RE-LOAD A PAGE THAT IS ALREADY SHOWING: the automatic retry is the backoff above and
             // the Retry button is the manual reload. A reload every 2-30 s would flicker and wipe what the
             // page says it observed (the old wait page carried the same guard). `force` is for the ONE case
@@ -780,11 +836,18 @@ if (gotTheLock) {
                 .catch(() => { });
         };
         const scheduleRetry = () => {
+            if (phase !== "running")
+                return;
             cancelRetry();
             retryTimer = setTimeout(() => { retryTimer = null; void loadDesktop(); }, nextRetry());
         };
         const loadDesktop = async () => {
-            if (await agentResponds(AGENT_PROBE_BOOT_MS)) {
+            if (phase !== "running")
+                return;
+            const alive = await agentResponds(AGENT_PROBE_BOOT_MS);
+            if (phase !== "running")
+                return;
+            if (alive) {
                 resetRetry();
                 loadDevicePage();
                 return;
@@ -797,6 +860,8 @@ if (gotTheLock) {
          *  CHANGED, reload that page once so its label names the page that will open — otherwise the
          *  operator reads the old page name until the device answers. */
         const openDevicePage = (page) => {
+            if (phase !== "running")
+                return;
             const changed = page !== desiredPage;
             desiredPage = page;
             focusMain();
@@ -821,13 +886,13 @@ if (gotTheLock) {
             if (!isOfflinePage(win?.webContents.getURL() ?? ""))
                 return;
             void agentResponds(AGENT_PROBE_BOOT_MS).then((alive) => {
-                if (!alive || !win || win.isDestroyed())
+                if (phase !== "running" || !alive || !win || win.isDestroyed())
                     return;
                 resetRetry();
                 loadDevicePage();
             });
         });
-        await loadDesktop();
+        void loadDesktop();
         // round-259: eagerly create the browser view at startup (hidden) so an attached playwright/AI
         // ALWAYS has its own dedicated page to drive. NO EAGER NAVIGATION: it used to load bing.com on
         // every launch. about:blank is a first-class CDP target, and the user/AI navigates it next
@@ -864,10 +929,9 @@ if (gotTheLock) {
                 console.warn((0, summrise_shell_policy_1.cdpWarningUnreachable)(K.CDP_PORT));
             }
         })();
-        // The `--browser`/`--harness` launch args open the host window once the browser view exists, so
-        // the Browser tab is not an empty pane while the slot is still being ensured.
-        if (BOOT_TAB)
-            openHost(BOOT_TAB);
+        // Startup intents (`--browser`/`--harness`/`--fallback` and second-instance requests) are queued
+        // until admission succeeds and dispatched at the END of boot, after the host window and browser
+        // view exist — so the Browser tab is never an empty pane. See the dispatch loop below.
         win.on("close", (e) => {
             if (!electron_1.app.isQuitting) {
                 e.preventDefault();
@@ -903,9 +967,13 @@ if (gotTheLock) {
          *  this instead of asserting a state it cannot date. */
         let trayLastAnsweredAt = null;
         const refreshTray = async () => {
+            if (phase !== "running")
+                return;
             // HTTP liveness, not the TCP probe (see agentResponds above): a wedged-but-listening agent must
             // show as STOPPED, not "running".
             const running = await agentResponds(AGENT_PROBE_TRAY_MS);
+            if (phase !== "running")
+                return;
             const observedAt = Date.now();
             // THE PARSE, THE KEEP-LAST RULE, THE VITALS LINE AND THE TOOLTIP'S WORDING ARE ONE CALL INTO THE
             // POLICY CRATE, and this file hands over the RAW BODY rather than a parsed object: `r.json()`
@@ -923,6 +991,8 @@ if (gotTheLock) {
                 }
                 catch { /* keep last */ }
             }
+            if (phase !== "running")
+                return;
             // THE LOCAL TIME ZONE IS A HOST FACT AND IT IS PASSED PER INSTANT: wasm has no clock and no zone
             // database, and the two clock faces the tooltip can print are up to a DST boundary apart.
             const next = JSON.parse((0, summrise_shell_policy_1.refreshTrayHealth)(JSON.stringify({
@@ -966,6 +1036,8 @@ if (gotTheLock) {
                     case "update": return {
                         label: row.label,
                         click: () => {
+                            if (phase !== "running")
+                                return;
                             void win?.focus();
                             electron_1.dialog.showMessageBox(win ?? undefined, {
                                 type: "info",
@@ -983,13 +1055,27 @@ if (gotTheLock) {
             })));
         };
         refreshTray();
-        setInterval(() => { refreshTray(); }, TRAY_POLL_MS);
+        const trayTimer = setInterval(() => { void refreshTray(); }, TRAY_POLL_MS);
+        stopUi.push(() => clearInterval(trayTimer));
+        for (const intent of startupIntents.splice(0))
+            dispatchIntent(intent);
     });
 }
-electron_1.app.on("before-quit", () => {
+electron_1.app.on("before-quit", (event) => {
+    if (!gotTheLock || phase === "quit-ready")
+        return;
+    event.preventDefault();
+    if (phase === "closing")
+        return;
+    phase = "closing";
     electron_1.app.isQuitting = true;
-    // Close every browser-session window explicitly — app.quit() tears down the main window but
-    // independent BrowserWindows with pending beforeunload handlers can stall or leak on exit. The
-    // sweep itself lives with the table it walks (`browser-sessions.ts`).
+    startupIntents.length = 0;
+    for (const stop of stopUi.splice(0))
+        stop();
+    httpServer.close();
     (0, browser_sessions_1.browserCloseAll)();
+    shutdown = (helperHost?.stop() ?? Promise.resolve()).finally(() => {
+        phase = "quit-ready";
+        electron_1.app.quit();
+    });
 });

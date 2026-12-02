@@ -1,0 +1,1337 @@
+//! Non-shipped executable fixture. Build only this final target with `--cfg test`.
+//! All alternate token/registrar/lease inputs are constructed by cfg(test) shared factories.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(all(windows, test))]
+#[path = "../../src/helper.rs"]
+mod helper;
+#[cfg(all(windows, test))]
+#[path = "../../src/helper_role.rs"]
+mod helper_role;
+#[cfg(all(windows, test))]
+#[path = "../../src/helper_runtime.rs"]
+mod helper_runtime;
+#[cfg(all(windows, test))]
+#[path = "../../src/logging.rs"]
+mod logging;
+#[cfg(all(windows, test))]
+#[path = "../../src/port.rs"]
+mod port;
+#[cfg(all(windows, test))]
+pub use logging::note;
+
+#[cfg(not(all(windows, test)))]
+fn main() {
+    eprintln!(
+        "helper-lifecycle requires Windows and final-target --cfg test; no native cases executed"
+    );
+    std::process::exit(1);
+}
+#[cfg(all(windows, test))]
+fn main() {
+    let result = fixture::entry();
+    if let Err(error) = result {
+        if let Ok(exe) = std::env::current_exe() {
+            let root = exe.parent().unwrap();
+            let _ = std::fs::write(root.join("fixture-failure.txt"), error.to_string());
+        }
+        std::process::exit(fixture::failure_exit(error.as_ref()));
+    }
+}
+#[cfg(all(windows, test))]
+mod fixture {
+    use super::helper_role::{self, RoleContext, RoleLease};
+    use std::fs::{self, OpenOptions};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+    };
+    type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+    #[derive(Debug)]
+    struct NsisSuiteError {
+        message: String,
+        fixture_error: bool,
+    }
+    impl std::fmt::Display for NsisSuiteError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)
+        }
+    }
+    impl std::error::Error for NsisSuiteError {}
+    pub fn failure_exit(error: &(dyn std::error::Error + 'static)) -> i32 {
+        if error
+            .downcast_ref::<NsisSuiteError>()
+            .is_some_and(|error| error.fixture_error)
+        {
+            2
+        } else {
+            1
+        }
+    }
+    fn nsis_infrastructure_error(error: impl std::fmt::Display) -> Box<dyn std::error::Error> {
+        Box::new(NsisSuiteError {
+            message: error.to_string(),
+            fixture_error: true,
+        })
+    }
+    fn check(ok: bool, message: &str) -> Result {
+        if ok {
+            Ok(())
+        } else {
+            Err(message.into())
+        }
+    }
+    fn root_of(exe: &Path) -> &Path {
+        if exe
+            .parent()
+            .unwrap()
+            .file_name()
+            .is_some_and(|n| n == "desktop")
+        {
+            exe.parent().unwrap().parent().unwrap()
+        } else {
+            exe.parent().unwrap()
+        }
+    }
+    /// Defence in depth: the runner enforces this path, but the driver must not
+    /// silently operate on an arbitrary root if it is invoked directly.
+    fn check_private_root(root: &Path) -> Result {
+        let leaf = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let run_id = leaf.strip_prefix("round27-").unwrap_or("");
+        let parent = root
+            .parent()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        check(
+            !run_id.is_empty()
+                && run_id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && parent.eq_ignore_ascii_case("SummriseHelperFixture"),
+            "driver is not running from a private round27 fixture root",
+        )
+    }
+    fn inputs(root: &Path) -> Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            root.join("fixture-inputs.json"),
+        )?)?)
+    }
+    fn context(root: &Path) -> Result<RoleContext> {
+        let i = inputs(root)?;
+        Ok(RoleContext::fixture(
+            root,
+            i["run_id"].as_str().ok_or("run id")?,
+            i["device_addr"].as_str().ok_or("address")?,
+        )?)
+    }
+    pub fn entry() -> Result {
+        let exe = fs::canonicalize(std::env::current_exe()?)?;
+        let root = root_of(&exe).to_path_buf();
+        // Copied images live in per-case subdirectories; only the staged driver
+        // itself is required to sit at the runner's private root.
+        if exe
+            .file_name()
+            .unwrap()
+            .eq_ignore_ascii_case("helper-lifecycle.exe")
+        {
+            check_private_root(&root)?;
+        }
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if exe
+            .file_name()
+            .unwrap()
+            .eq_ignore_ascii_case("summrise-helper.exe")
+        {
+            if !args.is_empty() {
+                std::process::exit(64);
+            }
+            std::process::exit(helper_role::run_fixture(context(&root)?));
+        }
+        if args.first().is_some_and(|s| s == "--identity-probe") {
+            let expected = PathBuf::from(args.get(1).ok_or("expected private parent image")?);
+            let session = helper_role::session_id()?;
+            let creation = process_record(std::process::id(), &exe)?["created"]
+                .as_u64()
+                .ok_or("own creation")?;
+            check(
+                helper_role::PinnedParent::discover(&expected, session, creation).is_ok(),
+                "actual parent identity refused",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&expected, 0, creation).is_err(),
+                "session0 parent admitted",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&expected, session + 1, creation).is_err(),
+                "wrong session admitted",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&expected, session, 0).is_err(),
+                "recycled/newer parent admitted",
+            )?;
+            check(
+                helper_role::PinnedParent::discover(&exe, session, creation).is_err(),
+                "wrong image admitted",
+            )?;
+            return Ok(());
+        }
+        if exe.file_name().unwrap() == "sentinel.exe"
+            && args
+                .iter()
+                .any(|s| s.starts_with("--remote-debugging-port="))
+        {
+            fs::write(
+                root.join("browser-started.pid"),
+                std::process::id().to_string(),
+            )?;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        if args.first().is_some_and(|s| s == "--command") {
+            return command_shim(&args[1..]);
+        }
+        if args.first().is_some_and(|s| s == "--sentinel") {
+            let _held = args
+                .get(1)
+                .map(|p| OpenOptions::new().read(true).share_mode(1).open(p))
+                .transpose()?;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        if args.first().is_some_and(|s| s == "--owner") {
+            return owner(&root, args.get(1).map(String::as_str).unwrap_or("wait"));
+        }
+        if args.first().is_some_and(|s| s == "--eligible-sessions") {
+            use windows_sys::Win32::System::RemoteDesktop::{
+                WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_CURRENT_SERVER_HANDLE,
+                WTS_SESSION_INFOW,
+            };
+            let mut sessions: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+            let mut count = 0;
+            check(
+                unsafe {
+                    WTSEnumerateSessionsW(
+                        WTS_CURRENT_SERVER_HANDLE,
+                        0,
+                        1,
+                        &mut sessions,
+                        &mut count,
+                    )
+                } != 0,
+                "WTS enumeration unavailable",
+            )?;
+            let mut eligible = Vec::new();
+            let rows = if sessions.is_null() {
+                &[][..]
+            } else {
+                unsafe { std::slice::from_raw_parts(sessions, count as usize) }
+            };
+            for session in rows {
+                if !matches!(session.State, 0 | 1 | 4) {
+                    continue;
+                }
+                let mut token: HANDLE = 0;
+                if unsafe { WTSQueryUserToken(session.SessionId, &mut token) } != 0 {
+                    eligible
+                        .push(serde_json::json!({"id":session.SessionId,"state":session.State}));
+                    unsafe {
+                        CloseHandle(token);
+                    }
+                }
+            }
+            unsafe {
+                WTSFreeMemory(sessions.cast());
+            }
+            fs::write(
+                root.join("eligible-sessions.json"),
+                serde_json::to_vec(&eligible)?,
+            )?;
+            return Ok(());
+        }
+        if args.first().is_some_and(|s| s == "--system-checks") {
+            check(
+                helper_role::session_id()? == 0,
+                "system-checks requires actual session 0; interactive suite remains separate",
+            )?;
+            let mut results = Vec::new();
+            match args.get(1).map(String::as_str) {
+                None => {
+                    strict_cases(&exe, &root, &mut results)?;
+                    nsis_cases(&exe, &root, &mut results)?;
+                }
+                Some("--nsis-missing-only") if args.len() == 2 => {
+                    nsis_missing_cases(&exe, &root, &mut results)?;
+                }
+                Some("--nsis-recovery-green") if args.len() == 2 => {
+                    nsis_recovery_green_cases(&exe, &root, &mut results)?;
+                }
+                _ => return Err("unknown system fixture mode".into()),
+            }
+            fs::write(
+                root.join("system-results.json"),
+                serde_json::to_vec_pretty(&results)?,
+            )?;
+            return Ok(());
+        }
+        check(
+            args.is_empty()
+                && exe
+                    .file_name()
+                    .unwrap()
+                    .eq_ignore_ascii_case("SummriseDesktop.exe"),
+            "unknown fixture command",
+        )?;
+        check(
+            helper_role::session_id()? != 0,
+            "interactive fixture requires a nonzero session",
+        )?;
+        let mut results = Vec::new();
+        interactive_cases(&exe, &root, &mut results)?;
+        fs::write(
+            root.join("interactive-results.json"),
+            serde_json::to_vec_pretty(&results)?,
+        )?;
+        Ok(())
+    }
+    fn layout(exe: &Path, root: &Path, label: &str, addr: &str) -> Result<PathBuf> {
+        let dir = root.join(label);
+        fs::create_dir(&dir)?;
+        fs::create_dir(dir.join("desktop"))?;
+        for path in [
+            dir.join("desktop/SummriseDesktop.exe"),
+            dir.join("summrise-helper.exe"),
+            dir.join("fixture-control.exe"),
+            dir.join("sentinel.exe"),
+        ] {
+            fs::copy(exe, path)?;
+        }
+        let run_id = format!("r27-{}-{label}", std::process::id());
+        fs::write(
+            dir.join("fixture-inputs.json"),
+            serde_json::to_vec(&serde_json::json!({ "run_id": run_id, "device_addr": addr }))?,
+        )?;
+        fs::write(dir.join("token.fixture"), "private-fixture-token")?;
+        Ok(dir)
+    }
+    fn cmd(exe: &Path, root: &Path) -> Command {
+        let mut command = Command::new(exe);
+        command
+            .current_dir(root)
+            .env("LOCALAPPDATA", root.join("profile"))
+            .env("SUMMRISE_CHROME", root.join("sentinel.exe"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+    fn wait(child: &mut Child, budget: Duration) -> Result<i32> {
+        let until = Instant::now() + budget;
+        loop {
+            if let Some(code) = child.try_wait()? {
+                return Ok(code.code().unwrap_or(-1));
+            }
+            check(Instant::now() < until, "child exit deadline")?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn strict_cases(exe: &Path, root: &Path, results: &mut Vec<String>) -> Result {
+        let dir = layout(exe, root, "strict", "127.0.0.1:9")?;
+        fs::remove_file(dir.join("token.fixture"))?;
+        for args in [vec!["--panel"], vec!["--unknown"], vec!["--helper"], vec![]] {
+            let mut child = cmd(&dir.join("summrise-helper.exe"), &dir)
+                .args(&args)
+                .spawn()?;
+            let expected = if args.is_empty() { 77 } else { 64 };
+            check(
+                wait(&mut child, Duration::from_secs(5))? == expected,
+                "strict helper argv/session/parent refusal",
+            )?;
+        }
+        check(
+            !dir.join("token.fixture").exists(),
+            "refusal touched private credential",
+        )?;
+        check(
+            !dir.join("profile").exists(),
+            "refusal created a UI/browser profile",
+        )?;
+        // Wrong image is also tested interactively: the parent here is never the expected image.
+        results.push("strict argv64 and session0/wrong-parent77: passed; no token/profile/listener admission".into());
+        Ok(())
+    }
+    fn ready(child: &mut Child) -> Result {
+        let stdout = child.stdout.take().ok_or("stdout")?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let mut reader = io::BufReader::new(stdout);
+            use io::BufRead;
+            let _ = reader.read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        check(
+            rx.recv_timeout(Duration::from_secs(10))? == "ready\n",
+            "native ready protocol",
+        )
+    }
+    fn owner(root: &Path, mode: &str) -> Result {
+        let mut child = cmd(&root.join("summrise-helper.exe"), root).spawn()?;
+        if mode == "conflict" {
+            check(
+                wait(&mut child, Duration::from_secs(10))? == 73,
+                "still-live owner must conflict after bounded handoff",
+            )?;
+            return Ok(());
+        }
+        // This owner is the real canonical private desktop image; its OS child is the shared role.
+        ready(&mut child)?;
+        fs::write(root.join("helper.pid"), child.id().to_string())?;
+        if mode == "eof" {
+            child.stdin.take();
+            check(wait(&mut child, Duration::from_secs(5))? == 0, "EOF exit")?;
+            return Ok(());
+        }
+        fs::write(root.join("owner-ready"), b"ready")?;
+        let mut byte = [0; 1];
+        let _ = io::stdin().read(&mut byte);
+        // Drop owner without dropping helper stdin first: forced owner death covers native handle wait.
+        std::process::exit(0);
+    }
+    fn await_file(path: &Path) -> Result<String> {
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Ok(value) = fs::read_to_string(path) {
+                return Ok(value);
+            }
+            check(Instant::now() < until, "fixture file deadline")?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn process_record(pid: u32, image: &Path) -> Result<serde_json::Value> {
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+                0,
+                pid,
+            )
+        };
+        check(handle != 0, "open owned process")?;
+        let record = identify(handle, pid, image);
+        unsafe {
+            CloseHandle(handle);
+        }
+        record
+    }
+    fn identify(handle: HANDLE, pid: u32, image: &Path) -> Result<serde_json::Value> {
+        let mut c: FILETIME = unsafe { std::mem::zeroed() };
+        let mut e = c;
+        let mut k = c;
+        let mut u = c;
+        check(
+            unsafe { GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u) } != 0,
+            "process creation",
+        )?;
+        let mut path = [0u16; 32768];
+        let mut len = path.len() as u32;
+        check(
+            unsafe { QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len) } != 0,
+            "process image",
+        )?;
+        let actual = fs::canonicalize(String::from_utf16_lossy(&path[..len as usize]))?;
+        check(
+            actual
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&fs::canonicalize(image)?.to_string_lossy()),
+            "owned process image mismatch",
+        )?;
+        Ok(
+            serde_json::json!({ "pid":pid, "image":actual, "created": ((c.dwHighDateTime as u64)<<32) | c.dwLowDateTime as u64 }),
+        )
+    }
+    fn owned_handle(record: &serde_json::Value, root: &Path) -> Result<Option<HANDLE>> {
+        let image = fs::canonicalize(record["image"].as_str().ok_or("image record")?)?;
+        check(
+            image.starts_with(fs::canonicalize(root)?),
+            "process path outside private fixture",
+        )?;
+        let pid = record["pid"].as_u64().ok_or("pid")? as u32;
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+                0,
+                pid,
+            )
+        };
+        if handle == 0 {
+            return Ok(None);
+        }
+        let live = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
+        if !live {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return Ok(None);
+        }
+        let actual = identify(handle, pid, &image)?;
+        if actual != *record {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return Err("process identity changed".into());
+        }
+        Ok(Some(handle))
+    }
+    fn registrar() -> Result<(TcpListener, String)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?.to_string();
+        Ok((listener, address))
+    }
+    /// Start a real HTTP POST against the fixture helper's own loopback server and
+    /// leave it blocked mid-request: the full request line and headers are sent,
+    /// but only 12 of the declared 14 body bytes. `helper::Server::handle` is then
+    /// genuinely waiting for the rest of the body when the owner is forced away.
+    /// This is a live socket, not a mock or a source-level mirror.
+    fn begin_inflight_post(port: u16) -> Result<TcpStream> {
+        let body = r#"{"port":19333}"#;
+        check(body.len() == 14, "inflight body length")?;
+        let mut request = TcpStream::connect(("127.0.0.1", port))?;
+        request.set_write_timeout(Some(Duration::from_secs(5)))?;
+        request.set_read_timeout(Some(Duration::from_millis(200)))?;
+        write!(
+            request,
+            "POST /launch HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer private-fixture-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )?;
+        request.write_all(&body.as_bytes()[..12])?;
+        request.flush()?;
+        // A response here would mean the helper finished the request before the
+        // owner died, which would make the pending-I/O assertion meaningless.
+        let mut byte = [0u8; 1];
+        match request.read(&mut byte) {
+            Ok(0) => return Err("inflight POST closed before owner exit".into()),
+            Ok(_) => return Err("inflight POST answered before owner exit".into()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+        request.set_read_timeout(Some(Duration::from_secs(5)))?;
+        Ok(request)
+    }
+    /// The helper's process exit must close the pending socket. A clean EOF or a
+    /// reset both prove cancellation; a timeout is a hang and fails the case.
+    fn inflight_was_cancelled(request: &mut TcpStream) -> bool {
+        let mut byte = [0u8; 1];
+        match request.read(&mut byte) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error) => matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            ),
+        }
+    }
+    fn interactive_cases(exe: &Path, root: &Path, results: &mut Vec<String>) -> Result {
+        let mut identity = cmd(&root.join("helper-lifecycle.exe"), root)
+            .args(["--identity-probe", &exe.to_string_lossy()])
+            .spawn()?;
+        check(
+            wait(&mut identity, Duration::from_secs(5))? == 0,
+            "native identity matrix",
+        )?;
+        results.push("actual parent image/session/creation-order matrix passed".into());
+        for mode in ["eof", "parent", "inflight"] {
+            let (listener, address) = registrar()?;
+            let (tx, rx) = mpsc::channel();
+            let hang = Arc::new(AtomicBool::new(mode == "inflight"));
+            let hanging = hang.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if let Ok(mut stream) = stream {
+                        let mut data = [0; 4096];
+                        let n = stream.read(&mut data).unwrap_or(0);
+                        if let Some(body) = data[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                            if let Ok(value) =
+                                serde_json::from_slice::<serde_json::Value>(&data[body + 4..n])
+                            {
+                                let _ = tx.send(value);
+                            }
+                        }
+                        while hanging.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                    } else {
+                        break;
+                    }
+                }
+            });
+            let dir = layout(exe, root, mode, &address)?;
+            let mut unrelated = cmd(&dir.join("sentinel.exe"), &dir)
+                .arg("--sentinel")
+                .spawn()?;
+            let mut browser_handle = None;
+            let mut owner = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
+                .args(["--owner", if mode == "eof" { "eof" } else { "wait" }])
+                .spawn()?;
+            if mode == "eof" {
+                check(
+                    wait(&mut owner, Duration::from_secs(12))? == 0,
+                    "EOF owner result",
+                )?;
+            } else {
+                await_file(&dir.join("owner-ready"))?;
+                let registered = rx.recv_timeout(Duration::from_secs(5))?;
+                let pid: u32 = await_file(&dir.join("helper.pid"))?.parse()?;
+                check(
+                    registered["pid"].as_u64() == Some(pid as u64),
+                    "registered actual child PID",
+                )?;
+                let record = process_record(pid, &dir.join("summrise-helper.exe"))?;
+                let handle = owned_handle(&record, &dir)?.ok_or("helper not alive")?;
+                let port = registered["port"]
+                    .as_u64()
+                    .ok_or("registered listener port")? as u16;
+                check(
+                    TcpStream::connect(("127.0.0.1", port)).is_ok(),
+                    "actual helper listener",
+                )?;
+                // Enumerate actual native top-level windows by helper PID, not UI/source mirrors.
+                let mut owned_windows = (pid, 0usize);
+                unsafe extern "system" fn window(hwnd: isize, data: isize) -> i32 {
+                    let state = unsafe { &mut *(data as *mut (u32, usize)) };
+                    let mut owner = 0;
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                            hwnd, &mut owner,
+                        );
+                    }
+                    if owner == state.0 {
+                        state.1 += 1;
+                    }
+                    1
+                }
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
+                        Some(window),
+                        &mut owned_windows as *mut _ as isize,
+                    );
+                }
+                check(
+                    owned_windows.1 == 0,
+                    "helper created a native top-level window",
+                )?;
+                if mode == "parent" {
+                    let mut request = TcpStream::connect(("127.0.0.1", port))?;
+                    request.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    let body = r#"{"port":19333}"#;
+                    write!(request, "POST /launch HTTP/1.1\r\nAuthorization: Bearer private-fixture-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+                    let mut response = String::new();
+                    request.read_to_string(&mut response)?;
+                    check(
+                        response.starts_with("HTTP/1.1 200"),
+                        "private browser sentinel launch failed",
+                    )?;
+                    let browser_pid: u32 = await_file(&dir.join("browser-started.pid"))?.parse()?;
+                    let record = process_record(browser_pid, &dir.join("sentinel.exe"))?;
+                    browser_handle = owned_handle(&record, &dir)?;
+                }
+                // The inflight case must own a genuinely pending request when the owner dies.
+                // A failure to start it propagates as an explicit case failure — never a pass.
+                let mut inflight = if mode == "inflight" {
+                    Some(
+                        begin_inflight_post(port)
+                            .map_err(|error| format!("inflight POST did not start: {error}"))?,
+                    )
+                } else {
+                    None
+                };
+                let before = Instant::now();
+                owner.kill()?;
+                owner.wait()?;
+                check(
+                    unsafe { WaitForSingleObject(handle, 5000) } != WAIT_TIMEOUT
+                        && before.elapsed() < Duration::from_secs(5),
+                    "parent exit helper deadline",
+                )?;
+                unsafe {
+                    CloseHandle(handle);
+                }
+                check(
+                    TcpStream::connect(("127.0.0.1", port)).is_err(),
+                    "helper listener survived parent exit",
+                )?;
+                if let Some(request) = inflight.as_mut() {
+                    // Asserted while the POST is still pending, immediately after the
+                    // helper and its listener are confirmed gone within 5 s.
+                    check(
+                        inflight_was_cancelled(request),
+                        "inflight POST connection survived helper exit (pending I/O not cancelled)",
+                    )?;
+                }
+            }
+            hang.store(false, Ordering::SeqCst);
+            check(
+                unrelated.try_wait()?.is_none(),
+                "unrelated sentinel survived",
+            )?;
+            if let Some(handle) = browser_handle {
+                check(
+                    unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT,
+                    "helper-launched browser sentinel did not survive",
+                )?;
+                unsafe {
+                    TerminateProcess(handle, 0);
+                    WaitForSingleObject(handle, 1000);
+                    CloseHandle(handle);
+                }
+            }
+            unrelated.kill()?;
+            unrelated.wait()?;
+            check(
+                !dir.join("profile/Summrise/first-run").exists(),
+                "native helper entered UI startup",
+            )?;
+            results.push(format!(
+                "{mode}: native parent/EOF exit, {} and browser/unrelated survival passed",
+                if mode == "inflight" {
+                    "pending POST cancelled without hang"
+                } else {
+                    "no pending request"
+                }
+            ));
+        }
+        let (_lease_registrar, lease_address) = registrar()?;
+        let dir = layout(exe, root, "lease", &lease_address)?;
+        let i = inputs(&dir)?;
+        let name: Vec<u16> = format!(
+            "Local\\SummriseHelperFixture.{}.Shell",
+            i["run_id"].as_str().unwrap()
+        )
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+        let lease = RoleLease::acquire(&name, Duration::ZERO)?.ok_or("first lease")?;
+        // The incumbent is deliberately an old-style unowned mutex, through the same creation API.
+        check(
+            RoleLease::acquire(&name, Duration::from_millis(100))?.is_none(),
+            "unowned mutex admits a competing owner",
+        )?;
+        let mut conflict = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
+            .args(["--owner", "conflict"])
+            .spawn()?;
+        let conflict_start = Instant::now();
+        check(
+            wait(&mut conflict, Duration::from_secs(11))? == 0
+                && conflict_start.elapsed() >= Duration::from_secs(8),
+            "native eight-second live conflict",
+        )?;
+        let mut owner = cmd(&dir.join("desktop/SummriseDesktop.exe"), &dir)
+            .args(["--owner", "eof"])
+            .spawn()?;
+        std::thread::sleep(Duration::from_millis(300));
+        drop(lease);
+        check(
+            wait(&mut owner, Duration::from_secs(12))? == 0,
+            "rapid lease handoff",
+        )?;
+        results.push("isolated old-style lease exclusion and rapid handoff passed".into());
+        results.push("real cross-session/PID reuse/full-tray/panel/lock/reconnect/visible-browser cases UNEXECUTED".into());
+        Ok(())
+    }
+    #[derive(Clone, Copy)]
+    enum NsisLayout {
+        Present,
+        MissingHelperDesktopPresent,
+        BothMissing,
+        MissingDesktopParent,
+    }
+    impl NsisLayout {
+        fn helper_present(self) -> bool {
+            matches!(self, Self::Present)
+        }
+        fn desktop_present(self) -> bool {
+            matches!(self, Self::Present | Self::MissingHelperDesktopPresent)
+        }
+    }
+    struct NsisCase {
+        name: String,
+        layout: NsisLayout,
+        service: bool,
+        operation: &'static str,
+        failure: &'static str,
+    }
+    fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    fn nsis_layout(exe: &Path, root: &Path, case: &NsisCase) -> Result<PathBuf> {
+        let dir = root.join(&case.name);
+        fs::create_dir(&dir)?;
+        if !matches!(case.layout, NsisLayout::MissingDesktopParent) {
+            fs::create_dir(dir.join("desktop"))?;
+        }
+        // Only copy images which genuinely exist in this scenario. The missing branches never
+        // open a nonexistent helper image or start a sentinel which attempts to hold it.
+        for leaf in ["fixture-control.exe", "sentinel.exe"] {
+            fs::copy(exe, dir.join(leaf))?;
+        }
+        if case.layout.helper_present() {
+            fs::copy(exe, dir.join("summrise-helper.exe"))?;
+        }
+        if case.layout.desktop_present() {
+            fs::copy(exe, dir.join("desktop/SummriseDesktop.exe"))?;
+        }
+        fs::write(
+            dir.join("fixture-inputs.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "run_id": format!("r27-{}-{}", std::process::id(), case.name),
+                "device_addr": "127.0.0.1:9"
+            }))?,
+        )?;
+        Ok(dir)
+    }
+    struct PrivateChildren(Vec<(String, Child)>);
+    impl PrivateChildren {
+        fn add(&mut self, name: impl Into<String>, child: Child) -> usize {
+            let index = self.0.len();
+            self.0.push((name.into(), child));
+            index
+        }
+        fn close(&mut self) -> (Vec<serde_json::Value>, bool) {
+            let mut records = Vec::new();
+            let mut all_closed = true;
+            for (name, child) in &mut self.0 {
+                let observed = child.try_wait();
+                let needed_stop = matches!(observed, Ok(None));
+                let mut error = observed.err().map(|error| error.to_string());
+                if needed_stop {
+                    if let Err(stop_error) = child.kill() {
+                        error = Some(stop_error.to_string());
+                    }
+                }
+                let status = wait(child, Duration::from_secs(2));
+                if let Err(wait_error) = &status {
+                    error = Some(wait_error.to_string());
+                }
+                let closed = status.is_ok();
+                all_closed &= closed;
+                records.push(serde_json::json!({
+                    "name": name, "pid": child.id(), "terminated_by_fixture": needed_stop,
+                    "closed": closed, "exit": status.ok(), "error": error
+                }));
+            }
+            (records, all_closed)
+        }
+    }
+    impl Drop for PrivateChildren {
+        fn drop(&mut self) {
+            // Exception fallback acts only on the retained handles of this case's own children.
+            for (_, child) in &mut self.0 {
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = child.kill();
+                }
+            }
+        }
+    }
+    fn run_nsis_case(
+        exe: &Path,
+        root: &Path,
+        harness: &Path,
+        case: &NsisCase,
+    ) -> serde_json::Value {
+        let mut children = PrivateChildren(Vec::new());
+        let outcome = (|| -> Result<serde_json::Value> {
+            let dir = nsis_layout(exe, root, case)?;
+            let helper = dir.join("summrise-helper.exe");
+            let desktop = dir.join("desktop/SummriseDesktop.exe");
+            let marker = dir.join("uninstall-mutation-marker.private");
+            let before_helper = read_optional(&helper)?;
+            let before_desktop = read_optional(&desktop)?;
+            check(
+                before_helper.is_some() == case.layout.helper_present(),
+                "helper layout mismatch",
+            )?;
+            check(
+                before_desktop.is_some() == case.layout.desktop_present(),
+                "desktop layout mismatch",
+            )?;
+            let marker_bytes = b"private post-cleanup mutation marker";
+            fs::write(&marker, marker_bytes)?;
+            let mut process_indices = Vec::new();
+            let mut identities = serde_json::Map::new();
+            for logical in [
+                "SummriseDesktop.exe",
+                "summrise-helper.exe",
+                "summrise-device.exe",
+                "summrise-launch.exe",
+            ] {
+                if (logical == "SummriseDesktop.exe" && !case.layout.desktop_present())
+                    || (logical == "summrise-helper.exe" && !case.layout.helper_present())
+                    // The cleanup-only uninstaller owns Desktop/helper, not service runtime.
+                    || ((case.operation == "delete" || !case.service)
+                        && matches!(logical, "summrise-device.exe" | "summrise-launch.exe"))
+                {
+                    continue;
+                }
+                let mut command = cmd(&dir.join("sentinel.exe"), &dir);
+                command.arg("--sentinel");
+                if logical == "summrise-helper.exe" {
+                    command.arg(&helper);
+                }
+                let child = command.spawn()?;
+                let index = children.add(logical, child);
+                identities.insert(
+                    logical.into(),
+                    process_record(children.0[index].1.id(), &dir.join("sentinel.exe"))?,
+                );
+                process_indices.push(index);
+            }
+            let unrelated = children.add(
+                "unrelated-sentinel",
+                cmd(&dir.join("sentinel.exe"), &dir)
+                    .arg("--sentinel")
+                    .spawn()?,
+            );
+            fs::write(
+                dir.join("processes.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "service": case.service, "failure": case.failure, "processes": identities,
+                    "stop_verification_query_status": if case.failure == "stop-verification" { 5 } else { 0 }
+                }))?,
+            )?;
+            let held = if case.failure == "held" {
+                Some(OpenOptions::new().read(true).share_mode(1).open(&helper)?)
+            } else {
+                None
+            };
+            let sticky = case.failure == "stop-verification";
+            let wait_budget = Duration::from_secs(if sticky { 60 } else { 12 });
+            let elapsed_budget = Duration::from_secs(if sticky { 60 } else { 7 });
+            let mut invocation = Command::new(harness);
+            invocation.arg("/S");
+            if case.operation == "delete" {
+                invocation.arg("/PREPARE");
+            }
+            invocation.arg(format!("/D={}", dir.display()));
+            let start = Instant::now();
+            let install_index = children.add("nsis-install", invocation.spawn()?);
+            let install_status = wait(&mut children.0[install_index].1, wait_budget)?;
+            let mut final_status = install_status;
+            let mut uninstall_status = None;
+            if case.operation == "delete" {
+                // Preparation must succeed independently; do not overwrite its failure with an
+                // uninstaller status and accidentally call a preparation failure the red result.
+                check(
+                    install_status == 0,
+                    "uninstaller preparation failed before cleanup",
+                )?;
+                let uninstaller = dir.join("uninstall-fixture.exe");
+                let metadata = fs::symlink_metadata(&uninstaller)?;
+                check(
+                    metadata.file_type().is_file() && metadata.file_attributes() & 0x400 == 0,
+                    "prepared uninstaller is not a plain non-reparse file",
+                )?;
+                // Read exactly 64 DOS bytes and 4 PE bytes, even for an unexpected file length.
+                let mut image = fs::File::open(&uninstaller)?;
+                let mut dos = [0; 64];
+                image.read_exact(&mut dos)?;
+                let pe = dos
+                    .get(0x3c..0x40)
+                    .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                    .map(u32::from_le_bytes)
+                    .filter(|offset| *offset >= 64 && u64::from(*offset) + 4 <= metadata.len());
+                check(
+                    dos.starts_with(b"MZ") && pe.is_some(),
+                    "prepared uninstaller has no bounded DOS/PE header",
+                )?;
+                image.seek(SeekFrom::Start(u64::from(pe.ok_or("missing PE offset")?)))?;
+                let mut signature = [0; 4];
+                image.read_exact(&mut signature)?;
+                check(
+                    &signature == b"PE\0\0",
+                    "prepared uninstaller has no PE signature",
+                )?;
+                drop(image);
+                let child = Command::new(uninstaller)
+                    .args(["/S", &format!("_?={}", dir.display())])
+                    .spawn()?;
+                let index = children.add("nsis-uninstall", child);
+                final_status = wait(&mut children.0[index].1, wait_budget)?;
+                uninstall_status = Some(final_status);
+            }
+            let elapsed_ms = start.elapsed().as_millis();
+            let log_name = if case.operation == "delete" {
+                "nsis-uninstall.log"
+            } else {
+                "nsis-install.log"
+            };
+            let log = fs::read_to_string(dir.join(log_name))?;
+            let guard: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join("cleanup-result.json"))?)?;
+            let expected_function = if case.operation == "delete" {
+                "un.StopDesktopHelper"
+            } else {
+                "StopRuntime"
+            };
+            let guard_observed = guard["function"] == expected_function
+                && matches!(guard["R5"].as_u64(), Some(0 | 1))
+                && matches!(guard["R6"].as_u64(), Some(0 | 1))
+                && guard["elapsed_ms"].as_u64().is_some();
+            let after_helper = read_optional(&helper)?;
+            let after_desktop = read_optional(&desktop)?;
+            let after_marker = read_optional(&marker)?;
+            let unrelated_alive = children.0[unrelated].1.try_wait()?.is_none();
+            let mut process_observations = Vec::new();
+            let mut processes_absent = true;
+            for index in process_indices {
+                let (name, child) = &mut children.0[index];
+                let exit = child.try_wait()?;
+                processes_absent &= exit.is_some();
+                process_observations.push(serde_json::json!({"name":name,"pid":child.id(),"absent":exit.is_some(),"exit":exit.and_then(|status|status.code())}));
+            }
+            let helper_preserved = after_helper == before_helper;
+            let desktop_preserved = after_desktop == before_desktop;
+            let marker_preserved = after_marker.as_deref() == Some(marker_bytes.as_slice());
+            let permitted = case.failure == "none";
+            let mutated = if case.operation == "delete" {
+                after_helper.is_none() && after_marker.is_none()
+            } else {
+                after_helper.as_deref() == Some(b"replacement".as_slice())
+            };
+            let mut failures = Vec::new();
+            if !guard_observed {
+                failures.push("actual shared cleanup result not recorded");
+            }
+            if start.elapsed() >= elapsed_budget {
+                failures.push("fixture elapsed ceiling exceeded");
+            }
+            if !desktop_preserved {
+                failures.push("private desktop bytes/absence changed");
+            }
+            if !unrelated_alive {
+                failures.push("unrelated sentinel did not survive cleanup");
+            }
+            if permitted {
+                if final_status != 0 || guard["R5"] != 1 || guard["R6"] != 1 {
+                    failures.push("actual shared cleanup refused a permitted layout");
+                }
+                if !mutated {
+                    failures.push("permitted post-guard mutation did not occur");
+                }
+                if !processes_absent {
+                    failures.push("owned logical processes survived admitted cleanup");
+                }
+            } else {
+                if final_status == 0 || !helper_preserved || !marker_preserved {
+                    failures
+                        .push("refused cleanup changed private helper/marker or returned success");
+                }
+                if sticky {
+                    if guard["R5"] != 1 || guard["R6"] != 0 {
+                        failures.push("earlier actual caller failure was not sticky across successful helper cleanup");
+                    }
+                    if !processes_absent {
+                        failures.push("sticky caller case did not complete owned helper cleanup");
+                    }
+                } else if guard["R5"] != 0 {
+                    failures.push("negative cleanup did not fail closed");
+                }
+            }
+            let old_guard_rejection = !case.layout.helper_present()
+                && permitted
+                && guard_observed
+                && final_status == 1
+                && guard["R5"] == 0
+                && guard["R6"] == if case.operation == "delete" { 1 } else { 0 }
+                && helper_preserved
+                && desktop_preserved
+                && marker_preserved
+                && unrelated_alive
+                && processes_absent
+                && !mutated
+                && start.elapsed() < elapsed_budget;
+            drop(held);
+            Ok(serde_json::json!({
+                "name":case.name,"service":case.service,"operation":case.operation,"failure":case.failure,
+                "actual_guard_observed":guard_observed,"old_missing_guard_rejection":old_guard_rejection,
+                "guard":guard,"install_exit":install_status,
+                "uninstall_exit":uninstall_status,"final_exit":final_status,"total_elapsed_ms":elapsed_ms,
+                "helper_before_present":before_helper.is_some(),"desktop_before_present":before_desktop.is_some(),
+                "desktop_parent_before_present":!matches!(case.layout,NsisLayout::MissingDesktopParent),
+                "helper_after_present":after_helper.is_some(),"helper_preserved":helper_preserved,
+                "desktop_preserved":desktop_preserved,"marker_after_present":after_marker.is_some(),
+                "marker_preserved":marker_preserved,"permitted_mutation_observed":mutated,
+                "unrelated_sentinel_survived":unrelated_alive,"owned_processes":process_observations,
+                "private_process_identities":identities,"log":log,"failures":failures
+            }))
+        })();
+        let (closed, all_closed) = children.close();
+        let mut result = match outcome {
+            Ok(value) => value,
+            Err(error) => serde_json::json!({
+                "name":case.name,"operation":case.operation,"actual_guard_observed":false,
+                "preparation_or_observation_error":error.to_string(),
+                "failures":[format!("fixture preparation/observation error: {error}")]
+            }),
+        };
+        result["private_process_closeout"] = serde_json::json!(closed);
+        result["all_private_processes_closed"] = serde_json::json!(all_closed);
+        if !all_closed {
+            result["old_missing_guard_rejection"] = serde_json::json!(false);
+            result["failures"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!("private child closeout failed"));
+        }
+        result
+    }
+    fn present_nsis_cases() -> Vec<NsisCase> {
+        let mut cases = Vec::new();
+        // Preserve the existing sixteen service/operation/failure combinations.
+        for service in [false, true] {
+            for operation in ["replace", "delete"] {
+                for failure in ["none", "refuse", "held", "query"] {
+                    cases.push(NsisCase {
+                        name: format!(
+                            "nsis-{}-{operation}-{failure}",
+                            if service { "service" } else { "absent" }
+                        ),
+                        layout: NsisLayout::Present,
+                        service,
+                        operation,
+                        failure,
+                    });
+                }
+            }
+        }
+        cases
+    }
+    fn missing_nsis_cases() -> Vec<NsisCase> {
+        let mut cases = Vec::new();
+        for (name, layout, service) in [
+            (
+                "first_migration_missing_helper_desktop_present",
+                NsisLayout::MissingHelperDesktopPresent,
+                true,
+            ),
+            ("fresh_both_images_missing", NsisLayout::BothMissing, false),
+            (
+                "fresh_missing_desktop_parent",
+                NsisLayout::MissingDesktopParent,
+                false,
+            ),
+        ] {
+            for operation in ["replace", "delete"] {
+                cases.push(NsisCase {
+                    name: format!("{name}-{operation}"),
+                    layout,
+                    service,
+                    operation,
+                    failure: "none",
+                });
+            }
+        }
+        cases
+    }
+    fn run_nsis_suite(
+        exe: &Path,
+        root: &Path,
+        results: &mut Vec<String>,
+        mode: &str,
+        cases: Vec<NsisCase>,
+    ) -> Result {
+        let harness = root.join("runtime-stop-fixture.exe");
+        check(harness.is_file(), "compiled shared NSIS fixture missing")?;
+        let mut observed = Vec::new();
+        let mut failed = Vec::new();
+        for case in cases {
+            let value = run_nsis_case(exe, root, &harness, &case);
+            if !value["failures"].as_array().unwrap().is_empty() {
+                failed.push(case.name.clone());
+            } else {
+                results.push(format!("{}: passed", case.name));
+            }
+            // Each case has an independently collectible record, written only after closeout.
+            fs::write(
+                root.join(format!("nsis-case-{}.json", case.name)),
+                serde_json::to_vec_pretty(&value).map_err(nsis_infrastructure_error)?,
+            )
+            .map_err(nsis_infrastructure_error)?;
+            observed.push(value);
+            // Persist each numeric outcome and closeout before considering any aggregate assertion.
+            fs::write(
+                root.join("nsis-results.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "mode":mode,"cases":observed,"failed_cases":failed
+                }))
+                .map_err(nsis_infrastructure_error)?,
+            )
+            .map_err(nsis_infrastructure_error)?;
+        }
+        if !failed.is_empty() {
+            let fixture_error = observed.iter().any(|value| {
+                !value["failures"].as_array().unwrap().is_empty()
+                    && (value.get("preparation_or_observation_error").is_some()
+                        || value["all_private_processes_closed"] != true
+                        || value["actual_guard_observed"] != true
+                        || (mode == "missing-layouts-only"
+                            && value["old_missing_guard_rejection"] != true))
+            });
+            let message = format!(
+                "actual shared NSIS regression failed after all case observations/closeout (fixture_error={fixture_error}): {}",
+                failed.join(", ")
+            );
+            fs::write(root.join("nsis-failures.txt"), &message)
+                .map_err(nsis_infrastructure_error)?;
+            return Err(Box::new(NsisSuiteError {
+                message,
+                fixture_error,
+            }));
+        }
+        Ok(())
+    }
+    // Sequencing: the shared NSIS harness is owned by the installer task. Task 2's
+    // portable stage records `nsis-harness.json` with `compiled:false` until that
+    // harness and `device/installer/runtime-stop.nsh` land; these cases stay
+    // UNEXECUTED here and are exercised only by the runner after both exist.
+    fn nsis_cases(exe: &Path, root: &Path, results: &mut Vec<String>) -> Result {
+        run_nsis_suite(exe, root, results, "existing-sixteen", present_nsis_cases())
+    }
+    fn nsis_missing_cases(exe: &Path, root: &Path, results: &mut Vec<String>) -> Result {
+        run_nsis_suite(
+            exe,
+            root,
+            results,
+            "missing-layouts-only",
+            missing_nsis_cases(),
+        )
+    }
+    fn nsis_recovery_green_cases(exe: &Path, root: &Path, results: &mut Vec<String>) -> Result {
+        let mut cases = missing_nsis_cases();
+        cases.extend(present_nsis_cases());
+        // This one faithful caller-failure case is never part of the old-red entry.
+        cases.push(NsisCase {
+            name: "earlier_service_stop_failure_is_sticky".into(),
+            layout: NsisLayout::Present,
+            service: true,
+            operation: "replace",
+            failure: "stop-verification",
+        });
+        run_nsis_suite(exe, root, results, "fixed-green-with-caller-failure", cases)
+    }
+    fn command_shim(args: &[String]) -> Result {
+        let root = fs::canonicalize(args.first().ok_or("private root")?)?;
+        inputs(&root)?;
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("processes.json"))?)?;
+        let command = args[1..].join(" ");
+        if command.contains("sc.exe query") {
+            // Only the STOPPED-verification pipeline fails in the one fixed-green caller case.
+            // The initial direct query remains a registered-service success, so the real
+            // unchanged thirty-attempt branch, rather than a seed or absent-service branch,
+            // establishes the earlier caller failure.
+            if command.contains("findstr") && command.contains("STOPPED") {
+                let status = state["stop_verification_query_status"]
+                    .as_i64()
+                    .unwrap_or(0);
+                if status != 0 {
+                    std::process::exit(status as i32);
+                }
+            }
+            if state["service"] == false {
+                std::process::exit(1060);
+            }
+            println!("STATE : 1 STOPPED");
+            return Ok(());
+        }
+        let logical = [
+            "SummriseDesktop.exe",
+            "summrise-helper.exe",
+            "summrise-device.exe",
+            "summrise-launch.exe",
+        ]
+        .into_iter()
+        .find(|name| command.contains(name));
+        if command.contains("sc.exe stop") {
+            let record = &state["processes"]["summrise-launch.exe"];
+            if !record.is_null() {
+                if let Some(handle) = owned_handle(record, &root)? {
+                    check(
+                        unsafe { TerminateProcess(handle, 0) } != 0,
+                        "stop retained private service",
+                    )?;
+                    unsafe {
+                        WaitForSingleObject(handle, 500);
+                        CloseHandle(handle);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let Some(logical) = logical else {
+            return Err("unknown fixture command; refused".into());
+        };
+        if command.contains("tasklist") && state["failure"] == "query" {
+            std::process::exit(5);
+        }
+        let record = &state["processes"][logical];
+        if record.is_null() {
+            if command.contains("tasklist") && command.contains("findstr") {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        if let Some(handle) = owned_handle(record, &root)? {
+            if command.contains("taskkill") {
+                if state["failure"] != "refuse"
+                    || !matches!(logical, "summrise-helper.exe" | "SummriseDesktop.exe")
+                {
+                    check(
+                        unsafe { TerminateProcess(handle, 0) } != 0,
+                        "terminate retained private process",
+                    )?;
+                    unsafe {
+                        WaitForSingleObject(handle, 500);
+                    }
+                }
+            } else if command.contains("tasklist") {
+                println!(
+                    "\"{logical}\",\"{}\",\"Console\",\"0\",\"1 K\"",
+                    record["pid"]
+                );
+            }
+            unsafe {
+                CloseHandle(handle);
+            }
+        } else if command.contains("tasklist") && command.contains("findstr") {
+            std::process::exit(1);
+        }
+        Ok(())
+    }
+}

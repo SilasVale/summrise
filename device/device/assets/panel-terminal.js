@@ -59,16 +59,32 @@
     document.getElementById("term-status").textContent = text;
   }
 
+  function terminalVisible() {
+    const pane = document.getElementById("terminal-pane");
+    if (!pane || pane.hidden) return false;
+    return typeof pane.getClientRects !== "function" || pane.getClientRects().length > 0;
+  }
+
+  function presentTerminal() {
+    if (!opened || !terminalVisible()) return;
+    fit.fit();
+    term.focus();
+  }
+
   function token() {
     return document.querySelector('meta[name="summrise-panel"]').content;
   }
 
-  async function call(path, options) {
+  async function call(path, options, requireOk = false) {
     const response = await fetch(path, {
       ...options,
       headers: { "x-summrise-panel": token(), ...(options && options.headers) },
     });
-    return response.json();
+    const answer = await response.json();
+    if (requireOk && !response.ok) {
+      throw new Error(typeof answer?.error === "string" ? answer.error : `HTTP ${response.status}`);
+    }
+    return answer;
   }
 
   function flush() {
@@ -107,8 +123,7 @@
     if (opened) return;
     opened = true;
     term.open(document.getElementById("term-host"));
-    fit.fit();
-    term.focus();
+    presentTerminal();
     term.onData(queue);
     term.onResize((size) => {
       if (!session || closed) return;
@@ -201,8 +216,7 @@
       closed = false;
       term.reset();
       open();
-      fit.fit();
-      term.focus();
+      presentTerminal();
       status(`${answer.kind} ${answer.id} · live`);
       void loop();
     }
@@ -260,41 +274,59 @@
   }
 
   window.addEventListener("resize", () => {
-    if (opened) fit.fit();
+    if (opened && terminalVisible()) fit.fit();
   });
+  window.addEventListener("summrise:terminal-view", presentTerminal);
 
   // A session may already be running when this page loads — the console can have opened it, or
-  // this panel was reloaded. The old page showed a count but an empty xterm until New pty, which
-  // read as "the terminal is not live". Attach to the first session and read from the beginning of
-  // what the device retained; New pty remains the way to start another.
+  // this panel was reloaded. Attach the explicitly selected Session and read from the beginning of
+  // what the device retained. Only a page with no explicit selection may attach the first session;
+  // New pty remains the way to start another.
   async function attachExisting() {
     const generation = viewGeneration;
-    const answer = await call("/api/terminal", {}).catch(() => null);
+    const retry = document.getElementById("term-retry");
+    if (retry) retry.hidden = true;
+    let answer;
+    try {
+      answer = await call("/api/terminal", {}, true);
+      if (!Array.isArray(answer) && !Array.isArray(answer && answer.sessions)) {
+        throw new Error("invalid terminal list");
+      }
+    } catch {
+      // The startup list cannot reclaim the view after a New or Close action.
+      if (generation !== viewGeneration) return;
+      if (retry) retry.hidden = false;
+      status("Could not refresh live terminals; selected Session state is unknown.");
+      return;
+    }
     // The startup list cannot reclaim the view after a New or Close action.
     if (generation !== viewGeneration) return;
     // The route answers `{sessions:[…]}`; an older build answered a bare array. Accept both, so a
     // panel reload attaches to a live session instead of silently leaving the canvas empty.
-    const list = Array.isArray(answer)
-      ? answer
-      : Array.isArray(answer && answer.sessions)
-        ? answer.sessions
-        : [];
-    if (list.length === 0) return;
-    const first = list[0];
-    if (!first || !first.id) return;
-    session = first.id;
+    const list = Array.isArray(answer) ? answer : answer.sessions;
+    const pane = document.getElementById("terminal-pane");
+    const selected = pane && pane.getAttribute ? pane.getAttribute("data-session") : null;
+    if (!selected && list.length === 0) return;
+    const attached = selected
+      ? list.find((entry) => entry && entry.id === selected)
+      : list[0];
+    if (!attached || !attached.id) {
+      if (selected) status(`selected session ${selected} is not live`);
+      return;
+    }
+    session = attached.id;
     cursor = 0;
     closed = false;
     term.reset();
     open();
-    fit.fit();
-    term.focus();
-    status(`${first.kind || "session"} ${first.id} · live`);
+    presentTerminal();
+    status(`${attached.kind || "session"} ${attached.id} · live`);
     void loop();
   }
 
   document.getElementById("term-pty").addEventListener("click", () => create("pty"));
   document.getElementById("term-serial").addEventListener("click", () => create("serial"));
   document.getElementById("term-close").addEventListener("click", close);
+  document.getElementById("term-retry").addEventListener("click", () => void attachExisting());
   void attachExisting();
 })();

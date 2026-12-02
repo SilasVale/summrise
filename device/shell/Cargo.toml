@@ -4,6 +4,23 @@ description = "The tray icon and the window: one process, the system's WebView2,
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+default-run = "summrise-shell"
+
+[[bin]]
+name = "summrise-shell"
+path = "src/main.rs"
+
+[[bin]]
+name = "summrise-helper"
+path = "src/helper_main.rs"
+test = false
+bench = false
+
+[[example]]
+name = "helper-lifecycle"
+path = "tests/fixtures/helper_lifecycle.rs"
+test = false
+bench = false
 
 # Windows-only, like `summrise-winsys` and `summrise-winsec`: on any other target this crate builds a
 # stub that says so. The tray is a Win32 surface and the window is WebView2 — both are the operating
@@ -34,6 +51,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Threading",

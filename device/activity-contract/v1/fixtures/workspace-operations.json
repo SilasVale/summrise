@@ -1,0 +1,318 @@
+{
+  "schema_version": 1,
+  "profile": "workspace",
+  "source_boot": "boot-fixture-ops",
+  "facts": {
+    "source_boot": "boot-fixture-ops",
+    "now_ms": 1700000010000,
+    "sessions": [],
+    "txns": [],
+    "audit": [
+      {
+        "id": 1,
+        "ts_ms": 1700000001000,
+        "event": "begin",
+        "tool": "runs.exec",
+        "decision": "allow",
+        "transport": "panel",
+        "args": "command=echo fixture",
+        "txn": null,
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 1,
+        "ts_ms": 1700000001010,
+        "event": "end",
+        "tool": null,
+        "decision": null,
+        "transport": "panel",
+        "args": null,
+        "txn": null,
+        "ok": true,
+        "outcome": "echo fixture",
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 2,
+        "ts_ms": 1700000002000,
+        "event": "begin",
+        "tool": "forward.add",
+        "decision": "deny",
+        "transport": "panel",
+        "args": "listen=127.0.0.1:0 target=127.0.0.1:1 via=fixture",
+        "txn": null,
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 2,
+        "ts_ms": 1700000002010,
+        "event": "end",
+        "tool": null,
+        "decision": null,
+        "transport": "panel",
+        "args": null,
+        "txn": null,
+        "ok": false,
+        "outcome": "blocked by policy",
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 3,
+        "ts_ms": 1700000003000,
+        "event": "begin",
+        "tool": "monitor.probe",
+        "decision": "allow",
+        "transport": "panel",
+        "args": "id=watch-fixture",
+        "txn": null,
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 3,
+        "ts_ms": 1700000003010,
+        "event": "end",
+        "tool": null,
+        "decision": null,
+        "transport": "panel",
+        "args": null,
+        "txn": null,
+        "ok": false,
+        "outcome": "connection refused",
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 4,
+        "ts_ms": 1700000004000,
+        "event": "begin",
+        "tool": "screen.capture",
+        "decision": "ask",
+        "transport": "panel",
+        "args": "device=fixture",
+        "txn": null,
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 4,
+        "ts_ms": 1700000004010,
+        "event": "end",
+        "tool": null,
+        "decision": null,
+        "transport": "panel",
+        "args": null,
+        "txn": null,
+        "ok": false,
+        "outcome": "not approved",
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 5,
+        "ts_ms": 1700000005000,
+        "event": "begin",
+        "tool": "state.get",
+        "decision": "allow",
+        "transport": "panel",
+        "args": "",
+        "txn": null,
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 5,
+        "ts_ms": 1700000005010,
+        "event": "end",
+        "tool": null,
+        "decision": null,
+        "transport": "panel",
+        "args": null,
+        "txn": null,
+        "ok": true,
+        "outcome": "state fixture",
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 6,
+        "ts_ms": 1700000006000,
+        "event": "begin",
+        "tool": "plugin.inspect",
+        "decision": "unknown",
+        "transport": "panel",
+        "args": "target=fixture",
+        "txn": null,
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 6,
+        "ts_ms": 1700000006010,
+        "event": "end",
+        "tool": null,
+        "decision": null,
+        "transport": "panel",
+        "args": null,
+        "txn": null,
+        "ok": true,
+        "outcome": "plugin fixture",
+        "error_kind": null,
+        "run_id": null
+      }
+    ],
+    "audit_truncated": false
+  },
+  "query": {
+    "requested_session": null,
+    "limit": 50
+  },
+  "time_labels": {
+    "1700000001000": {
+      "time": "22:13:21",
+      "date_time": "2023-11-14 22:13:21"
+    },
+    "1700000002000": {
+      "time": "22:13:22",
+      "date_time": "2023-11-14 22:13:22"
+    },
+    "1700000003000": {
+      "time": "22:13:23",
+      "date_time": "2023-11-14 22:13:23"
+    },
+    "1700000004000": {
+      "time": "22:13:24",
+      "date_time": "2023-11-14 22:13:24"
+    },
+    "1700000005000": {
+      "time": "22:13:25",
+      "date_time": "2023-11-14 22:13:25"
+    },
+    "1700000006000": {
+      "time": "22:13:26",
+      "date_time": "2023-11-14 22:13:26"
+    }
+  },
+  "expected": {
+    "schema_version": 1,
+    "selected_session": null,
+    "machine_work": true,
+    "missing_session": false,
+    "audit_unreadable": false,
+    "sessions": [],
+    "events": [
+      {
+        "id": 6,
+        "at_ms": 1700000006000,
+        "time": "22:13:26",
+        "tool": "plugin.inspect",
+        "group": "other",
+        "summary": "plugin.inspect",
+        "status": "unknown",
+        "session": null,
+        "txn": null,
+        "args": "target=fixture",
+        "outcome": "plugin fixture",
+        "source_boot": "boot-fixture-ops",
+        "key": "boot-fixture-ops:6"
+      },
+      {
+        "id": 5,
+        "at_ms": 1700000005000,
+        "time": "22:13:25",
+        "tool": "state.get",
+        "group": "other",
+        "summary": "Read device state",
+        "status": "ok",
+        "session": null,
+        "txn": null,
+        "args": "",
+        "outcome": "state fixture",
+        "source_boot": "boot-fixture-ops",
+        "key": "boot-fixture-ops:5"
+      },
+      {
+        "id": 4,
+        "at_ms": 1700000004000,
+        "time": "22:13:24",
+        "tool": "screen.capture",
+        "group": "other",
+        "summary": "Captured the screen",
+        "status": "refused",
+        "session": null,
+        "txn": null,
+        "args": "device=fixture",
+        "outcome": "not approved",
+        "source_boot": "boot-fixture-ops",
+        "key": "boot-fixture-ops:4"
+      },
+      {
+        "id": 3,
+        "at_ms": 1700000003000,
+        "time": "22:13:23",
+        "tool": "monitor.probe",
+        "group": "other",
+        "summary": "Probed an endpoint",
+        "status": "failed",
+        "session": null,
+        "txn": null,
+        "args": "id=watch-fixture",
+        "outcome": "connection refused",
+        "source_boot": "boot-fixture-ops",
+        "key": "boot-fixture-ops:3"
+      },
+      {
+        "id": 2,
+        "at_ms": 1700000002000,
+        "time": "22:13:22",
+        "tool": "forward.add",
+        "group": "other",
+        "summary": "Added a forward rule",
+        "status": "refused",
+        "session": null,
+        "txn": null,
+        "args": "listen=127.0.0.1:0 target=127.0.0.1:1 via=fixture",
+        "outcome": "blocked by policy",
+        "source_boot": "boot-fixture-ops",
+        "key": "boot-fixture-ops:2"
+      },
+      {
+        "id": 1,
+        "at_ms": 1700000001000,
+        "time": "22:13:21",
+        "tool": "runs.exec",
+        "group": "runs",
+        "summary": "Ran a command",
+        "status": "ok",
+        "session": null,
+        "txn": null,
+        "args": "command=echo fixture",
+        "outcome": "echo fixture",
+        "source_boot": "boot-fixture-ops",
+        "key": "boot-fixture-ops:1"
+      }
+    ],
+    "counts": {
+      "calls": 6,
+      "failures": 1,
+      "refusals": 2
+    },
+    "truncated": false
+  }
+}

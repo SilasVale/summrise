@@ -264,13 +264,23 @@ impl Session {
         arguments: Value,
         timeout: Duration,
     ) -> Result<String, SessionError> {
-        let result = self
-            .request(
-                "tools/call",
-                json!({ "name": name, "arguments": arguments }),
-                timeout,
-            )
-            .await?;
+        self.call_tool_with_meta(name, arguments, None, timeout)
+            .await
+    }
+
+    /// Call one tool with optional MCP request metadata.
+    pub async fn call_tool_with_meta(
+        &self,
+        name: &str,
+        arguments: Value,
+        meta: Option<Value>,
+        timeout: Duration,
+    ) -> Result<String, SessionError> {
+        let mut params = json!({ "name": name, "arguments": arguments });
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        let result = self.request("tools/call", params, timeout).await?;
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             return Err(SessionError::Tool {
                 text: text_of(&result),
@@ -804,6 +814,49 @@ mod tests {
         let call = seen.last().expect("the call was seen");
         assert_eq!(call["params"]["name"], "greet");
         assert_eq!(call["params"]["arguments"], json!({ "name": "Bob" }));
+    }
+
+    #[tokio::test]
+    async fn call_metadata_is_carried_only_when_supplied() {
+        let peer = peer(|request| match request["method"].as_str() {
+            Some("initialize") => Some(reply(
+                request,
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "hello", "version": "0.1.0" }
+                }),
+            )),
+            Some("tools/call") => Some(reply(
+                request,
+                json!({ "content": [{ "type": "text", "text": "ok" }] }),
+            )),
+            _ => None,
+        });
+        peer.session
+            .initialize(Duration::from_secs(1))
+            .await
+            .unwrap();
+        peer.session
+            .call_tool_with_meta(
+                "greet",
+                json!({}),
+                Some(json!({ "summrise_call": "call-secret" })),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        peer.session
+            .call_tool("greet", json!({}), Duration::from_secs(1))
+            .await
+            .unwrap();
+        let seen = peer.requests.lock().unwrap().clone();
+        let calls: Vec<&Value> = seen
+            .iter()
+            .filter(|message| message["method"] == "tools/call")
+            .collect();
+        assert_eq!(calls[0]["params"]["_meta"]["summrise_call"], "call-secret");
+        assert!(calls[1]["params"].get("_meta").is_none());
     }
 
     #[tokio::test]

@@ -43,7 +43,8 @@ export type SessionRow = {
   /** The console's clock for the newest fact in the row. */
   atMs: number;
   actor: Actor;
-  tone: "running" | "ok" | "failed" | "session";
+  /** `unknown` is the device's honest "not confirmed" verdict — neutral, never ok and never failed. */
+  tone: "running" | "ok" | "failed" | "unknown" | "session";
   title: string;
   facts: string[];
   /** The text to search the active xterm for; only a finished write with typed input has one. */
@@ -205,22 +206,34 @@ function factsOf(line: LiveLine): string[] {
   return facts;
 }
 
-/** A finished row's tone: the machine's own session event, a failure, or an answer. */
-function toneOf(line: LiveLine): SessionRow["tone"] {
+/** A finished row's tone: the machine's own session event, the device's verdict, or an answer. */
+export function toneOf(line: LiveLine): SessionRow["tone"] {
   if (line.kind === "session") return "session";
+  // The device's verdict is checked BEFORE the transport facts. An honest unknown still answered
+  // (`ok` true, 200), so reading `ok` first would paint a not-confirmed run green; reading status
+  // first would paint it failed. Only a `runs.exec` answer carries a verdict, so every other tool's
+  // row is still drawn from `ok`/`status` exactly as before.
+  if (line.error_kind === "unknown_result") return "unknown";
+  if (line.error_kind === "run_failed" || line.error_kind === "executed_failure") return "failed";
   return line.ok === false || line.status >= 400 ? "failed" : "ok";
 }
 
 /**
  * What a row says happened, in the spine's closed vocabulary.
  *
- * The published row kind wins. An older console row carries no kind, so the tool it names is the
- * one fact left: the transaction's own tools answer their declaration, and everything else is the
- * call's own outcome. A kind this build cannot place is `unknown`, which the rail draws neutrally
- * and counts.
+ * The device's verdict is read first so the audit and the activity name one result the same way.
+ * After that the published row kind wins. An older console row carries no kind, so the tool it
+ * names is the one fact left: the transaction's own tools answer their declaration, and everything
+ * else is the call's own outcome. A kind this build cannot place is `unknown`, which the rail draws
+ * neutrally and counts.
  */
 export function outcomeOf(line: LiveLine): SpineOutcome {
   if (line.kind === "session") return "session";
+  // Same guard, same order as `toneOf`: the rail and the spine must name one verdict the same way.
+  // `unknown_result` is its own neutral outcome, distinct from the spine's "cannot place this"
+  // `unknown` and from a `failed` call.
+  if (line.error_kind === "unknown_result") return "unknown_result";
+  if (line.error_kind === "run_failed" || line.error_kind === "executed_failure") return "failed";
   const kind = line.row_kind;
   if (kind !== undefined) {
     switch (kind) {

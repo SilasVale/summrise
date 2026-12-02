@@ -12,7 +12,7 @@
 //! misspelled one, and a plugin that silently ignored it would run with a default the author did not
 //! write.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,9 @@ pub struct PluginManifest {
     /// The transport; only `stdio` exists in v1, and an absent value means `stdio`.
     #[serde(default)]
     pub transport: Option<String>,
+    /// Optional plugin capabilities; an absent list preserves existing manifests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 impl PluginManifest {
@@ -109,6 +112,15 @@ impl PluginManifest {
             if transport != "stdio" {
                 return Err(ManifestError::Transport {
                     transport: transport.clone(),
+                });
+            }
+        }
+        let mut capabilities = BTreeSet::new();
+        for name in &self.capabilities {
+            let capability = crate::capabilities::plugins::PluginCapability::parse(name)?;
+            if !capabilities.insert(capability) {
+                return Err(ManifestError::DuplicateCapability {
+                    capability: name.clone(),
                 });
             }
         }
@@ -260,6 +272,16 @@ pub enum ManifestError {
         /// The value as written.
         transport: String,
     },
+    /// A plugin capability is unknown or empty.
+    Capability {
+        /// The value as written.
+        capability: String,
+    },
+    /// A plugin capability is declared more than once.
+    DuplicateCapability {
+        /// The duplicated value as written.
+        capability: String,
+    },
     /// An `env` key is not `[A-Za-z_][A-Za-z0-9_]*`.
     EnvKey {
         /// The key as written.
@@ -287,6 +309,9 @@ impl ManifestError {
             ManifestError::EmptyCommand | ManifestError::CommandExecutable => "command",
             ManifestError::Cwd { .. } => "cwd",
             ManifestError::Transport { .. } => "transport",
+            ManifestError::Capability { .. } | ManifestError::DuplicateCapability { .. } => {
+                "capabilities"
+            }
             ManifestError::EnvKey { .. } => "env",
             ManifestError::ToolName { .. } => "tool",
         }
@@ -317,6 +342,12 @@ impl ManifestError {
             ),
             ManifestError::Transport { transport } => {
                 format!("value {transport:?} is not supported; the only transport is \"stdio\"")
+            }
+            ManifestError::Capability { capability } => {
+                format!("value {capability:?} is not supported; the only plugin capability is \"ssh.exec\"")
+            }
+            ManifestError::DuplicateCapability { .. } => {
+                "a plugin capability must not be declared more than once".to_owned()
             }
             ManifestError::EnvKey { key } => {
                 format!("key {key:?} must match [A-Za-z_][A-Za-z0-9_]*")
@@ -357,6 +388,13 @@ mod tests {
         PluginManifest::parse(text).expect("the manifest is JSON")
     }
 
+    fn with_capabilities(value: &str) -> String {
+        let (prefix, _) = HELLO
+            .rsplit_once('}')
+            .expect("the manifest has a closing brace");
+        format!("{prefix},\n      \"capabilities\": {value}\n    }}")
+    }
+
     #[test]
     fn the_reference_manifest_parses_and_checks() {
         let manifest = parsed(HELLO);
@@ -384,6 +422,55 @@ mod tests {
         assert_eq!(manifest.cwd.as_deref(), Some("."));
         assert_eq!(manifest.env["HELLO_GREETING"], "hi");
         assert_eq!(manifest.transport.as_deref(), Some("stdio"));
+        assert!(manifest.capabilities.is_empty());
+    }
+
+    #[test]
+    fn an_absent_capability_field_does_not_change_serialization() {
+        let manifest = parsed(HELLO);
+        let value = serde_json::to_value(&manifest).expect("a manifest can be encoded");
+        assert!(value.get("capabilities").is_none(), "{value}");
+    }
+
+    #[test]
+    fn ssh_exec_is_an_accepted_plugin_capability() {
+        let manifest = parsed(&with_capabilities(r#"["ssh.exec"]"#));
+        manifest
+            .check()
+            .expect("ssh.exec is the only v1 plugin capability");
+        assert_eq!(manifest.capabilities, ["ssh.exec"]);
+    }
+
+    #[test]
+    fn unknown_or_empty_plugin_capabilities_are_refused() {
+        for value in [r#"["files.write"]"#, r#"[""]"#] {
+            let manifest = parsed(&with_capabilities(value));
+            let error = manifest
+                .check()
+                .expect_err("only ssh.exec is accepted, and names are non-empty");
+            assert_eq!(error.field(), "capabilities", "{error}");
+        }
+    }
+
+    #[test]
+    fn duplicate_plugin_capabilities_are_refused() {
+        let manifest = parsed(&with_capabilities(r#"["ssh.exec", "ssh.exec"]"#));
+        let error = manifest
+            .check()
+            .expect_err("declaring one capability twice is a typo");
+        assert_eq!(error.field(), "capabilities", "{error}");
+    }
+
+    #[test]
+    fn non_string_plugin_capabilities_are_refused() {
+        for value in ["null", "[1]", "[{}]", r#"["ssh.exec", 1]"#] {
+            let error = PluginManifest::parse(&with_capabilities(value))
+                .expect_err("capabilities is a list of strings");
+            assert!(
+                matches!(error, ManifestError::Malformed { .. }),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]
@@ -402,6 +489,7 @@ mod tests {
         assert_eq!(manifest.cwd, None);
         assert!(manifest.env.is_empty());
         assert_eq!(manifest.transport, None);
+        assert!(manifest.capabilities.is_empty());
     }
 
     #[test]

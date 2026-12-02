@@ -3324,7 +3324,7 @@ mod tests {
         };
         let audit = Arc::new(crate::mcp::Audit::new(&config.data));
         let plugins = Arc::new(crate::plugins::host::PluginHost::load(&config.data));
-        let (_service, terminal, _browser, txns) = crate::mcp::service_with_terminal(
+        let (_service, terminal, _browser, txns, _runs) = crate::mcp::service_with_terminal(
             &config,
             Limits::default(),
             audit,

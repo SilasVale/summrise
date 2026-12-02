@@ -1,0 +1,13 @@
+{
+  "profile": "work-build",
+  "projects": {
+    "firmware": {
+      "packages": ["core", "app"],
+      "allow_full_build": false
+    },
+    "tools": {
+      "packages": [],
+      "allow_full_build": true
+    }
+  }
+}

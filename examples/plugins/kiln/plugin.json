@@ -1,0 +1,10 @@
+{
+  "id": "com.summrise.kiln",
+  "namespace": "kiln",
+  "name": "Kiln",
+  "version": "0.1.0",
+  "description": "Optional: ask the work host to preflight and compile firmware through mcp_summrise.",
+  "command": ["./kiln-plugin.exe"],
+  "cwd": ".",
+  "capabilities": ["ssh.exec"]
+}

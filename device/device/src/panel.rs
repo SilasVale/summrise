@@ -4,20 +4,15 @@
 //! it, so a browser reload is a fresh read and an enrollment is a plain form POST followed by a
 //! redirect. Browser scripts render terminal bytes and copy text already present in the document.
 
-use chrono::{Datelike, Local, TimeZone};
+use chrono::{Local, TimeZone};
 use maud::{html, Markup, PreEscaped, DOCTYPE};
 
 use crate::console::RetryNote;
+use crate::panel_workspace;
 
-/// The newest audit lines the Timeline reads. The device's audit can be 64 MiB; a panel reload is a
+/// The newest audit lines the workspace reads. The device's audit can be 64 MiB; a panel reload is a
 /// glance, not a log export, so it reads a bounded tail and says when older lines exist.
 pub(crate) const TIMELINE_LINES: usize = 200;
-
-/// The newest Timeline rows the page draws. Drawn whole, the bounded record is 3,500 px at 1440 and
-/// 6,200 px at 390, which put Build, Updates and Connect thousands of pixels below it. The rest is
-/// one server-rendered `<details>`: the browser opens it without a script and every row stays on the
-/// page.
-pub(crate) const TIMELINE_VISIBLE_ROWS: usize = 20;
 
 /// Device-local component rules; shared palette, typography, radii and focus come from summrise_ui.
 pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
@@ -90,7 +85,6 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   #diagnostics:not([hidden]) { margin: var(--sp-4) var(--device-gutter); padding: var(--sp-4); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
   .term-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); }
   .term-new, .term-serial-fields { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); }
-  .term-serial-fields { padding-left: var(--sp-3); border-left: 1px solid var(--line); }
   .term-field { display: grid; gap: var(--sp-1); width: 8rem; max-width: 100%; }
   .term-field label { color: var(--muted); font-size: var(--fs-base); }
   .term-close { margin-left: auto; }
@@ -101,44 +95,12 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
      terminal really has; the height is compensated so the pane still occupies 20rem. */
   .term-host { box-sizing: content-box; height: calc(20rem - 2 * var(--sp-2) - 2px); min-width: 0; overflow: hidden; background: var(--term-canvas); border: 1px solid var(--line); border-radius: var(--radius-xs); padding: var(--sp-2); }
   .term-host:empty::before { content: "No session attached"; display: grid; place-items: center; height: 100%; color: var(--muted); font-size: var(--fs-base); }
+  /* An empty canvas is an empty state, not the page's largest object. While nothing is attached the
+     host is a 10rem placeholder; the terminal shortens this rule's reach the moment it opens (the
+     host stops matching :empty) and takes the full 20rem above. */
+  .term-host:empty { height: calc(10rem - 2 * var(--sp-2) - 2px); }
   .xterm .xterm-viewport { background-color: var(--term-canvas); }
   .term-sessions { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
-  .session-card { padding: var(--sp-3) 0; border-bottom: 1px solid var(--line); }
-  .session-card:last-child { border-bottom: 0; }
-  .session-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); }
-  .session-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--faint); display: inline-block; }
-  .session-dot.live { background: var(--ok); }
-  .session-kind { font-weight: 600; }
-  .session-id, .session-holder { color: var(--muted); }
-  .session-holder { margin-left: auto; font-size: var(--fs-sm); }
-  .session-shell { margin: var(--sp-1) 0 0; color: var(--muted); }
-  .session-goal, .session-txn, .session-call { margin: var(--sp-2) 0 0; font-size: var(--fs-base); }
-  .session-goal { font-family: var(--font-serif); }
-  .session-goal .claim-badge, .session-goal-by { font-family: var(--font); }
-  .session-goal.none { font-family: var(--font); }
-  .session-goal-by { color: var(--faint); font-size: var(--fs-sm); }
-  .claim-badge { display: inline-flex; padding: 0 var(--sp-1); border: 1px solid var(--accent); color: var(--accent); font-size: var(--fs-xs); font-weight: 600; }
-  .timeline-day-label { margin: 0 0 var(--sp-2); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: var(--tracking-label); color: var(--faint); }
-  .timeline-rows { list-style: none; margin: 0; padding: 0; }
-  .timeline-row { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr) auto auto; gap: var(--sp-2); align-items: baseline; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line); }
-  .timeline-row:last-child { border-bottom: 0; }
-  .timeline-time, .timeline-tool { font-family: var(--font-mono); font-size: var(--fs-base); overflow-wrap: anywhere; }
-  .timeline-time, .timeline-caller { color: var(--muted); }
-  .timeline-caller { font-size: var(--fs-sm); }
-  .timeline-error { grid-column: 1 / -1; font-size: var(--fs-base); color: var(--error); }
-  .timeline-txn { padding: var(--sp-3) 0; }
-  .timeline-txn + .timeline-txn { border-top: 1px solid var(--line); }
-  .timeline-txn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); margin: 0 0 var(--sp-2); }
-  .timeline-txn-purpose { font-weight: 600; font-size: var(--fs-base); font-family: var(--font-serif); }
-  .timeline-txn-receipt { color: var(--muted); font-size: var(--fs-base); }
-  .timeline-txn-declared, .timeline-txn-observed { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1); }
-  .receipt-label { color: var(--faint); font-size: var(--fs-sm); }
-  .receipt-drift { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); margin: 0 0 var(--sp-2); color: var(--warn); font-size: var(--fs-base); }
-  .receipt-drift-label, .timeline-txn-by { color: var(--faint); font-size: var(--fs-sm); }
-  details.timeline-rest { padding-top: var(--sp-3); border-top: 1px solid var(--line); }
-  details.timeline-rest summary { cursor: pointer; font-size: var(--fs-base); font-weight: 600; color: var(--ink); }
-  details.timeline-rest[open] summary { margin-bottom: var(--sp-3); }
-  .timeline-rest-body > * + * { margin-top: var(--sp-3); }
   .diagnostics-body { display: grid; gap: var(--sp-4); }
   .diagnostics-body .card { border: 0; box-shadow: none; }
   .diagnostics-body .card-head, .diagnostics-body .card-body { padding-left: 0; padding-right: 0; }
@@ -165,16 +127,16 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
     .hero .actions { width: 100%; }
     dl { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
     dt:not(:first-child) { margin-top: var(--sp-2); }
-    .term-serial-fields { width: 100%; padding-left: 0; padding-top: var(--sp-3); border-left: 0; border-top: 1px solid var(--line); }
     .term-close { margin-left: 0; }
-    .timeline-row { grid-template-columns: 3.5rem minmax(0, 1fr) auto; }
-    .timeline-caller { grid-column: 2 / -1; }
   }
 "##;
 
 /// Canonical UI prefix, shared device presentation, then this surface's components.
 fn style_sheet() -> String {
-    summrise_ui::style(COMPONENTS)
+    summrise_ui::style(&format!(
+        "{COMPONENTS}{}",
+        panel_workspace::WORKSPACE_COMPONENTS
+    ))
 }
 
 /// The brand mark, the same SVG every surface of the product shows. It is markup, not data.
@@ -315,6 +277,10 @@ pub(crate) struct TxnFact {
     pub(crate) purpose: String,
     pub(crate) author: String,
     pub(crate) session: Option<String>,
+    /// The work session minted for a device-scope transaction, when this is a live receipt. An
+    /// audit-only group (`retained: false`) never carries one: its receipt died with the process and
+    /// no id is invented. A terminal-bound transaction keeps only its `session`.
+    pub(crate) work_session: Option<String>,
     pub(crate) state: String,
     pub(crate) reason: Option<String>,
     pub(crate) started_at_ms: u64,
@@ -324,28 +290,6 @@ pub(crate) struct TxnFact {
     pub(crate) refusals: u64,
     pub(crate) duration_ms: u64,
     pub(crate) retained: bool,
-}
-
-impl TxnFact {
-    /// Only a live record this process still holds may be ended from the panel. An audit-only group
-    /// has no addressable working record, and an ended receipt is not a recovery target.
-    pub(crate) fn can_abort(&self) -> bool {
-        self.retained && self.state == "working"
-    }
-
-    /// The receipt as the drift rule may read it: the declared ending and the device's own counts.
-    ///
-    /// The purpose, the reason and the goals are the author's text; the shared rule is arithmetic
-    /// over the receipt and cannot see them.
-    pub(crate) fn reading(&self) -> crate::activity::ReceiptReading<'_> {
-        crate::activity::ReceiptReading {
-            state: &self.state,
-            calls: self.calls,
-            failures: self.failures,
-            refusals: self.refusals,
-            retained: self.retained,
-        }
-    }
 }
 
 /// A token id as a person reads it: the first eight characters, never the whole hash.
@@ -378,14 +322,20 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
     }
 }
 
-/// The shared Owner recovery form for the panel Timeline and the Activity ledger. A transaction is a
+/// The shared Owner recovery form for the Activity ledger. A transaction is a
 /// record, not an atomic operation: the button ends the record; it does not roll work back.
+///
+/// The form is one native POST — no confirmation dialog, so the Owner's one action stays one
+/// action and keeps working without JavaScript. Its destructive weight is carried by the surface's
+/// `.txn-abort` styling, and the consequence sentence is bound to the button so a screen reader
+/// announces what the action ends before it is pressed.
 pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
+    let hint_id = format!("txn-abort-hint-{id}");
     html! {
         form method="post" action=(format!("/api/panel/txns/{id}/abort")) class="txn-abort" {
             input type="hidden" name="panel_token" value=(panel_token);
-            p class="hint" { "Ends this working transaction record. It does not undo work already done." }
-            button type="submit" { "Abort transaction" }
+            p class="hint" id=(hint_id.clone()) { "Ends this working transaction record. It does not undo work already done." }
+            button type="submit" aria-describedby=(hint_id) { "Abort transaction" }
         }
     }
 }
@@ -406,15 +356,12 @@ pub(crate) struct PanelFacts {
     /// `None` is "the device could not read its state document", not "there is no state".
     pub(crate) state: Option<serde_json::Value>,
     pub(crate) events: Vec<serde_json::Value>,
-    /// The audit's newest lines, oldest first, for the Timeline. `None` is "the audit could not be
+    /// The audit's newest lines, oldest first, for the workspace. `None` is "the audit could not be
     /// read"; `Some(vec![])` is "the audit has no lines", which the page says differently.
     pub(crate) audit: Option<Vec<serde_json::Value>>,
     /// True when the audit held more lines than [`TIMELINE_LINES`], so the page says older lines are
     /// not shown instead of presenting the tail as the whole record.
     pub(crate) audit_truncated: bool,
-    /// The instant the day labels ("Today", "Yesterday") are relative to. A request reads it once;
-    /// a test pins it instead of racing the wall clock.
-    pub(crate) rendered_at_ms: u64,
     pub(crate) console_attempt: Option<RetryNote>,
     /// The console this machine is linked to, when `console.json` names one.
     pub(crate) console_url: Option<String>,
@@ -453,78 +400,160 @@ pub(crate) fn token_facts(data_dir: &str) -> (String, String) {
     (token_file, command)
 }
 
-/// The panel with no enrollment result: a plain read of the machine.
-pub(crate) fn page(facts: &PanelFacts) -> Markup {
-    render(facts, None)
+/// The panel with no enrollment result: a plain read of the machine and optional Session selection.
+pub(crate) fn page(
+    facts: &PanelFacts,
+    requested_session: Option<&str>,
+    source_boot: &str,
+) -> Markup {
+    render(facts, None, requested_session, source_boot)
 }
 
-/// One live session, as the panel's own card: the holder, the umbrella goal (a claim), the open
-/// transaction and the newest call the bounded record carries.
+/// The same page with the enrollment form's outcome inside Machine details.
 ///
-/// Nothing here is inferred. A session with no goal says so; a session with no working transaction
-/// says so; a session the window has no call for says its last call is not in this window.
-fn session_card(session: &SessionFacts) -> Markup {
-    let last_call = match (&session.last_call, session.last_call_at_ms) {
-        (Some(tool), Some(at_ms)) => match local_at(at_ms) {
-            Some(at) => format!("{tool} · {}", at.format("%H:%M")),
-            None => tool.clone(),
-        },
-        (Some(tool), None) => tool.clone(),
-        _ => String::new(),
-    };
+/// A failed enrollment is not an error page: the operator still needs the workspace and the form, so
+/// the banner is a variant of the page rather than a response that replaces it.
+pub(crate) fn enroll_result(
+    facts: &PanelFacts,
+    outcome: EnrollOutcome,
+    requested_session: Option<&str>,
+    source_boot: &str,
+) -> Markup {
+    render(facts, Some(&outcome), requested_session, source_boot)
+}
+
+fn render(
+    facts: &PanelFacts,
+    outcome: Option<&EnrollOutcome>,
+    requested: Option<&str>,
+    source_boot: &str,
+) -> Markup {
+    let view = panel_workspace::project(
+        facts,
+        requested,
+        panel_workspace::WORKSPACE_EVENTS,
+        source_boot,
+    );
+    let selected_terminal = panel_workspace::terminal_session(&view, requested);
+    let initial_view = view
+        .events
+        .first()
+        .map(|event| {
+            if event.tool.starts_with("browser.") {
+                "browser"
+            } else {
+                "terminal"
+            }
+        })
+        .unwrap_or("terminal");
+    let terminal = terminal_panel(facts);
+    let machine = machine_details(facts, outcome);
+
     html! {
-        article class="session-card" data-session=(session.id) {
-            div class="session-head" {
-                span
-                    class=(if session.alive { "session-dot live" } else { "session-dot" })
-                    aria-hidden="true"
-                {}
-                span class="session-kind" { (session.kind) }
-                span class="session-id mono" { (session.id) }
-                span class="session-holder" { (session.holder) }
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="summrise-panel" content=(facts.panel_token);
+                title { "Summrise — this machine" }
+                link rel="stylesheet" href="/panel/xterm.css";
+                style { (PreEscaped(style_sheet())) }
             }
-            p class="session-shell mono" { (session.shell) }
-            @if let Some(goal) = &session.goal {
-                p class="session-goal" {
-                    span class="claim-badge" { "CLAIM" }
-                    " " (goal)
-                    @if let Some(by) = &session.goal_by {
-                        span class="session-goal-by" { " · set by " (by) }
+            body class="app local-workspace" {
+                (summrise_ui::device_navigation(summrise_ui::DevicePage::Machine, html! { (PreEscaped(BRAND_MARK)) }))
+                div class="local-workspace-body" {
+                    header class="topbar local-topbar" {
+                        div class="local-breadcrumb" { span { "Local workspace" } span aria-hidden="true" { "/" } strong { "This machine" } }
+                    }
+                    main id="content" tabindex="-1" {
+                        (panel_workspace::hero(facts))
+                        div class="workspace-shell" {
+                            div class="workspace-layout" {
+                                (panel_workspace::activity(facts, &view, requested))
+                                (panel_workspace::live_view(selected_terminal.as_deref(), initial_view, terminal))
+                            }
+                            (machine)
+                        }
+                    }
+                    footer class="statusbar" {
+                        span { "v" (facts.version) }
+                        span class="sep" { "·" }
+                        span class="middle" { (facts.channel) }
+                        span class="spacer" {}
+                        span class="side" { "panel" }
+                    }
+                    pre id="diagnostics" hidden { (diagnostics(facts)) }
+                }
+                script src="/panel/xterm.js" {}
+                script src="/panel/addon-fit.js" {}
+                script src="/panel/panel-terminal.js" {}
+                script src="/panel/panel-workspace.js" {}
+                script { (PreEscaped(COPY_SCRIPT)) }
+            }
+        }
+    }
+}
+
+/// Terminal keeps its existing registry and element ids. Serial inputs are a closed disclosure, so
+/// the common path is a single New pty action and Close rather than five equal-weight controls.
+fn terminal_panel(facts: &PanelFacts) -> Markup {
+    html! {
+        div id="terminal" class="term-panel-body" {
+            div class="term-panel-heading" {
+                h3 { "Terminal" }
+                p class="hint" { "Open a pty or a serial line on this machine. Loopback only; a session does not survive a device restart." }
+            }
+            div class="term-controls" {
+                div class="term-new" role="group" aria-label="New terminal session" {
+                    button id="term-pty" type="button" { "New pty" }
+                    details id="term-serial-details" class="term-serial-details" {
+                        summary { "Advanced serial settings" }
+                        div class="term-serial-fields" role="group" aria-label="New serial session" {
+                            div class="term-field" {
+                                label for="term-port" { "Serial port" }
+                                input id="term-port" type="text" placeholder="COM3" value="COM3" aria-label="Serial port" title="Serial port";
+                            }
+                            div class="term-field" {
+                                label for="term-baud" { "Baud rate" }
+                                input id="term-baud" type="number" placeholder="115200" value="115200" aria-label="Baud rate" title="Baud rate";
+                            }
+                            button id="term-serial" type="button" { "New serial" }
+                        }
                     }
                 }
-            } @else {
-                p class="session-goal none" { "No goal set." }
+                button id="term-close" class="term-close" type="button" { "Close" }
             }
-            @if let Some(id) = &session.open_txn {
-                p class="session-txn" {
-                    "Open transaction " span class="mono" { (id) }
-                    @if let Some(purpose) = &session.open_purpose {
-                        " · " (purpose)
+            div id="term-host" class="term-host" {}
+            p class="hint" id="term-status" role="status" {
+                "Open a pty or serial session with the controls above. This page attaches to the selected Session, or the first existing session when none is selected."
+            }
+            button id="term-retry" type="button" hidden { "Retry terminal list" }
+            div id="terminal-sessions" class="term-sessions hint" {
+                @if facts.sessions.is_empty() {
+                    "No live session on this machine."
+                } @else {
+                    ul class="term-session-list" {
+                        @for session in &facts.sessions {
+                            li {
+                                a class="workspace-session-link term-session-link"
+                                    href=(format!("?session={}", session.id))
+                                    data-session=(session.id)
+                                {
+                                    (session.kind) " " (session.id) " · " (session.holder)
+                                }
+                            }
+                        }
                     }
-                }
-            } @else {
-                p class="session-txn none" { "No transaction is working on this session." }
-            }
-            @if last_call.is_empty() {
-                p class="session-call none" { "No call recorded in this window." }
-            } @else {
-                p class="session-call" {
-                    "Last call " span class="mono" { (last_call) }
                 }
             }
         }
     }
 }
 
-/// The same page with the enrollment form's outcome at the top of its own section.
-///
-/// A failed enrollment is not an error page: the operator still needs the console link's facts and
-/// the form, so the banner is a variant of the page rather than a response that replaces it.
-pub(crate) fn enroll_result(facts: &PanelFacts, outcome: EnrollOutcome) -> Markup {
-    render(facts, Some(&outcome))
-}
-
-fn render(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
+/// Connection, enrollment, MCP configuration, Build, Updates and Diagnostics remain available, but
+/// behind one collapsed disclosure so they cannot compete with the AI workspace above.
+fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
     let attempt = facts
         .console_attempt
         .as_ref()
@@ -543,9 +572,6 @@ fn render(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
         (None, Some(note)) => html! {
             span id="console-chip" class="chip warn" { "retried after " (note.attempts) }
         },
-        // **`None` IS NOT "CONNECTED".** A note is recorded at the START of each attempt, so no
-        // note means either "this process never tried" or "it was refused and will not retry" —
-        // and a green "connected" was shown for both. Neutral is the honest colour.
         (None, None) => html! {
             span id="console-chip" class="chip muted" { "not linked" }
         },
@@ -568,431 +594,176 @@ fn render(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
         .and_then(|update| update.get("lastResultAtMs"))
         .and_then(serde_json::Value::as_u64)
         .and_then(local_moment);
-    // **THE LAST CHECK IS A FACT OF ITS OWN.** `/api/panel` has carried `lastCheck` all along, but
-    // the card never drew it; a build newer than the applied target then read as a stale updater
-    // when the device had checked that same day. A document that has no check (an older build, or a
-    // device that never checked) says so instead of inventing a time.
     let update_last_check = update
         .and_then(|update| update.get("lastCheck"))
         .and_then(|check| check.get("atMs"))
         .and_then(serde_json::Value::as_u64)
         .and_then(local_moment);
     let event_rows = event_rows(&facts.events);
-    let timeline = facts.audit.as_deref().map(|audit| {
-        fold_timeline(
-            timeline_days(audit, facts.rendered_at_ms),
-            TIMELINE_VISIBLE_ROWS,
-        )
-    });
-    // Rows this build cannot classify are counted, like the ledger counts its unattributed rows.
-    let unknown_rows = timeline
-        .as_ref()
-        .map(|fold| {
-            fold.visible
-                .iter()
-                .chain(fold.rest.iter())
-                .flat_map(|day| day.rows.iter())
-                .filter(|row| row.unknown)
-                .count()
-        })
-        .unwrap_or(0);
     let config = local_config(facts);
 
     html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="summrise-panel" content=(facts.panel_token);
-                title { "Summrise — this machine" }
-                link rel="stylesheet" href="/panel/xterm.css";
-                style { (PreEscaped(style_sheet())) }
+        details id="machine-details" class="machine-details" open[outcome.is_some()] {
+            summary {
+                span { "Machine details" }
+                span class="hint" { "Connection · Build · Updates · Diagnostics" }
             }
-            body class="app local-workspace" {
-                (summrise_ui::device_navigation(summrise_ui::DevicePage::Machine, html! { (PreEscaped(BRAND_MARK)) }))
-                div class="local-workspace-body" {
-                header class="topbar local-topbar" {
-                    div class="local-breadcrumb" { span { "Local workspace" } span aria-hidden="true" { "/" } strong { "This machine" } }
-                    div class="copy-tools" {
-                        button id="copy" type="button" data-copy="diagnostics" data-status="copy-status" data-label="Copy diagnostics"
-                            data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
-                            "Copy diagnostics"
-                        }
-                        span class="copy-status" id="copy-status" role="status" {}
+            div class="machine-details-body" {
+                div class="machine-copy-tools" {
+                    button id="copy" type="button" data-copy="diagnostics" data-status="copy-status" data-label="Copy diagnostics"
+                        data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
+                        "Copy diagnostics"
                     }
+                    span class="copy-status" id="copy-status" role="status" {}
                 }
-                main id="content" tabindex="-1" {
-                    section class="hero page-head" {
-                        div class="hero-identity" {
-                            p class="eyebrow" { "Device runtime" }
-                            h1 { "This machine" }
-                            p class="meta" {
-                                span class="chip ok" { "Running" } " · Version " (facts.version) " · " (facts.channel) " · pid " (facts.pid) " · loopback only"
+                div class="machine-detail-grid" {
+                    section id="console-settings" class="machine-detail-section" {
+                        h3 { "Console" } (chip)
+                        @if let Some(url) = linked {
+                            dl id="console" {
+                                dt { "Console" }
+                                dd class="mono" { (url) }
                             }
-                            @if let Some(url) = facts.console_url.as_deref().filter(|url| !url.is_empty()) {
-                                p class="lede" { "Linked to " span class="mono" { (url) } ". The console can reach this machine from anywhere." }
-                            } @else {
-                                p class="lede" { "Not linked to a console. Enrol it once to reach this machine from anywhere." }
-                            }
-                        }
-                        div class="actions" {
-                            @if let Some(url) = facts.console_url.as_deref().filter(|url| !url.is_empty()) {
-                                a class="button primary" href=(url) target="_blank" rel="noopener noreferrer" { "Open console" }
-                            } @else {
-                                a class="button primary" href="#enroll-form" { "Enroll this machine" }
-                            }
-                            a class="button" href="#terminal" { "Open terminal" }
-                        }
-                    }
-
-                    div class="local-task-layout" {
-                    article class="local-primary" aria-label="Machine tasks" {
-                    div class="panel-group" aria-label="Connection and use" {
-                        p class="group-label" { "Connection & use" }
-                        div class="connection-grid" {
-                            div id="console-settings" {
-                                (summrise_ui::card(
-                                    "Console",
-                                    chip,
-                                    Markup::default(),
-                                    html! {
-                                    @if let Some(url) = linked {
-                                        dl id="console" {
-                                            dt { "Console" }
-                                            dd class="mono" { (url) }
-                                        }
-                                        @if let Some(note) = attempt {
-                                            p class="hint" {
-                                                "Last attempt: retried after " (note.attempts) " " (failure_noun(note.attempts)) " — " (note.reason)
-                                            }
-                                        }
-                                        details class="secondary" open[outcome.is_some()] {
-                                            summary { "Replace the console link" }
-                                            (enroll_form(facts, outcome))
-                                        }
-                                    } @else {
-                                        // The chip beside the card's title already says "not linked", and the lede
-                                        // above says it once more; the hint's job is the instruction, not the third
-                                        // statement of the same fact.
-                                        p class="hint" {
-                                            "In the console, create a one-time enrollment code; paste the URL and the code here."
-                                        }
-                                        // **A ROW ABOUT A LINK THAT DOES NOT EXIST.** Unlinked, the card printed
-                                        // "Link: no failed attempt since this process started" — a reassuring
-                                        // answer to a question the reader has not asked yet, above the form that
-                                        // is the actual content. The row appears when there is a failure to
-                                        // report and stays away when there is not.
-                                        @if let Some(note) = attempt {
-                                            dl id="console" {
-                                                dt { "Link" }
-                                                dd { "retried after " (note.attempts) " " (failure_noun(note.attempts)) }
-                                                dt { "Reason" }
-                                                dd {
-                                                    @if note.reason.is_empty() { "(none given)" } @else { (note.reason) }
-                                                }
-                                            }
-                                        }
-                                        (enroll_form(facts, outcome))
-                                    }
-                                    }
-                                ))
-
-                            }
-                            div id="mcp" {
-                                (summrise_ui::card(
-                                    "Connect a client",
-                                    Markup::default(),
-                                    Markup::default(),
-                                    html! {
-                                    p class="hint" {
-                                        "For an MCP client on this machine. The token is never printed; read it from the protected file."
-                                    }
-                                    dl id="local" {
-                                        dt { "MCP endpoint" }
-                                        dd id="local-endpoint" class="mono" { (facts.mcp_endpoint) }
-                                        dt { "Install token" }
-                                        dd id="local-token-file" class="mono" { (facts.token_file) }
-                                        dt { "Read it" }
-                                        dd id="local-token-command" class="mono" { (facts.token_command) }
-                                    }
-                                    details class="secondary" {
-                                        summary { "Client configuration" }
-                                    pre class="config" id="local-config" { (config) }
-                                    button
-                                        id="copy-local"
-                                        type="button"
-                                        data-copy="local-config"
-                                        data-status="local-copy-status"
-                                        data-label="Copy local MCP config"
-                                        data-copied="Config copied. Paste it into your MCP client and add the token."
-                                        data-refused="The clipboard refused; select the config and copy it."
-                                    {
-                                        "Copy local MCP config"
-                                    }
-                                    p class="hint" id="local-copy-status" role="status" {}
-                                    }
-                                    }
-                                ))
-
-                            }
-                            div id="terminal" {
-                                (summrise_ui::card(
-                                    "Terminal",
-                                    html! { span class="chip muted" { (facts.sessions.len()) } },
-                                    Markup::default(),
-                                    html! {
-                                    p class="hint" {
-                                        "Open a pty or a serial line on this machine and type into it. Loopback only, the same registry the MCP's terminal.* tools use. A session does not survive a device restart."
-                                    }
-                                    // Five controls in a plain <p> had no whitespace between them, so they formed
-                                    // one unbreakable inline run and forced the whole grid column wider than the
-                                    // window on a narrow screen. A wrapping row breaks between them.
-                                    // **THE ROW SAYS WHICH CONTROL BELONGS WITH WHICH.** Five controls in one run read
-                                    // as five equal actions: the two boxes had no visible owner and "Close" sat
-                                    // beside "New serial" as if it opened something. A rule divides the serial
-                                    // group, and Close is pushed to the far end, away from the actions that create.
-                                    div class="term-controls" {
-                                        div class="term-new" role="group" aria-label="New terminal session" {
-                                            button id="term-pty" type="button" { "New pty" }
-                                            div class="term-serial-fields" role="group" aria-label="New serial session" {
-                                                div class="term-field" {
-                                                    label for="term-port" { "Serial port" }
-                                                    input id="term-port" type="text" placeholder="COM3" value="COM3" aria-label="Serial port" title="Serial port";
-                                                }
-                                                div class="term-field" {
-                                                    label for="term-baud" { "Baud rate" }
-                                                    input id="term-baud" type="number" placeholder="115200" value="115200" aria-label="Baud rate" title="Baud rate";
-                                                }
-                                                button id="term-serial" type="button" { "New serial" }
-                                            }
-                                        }
-                                        button id="term-close" class="term-close" type="button" { "Close" }
-                                    }
-                                    div id="term-host" class="term-host" {}
-                                    p class="hint" id="term-status" role="status" {
-                                        "Open a pty or serial session with the buttons above. This page automatically attaches to the first existing session."
-                                    }
-                                    // **ONE CARD ABOUT THE TERMINAL, NOT TWO.** The list used to sit in a second
-                                    // card whose own sentence said the interactive terminal was elsewhere — a
-                                    // denial printed directly beneath the terminal. The count is in the head now
-                                    // and the live rows are here, where the sessions are opened.
-                                    div id="terminal-sessions" class="term-sessions hint" {
-                                        @if facts.sessions.is_empty() {
-                                            "No live session on this machine."
-                                        } @else {
-                                            @for session in &facts.sessions {
-                                                (session_card(session))
-                                            }
-                                        }
-                                    }
-                                    }
-                                ))
-
-                            }
-                        }
-                    }
-                    }
-                    aside class="local-support" aria-label="Machine details and history" {
-                    div class="panel-group" id="maintenance" aria-label="Machine maintenance" {
-                        p class="group-label" { "Machine maintenance" }
-                        div class="maintenance-grid" {
-                            (summrise_ui::card(
-                                "Build",
-                                Markup::default(),
-                                Markup::default(),
-                                html! {
-                                dl id="build" {
-                                    dt { "Version" }
-                                    dd { (facts.version) }
-                                    dt { "Channel" }
-                                    dd { (facts.channel) }
-                                    dt { "Binary sha256" }
-                                    dd class="mono" title=(digest) { (digest_short) }
-                                    dt { "Process" }
-                                    dd { "pid " (facts.pid) }
-                                }
-                                }
-                            ))
-
-
-                            (summrise_ui::card(
-                                "Updates",
-                                Markup::default(),
-                                Markup::default(),
-                                html! {
-                                dl id="updates" {
-                                    dt { "Phase" }
-                                    dd { (update_phase) }
-                                    dt { "Last target" }
-                                    dd { (update_target) }
-                                    dt { "Last outcome" }
-                                    dd { (update_outcome) }
-                                    dt { "Last result" }
-                                    dd {
-                                        @if let Some((local, exact)) = &update_last {
-                                            time datetime=(exact) title=(exact) { (local) }
-                                        } @else {
-                                            "never"
-                                        }
-                                    }
-                                    dt { "Last check" }
-                                    dd {
-                                        @if let Some((local, exact)) = &update_last_check {
-                                            time datetime=(exact) title=(exact) { (local) }
-                                        } @else {
-                                            "not recorded"
-                                        }
-                                    }
-                                }
-                                form method="post" action="/api/panel/update" {
-                                    input type="hidden" name="panel_token" value=(facts.panel_token);
-                                    button id="update-now" type="submit" { "Check for updates now" }
-                                }
+                            @if let Some(note) = attempt {
                                 p class="hint" {
-                                    "The device checks its configured update source on its own. A release is applied only after the signature, digest, channel and revocation checks pass."
+                                    "Last attempt: retried after " (note.attempts) " " (failure_noun(note.attempts)) " — " (note.reason)
                                 }
+                            }
+                            details class="secondary" open[outcome.is_some()] {
+                                summary { "Replace the console link" }
+                                (enroll_form(facts, outcome))
+                            }
+                        } @else {
+                            p class="hint" {
+                                "In the console, create a one-time enrollment code; paste the URL and the code here."
+                            }
+                            @if let Some(note) = attempt {
+                                dl id="console" {
+                                    dt { "Link" }
+                                    dd { "retried after " (note.attempts) " " (failure_noun(note.attempts)) }
+                                    dt { "Reason" }
+                                    dd {
+                                        @if note.reason.is_empty() { "(none given)" } @else { (note.reason) }
+                                    }
                                 }
-                            ))
-
-
+                            }
+                            (enroll_form(facts, outcome))
                         }
                     }
-                    div class="panel-group" id="history" aria-label="History" {
-                        p class="group-label" { "History & diagnostics" }
-                        (summrise_ui::card(
-                            "Timeline",
-                            Markup::default(),
-                            Markup::default(),
-                            html! {
-                            // **THE RECORD OF WHAT THIS MACHINE DID, NOT A RAW TABLE.** Every line here
-                            // is the device's own audit: one row per call, grouped by the local day and
-                            // newest first. A call the bound cut says so; an audit that holds nothing
-                            // says that instead of drawing an empty table. The newest rows are drawn and
-                            // the rest is one disclosure, so the record cannot put the machine's own
-                            // facts behind a 200-line wall.
-                            @if let Some(fold) = &timeline {
-                                p class="hint" {
-                                    "The calls this machine recorded, newest first, in this machine's local time. A transaction group's counts are the device's totals for that transaction; the rows beneath are the rows in this window."
-                                }
-                                @if unknown_rows > 0 {
-                                    p class="hint" id="timeline-unknown" data-unknown=(unknown_rows) {
-                                        (unknown_rows) " "
-                                        @if unknown_rows == 1 { "row" } @else { "rows" }
-                                        " this build cannot classify are drawn as unknown and counted, never dropped."
-                                    }
-                                }
-                                @if facts.audit_truncated {
-                                    p class="hint" id="timeline-bound" {
-                                        "The newest " (TIMELINE_LINES) " lines; older lines are not shown."
-                                    }
-                                }
-                                @if fold.visible.is_empty() && fold.rest.is_empty() {
-                                    p class="none" id="timeline-empty" {
-                                        "No call has been recorded on this device."
-                                    }
+                    section id="mcp" class="machine-detail-section" {
+                        h3 { "Connect a client" }
+                        p class="hint" {
+                            "For an MCP client on this machine. The token is never printed; read it from the protected file."
+                        }
+                        dl id="local" {
+                            dt { "MCP endpoint" }
+                            dd id="local-endpoint" class="mono" { (facts.mcp_endpoint) }
+                            dt { "Install token" }
+                            dd id="local-token-file" class="mono" { (facts.token_file) }
+                            dt { "Read it" }
+                            dd id="local-token-command" class="mono" { (facts.token_command) }
+                        }
+                        details class="secondary" {
+                            summary { "Client configuration" }
+                            pre class="config" id="local-config" { (config) }
+                            button
+                                id="copy-local"
+                                type="button"
+                                data-copy="local-config"
+                                data-status="local-copy-status"
+                                data-label="Copy local MCP config"
+                                data-copied="Config copied. Paste it into your MCP client and add the token."
+                                data-refused="The clipboard refused; select the config and copy it."
+                            {
+                                "Copy local MCP config"
+                            }
+                            p class="hint" id="local-copy-status" role="status" {}
+                        }
+                    }
+                    section id="maintenance" class="machine-detail-section" {
+                        h3 { "Build" }
+                        dl id="build" {
+                            dt { "Version" }
+                            dd { (facts.version) }
+                            dt { "Channel" }
+                            dd { (facts.channel) }
+                            dt { "Binary sha256" }
+                            dd class="mono" title=(digest) { (digest_short) }
+                            dt { "Process" }
+                            dd { "pid " (facts.pid) }
+                        }
+                        h3 { "Updates" }
+                        dl id="updates" {
+                            dt { "Phase" }
+                            dd { (update_phase) }
+                            dt { "Last target" }
+                            dd { (update_target) }
+                            dt { "Last outcome" }
+                            dd { (update_outcome) }
+                            dt { "Last result" }
+                            dd {
+                                @if let Some((local, exact)) = &update_last {
+                                    time datetime=(exact) title=(exact) { (local) }
                                 } @else {
-                                    @for day in &fold.visible {
-                                        (timeline_day(day, &facts.txns, &facts.panel_token))
-                                    }
-                                    @if fold.rest_rows > 0 {
-                                        details class="timeline-rest" {
-                                            summary {
-                                                "Show the other " (fold.rest_rows) " "
-                                                @if fold.rest_rows == 1 { "call" } @else { "calls" }
-                                            }
-                                            div class="timeline-rest-body" {
-                                                @for day in &fold.rest {
-                                                    (timeline_day(day, &facts.txns, &facts.panel_token))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } @else {
-                                p class="none" id="timeline-unreadable" {
-                                    "The device's audit could not be read."
+                                    "never"
                                 }
                             }
-                            }
-                        ))
-
-                    }
-                    details class="diagnostics" {
-                        summary { "Diagnostics" }
-                        div class="diagnostics-body" {
-                        (summrise_ui::card(
-                            "State",
-                            Markup::default(),
-                            Markup::default(),
-                            html! {
-                            dl id="state" {
-                                @for (key, value, mono) in &state_rows {
-                                    dt { (key) }
-                                    @if *mono {
-                                        dd class="mono" { (value) }
-                                    } @else {
-                                        dd { (value) }
-                                    }
+                            dt { "Last check" }
+                            dd {
+                                @if let Some((local, exact)) = &update_last_check {
+                                    time datetime=(exact) title=(exact) { (local) }
+                                } @else {
+                                    "not recorded"
                                 }
                             }
-                            }
-                        ))
-
-
-                        (summrise_ui::card(
-                            "Recent events",
-                            Markup::default(),
-                            Markup::default(),
-                            html! {
-                            table {
-                                thead {
-                                    tr {
-                                        th { "when" }
-                                        th { "event" }
-                                    }
-                                }
-                                tbody id="events" {
-                                    @for row in &event_rows {
-                                        tr {
-                                            td { (row.when) }
-                                            td {
-                                                (row.what)
-                                                @if let Some(kind) = &row.kind {
-                                                    span class="kind" { (kind) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            p class="none" id="no-events" hidden[!facts.events.is_empty()] {
-                                "No event has been recorded on this device."
-                            }
-                            }
-                        ))
-                    }
-                    // The diagnostics text is rendered here so the clipboard button copies a fact, not a
-                    // second reading of the API; it is the same report the inline script used to build.
-
+                        }
+                        form method="post" action="/api/panel/update" {
+                            input type="hidden" name="panel_token" value=(facts.panel_token);
+                            button id="update-now" type="submit" { "Check for updates now" }
+                        }
+                        p class="hint" {
+                            "The device checks its configured update source on its own. A release is applied only after the signature, digest, channel and revocation checks pass."
                         }
                     }
+                    section id="machine-diagnostics" class="machine-detail-section" {
+                        h3 { "Diagnostics" }
+                        dl id="state" {
+                            @for (key, value, mono) in &state_rows {
+                                dt { (key) }
+                                @if *mono {
+                                    dd class="mono" { (value) }
+                                } @else {
+                                    dd { (value) }
+                                }
+                            }
+                        }
+                        h3 { "Recent events" }
+                        table {
+                            thead {
+                                tr {
+                                    th { "when" }
+                                    th { "event" }
+                                }
+                            }
+                            tbody id="events" {
+                                @for row in &event_rows {
+                                    tr {
+                                        td { (row.when) }
+                                        td {
+                                            (row.what)
+                                            @if let Some(kind) = &row.kind {
+                                                span class="kind" { (kind) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p class="none" id="no-events" hidden[!facts.events.is_empty()] {
+                            "No event has been recorded on this device."
+                        }
                     }
-                    }
-
-                footer class="statusbar" {
-                    span { "v" (facts.version) }
-                    span class="sep" { "·" }
-                    span class="middle" { (facts.channel) }
-                    span class="spacer" {}
-                    span class="side" { "panel" }
                 }
-                pre id="diagnostics" hidden { (diagnostics(facts)) }
-                }
-                script src="/panel/xterm.js" {}
-                script src="/panel/addon-fit.js" {}
-                script src="/panel/panel-terminal.js" {}
-                script { (PreEscaped(COPY_SCRIPT)) }
             }
         }
     }
@@ -1198,364 +969,28 @@ fn event_time(event: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
-/// One call in the Timeline: its `begin` line and, when the audit window carries it, its `end`.
-#[derive(Debug)]
-pub(crate) struct TimelineRow {
-    /// The `begin` line's epoch milliseconds; the day group and clock are this instant locally.
-    at_ms: u64,
-    /// `HH:MM` in this machine's timezone.
-    time: String,
-    tool: String,
-    /// The `end` line's `ok`/`failed`, or the `begin` line's decision when no result is in the
-    /// window. Never a word the audit did not write.
-    status: String,
-    failed: bool,
-    /// The audit's own `transport`: the door the call came through.
-    caller: String,
-    /// The `end` line's `error_kind`, when the call failed.
-    error: Option<String>,
-    /// The transaction the call rode, from the row's own `txn` field (never from its arguments).
-    txn: Option<String>,
-    /// The row's class from `RowKind::of_row`: a row this build cannot classify is marked unknown,
-    /// drawn and counted, never dropped.
-    unknown: bool,
-}
-
-/// One local day of calls, newest first.
-#[derive(Debug)]
-pub(crate) struct TimelineDay {
-    label: String,
-    rows: Vec<TimelineRow>,
-}
-
 /// The audit's calls: one `begin` line and, when the window carries it, the `end` that closes it.
 ///
 /// The audit writes two lines per call, `begin` and `end`, under one `id`. A call whose `end` is
 /// outside the bounded window has no outcome; a call whose `begin` was outside it is not a call at
-/// all and is not returned here. The panel's Timeline and the transcript both pair this way.
+/// all and is not returned here. The workspace and the transcript both pair this way.
 pub(crate) fn call_pairs(
     audit: &[serde_json::Value],
 ) -> Vec<(&serde_json::Value, Option<&serde_json::Value>)> {
-    use std::collections::HashMap;
-
-    let mut calls: Vec<(&serde_json::Value, Option<&serde_json::Value>)> = Vec::new();
-    let mut pending: HashMap<u64, usize> = HashMap::new();
-    for line in audit {
-        let Some(object) = line.as_object() else {
-            continue;
-        };
-        let Some(id) = object.get("id").and_then(serde_json::Value::as_u64) else {
-            continue;
-        };
-        match object.get("event").and_then(serde_json::Value::as_str) {
-            Some("begin") => {
-                // An id can be reused after a restart; the earlier call stays a row without an end
-                // rather than borrowing the new call's result.
-                pending.insert(id, calls.len());
-                calls.push((line, None));
-            }
-            Some("end") => {
-                if let Some(index) = pending.remove(&id) {
-                    if let Some(call) = calls.get_mut(index) {
-                        call.1 = Some(line);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    calls
-}
-
-/// The calls the audit records, grouped by this machine's local day and newest first.
-///
-/// The audit writes two lines per call, `begin` and `end`, under one `id`; the panel shows one row
-/// per call, with the `end` line's outcome and error. An `end` whose `begin` is outside the bounded
-/// window carries no tool, so it cannot become a row: that is the one case the pairing drops. A
-/// `begin` whose `end` has not been written yet keeps the decision as its status.
-pub(crate) fn timeline_days(audit: &[serde_json::Value], now_ms: u64) -> Vec<TimelineDay> {
-    use std::collections::BTreeMap;
-
-    let calls = call_pairs(audit);
-
-    let today = local_at(now_ms).map(|at| at.date_naive());
-    let mut days: BTreeMap<chrono::NaiveDate, Vec<TimelineRow>> = BTreeMap::new();
-    for (begin, end) in calls.iter().rev() {
-        let Some(at_ms) = begin.get("ts_ms").and_then(serde_json::Value::as_u64) else {
-            continue;
-        };
-        let Some(at) = local_at(at_ms) else {
-            continue;
-        };
-        let Some(row) = timeline_row(begin, *end, at_ms, &at) else {
-            continue;
-        };
-        days.entry(at.date_naive()).or_default().push(row);
-    }
-
-    days.into_iter()
-        .rev()
-        .map(|(date, mut rows)| {
-            // The window is newest first already; the sort is the guarantee, and a stable one keeps
-            // two calls in the same millisecond in the order the audit wrote them.
-            rows.sort_by_key(|row| std::cmp::Reverse(row.at_ms));
-            TimelineDay {
-                label: day_label(date, today),
-                rows,
-            }
-        })
+    crate::activity_contract::call_pair_indices(audit)
+        .into_iter()
+        .map(|pair| (&audit[pair.begin], pair.end.map(|index| &audit[index])))
         .collect()
 }
 
-/// Where the Timeline stops and folds: the newest rows stay drawn, the rest goes behind one
-/// disclosure. A day the fold cuts keeps its label on both sides, and the folded side says
-/// `(continued)` so two headings cannot read as two different days.
-#[derive(Debug)]
-pub(crate) struct TimelineFold {
-    /// The day groups above the fold, newest first.
-    pub(crate) visible: Vec<TimelineDay>,
-    /// The day groups behind it; every row here is older than every visible row.
-    pub(crate) rest: Vec<TimelineDay>,
-    /// How many calls are behind the fold, for the summary's count.
-    pub(crate) rest_rows: usize,
-}
-
-fn fold_timeline(days: Vec<TimelineDay>, visible_rows: usize) -> TimelineFold {
-    let mut visible = Vec::new();
-    let mut rest = Vec::new();
-    let mut rest_rows = 0;
-    let mut budget = visible_rows;
-    for mut day in days {
-        if budget == 0 {
-            rest_rows += day.rows.len();
-            rest.push(day);
-            continue;
-        }
-        if day.rows.len() <= budget {
-            budget -= day.rows.len();
-            visible.push(day);
-            continue;
-        }
-        let folded = day.rows.split_off(budget);
-        budget = 0;
-        rest_rows += folded.len();
-        let label = format!("{} (continued)", day.label);
-        visible.push(day);
-        rest.push(TimelineDay {
-            label,
-            rows: folded,
-        });
+impl crate::activity_contract::CallPairLine for serde_json::Value {
+    fn call_id(&self) -> Option<u64> {
+        self.get("id").and_then(serde_json::Value::as_u64)
     }
-    TimelineFold {
-        visible,
-        rest,
-        rest_rows,
+
+    fn event_kind(&self) -> Option<&str> {
+        self.get("event").and_then(serde_json::Value::as_str)
     }
-}
-
-/// One local day of the Timeline: its calls grouped by the transaction they rode.
-///
-/// The day grouping is the reader's local calendar; inside it, a transaction is the paragraph.
-/// The rows keep the record's newest-first order, and a receipt (or the honest absence of one) sits
-/// after the calls of its group. A row with no `txn` field is not folded into a transaction it never
-/// named: it is a group of its own that says so.
-fn timeline_day(day: &TimelineDay, txns: &[TxnFact], panel_token: &str) -> Markup {
-    html! {
-        section class="timeline-day" {
-            h2 class="timeline-day-label" { (day.label) }
-            @for (txn, rows) in timeline_groups(&day.rows) {
-                section class="timeline-txn" data-txn=(txn) {
-                    @if txn.is_empty() {
-                        p class="timeline-txn-head" {
-                            span class="timeline-txn-purpose" { "Rows with no transaction" }
-                        }
-                        p class="hint" {
-                            "This call rode no transaction; no receipt is owed for it."
-                        }
-                    } @else if let Some(fact) = txn_fact(txns, txn) {
-                        p class="timeline-txn-head" {
-                            span class="timeline-txn-purpose" {
-                                @if fact.purpose.is_empty() {
-                                    "(purpose not retained)"
-                                } @else {
-                                    (fact.purpose)
-                                }
-                            }
-                            @if !fact.author.is_empty() {
-                                span class="timeline-txn-by" { (fact.author) }
-                            }
-                            @if fact.retained {
-                                span class="timeline-txn-declared" {
-                                    span class="receipt-label" { "Declared" }
-                                    span class="chip" { (fact.state) }
-                                }
-                                span class="timeline-txn-observed" {
-                                    span class="receipt-label" { "Observed" }
-                                    span class="timeline-txn-receipt" {
-                                        (fact.calls) " calls · "
-                                        (count_noun(fact.failures, "failure")) " · "
-                                        (fact.refusals) " refused · "
-                                        (crate::activity::duration_text(fact.duration_ms))
-                                    }
-                                }
-                            } @else {
-                                span class="timeline-txn-receipt" { "receipt not retained" }
-                            }
-                        }
-                        @if !fact.retained {
-                            p class="hint" {
-                                "The audit still records this transaction's calls, but this process holds no receipt for it."
-                            }
-                        }
-                        @if let Some(sentence) = crate::activity::drift(&fact.reading()) {
-                            // The same sentence `/activity` draws, from the same rule: the declared
-                            // ending against the calls the device observed.
-                            p class="receipt-drift" {
-                                span class="receipt-drift-label" { "drift" }
-                                " " (sentence)
-                            }
-                        }
-                        @if fact.can_abort() {
-                            (txn_abort_form(&fact.id, panel_token))
-                        }
-                    } @else {
-                        p class="timeline-txn-head" {
-                            span class="timeline-txn-purpose" { "transaction " (txn) }
-                            span class="timeline-txn-receipt" { "receipt not retained" }
-                        }
-                        p class="hint" {
-                            "The audit still records this transaction's calls, but this process holds no receipt for it."
-                        }
-                    }
-                    ol class="timeline-rows" {
-                        @for row in rows {
-                            li
-                                class="timeline-row"
-                                data-kind=(if row.unknown { "unknown" } else { "fact" })
-                                data-status=(row.status)
-                            {
-                                time
-                                    class="timeline-time"
-                                    datetime=(crate::store::format_utc(row.at_ms / 1_000))
-                                    title=(crate::store::format_utc(row.at_ms / 1_000))
-                                { (row.time) }
-                                span class="timeline-tool" { (row.tool) }
-                                @if row.failed {
-                                    span class="chip fail" { (row.status) }
-                                } @else {
-                                    span class="chip ok" { (row.status) }
-                                }
-                                @if !row.caller.is_empty() {
-                                    span class="timeline-caller" { (row.caller) }
-                                }
-                                @if let Some(error) = &row.error {
-                                    span class="timeline-error" { (error) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The day's rows in transaction groups, newest group first: the order the rows already hold.
-fn timeline_groups<'a>(rows: &'a [TimelineRow]) -> Vec<(&'a str, Vec<&'a TimelineRow>)> {
-    let mut groups: Vec<(&'a str, Vec<&'a TimelineRow>)> = Vec::new();
-    for row in rows {
-        let key = row.txn.as_deref().unwrap_or("");
-        match groups.iter_mut().find(|(seen, _)| *seen == key) {
-            Some((_, members)) => members.push(row),
-            None => groups.push((key, vec![row])),
-        }
-    }
-    groups
-}
-
-/// The fact for one transaction, by identity. `retained` decides which head is drawn: a fact the
-/// process does not hold shows its claim (when the tail kept it) and "receipt not retained", never
-/// the zero counters it carries.
-fn txn_fact<'a>(txns: &'a [TxnFact], id: &str) -> Option<&'a TxnFact> {
-    if id.is_empty() {
-        return None;
-    }
-    txns.iter().find(|txn| txn.id == id)
-}
-
-/// `1 failure`, `2 failures`.
-fn count_noun(count: u64, noun: &str) -> String {
-    if count == 1 {
-        format!("{count} {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
-}
-
-fn timeline_row(
-    begin: &serde_json::Value,
-    end: Option<&serde_json::Value>,
-    at_ms: u64,
-    at: &chrono::DateTime<Local>,
-) -> Option<TimelineRow> {
-    let tool = begin
-        .get("tool")
-        .and_then(serde_json::Value::as_str)
-        .filter(|tool| !tool.is_empty())?;
-    let decision = begin
-        .get("decision")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    let (status, failed) = match end {
-        Some(end) => {
-            let ok = end
-                .get("ok")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            (if ok { "ok" } else { "failed" }, !ok)
-        }
-        None => (decision, decision == "deny"),
-    };
-    let error = end
-        .and_then(|end| end.get("error_kind"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|kind| !kind.is_empty())
-        .map(str::to_owned);
-
-    Some(TimelineRow {
-        at_ms,
-        time: at.format("%H:%M").to_string(),
-        tool: tool.to_owned(),
-        status: status.to_owned(),
-        failed,
-        caller: begin
-            .get("transport")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
-        error,
-        txn: begin
-            .get("txn")
-            .or_else(|| end.and_then(|end| end.get("txn")))
-            .and_then(serde_json::Value::as_str)
-            .filter(|txn| !txn.is_empty())
-            .map(str::to_owned),
-        unknown: {
-            let args = begin
-                .get("args")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let action = args
-                .split_whitespace()
-                .find_map(|part| part.strip_prefix("action="));
-            let event = begin
-                .get("event")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("begin");
-            summrise_core::RowKind::of_row(tool, action, event) == summrise_core::RowKind::Unknown
-        },
-    })
 }
 
 /// The instant in this machine's timezone, or `None` when it is not a representable local time.
@@ -1565,7 +1000,7 @@ pub(crate) fn local_at(milliseconds: u64) -> Option<chrono::DateTime<Local>> {
 }
 
 /// One moment as the page draws it: the machine's local clock, and the exact UTC instant for the
-/// title. The Timeline and the Updates card read the same clock; only the reader's timezone differs
+/// title. The workspace and the Updates section read the same clock; only the reader's timezone differs
 /// from the audit's UTC spelling, which stays available on hover.
 fn local_moment(milliseconds: u64) -> Option<(String, String)> {
     local_at(milliseconds).map(|at| {
@@ -1574,35 +1009,6 @@ fn local_moment(milliseconds: u64) -> Option<(String, String)> {
             crate::store::format_utc(milliseconds / 1_000),
         )
     })
-}
-
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
-/// `Today`, `Yesterday`, or the date, exactly as the console's Activity timeline labels a day.
-fn day_label(day: chrono::NaiveDate, today: Option<chrono::NaiveDate>) -> String {
-    let today = today.unwrap_or(day);
-    if day == today {
-        return "Today".to_owned();
-    }
-    if today.pred_opt() == Some(day) {
-        return "Yesterday".to_owned();
-    }
-    let weekday = WEEKDAYS[day.weekday().num_days_from_sunday() as usize];
-    let month = day.month();
-    let day_of_month = day.day();
-    if day.year() == today.year() {
-        format!("{weekday}, {month}/{day_of_month}")
-    } else {
-        format!("{weekday}, {month}/{day_of_month}/{}", day.year())
-    }
 }
 
 /// The text behind "Copy diagnostics": the HTML page built it from `/api/panel`; the page carries
@@ -1765,7 +1171,6 @@ mod tests {
             events,
             audit: Some(audit),
             audit_truncated: false,
-            rendered_at_ms: 1_761_566_404_000,
             console_attempt: Some(RetryNote {
                 attempts: 2,
                 reason: "the tunnel was down".to_owned(),
@@ -1789,9 +1194,154 @@ mod tests {
         }
     }
 
+    fn opening_tag<'a>(html: &'a str, id: &str) -> &'a str {
+        let start = html
+            .find('<')
+            .and_then(|_| html.find(&format!("id=\"{id}\"")))
+            .unwrap_or_else(|| panic!("the page has {id}"));
+        let start = html[..start].rfind('<').expect("the element opens");
+        let end = html[start..].find('>').expect("the opening tag closes") + start;
+        &html[start..=end]
+    }
+
+    fn details_block<'a>(html: &'a str, id: &str) -> &'a str {
+        let start = html
+            .find(&format!("<details id=\"{id}\""))
+            .unwrap_or_else(|| panic!("the page has details {id}"));
+        let mut cursor = start;
+        let mut depth = 0;
+        while cursor < html.len() {
+            let next_open = html[cursor..].find("<details").map(|at| cursor + at);
+            let next_close = html[cursor..].find("</details>").map(|at| cursor + at);
+            match (next_open, next_close) {
+                (Some(open), Some(close)) if open < close => {
+                    depth += 1;
+                    cursor = open + "<details".len();
+                }
+                (_, Some(close)) => {
+                    depth -= 1;
+                    cursor = close + "</details>".len();
+                    if depth == 0 {
+                        return &html[start..cursor];
+                    }
+                }
+                (Some(open), None) => {
+                    depth += 1;
+                    cursor = open + "<details".len();
+                }
+                (None, None) => break,
+            }
+        }
+        panic!("details {id} closes")
+    }
+
+    #[test]
+    fn call_pairs_preserves_restart_orphan_and_malformed_line_semantics() {
+        let audit = vec![
+            serde_json::Value::Null,
+            json!({ "event": "begin", "tool": "terminal.write" }),
+            json!({ "id": 9, "event": "end", "ok": true }),
+            json!({ "id": 7, "event": "begin", "tool": "terminal.write" }),
+            json!({ "id": 8, "event": "begin", "tool": "runs.exec" }),
+            json!({ "id": 8, "event": "end", "ok": false }),
+            json!({ "id": 7, "event": "begin", "tool": "files.read" }),
+            json!({ "id": 7, "event": "end", "ok": true }),
+        ];
+
+        let pairs: Vec<_> = call_pairs(&audit)
+            .into_iter()
+            .map(|(begin, end)| {
+                (
+                    begin.get("id").and_then(serde_json::Value::as_u64),
+                    end.and_then(|line| line.get("id").and_then(serde_json::Value::as_u64)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![(Some(7), None), (Some(8), Some(8)), (Some(7), Some(7))]
+        );
+    }
+
+    #[test]
+    fn workspace_render_shell_has_activity_live_tabs_and_no_timeline() {
+        let html = page(&facts(), None, "test-boot").into_string();
+        let body = html.split_once("<body").unwrap().1;
+
+        assert_eq!(body.matches("<h1").count(), 1);
+        assert!(body.contains("<main id=\"content\" tabindex=\"-1\">"));
+        for id in [
+            "workspace-events",
+            "live-tabs",
+            "terminal-pane",
+            "browser-pane",
+            "files-pane",
+            "session-select",
+            "follow-current",
+        ] {
+            assert!(body.contains(&format!("id=\"{id}\"")), "missing {id}");
+        }
+        let follow = opening_tag(body, "follow-current");
+        assert!(follow.contains("aria-pressed=\"true\""));
+        assert!(body.split("<a ").skip(1).any(|link| {
+            link.contains("href=\"?session=session-1\"")
+                && link.contains("data-session=\"session-1\"")
+        }));
+        assert!(!body.contains(">Timeline<"));
+        assert!(!body.contains("<li class=\"timeline-row"));
+        assert!(opening_tag(body, "terminal-pane").contains("data-session=\"session-1\""));
+    }
+
+    #[test]
+    fn workspace_render_live_ssh_selection_is_attached() {
+        let mut facts = facts();
+        facts.sessions[0].kind = "ssh".to_owned();
+        let html = page(&facts, None, "test-boot").into_string();
+        assert!(opening_tag(&html, "terminal-pane").contains("data-session=\"session-1\""));
+    }
+
+    #[test]
+    fn workspace_render_stale_closed_selection_is_not_replaced() {
+        let mut facts = facts();
+        facts.sessions[0].alive = false;
+        let html = page(&facts, Some("session-1"), "test-boot").into_string();
+        assert!(opening_tag(&html, "terminal-pane").contains("data-session=\"session-1\""));
+    }
+
+    #[test]
+    fn workspace_render_unknown_explicit_selection_is_not_replaced() {
+        let html = page(&facts(), Some("session-missing"), "test-boot").into_string();
+        assert!(opening_tag(&html, "terminal-pane").contains("data-session=\"session-missing\""));
+    }
+
+    #[test]
+    fn workspace_render_keeps_machine_actions_and_closed_serial_details() {
+        let html = page(&facts(), None, "test-boot").into_string();
+        let machine = details_block(&html, "machine-details");
+
+        for marker in [
+            "action=\"/panel/enroll\"",
+            "action=\"/api/panel/update\"",
+            "id=\"update-now\"",
+            "id=\"local-config\"",
+            "id=\"copy-local\"",
+            ">Diagnostics<",
+            "id=\"state\"",
+            "id=\"events\"",
+        ] {
+            assert!(machine.contains(marker), "Machine details lacks {marker}");
+        }
+        let serial = details_block(&html, "term-serial-details");
+        assert!(serial.contains("<summary>Advanced serial settings</summary>"));
+        assert!(!opening_tag(&html, "term-serial-details").contains(" open"));
+        assert!(serial.contains("id=\"term-port\""));
+        assert!(serial.contains("id=\"term-baud\""));
+        assert!(serial.contains("id=\"term-serial\""));
+    }
+
     #[test]
     fn a3_local_workspace_keeps_navigation_tasks_and_support_reachable() {
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
         let body = html.split_once("<body").unwrap().1;
         let navigation = body
             .split_once("aria-label=\"Local navigation\"")
@@ -1803,27 +1353,15 @@ mod tests {
         assert!(navigation.contains("href=\"/panel\" aria-current=\"page\""));
         assert!(navigation.contains("href=\"/activity\""));
         assert!(!navigation.contains(&facts().panel_token));
-        let primary = body
-            .split_once("aria-label=\"Machine tasks\"")
-            .expect("main task region")
-            .1
-            .split_once("</article>")
-            .unwrap()
-            .0;
-        assert!(primary.contains("id=\"terminal\""));
-        assert!(primary.contains("id=\"console-settings\""));
-        assert!(primary.contains("id=\"mcp\""));
-        let support = body
-            .split_once("aria-label=\"Machine details and history\"")
-            .expect("supporting landmark")
-            .1
-            .split_once("</aside>")
-            .unwrap()
-            .0;
-        assert!(support.contains("id=\"maintenance\""));
-        assert!(support.contains("id=\"history\""));
-        assert!(support.contains("id=\"state\""));
-        assert!(support.contains("id=\"update-now\""));
+        assert!(body.contains("id=\"workspace-events\""));
+        assert!(body.contains("id=\"terminal-pane\""));
+        let machine = details_block(body, "machine-details");
+        assert!(machine.contains("id=\"console-settings\""));
+        assert!(machine.contains("id=\"mcp\""));
+        assert!(machine.contains("id=\"maintenance\""));
+        assert!(machine.contains("id=\"machine-diagnostics\""));
+        assert!(machine.contains("id=\"state\""));
+        assert!(machine.contains("id=\"update-now\""));
         assert_eq!(body.matches("<main ").count(), 1);
         assert_eq!(body.matches("<h1").count(), 1);
     }
@@ -1831,7 +1369,7 @@ mod tests {
     #[test]
     fn console_action_opens_external_destination_without_retargeting_local_actions() {
         let linked = facts();
-        let html = page(&linked).into_string();
+        let html = page(&linked, None, "test-boot").into_string();
         let anchors: Vec<_> = html
             .split("<a ")
             .skip(1)
@@ -1859,11 +1397,11 @@ mod tests {
         }
         assert!(anchors
             .iter()
-            .any(|link| link.contains("href=\"#terminal\"")));
+            .any(|link| link.contains("href=\"#machine-details\"")));
 
         let mut unlinked = linked;
         unlinked.console_url = None;
-        let html = page(&unlinked).into_string();
+        let html = page(&unlinked, None, "test-boot").into_string();
         assert!(!html.contains(">Open console</a>"));
         let enroll = html
             .split("<a ")
@@ -1871,7 +1409,7 @@ mod tests {
             .map(|link| link.split_once("</a>").unwrap().0)
             .find(|link| link.ends_with(">Enroll this machine"))
             .expect("unlinked machine keeps local enrollment entry");
-        assert!(enroll.contains("href=\"#enroll-form\""));
+        assert!(enroll.contains("href=\"#machine-details\""));
         assert!(!enroll.contains("target="));
     }
 
@@ -1882,7 +1420,7 @@ mod tests {
         let mut first = facts();
         first.console_url = None;
         first.console_attempt = None;
-        let html = page(&first).into_string();
+        let html = page(&first, None, "test-boot").into_string();
         let body = html.split("<body").nth(1).unwrap();
         let first_link = body
             .split("<a ")
@@ -1901,9 +1439,9 @@ mod tests {
         assert!(html.contains("<main id=\"content\" tabindex=\"-1\">"));
         assert!(html.contains("<label for=\"term-port\">Serial port</label>"));
         assert!(html.contains("<label for=\"term-baud\">Baud rate</label>"));
-        assert!(
-            html.contains("class=\"button primary\" href=\"#enroll-form\">Enroll this machine</a>")
-        );
+        assert!(html.contains(
+            "class=\"button primary\" href=\"#machine-details\">Enroll this machine</a>"
+        ));
         for (action, fields) in [
             (
                 "/panel/enroll",
@@ -1934,16 +1472,18 @@ mod tests {
             assert!(form.contains(&format!("value=\"{}\"", first.panel_token)));
         }
         assert!(html.contains("id=\"copy-status\" role=\"status\""));
-        let connected = page(&facts()).into_string();
+        let connected = page(&facts(), None, "test-boot").into_string();
         assert!(connected.contains(
             "class=\"button primary\" href=\"https://console.example.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open console</a>"
         ));
         let sections: Vec<_> = [
+            "id=\"workspace-events\"",
+            "id=\"terminal\"",
+            "id=\"machine-details\"",
             "id=\"console-settings\"",
             "id=\"mcp\"",
-            "id=\"terminal\"",
             "id=\"maintenance\"",
-            "id=\"history\"",
+            "id=\"machine-diagnostics\"",
         ]
         .iter()
         .map(|id| html.find(id).expect(id))
@@ -2053,7 +1593,7 @@ mod tests {
             css.contains("#term-pty, #term-serial, #term-close"),
             "the terminal's five controls must not fall back to UA defaults"
         );
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
         assert!(
             html.contains("retried after 2 failed attempts"),
             "a recorded failure is named: {html}"
@@ -2062,7 +1602,7 @@ mod tests {
         let mut first = facts();
         first.console_attempt = None;
         first.console_url = None;
-        let html = page(&first).into_string();
+        let html = page(&first, None, "test-boot").into_string();
         assert!(
             !html.contains("no failed attempt since this process started"),
             "an unlinked card does not print a row about a link that does not exist: {html}"
@@ -2124,44 +1664,20 @@ mod tests {
         );
     }
 
-    /// **THE GOAL SENTENCE IS THE DOCUMENT'S, AND THE TIMELINE'S PURPOSE WITH IT (the light
-    /// contract).** A computed face is not a question a string can answer, so the named rules in the
-    /// panel's own sheet are read: the sentence is serif, while its author badge and "set by" fact
-    /// stay in the UI face.
+    /// The current Session's goal remains a badged claim in the document face, not an instruction.
     #[test]
     fn the_panel_goal_is_set_in_the_document_face() {
         let mut facts = facts();
         facts.sessions[0].goal = Some("ship the installer".to_owned());
         facts.sessions[0].goal_by = Some("token srm_7f".to_owned());
-        let html = page(&facts).into_string();
+        let html = page(&facts, None, "test-boot").into_string();
         assert!(
-            html.contains(r#"<p class="session-goal">"#),
-            "the card draws the goal line: {html}"
+            html.contains(r#"<p class="workspace-goal">"#),
+            "the workspace draws the goal line: {html}"
         );
-        assert!(
-            html.contains("ship the installer"),
-            "the claim itself is the line: {html}"
-        );
-        let goal = rule(COMPONENTS, ".session-goal");
-        assert!(
-            goal.contains("font-family: var(--font-serif)"),
-            "the goal sentence is the document face: {goal}"
-        );
-        let by = rule(COMPONENTS, ".session-goal-by");
-        assert!(
-            !by.contains("font-serif"),
-            "the goal's author is a fact and stays in the UI face: {by}"
-        );
-        let purpose = rule(COMPONENTS, ".timeline-txn-purpose");
-        assert!(
-            purpose.contains("font-family: var(--font-serif)"),
-            "a transaction's purpose is the same document line: {purpose}"
-        );
-        let receipt = rule(COMPONENTS, ".timeline-txn-receipt");
-        assert!(
-            !receipt.contains("font-serif"),
-            "the receipt's counts and duration are facts, not the document face: {receipt}"
-        );
+        assert!(html.contains("ship the installer"));
+        let goal = rule(panel_workspace::WORKSPACE_COMPONENTS, ".workspace-goal");
+        assert!(goal.contains("font-family:var(--font-serif)"));
     }
 
     /// **THE TERMINAL'S CANVAS IS THE SHEET, EVEN WITHOUT THE SHEET.** The page reads `--term-canvas`,
@@ -2208,18 +1724,22 @@ mod tests {
         };
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("the review directory");
-        std::fs::write(dir.join("panel.html"), page(&facts()).into_string())
-            .expect("the panel is written");
+        std::fs::write(
+            dir.join("panel.html"),
+            page(&facts(), None, "test-boot").into_string(),
+        )
+        .expect("the panel is written");
         let mut empty = facts();
         empty.sessions.clear();
         empty.events.clear();
         empty.audit = Some(Vec::new());
         empty.state = None;
-        std::fs::write(dir.join("panel-empty.html"), page(&empty).into_string())
-            .expect("the empty panel is written");
-        // **THE FIRST RUN IS A THIRD PAGE, NOT THE EMPTY ONE.** "Empty" above still knows a console
-        // and a machine that has been updated once; a fresh install knows neither, and that screen is
-        // the one an operator meets first. It is rendered here so it can be looked at.
+        std::fs::write(
+            dir.join("panel-empty.html"),
+            page(&empty, None, "test-boot").into_string(),
+        )
+        .expect("the empty panel is written");
+
         let mut fresh = facts();
         fresh.sessions.clear();
         fresh.events.clear();
@@ -2227,13 +1747,51 @@ mod tests {
         fresh.state = None;
         fresh.console_url = None;
         fresh.console_attempt = None;
-        std::fs::write(dir.join("panel-fresh.html"), page(&fresh).into_string())
-            .expect("the first-run panel is written");
-        // The bounded record: more than two hundred audit lines, a failed call every seventeenth, so
-        // the "older lines are not shown" sentence, the failed tone and the fold (the newest twenty
-        // rows drawn, the rest behind the disclosure) can be looked at too. The page's facts carry
-        // the last two hundred lines and the last ten events, as the route does.
+        std::fs::write(
+            dir.join("panel-fresh.html"),
+            page(&fresh, None, "test-boot").into_string(),
+        )
+        .expect("the first-run panel is written");
+
+        let mut working = facts();
+        working.sessions[0].goal = Some("Ship the isolated workspace".to_owned());
+        working.sessions[0].goal_by = Some("fixture author".to_owned());
+        working.sessions[0].open_txn = Some("txn-working".to_owned());
+        working.sessions[0].open_purpose = Some("Verify the rendered panel".to_owned());
+        working.audit = Some(vec![
+            json!({"id":1,"ts_ms":1_761_566_400_000u64,"event":"begin","tool":"terminal.create",
+                "decision":"allow","transport":"panel","args":"session=session-1"}),
+            json!({"id":1,"ts_ms":1_761_566_401_000u64,"event":"end","ok":true,
+                "outcome":"opened","transport":"panel"}),
+        ]);
+        std::fs::write(
+            dir.join("panel-workspace-working.html"),
+            page(&working, Some("session-1"), "test-boot").into_string(),
+        )
+        .expect("the working Session workspace is written");
+
+        let mut machine = facts();
+        machine.sessions.clear();
+        machine.txns.clear();
+        machine.audit = Some(vec![
+            json!({"id":2,"ts_ms":1_761_566_402_000u64,"event":"begin","tool":"runs.exec",
+                "decision":"allow","transport":"loopback","args":"command=cargo test"}),
+            json!({"id":2,"ts_ms":1_761_566_403_000u64,"event":"end","ok":true,
+                "outcome":"exit status 0","transport":"loopback"}),
+        ]);
+        std::fs::write(
+            dir.join("panel-workspace-machine.html"),
+            page(&machine, Some("machine"), "test-boot").into_string(),
+        )
+        .expect("the Machine work workspace is written");
+
         let mut bounded = facts();
+        bounded.sessions.clear();
+        bounded.txns.clear();
+        let long = "VeryLongWorkspaceSegment超长工作目录".repeat(12);
+        bounded.data_dir = format!("/tmp/{long}/summrise");
+        (bounded.token_file, bounded.token_command) = token_facts(&bounded.data_dir);
+        bounded.console_url = Some(format!("https://console.example.test/{long}"));
         let mut lines = vec![json!({
             "id": 0,
             "ts_ms": 1_761_566_400_000u64 - 60_000,
@@ -2243,7 +1801,7 @@ mod tests {
             "transport": "loopback"
         })];
         for index in 0..100u64 {
-            let at = 1_761_566_400_000 + index * 60_000;
+            let at = 1_761_566_400_000u64 + index * 60_000;
             let tool = if index % 2 == 0 {
                 "host.facts"
             } else {
@@ -2255,6 +1813,7 @@ mod tests {
                 "event": "begin",
                 "tool": tool,
                 "decision": "allow",
+                "args": if tool == "runs.exec" { format!("command={long}") } else { String::new() },
                 "transport": if index % 3 == 0 { "console" } else { "loopback" }
             }));
             lines.push(json!({
@@ -2269,17 +1828,16 @@ mod tests {
         bounded.events = lines[lines.len() - 10..].to_vec();
         bounded.audit = Some(lines[lines.len() - TIMELINE_LINES..].to_vec());
         bounded.audit_truncated = true;
-        bounded.rendered_at_ms = 1_761_566_400_000 + 100 * 60_000;
         std::fs::write(
-            dir.join("panel-timeline.html"),
-            page(&bounded).into_string(),
+            dir.join("panel-workspace-bounded-long.html"),
+            page(&bounded, Some("machine"), "test-boot").into_string(),
         )
-        .expect("the bounded timeline page is written");
+        .expect("the bounded long workspace is written");
     }
 
     #[test]
     fn the_page_renders_every_section_from_the_facts() {
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
 
         for fact in [
             "Connect a client",
@@ -2289,11 +1847,16 @@ mod tests {
             "Open console",
             "Diagnostics",
             "Updates",
-            "Timeline",
+            "AI activity",
+            "Live view",
+            "Machine details",
+            "Advanced serial settings",
+            "Browser",
+            "Files",
             "Check for updates now",
             "idle",
             "never",
-            "State",
+            "id=\"state\"",
             "Recent events",
             "2.0.3",
             "canary",
@@ -2333,6 +1896,7 @@ mod tests {
         assert!(html.contains(r#"action="/panel/enroll""#));
         assert!(html.contains(r#"name="panel_token""#));
         assert!(html.contains("/panel/panel-terminal.js"));
+        assert!(html.contains(r#"<script src="/panel/panel-workspace.js"></script>"#));
         assert!(html.contains("/panel/xterm.js"));
         assert!(html.contains("/panel/addon-fit.js"));
         assert!(
@@ -2357,7 +1921,7 @@ mod tests {
     /// The Updates card's two moments are the LAST ones, not a current target: `to` is the target of
     /// the last applied update, which can be older than the build above it. The labels say so, the
     /// last check the state actually carries is drawn, and both moments are local with the exact UTC
-    /// instant in the title (the timeline above this card is local too).
+    /// instant in the title (the workspace clock is local too).
     #[test]
     fn the_updates_card_labels_the_last_result_and_shows_the_last_check_locally() {
         let check_at = Local
@@ -2382,7 +1946,7 @@ mod tests {
             }
         }));
 
-        let html = page(&facts).into_string();
+        let html = page(&facts, None, "test-boot").into_string();
         let card = html
             .split(r#"<dl id="updates">"#)
             .nth(1)
@@ -2420,7 +1984,7 @@ mod tests {
     /// was not recorded rather than inventing "never" or a time.
     #[test]
     fn the_updates_card_says_the_last_check_was_not_recorded() {
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
         let card = html
             .split(r#"<dl id="updates">"#)
             .nth(1)
@@ -2433,7 +1997,7 @@ mod tests {
 
     #[test]
     fn a_tool_end_row_joins_its_call_instead_of_printing_end() {
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
 
         assert!(html.contains("terminal.create"));
         assert!(
@@ -2495,88 +2059,8 @@ mod tests {
     }
 
     #[test]
-    fn the_timeline_groups_calls_by_local_day_and_newest_first() {
-        let today = local_noon(2026, 11, 6);
-        let yesterday = local_noon(2026, 11, 5);
-        let older = local_noon(2026, 11, 4);
-        let audit = vec![
-            begin(1, older + 4 * 3_600_000, "host.facts", "mesh"),
-            begin(
-                2,
-                yesterday - 2 * 3_600_000 - 45 * 60_000,
-                "files.read",
-                "loopback",
-            ),
-            end(
-                2,
-                yesterday - 2 * 3_600_000 - 44 * 60_000,
-                true,
-                None,
-                "loopback",
-            ),
-            begin(3, today, "terminal.create", "panel"),
-            end(3, today + 1_000, true, None, "panel"),
-            begin(
-                4,
-                today + 2 * 3_600_000 + 30 * 60_000,
-                "runs.exec",
-                "console",
-            ),
-            end(
-                4,
-                today + 2 * 3_600_000 + 31 * 60_000,
-                false,
-                Some("refused"),
-                "console",
-            ),
-        ];
-
-        let days = timeline_days(&audit, today + 3_600_000);
-
-        assert_eq!(days.len(), 3, "one group per local day");
-        assert_eq!(days[0].label, "Today");
-        assert_eq!(
-            days[0]
-                .rows
-                .iter()
-                .map(|row| row.time.as_str())
-                .collect::<Vec<_>>(),
-            ["14:30", "12:00"],
-            "today's calls are newest first"
-        );
-        assert_eq!(days[0].rows[0].tool, "runs.exec");
-        assert_eq!(days[0].rows[0].status, "failed");
-        assert!(days[0].rows[0].failed);
-        assert_eq!(days[0].rows[0].error.as_deref(), Some("refused"));
-        assert_eq!(days[0].rows[0].caller, "console");
-        assert_eq!(days[0].rows[1].status, "ok");
-        assert_eq!(days[1].label, "Yesterday");
-        assert_eq!(days[1].rows.len(), 1);
-        assert_eq!(days[1].rows[0].tool, "files.read");
-        assert_eq!(days[2].label, "Wednesday, 11/4");
-        assert_eq!(
-            days[2].rows[0].status, "allow",
-            "a call whose end is not in the window keeps the decision the begin line wrote"
-        );
-
-        // The same facts reach the page: a call row, its failed tone and the audit's error word.
-        let mut facts = facts();
-        facts.audit = Some(audit);
-        facts.rendered_at_ms = today + 3_600_000;
-        let html = page(&facts).into_string();
-        assert!(html.contains(r#"<h2 class="timeline-day-label">Today</h2>"#));
-        assert!(html.contains(r#"<span class="timeline-tool">runs.exec</span>"#));
-        assert!(html.contains(r#"<span class="chip fail">failed</span>"#));
-        assert!(
-            html.contains(r#"<span class="timeline-error">refused</span>"#),
-            "the panel names the audit's refusal"
-        );
-        assert!(html.contains(r#"<span class="timeline-caller">console</span>"#));
-    }
-
-    #[test]
     fn the_panel_has_no_theme_control() {
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
         assert!(
             !html.contains(r#"id="theme""#),
             "the panel offers no theme toggle"
@@ -2592,7 +2076,7 @@ mod tests {
     }
 
     #[test]
-    fn the_timeline_escapes_the_tool_name_it_reads_from_the_audit() {
+    fn the_workspace_escapes_the_tool_name_it_reads_from_the_audit() {
         let mut facts = facts();
         facts.audit = Some(vec![
             begin(
@@ -2603,192 +2087,79 @@ mod tests {
             ),
             end(1, 1_761_566_401_000, true, None, "loopback"),
         ]);
-        let html = page(&facts).into_string();
-
+        let html = page(&facts, Some("machine"), "test-boot").into_string();
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!html.contains("<script>alert(1)</script>"));
     }
 
     #[test]
-    fn the_timeline_says_when_it_is_empty_bounded_or_unreadable() {
+    fn the_workspace_says_when_it_is_empty_bounded_or_unreadable() {
         let mut empty = facts();
         empty.audit = Some(Vec::new());
-        let html = page(&empty).into_string();
-        assert!(html.contains("No call has been recorded on this device."));
-        assert!(
-            !html.contains("older lines are not shown"),
-            "an uncut audit does not claim a cut"
-        );
+        // This fixture seeds one live Session, so the automatic selection is Session-scoped and the
+        // note names that scope. The device-wide sentence belongs to Machine work.
+        let html = page(&empty, None, "test-boot").into_string();
+        assert!(html.contains("No call has been recorded for this Session."));
+        assert!(!html.contains("No call has been recorded on this device."));
+        assert!(!html.contains("older lines are not shown"));
 
         let mut bounded = facts();
         bounded.audit_truncated = true;
-        let html = page(&bounded).into_string();
+        let html = page(&bounded, None, "test-boot").into_string();
         assert!(html.contains("The newest 200 lines; older lines are not shown."));
 
         let mut unreadable = facts();
         unreadable.audit = None;
-        let html = page(&unreadable).into_string();
-        assert!(html.contains("The device's audit could not be read."));
+        let html = page(&unreadable, None, "test-boot").into_string();
+        assert!(html.contains("id=\"workspace-unreadable\""));
+        assert!(!html.contains("No call has been recorded on this device."));
+        // Unknown is not zero: an unreadable audit has no counts to report, so the counts row is
+        // suppressed rather than printing "0 calls 0 failures 0 refused" beside the note.
         assert!(
-            !html.contains("No call has been recorded on this device."),
-            "an unreadable audit is not an empty one"
+            !html.contains("class=\"workspace-counts\""),
+            "an unreadable audit must not print a counts row: {html}"
+        );
+        assert!(
+            !html.contains("0 failures"),
+            "an unreadable audit must not print zero failures: {html}"
+        );
+        let mut readable = facts();
+        readable.audit = Some(Vec::new());
+        let html = page(&readable, None, "test-boot").into_string();
+        assert!(
+            html.contains("class=\"workspace-counts\""),
+            "a readable audit still reports its counts: {html}"
         );
     }
 
-    /// **THE RECORD DOES NOT BURY THE MACHINE.** Drawn whole, a 200-line record is 3,500 px at 1440
-    /// and 6,200 px at 390: Build, Updates and Connect sat behind it and the operator scrolled
-    /// 4–8k px to read the build sha or the last check. The newest rows stay drawn and the rest is
-    /// one server-rendered disclosure, so the fold opens without a script and no row is dropped.
     #[test]
-    fn the_timeline_folds_after_the_newest_rows_and_keeps_every_row() {
+    fn the_workspace_caps_the_event_page_without_drawing_raw_timeline_rows() {
         let noon = local_noon(2026, 11, 6);
         let mut facts = facts();
-        facts.audit = Some(calls_on_one_day(30, noon));
-        facts.rendered_at_ms = noon + 3_600_000;
-        let html = page(&facts).into_string();
-
-        assert_eq!(
-            html.matches(r#"<li class="timeline-row""#).count(),
-            30,
-            "every call is drawn exactly once: {html}"
-        );
-        let fold = html
-            .find(r#"<details class="timeline-rest">"#)
-            .expect("30 rows fold after 20");
-        let visible = &html[..fold];
-        let folded = &html[fold..];
-        let details_end = folded.find("</details>").expect("the fold closes") + "</details>".len();
-        let details = &folded[..details_end];
-
-        assert_eq!(
-            visible.matches(r#"<li class="timeline-row""#).count(),
-            TIMELINE_VISIBLE_ROWS,
-            "the newest 20 rows stay out of the fold"
-        );
-        assert_eq!(
-            details.matches(r#"<li class="timeline-row""#).count(),
-            10,
-            "the other 10 are behind it"
-        );
-        assert!(
-            details.starts_with(
-                r#"<details class="timeline-rest"><summary>Show the other 10 calls</summary>"#
-            ),
-            "the summary says what the fold holds: {details}"
-        );
-        assert!(
-            !details.contains("<script"),
-            "the fold is server-rendered and opens without a script: {details}"
-        );
-        assert!(visible.contains(r#"<h2 class="timeline-day-label">Today</h2>"#));
-        assert!(
-            details.contains(r#"<h2 class="timeline-day-label">Today (continued)</h2>"#),
-            "a day the fold cuts keeps its name: {details}"
-        );
-
-        // The record keeps its newest-first order across the seam: tool-29..tool-10 are above the
-        // fold and tool-09..tool-00 below it.
-        let position = |index: usize| {
-            html.find(&format!(">tool-{index:02}<"))
-                .unwrap_or_else(|| panic!("tool-{index:02} is missing"))
-        };
-        assert!(position(29) < position(10), "the newest 20 are drawn first");
-        assert!(position(10) < fold, "the 20th row is the last one drawn");
-        assert!(fold < position(9), "the fold opens with the 21st");
-        for index in 1..30 {
-            assert!(
-                position(index) < position(index - 1),
-                "the rows stay newest first across the fold"
-            );
-        }
+        facts.audit = Some(calls_on_one_day(60, noon));
+        let html = page(&facts, Some("machine"), "test-boot").into_string();
+        assert_eq!(html.matches("class=\"workspace-event\"").count(), 50);
+        assert!(html.contains("Showing the newest 50 calls in this view."));
+        assert!(!html.contains("<li class=\"timeline-row"));
     }
 
-    /// The fold is a disclosure only when it has something to disclose: at the visible cap the
-    /// Timeline is drawn whole, and one row behind it is "1 call", not "1 calls".
     #[test]
-    fn the_timeline_folds_only_past_the_visible_rows() {
-        let noon = local_noon(2026, 11, 6);
-        let mut at_cap = facts();
-        at_cap.audit = Some(calls_on_one_day(TIMELINE_VISIBLE_ROWS, noon));
-        at_cap.rendered_at_ms = noon + 3_600_000;
-        let html = page(&at_cap).into_string();
-        assert!(
-            !html.contains(r#"<details class="timeline-rest">"#),
-            "the visible rows are drawn whole, with no empty fold: {html}"
-        );
-        assert_eq!(
-            html.matches(r#"<li class="timeline-row""#).count(),
-            TIMELINE_VISIBLE_ROWS
-        );
-
-        let mut over = facts();
-        over.audit = Some(calls_on_one_day(TIMELINE_VISIBLE_ROWS + 1, noon));
-        over.rendered_at_ms = noon + 3_600_000;
-        let html = page(&over).into_string();
-        assert!(
-            html.contains("<summary>Show the other 1 call</summary>"),
-            "the summary counts in the reader's words: {html}"
-        );
-
-        // A day behind the fold that the fold did not cut keeps its own name: "(continued)" marks a
-        // split day, not every day behind the disclosure.
-        let mut two_days = facts();
-        let mut audit = calls_on_one_day(TIMELINE_VISIBLE_ROWS, noon);
-        audit.extend(calls_on_one_day(2, noon - 86_400_000));
-        two_days.audit = Some(audit);
-        two_days.rendered_at_ms = noon + 3_600_000;
-        let html = page(&two_days).into_string();
-        let details = &html[html
-            .find(r#"<details class="timeline-rest">"#)
-            .expect("the fold is after the visible rows")..];
-        let details = &details[..details.find("</details>").expect("the fold closes")];
-        assert!(
-            details.contains(r#"<h2 class="timeline-day-label">Yesterday</h2>"#),
-            "an uncut day behind the fold keeps its own name: {details}"
-        );
-        assert!(
-            !details.contains("Yesterday (continued)"),
-            "only a day the fold split is marked: {details}"
-        );
-    }
-
-    /// **THE FACTS COME BEFORE THE RECORD.** The Timeline is the longest card; Build, Updates and
-    /// Connect were under up to 200 rows of it (the audit measured Build at y 4,636 at 1440 and
-    /// 7,625 at 390). The page now reads: the machine, its facts, then its record.
-    #[test]
-    fn the_build_updates_and_connect_facts_are_above_the_timeline() {
-        let html = page(&facts()).into_string();
-        let titles: Vec<&str> = html
-            .split("<h2>")
-            .skip(1)
-            .filter_map(|rest| rest.split("</h2>").next())
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                "Console",
-                "Connect a client",
-                "Terminal",
-                "Build",
-                "Updates",
-                "Timeline",
-                "State",
-                "Recent events",
-            ],
-            "the panel's reading order: the machine, its facts, its record, its tools"
-        );
-        let first_row = html
-            .find(r#"<li class="timeline-row""#)
-            .expect("the fixture records two calls");
-        for fact in [
-            "<h2>Build</h2>",
-            "<h2>Updates</h2>",
-            "<h2>Connect a client</h2>",
+    fn the_workspace_keeps_machine_actions_below_activity_and_live_view() {
+        let html = page(&facts(), None, "test-boot").into_string();
+        let activity = html.find("id=\"workspace-events\"").expect("activity");
+        let terminal = html.find("id=\"terminal-pane\"").expect("live Terminal");
+        let machine = html
+            .find("id=\"machine-details\"")
+            .expect("machine details");
+        assert!(activity < terminal && terminal < machine);
+        let details = details_block(&html, "machine-details");
+        for id in [
+            "console-settings",
+            "mcp",
+            "maintenance",
+            "machine-diagnostics",
         ] {
-            assert!(
-                html.find(fact).expect(fact) < first_row,
-                "{fact} is above the Timeline's first row"
-            );
+            assert!(details.contains(&format!("id=\"{id}\"")));
         }
     }
 
@@ -2802,7 +2173,7 @@ mod tests {
         facts.console_attempt = None;
         facts.console_url = None;
 
-        let html = page(&facts).into_string();
+        let html = page(&facts, None, "test-boot").into_string();
 
         assert!(html.contains("No live session on this machine."));
         assert!(html.contains("No event has been recorded on this device."));
@@ -2819,8 +2190,34 @@ mod tests {
     }
 
     #[test]
+    fn workspace_render_enrollment_outcome_opens_its_parent_disclosures() {
+        for (outcome, class) in [
+            (EnrollOutcome::Enrolled, "ok"),
+            (EnrollOutcome::Failed("token_conflict".to_owned()), "error"),
+        ] {
+            let html = enroll_result(&facts(), outcome, None, "test-boot").into_string();
+            assert!(opening_tag(&html, "machine-details").contains(" open"));
+            let status = html
+                .find(&format!("class=\"enroll-status {class}\""))
+                .expect("the outcome banner is rendered");
+            let parent = html[..status]
+                .rfind("<details")
+                .expect("the banner has a disclosure parent");
+            let end = html[parent..].find('>').expect("the parent opens") + parent;
+            assert!(
+                html[parent..=end].contains(" open"),
+                "the outcome is visible without opening a parent disclosure: {}",
+                &html[parent..=end]
+            );
+        }
+        let plain = page(&facts(), None, "test-boot").into_string();
+        assert!(!opening_tag(&plain, "machine-details").contains(" open"));
+    }
+
+    #[test]
     fn the_enrollment_banner_reports_success_and_names_the_failure_code() {
-        let enrolled = enroll_result(&facts(), EnrollOutcome::Enrolled).into_string();
+        let enrolled =
+            enroll_result(&facts(), EnrollOutcome::Enrolled, None, "test-boot").into_string();
         assert!(enrolled.contains(r#"class="enroll-status ok""#));
         assert!(enrolled.contains("Enrolled."));
         assert!(
@@ -2828,8 +2225,13 @@ mod tests {
             "the linked console's outcome is visible after the redirect"
         );
 
-        let failed = enroll_result(&facts(), EnrollOutcome::Failed("token_conflict".to_owned()))
-            .into_string();
+        let failed = enroll_result(
+            &facts(),
+            EnrollOutcome::Failed("token_conflict".to_owned()),
+            None,
+            "test-boot",
+        )
+        .into_string();
         assert!(failed.contains(r#"class="enroll-status error""#));
         assert!(failed.contains("Enrolment failed (token_conflict)"));
         assert!(failed.contains("Replace an existing enrollment"));
@@ -2868,7 +2270,7 @@ mod tests {
     /// The local navigation and the skip target stay available in the same workspace.
     #[test]
     fn the_page_frame_keeps_one_main_and_reachable_local_navigation() {
-        let html = page(&facts()).into_string();
+        let html = page(&facts(), None, "test-boot").into_string();
         let body = html.split_once("<body").unwrap().1;
         let skip = body.find("href=\"#content\"").expect("skip target");
         let sidebar = body
@@ -2887,7 +2289,7 @@ mod tests {
     }
 
     #[test]
-    fn the_session_card_names_holder_goal_and_open_transaction() {
+    fn the_workspace_summary_names_holder_goal_and_open_transaction() {
         let mut facts = facts();
         facts.sessions = vec![SessionFacts {
             kind: "pty".to_owned(),
@@ -2902,349 +2304,147 @@ mod tests {
             last_call_at_ms: Some(1_761_566_403_000),
             alive: true,
         }];
-        facts.txns = vec![TxnFact {
-            id: "txn-9".to_owned(),
-            purpose: "verify the suite".to_owned(),
-            author: "token srm_7f".to_owned(),
-            session: Some("session-1".to_owned()),
-            state: "working".to_owned(),
-            reason: None,
-            started_at_ms: 1_761_566_402_000,
-            ended_at_ms: None,
-            calls: 3,
-            failures: 0,
-            refusals: 0,
-            duration_ms: 0,
-            retained: true,
-        }];
-        let html = page(&facts).into_string();
+        let html = page(&facts, None, "test-boot").into_string();
         let start = html
-            .find(r#"class="session-card""#)
-            .expect("the live session is a card");
-        let end = html[start..]
-            .find("</article>")
-            .map(|offset| start + offset)
-            .expect("the card closes");
-        let card = &html[start..end];
+            .find("class=\"workspace-session-summary\"")
+            .expect("session summary");
+        let summary = &html[start..html[start..].find("</div>").unwrap() + start];
+        assert!(summary.contains("session-1") && summary.contains("token srm_7f"));
+        assert!(summary.contains("ship the installer") && summary.contains("CLAIM"));
+        assert!(summary.contains("txn-9"));
+        assert!(summary.contains("terminal.write"));
+    }
 
-        assert!(
-            card.contains("session-1") && card.contains("token srm_7f"),
-            "the card names the session and its holder: {card}"
+    /// **THE COLLAPSED MACHINE DETAILS READ AS ONE CONTROL, NOT TWO GLUED WORDS — AND THE NATIVE
+    /// MARKER STAYS BESIDE THE LABEL AT EVERY WIDTH.** Two inline spans with no spacer rendered
+    /// "Machine detailsConnection · Build · …". The gap is the hint's own inline `margin-left`; the
+    /// summary has no block, flex or grid wrapper, so there is nothing full-width for the native
+    /// list-item marker to be pushed above (a 390px flex row did exactly that: marker, label and
+    /// hints became three lines). The summary itself stays `list-item`, so it is still a native
+    /// disclosure rather than a hand-drawn one.
+    #[test]
+    fn the_collapsed_machine_details_keep_the_label_apart_from_its_sections() {
+        let html = page(&facts(), None, "test-boot").into_string();
+        let details = details_block(&html, "machine-details");
+        let summary = details.split("</summary>").next().expect("the summary");
+        assert_eq!(
+            summary.matches("<span").count(),
+            2,
+            "the label and the hints are the summary's only children: {summary}"
         );
         assert!(
-            card.contains("ship the installer") && card.contains("CLAIM"),
-            "the goal is a badged claim, never an instruction: {card}"
+            summary.contains(r#"<span>Machine details</span><span class="hint">"#),
+            "the inline label is followed directly by the inline hints: {summary}"
         );
         assert!(
-            card.contains("txn-9") && card.contains("verify the suite"),
-            "the card names the open transaction and its purpose: {card}"
+            summary.contains("Connection · Build · Updates · Diagnostics"),
+            "the collapsed line keeps its section hints: {summary}"
         );
         assert!(
-            card.contains("terminal.write"),
-            "the card names the last call: {card}"
+            !summary.contains("machine-details-summary"),
+            "no block/flex wrapper can orphan the native marker above the label: {summary}"
+        );
+        let native = workspace_rule(".machine-details > summary");
+        assert!(
+            !native.contains("display:flex")
+                && !native.contains("display:grid")
+                && !native.contains("display:inline-flex"),
+            "the summary keeps its native list-item marker: {native}"
+        );
+        let gap = workspace_rule(".machine-details > summary > .hint");
+        assert!(
+            gap.contains("margin-left:var(--sp-3)"),
+            "the separation is the hint's inline margin, not a layout row: {gap}"
         );
     }
 
+    /// **THE EMPTY TERMINAL CANVAS IS AN EMPTY STATE, NOT THE PAGE'S LARGEST OBJECT.** A fixed 20rem
+    /// canvas with one centered sentence dominated the Live view and pushed the AI activity pane
+    /// below the fold at 390px. The canvas still expands to 20rem the moment a terminal attaches
+    /// (the host is no longer `:empty`); only the placeholder state is compact.
     #[test]
-    fn the_timeline_groups_calls_by_transaction_with_the_receipt() {
-        let mut facts = facts();
-        let at = 1_761_566_400_000u64;
-        let mut begin = begin(1, at, "files.read", "loopback");
-        begin["txn"] = json!("txn-1");
-        let mut end = end(1, at + 1_000, true, None, "loopback");
-        end["txn"] = json!("txn-1");
-        facts.audit = Some(vec![begin, end]);
-        facts.txns = vec![TxnFact {
-            id: "txn-1".to_owned(),
-            purpose: "read the installer's config".to_owned(),
-            author: "install".to_owned(),
-            session: None,
-            state: "committed".to_owned(),
-            reason: None,
-            started_at_ms: at,
-            ended_at_ms: Some(at + 1_000),
-            calls: 7,
-            failures: 1,
-            refusals: 0,
-            duration_ms: 1_000,
-            retained: true,
-        }];
-
-        let html = page(&facts).into_string();
-        let group = html
-            .find(r#"class="timeline-txn""#)
-            .expect("the timeline groups calls by transaction");
-        let group = &html[group..];
+    fn the_empty_terminal_canvas_is_compact_and_expands_when_attached() {
+        let placed = rule(COMPONENTS, ".term-host");
         assert!(
-            group.contains("read the installer's config"),
-            "the group names the purpose: {group}"
+            placed.contains("height: calc(20rem - 2 * var(--sp-2) - 2px)"),
+            "an attached terminal still gets the 20rem canvas: {placed}"
+        );
+        let empty = rule(COMPONENTS, ".term-host:empty");
+        assert!(
+            empty.contains("height: calc(10rem - 2 * var(--sp-2) - 2px)"),
+            "the placeholder canvas is compact: {empty}"
         );
         assert!(
-            group.contains("7 calls") && group.contains("1 failure"),
-            "the receipt shows the device's totals, not the window's: {group}"
-        );
-        // The receipt's two parts are labelled with the same two words `/activity` prints, and
-        // the declared word keeps its chip.
-        let declared = group
-            .find(r#"<span class="receipt-label">Declared</span>"#)
-            .unwrap_or_else(|| panic!("the declaration is labelled: {group}"));
-        let observed = group
-            .find(r#"<span class="receipt-label">Observed</span>"#)
-            .unwrap_or_else(|| panic!("the observation is labelled: {group}"));
-        assert!(
-            declared < observed,
-            "the receipt reads Declared then Observed: {group}"
-        );
-        assert!(
-            group.contains(r#"<span class="chip">committed</span>"#),
-            "the declared word keeps its chip: {group}"
+            rule(COMPONENTS, ".term-host:empty::before").contains("No session attached"),
+            "the compact state still says what is missing"
         );
     }
 
-    /// The production shape of an orphan: `http::txn_facts` enumerates the audit's ids and marks a
-    /// registry-less transaction `retained: false` with no counts. The page must not print those
-    /// totals beside real rows; it says the receipt is not retained.
+    /// **THE BROWSER'S ACTION ROW HAS A PRIMARY ACTION.** Navigate / Close tab / Stop browser were
+    /// three identical equal-weight buttons. Navigate is the pane's commit action and now uses the
+    /// panel's measured primary pair; the two secondary controls stay neutral so the row reads in
+    /// the order it acts.
     #[test]
-    fn an_orphan_timeline_row_says_receipt_not_retained() {
-        let mut facts = facts();
-        let at = 1_761_566_400_000u64;
-        let mut begin = begin(1, at, "files.read", "loopback");
-        begin["txn"] = json!("txn-gone");
-        let mut end = end(1, at + 1_000, true, None, "loopback");
-        end["txn"] = json!("txn-gone");
-        facts.audit = Some(vec![begin, end]);
-        // The production shape: the tail still holds the `txn.begin` row, so the claim survives
-        // while the receipt does not.
-        facts.txns = vec![TxnFact {
-            id: "txn-gone".to_owned(),
-            purpose: "read the installer's config".to_owned(),
-            author: "the panel".to_owned(),
-            session: None,
-            state: "unknown".to_owned(),
-            reason: None,
-            started_at_ms: at,
-            ended_at_ms: None,
-            calls: 0,
-            failures: 0,
-            refusals: 0,
-            duration_ms: 0,
-            retained: false,
-        }];
-
-        let html = page(&facts).into_string();
+    fn the_browser_action_row_has_a_primary_navigate() {
+        let navigate = workspace_rule("#browser-navigate");
         assert!(
-            html.contains("read the installer's config") && html.contains("the panel"),
-            "the claim from the audit keeps the group's head: {html}"
+            navigate.contains("background:var(--accent-solid)")
+                && navigate.contains("color:var(--accent-fg)"),
+            "Navigate is the primary action: {navigate}"
         );
+        let actions = workspace_rule(".browser-actions button");
         assert!(
-            html.contains("receipt not retained"),
-            "an orphan group is honest about its missing receipt: {html}"
-        );
-        assert!(
-            !html.contains("0 calls · 0 failures · 0 refused"),
-            "a receipt the process does not hold prints no totals: {html}"
+            actions.contains("background:var(--surface)"),
+            "the secondary controls stay neutral: {actions}"
         );
     }
 
-    /// The day's rows carry the ledger's `data-kind`, so a row this build cannot classify is marked
-    /// unknown; the Timeline counts them instead of showing them as facts.
+    /// **THE AI ACTIVITY PANE HAS ONE COUNT, NOT TWO.** A bare "1" badge in the pane head duplicated
+    /// the "1 call · 0 failures · 0 refused" row below it, read like an unread badge, and printed a
+    /// confident "0" on the unreadable-audit page. The counts row is the single, labelled place a
+    /// count appears.
     #[test]
-    fn the_panel_timeline_marks_and_counts_an_unknown_row() {
+    fn the_activity_pane_head_does_not_duplicate_the_counts_row() {
+        let html = page(&facts(), None, "test-boot").into_string();
+        let start = html
+            .find("id=\"workspace-events\"")
+            .expect("the activity pane");
+        let activity = &html[start..];
+        let head = activity.split("</header>").next().expect("the pane head");
+        assert!(head.contains("AI activity"), "{head}");
+        assert!(
+            !head.contains("class=\"chip"),
+            "the pane head carries no duplicate count badge: {head}"
+        );
+        assert!(
+            activity.contains("class=\"workspace-counts\""),
+            "the labelled counts row remains the one count"
+        );
+    }
+
+    /// One workspace rule by its exact opening selector, out of the shared sheet the page embeds.
+    fn workspace_rule(selector: &str) -> String {
+        let needle = format!("{selector} {{");
+        let css = style_sheet();
+        let at = css
+            .find(&needle)
+            .unwrap_or_else(|| panic!("the sheet styles {selector}"));
+        let open = at + needle.len() - 1;
+        let close = css[open..].find('}').expect("the rule closes") + open;
+        css[at..=close].to_owned()
+    }
+
+    /// An unclassified tool keeps its own name and the generic `other` group; it is never dropped.
+    #[test]
+    fn the_workspace_keeps_an_unknown_tool_explicit() {
         let mut facts = facts();
         let at = 1_761_566_402_500u64;
         facts.audit = Some(vec![
             begin(1, at, "mystery.tool", "loopback"),
             end(1, at + 100, true, None, "loopback"),
         ]);
-
-        let html = page(&facts).into_string();
-
-        assert!(
-            html.contains(r#"<li class="timeline-row" data-kind="unknown" data-status="ok">"#),
-            "an unclassifiable row is drawn as unknown: {html}"
-        );
-        assert!(
-            html.contains(r#"data-unknown="1""#),
-            "the Timeline counts the unknown row: {html}"
-        );
-    }
-
-    /// The group head carries the receipt's own vocabulary: the claim's author, its duration, and
-    /// the note that the counts are the device's totals while the rows are this window's.
-    #[test]
-    fn the_timeline_group_names_the_author_and_duration_and_scopes_the_counts() {
-        let mut facts = facts();
-        let at = 1_761_566_400_000u64;
-        let mut begin = begin(1, at, "files.read", "loopback");
-        begin["txn"] = json!("txn-1");
-        let mut end = end(1, at + 1_000, true, None, "loopback");
-        end["txn"] = json!("txn-1");
-        facts.audit = Some(vec![begin, end]);
-        facts.txns = vec![TxnFact {
-            id: "txn-1".to_owned(),
-            purpose: "read the installer's config".to_owned(),
-            author: "the install door".to_owned(),
-            session: None,
-            state: "committed".to_owned(),
-            reason: None,
-            started_at_ms: at,
-            ended_at_ms: Some(at + 1_000),
-            calls: 7,
-            failures: 1,
-            refusals: 0,
-            duration_ms: 1_000,
-            retained: true,
-        }];
-
-        let html = page(&facts).into_string();
-        let group = html
-            .find(r#"class="timeline-txn""#)
-            .expect("the timeline groups calls by transaction");
-        let group = &html[group..];
-
-        assert!(
-            group.contains("the install door"),
-            "the group names the claim's author: {group}"
-        );
-        assert!(
-            group.contains("7 calls · 1 failure") && !group.contains("1 1 failure"),
-            "the receipt states its failures once, beside the calls: {group}"
-        );
-        assert!(
-            group.contains("1.0s"),
-            "the receipt carries its duration beside the counts: {group}"
-        );
-        assert!(
-            html.contains("the device's totals") && html.contains("the rows beneath"),
-            "the page says the counts are the device's totals and the rows are this window's: {html}"
-        );
-    }
-
-    /// The receipt's drift element, when the page drew one.
-    fn receipt_drift(html: &str) -> Option<String> {
-        let open = r#"<p class="receipt-drift">"#;
-        let start = html.find(open)?;
-        let close = html[start..].find("</p>")? + start + "</p>".len();
-        Some(html[start..close].to_owned())
-    }
-
-    /// **ONE RULE, TWO PAGES (the light contract).** The panel's Timeline receipt draws the same
-    /// drift sentence `/activity` draws, from the same function: the declared ending against the
-    /// device's own counts.
-    #[test]
-    fn the_timeline_receipt_states_the_same_drift_as_the_ledger() {
-        let mut facts = facts();
-        let at = 1_761_566_400_000u64;
-        let mut begin = begin(1, at, "files.read", "loopback");
-        begin["txn"] = json!("txn-1");
-        let mut end = end(1, at + 1_000, true, None, "loopback");
-        end["txn"] = json!("txn-1");
-        facts.audit = Some(vec![begin, end]);
-        facts.txns = vec![TxnFact {
-            id: "txn-1".to_owned(),
-            purpose: "publish the release".to_owned(),
-            author: "the install door".to_owned(),
-            session: None,
-            state: "committed".to_owned(),
-            reason: None,
-            started_at_ms: at,
-            ended_at_ms: Some(at + 1_000),
-            calls: 5,
-            failures: 1,
-            refusals: 0,
-            duration_ms: 1_000,
-            retained: true,
-        }];
-
-        let expected =
-            crate::activity::drift(&facts.txns[0].reading()).expect("the fixture's receipt drifts");
-        assert_eq!(expected, "Committed over 1 failed call.");
-
-        let html = page(&facts).into_string();
-        let line = receipt_drift(&html).expect("the panel's receipt draws the hint");
-        assert!(
-            line.contains(r#"<span class="receipt-drift-label">drift</span>"#),
-            "the element carries the visible drift label: {line}"
-        );
-        assert!(
-            line.contains(&expected),
-            "the panel draws /activity's exact sentence: {line}"
-        );
-
-        // A clean receipt draws none, on either page.
-        facts.txns[0].failures = 0;
-        let clean = page(&facts).into_string();
-        assert!(
-            receipt_drift(&clean).is_none(),
-            "a clean receipt draws no hint: {clean}"
-        );
-    }
-
-    #[test]
-    fn the_timeline_offers_owner_abort_only_for_retained_working_transactions() {
-        let mut facts = facts();
-        let at = 1_761_566_400_000u64;
-        let mut audit = Vec::new();
-        let mut txns = Vec::new();
-        for (index, (id, state, retained)) in [
-            ("txn-working", "working", true),
-            ("txn-committed", "committed", true),
-            ("txn-aborted", "aborted", true),
-            ("txn-unretained", "working", false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let call = index as u64 + 10;
-            let mut begin = begin(call, at + index as u64 * 10_000, "host.facts", "panel");
-            begin["txn"] = json!(id);
-            let mut end = end(
-                call,
-                at + index as u64 * 10_000 + 1_000,
-                true,
-                None,
-                "panel",
-            );
-            end["txn"] = json!(id);
-            audit.extend([begin, end]);
-            txns.push(TxnFact {
-                id: id.to_owned(),
-                purpose: format!("purpose for {id}"),
-                author: "the install door".to_owned(),
-                session: None,
-                state: state.to_owned(),
-                reason: None,
-                started_at_ms: at + index as u64 * 10_000,
-                ended_at_ms: (state != "working").then_some(at + index as u64 * 10_000 + 1_000),
-                calls: 1,
-                failures: 0,
-                refusals: 0,
-                duration_ms: 1_000,
-                retained,
-            });
-        }
-        facts.audit = Some(audit);
-        facts.txns = txns;
-
-        let html = page(&facts).into_string();
-        let action = r#"action="/api/panel/txns/txn-working/abort""#;
-        let start = html
-            .find(action)
-            .expect("the retained working fact offers abort");
-        let form = &html[start..]
-            .split_once("</form>")
-            .expect("the abort form closes")
-            .0;
-        assert!(form.contains(&format!(
-            r#"name="panel_token" value="{}""#,
-            facts.panel_token
-        )));
-        assert_eq!(html.matches(r#"action="/api/panel/txns/"#).count(), 1);
-        for id in ["txn-committed", "txn-aborted", "txn-unretained"] {
-            assert!(
-                !html.contains(&format!(r#"action="/api/panel/txns/{id}/abort""#)),
-                "{id} must not offer abort: {html}"
-            );
-        }
+        let html = page(&facts, Some("machine"), "test-boot").into_string();
+        assert!(html.contains("data-group=\"other\""));
+        assert!(html.contains("mystery.tool"));
     }
 }

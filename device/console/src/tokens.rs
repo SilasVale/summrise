@@ -36,6 +36,7 @@ use crate::auth::{constant_time_eq, random_32};
 use crate::config::{self, StartupError};
 use crate::hex;
 use crate::store;
+use crate::workspace::{Workspace, WorkspaceId, WS_TOKEN_DENIED};
 
 /// At most this many tokens may exist at once.
 pub(crate) const MAX_TOKENS: usize = 64;
@@ -118,6 +119,15 @@ pub struct Token {
     /// It is not a second fact to serialize — the file's own `last_used_ms` is what this mirrors.
     #[serde(skip)]
     saved_last_used_ms: Option<u64>,
+    /// The workspace this bearer belongs to. The typed view is rebuilt for the caller by every
+    /// `*_for` read; the authoritative on-disk fact is `owner_hex`, which is what authorization
+    /// compares. Missing from the JSON shape: a workspace id is never served to a caller.
+    #[serde(skip, default = "WorkspaceId::mint")]
+    pub(crate) owner: WorkspaceId,
+    /// The owner persisted as canonical lowercase hex. An ownerless file from before this change
+    /// adopts the local workspace once at load; an uppercase hand-edit is canonicalized then too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_hex: Option<String>,
     /// SHA-256 of the token, 64 lowercase hex. The plaintext is never stored.
     pub hash: String,
 }
@@ -149,6 +159,7 @@ impl Token {
             created_at_ms: self.created_at_ms,
             expires_at_ms: self.expires_at_ms,
             last_used_ms: self.last_used_ms,
+            owner: self.owner,
         }
     }
 }
@@ -173,6 +184,9 @@ pub struct TokenMeta {
     /// When the token last authenticated an MCP call, in Unix milliseconds; absent until it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_ms: Option<u64>,
+    /// The workspace that owns this row. Never serialized: the list carries no workspace id.
+    #[serde(skip)]
+    pub(crate) owner: WorkspaceId,
 }
 
 /// What one token may reach: one device, or an explicit list of devices.
@@ -207,8 +221,14 @@ struct Scope {
 }
 
 /// Build one new record for `scope`: a fresh id and `srm_` secret, the given expiry and creation
-/// time, no last use. The plaintext is returned once and never stored.
-fn issue(scope: Scope, expires_at_ms: Option<u64>, now_ms: u64) -> (Token, String) {
+/// time, no last use. The plaintext is returned once and never stored. The owner comes from the
+/// caller's principal, never from the request that asked for the token.
+fn issue(
+    scope: Scope,
+    expires_at_ms: Option<u64>,
+    now_ms: u64,
+    owner: &WorkspaceId,
+) -> (Token, String) {
     let plaintext = format!("{TOKEN_PREFIX}{}", hex::encode(&random_32()));
     let kind = if scope.device_ids.is_some() {
         TokenKind::Fleet
@@ -227,6 +247,8 @@ fn issue(scope: Scope, expires_at_ms: Option<u64>, now_ms: u64) -> (Token, Strin
         expires_at_ms,
         last_used_ms: None,
         saved_last_used_ms: None,
+        owner: *owner,
+        owner_hex: Some(owner.as_hex()),
         hash: hash_token(&plaintext),
     };
     (token, plaintext)
@@ -245,6 +267,9 @@ pub(crate) enum TokenError {
     UnknownTool,
     /// The token names a device this console does not have.
     UnknownDevice,
+    /// The named token belongs to another workspace. Only the wire code is carried; no id, hash,
+    /// device or other content of the foreign row reaches the refusal.
+    WorkspaceDenied(&'static str),
     /// An aggregate token named no devices.
     EmptyDevices,
     /// An aggregate token named the same device twice.
@@ -263,6 +288,10 @@ pub(crate) enum TokenError {
 pub(crate) struct Tokens {
     path: PathBuf,
     tokens: BTreeMap<String, Token>,
+    /// The local workspace resolved at load. The old signatures are wrappers onto this id; callers
+    /// with a different principal use the `*_for` methods instead.
+    #[allow(dead_code)] // legacy local-workspace wrappers
+    local: WorkspaceId,
 }
 
 impl Tokens {
@@ -273,6 +302,9 @@ impl Tokens {
             source,
         })?;
 
+        // Resolve the id at load, never cache one across loads: a damaged workspace file is
+        // quarantined and reminted, and an ownerless token file adopts the id that is live now.
+        let local = Workspace::local(data)?.id;
         let path = data.join(TOKENS_FILE);
         config::check_private_file("API tokens", &path)?;
         // A token file never uses the registry's backup path: a backup is the previous complete
@@ -294,11 +326,11 @@ impl Tokens {
             }
         };
 
-        let (tokens, dropped) = match index(list) {
+        let (tokens, dropped, adopted) = match index(list, &local) {
             Ok(indexed) => indexed,
             Err(reason) => {
                 quarantine_and_start_empty(&path, &reason);
-                (BTreeMap::new(), 0)
+                (BTreeMap::new(), 0, false)
             }
         };
         if dropped > 0 {
@@ -310,13 +342,46 @@ impl Tokens {
                 path.display()
             );
         }
+        if adopted {
+            // One atomic, private, backup-free rewrite. An ownerless copy must not survive to be
+            // re-adopted into a different id after a workspace quarantine and re-mint.
+            let list: Vec<&Token> = tokens.values().collect();
+            store::write_json_atomic_without_backup(&path, &list).map_err(|source| {
+                StartupError::Registry {
+                    path: path.clone(),
+                    reason: format!("cannot write token owners: {source}"),
+                }
+            })?;
+        }
 
-        Ok(Tokens { path, tokens })
+        Ok(Tokens {
+            path,
+            tokens,
+            local,
+        })
     }
 
-    /// Every token's public facts, newest first. Never the hash and never the secret.
+    /// Every token's public facts, newest first, for the local workspace. Never the hash and never
+    /// the secret.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn list(&self) -> Vec<TokenMeta> {
-        let mut list: Vec<TokenMeta> = self.tokens.values().map(Token::meta).collect();
+        self.list_for(&self.local)
+    }
+
+    /// Every token owned by `workspace`, newest first. A foreign row is absent, not shown with a
+    /// redacted body: the owner hex is the one fact every read and mutation compares.
+    pub(crate) fn list_for(&self, workspace: &WorkspaceId) -> Vec<TokenMeta> {
+        let mut list: Vec<TokenMeta> = self
+            .tokens
+            .values()
+            .filter(|token| owned_by(token, workspace))
+            .map(|token| {
+                let mut meta = token.meta();
+                // The typed view follows the caller, not the placeholder filled at load.
+                meta.owner = *workspace;
+                meta
+            })
+            .collect();
         // Newest first; equal timestamps order by id so a list is stable rather than file order.
         list.sort_by(|a, b| {
             b.created_at_ms
@@ -331,11 +396,25 @@ impl Tokens {
     ///
     /// `known_devices` is the registry's answer about every id in the draft's scope; this store does
     /// not keep a second copy of the device list, so the caller passes the fact in.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn create(
         &mut self,
         draft: Draft,
         known_devices: impl Fn(&str) -> bool,
         now_ms: u64,
+    ) -> Result<(TokenMeta, String), TokenError> {
+        let workspace = self.local;
+        self.create_for(draft, known_devices, now_ms, &workspace)
+    }
+
+    /// Mint one token for `workspace`. The owner is the caller's principal, never a field from the
+    /// request body, so a client cannot ask to be issued a bearer for another workspace.
+    pub(crate) fn create_for(
+        &mut self,
+        draft: Draft,
+        known_devices: impl Fn(&str) -> bool,
+        now_ms: u64,
+        workspace: &WorkspaceId,
     ) -> Result<(TokenMeta, String), TokenError> {
         let name = draft.name.trim();
         if name.is_empty() {
@@ -375,7 +454,15 @@ impl Tokens {
                 (String::new(), Some(ids))
             }
         };
-        if self.tokens.len() >= MAX_TOKENS {
+        // The cap belongs to the workspace, not to the file: a full local namespace does not stop
+        // another workspace from minting its own first token.
+        if self
+            .tokens
+            .values()
+            .filter(|token| owned_by(token, workspace))
+            .count()
+            >= MAX_TOKENS
+        {
             return Err(TokenError::TooManyTokens);
         }
         if let Some(seconds) = draft.expires_in_s {
@@ -398,7 +485,7 @@ impl Tokens {
             tools: draft.tools,
             allow_destructive: draft.allow_destructive,
         };
-        let (token, plaintext) = issue(scope, expires_at_ms, now_ms);
+        let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
         let meta = token.meta();
 
         let mut next = self.tokens.clone();
@@ -421,14 +508,30 @@ impl Tokens {
     /// operator replacing a token, not minting an extra one.
     ///
     /// [`Storage`]: TokenError::Storage
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn rotate(
         &mut self,
         id: &str,
         now_ms: u64,
     ) -> Result<Option<(TokenMeta, String)>, TokenError> {
+        let workspace = self.local;
+        self.rotate_for(id, now_ms, &workspace)
+    }
+
+    /// Replace one of `workspace`'s tokens. A foreign id is refused before any clone or save, so
+    /// the other workspace's secret stays valid and its file is not rewritten.
+    pub(crate) fn rotate_for(
+        &mut self,
+        id: &str,
+        now_ms: u64,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<(TokenMeta, String)>, TokenError> {
         let Some(old) = self.tokens.get(id) else {
             return Ok(None);
         };
+        if !owned_by(old, workspace) {
+            return Err(TokenError::WorkspaceDenied(WS_TOKEN_DENIED));
+        }
 
         // The old record's lifetime is the policy — expiry minus creation — so the replacement gets
         // a fresh period of the same length, never the old absolute date.
@@ -444,7 +547,7 @@ impl Tokens {
             allow_destructive: old.allow_destructive,
         };
         let expires_at_ms = lifetime.map(|duration| now_ms.saturating_add(duration));
-        let (token, plaintext) = issue(scope, expires_at_ms, now_ms);
+        let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
         let meta = token.meta();
 
         let mut next = self.tokens.clone();
@@ -456,22 +559,53 @@ impl Tokens {
     }
 
     /// Remove a token, returning the record so the audit can name its device.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn revoke(&mut self, id: &str) -> Result<Option<Token>, TokenError> {
-        if !self.tokens.contains_key(id) {
+        let workspace = self.local;
+        self.revoke_for_owner(id, &workspace)
+    }
+
+    /// Remove one of `workspace`'s tokens. A foreign id returns the denial code alone: no record,
+    /// no hash and no device is named, and nothing is written.
+    pub(crate) fn revoke_for_owner(
+        &mut self,
+        id: &str,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<Token>, TokenError> {
+        let Some(record) = self.tokens.get(id) else {
             return Ok(None);
+        };
+        if !owned_by(record, workspace) {
+            return Err(TokenError::WorkspaceDenied(WS_TOKEN_DENIED));
         }
         let mut next = self.tokens.clone();
-        let removed = next.remove(id);
+        let mut removed = next.remove(id);
+        if let Some(token) = &mut removed {
+            token.owner = *workspace;
+        }
         self.save_and_adopt(next)?;
         Ok(removed)
     }
 
     /// Remove every token scoped to `device_id`, returning the records. Device removal calls this so
     /// a retired machine's tokens do not outlive it and consume the cap with no page to revoke them.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn revoke_for_device(&mut self, device_id: &str) -> Result<Vec<Token>, TokenError> {
+        let workspace = self.local;
+        self.revoke_for_device_for(device_id, &workspace)
+    }
+
+    /// Retire `workspace`'s tokens that could reach `device_id`. Device removal is the caller's
+    /// owning workspace's act; another workspace's token naming the same id is not its to revoke.
+    pub(crate) fn revoke_for_device_for(
+        &mut self,
+        device_id: &str,
+        workspace: &WorkspaceId,
+    ) -> Result<Vec<Token>, TokenError> {
         let removed: Vec<Token> = self
             .tokens
             .values()
+            .filter(|token| owned_by(token, workspace))
             // An aggregate token names its devices in `device_ids`; one that lists the retired
             // device must not survive it, or re-registering the same id (same key, new code) would
             // make an old bearer reach it again — and its page only lists `device_id` tokens, so
@@ -484,6 +618,10 @@ impl Tokens {
                         .is_some_and(|ids| ids.iter().any(|id| id == device_id))
             })
             .cloned()
+            .map(|mut token| {
+                token.owner = *workspace;
+                token
+            })
             .collect();
         if removed.is_empty() {
             return Ok(removed);
@@ -496,13 +634,23 @@ impl Tokens {
         Ok(removed)
     }
 
-    /// The token whose hash is `hash`, if any.
+    /// The token whose hash is `hash`, if any, for the local workspace.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn find_by_hash(&self, hash: &str) -> Option<Token> {
+        self.find_by_hash_for(hash, &self.local)
+    }
+
+    /// The token whose hash is `hash` among `workspace`'s tokens. A valid bearer minted by another
+    /// workspace is not a credential here: the answer is none, with no content from that row.
+    pub(crate) fn find_by_hash_for(&self, hash: &str, workspace: &WorkspaceId) -> Option<Token> {
         // The comparison walks the whole hash, as every credential comparison in this service does.
-        self.tokens
+        let mut found = self
+            .tokens
             .values()
-            .find(|token| same_hash(token, hash))
-            .cloned()
+            .find(|token| owned_by(token, workspace) && same_hash(token, hash))
+            .cloned()?;
+        found.owner = *workspace;
+        Some(found)
     }
 
     /// Record that the token whose hash is `hash` authenticated a call at `now_ms`.
@@ -511,11 +659,24 @@ impl Tokens {
     /// or at least [`LAST_USED_SAVE_MS`] old. A failed write is not a failed call: the memory fact
     /// stays, the previous persisted value is kept, and the next due use tries again. Returns whether
     /// a record matched at all.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn mark_used(&mut self, hash: &str, now_ms: u64) -> bool {
+        let workspace = self.local;
+        self.mark_used_for(hash, now_ms, &workspace)
+    }
+
+    /// Record a use only when `hash` belongs to `workspace`. A foreign bearer changes no record and
+    /// writes no file, so another workspace cannot move the operator's last-use fact either.
+    pub(crate) fn mark_used_for(
+        &mut self,
+        hash: &str,
+        now_ms: u64,
+        workspace: &WorkspaceId,
+    ) -> bool {
         let Some(token) = self
             .tokens
             .values_mut()
-            .find(|token| same_hash(token, hash))
+            .find(|token| owned_by(token, workspace) && same_hash(token, hash))
         else {
             return false;
         };
@@ -554,19 +715,43 @@ impl Tokens {
     }
 }
 
-/// The records as a map by id and how many were dropped for naming unknown tools, or why the file
-/// cannot be trusted.
+/// The records as a map by id, how many were dropped for naming unknown tools, whether an owner was
+/// filled in or canonicalized and needs one rewrite, or why the file cannot be trusted.
 ///
 /// The checks are the file's own invariants: an id and hash the console could have written, a kind
 /// that agrees with the scope shape, a device and tools this build knows, and no duplicate id or
 /// hash (two records with one hash would make revocation name an arbitrary one of them). A tool that
 /// left the registry is not a corrupt file: that record cannot be used, so it is dropped, not the
 /// whole list.
-fn index(list: Vec<Token>) -> Result<(BTreeMap<String, Token>, usize), String> {
+fn index(
+    list: Vec<Token>,
+    local: &WorkspaceId,
+) -> Result<(BTreeMap<String, Token>, usize, bool), String> {
     let mut tokens = BTreeMap::new();
     let mut hashes = BTreeSet::new();
     let mut dropped = 0;
+    let mut adopted = false;
+    let mut per_owner: BTreeMap<String, usize> = BTreeMap::new();
+    let local_hex = local.as_hex();
     for mut token in list {
+        // An ownerless row is adopted into the workspace resolved for THIS load; a written owner is
+        // canonicalized so an uppercase hand-edit cannot vanish from every lowercase lookup. A row
+        // that already has a valid owner is never reclassified. The typed view is a placeholder
+        // until a caller names its workspace: every `*_for` read re-types it, and authorization
+        // compares owner_hex, never this cached value.
+        let (owner_hex, changed) = match token.owner_hex.take() {
+            None => (local_hex.clone(), true),
+            Some(hex) => {
+                let canonical = hex.to_ascii_lowercase();
+                if !is_lower_hex_32(&canonical) {
+                    return Err("an entry has an invalid owner workspace".to_owned());
+                }
+                (canonical.clone(), canonical != hex)
+            }
+        };
+        token.owner_hex = Some(owner_hex);
+        adopted |= changed;
+        token.owner = *local;
         if !is_lower_hex_64(&token.id) {
             return Err("an entry's id is not 32 bytes of lowercase hex".to_owned());
         }
@@ -629,17 +814,24 @@ fn index(list: Vec<Token>) -> Result<(BTreeMap<String, Token>, usize), String> {
         }
         // The loaded value is what the file holds; memory starts out agreeing with it.
         token.saved_last_used_ms = token.last_used_ms;
+        // The cap is per workspace: one file may hold a full local namespace and another
+        // workspace's records without either workspace exceeding its own limit.
+        *per_owner
+            .entry(
+                token
+                    .owner_hex
+                    .clone()
+                    .expect("the owner was filled in above"),
+            )
+            .or_insert(0) += 1;
         if tokens.insert(token.id.clone(), token).is_some() {
             return Err("the same id appears twice".to_owned());
         }
     }
-    if tokens.len() > MAX_TOKENS {
-        return Err(format!(
-            "the file holds {} records, more than the {MAX_TOKENS} this console can mint",
-            tokens.len()
-        ));
+    if per_owner.values().any(|count| *count > MAX_TOKENS) {
+        return Err("a workspace holds more tokens than this console can mint".to_owned());
     }
-    Ok((tokens, dropped))
+    Ok((tokens, dropped, adopted))
 }
 
 /// Quarantine `path` and say so once; the console then starts with no API tokens.
@@ -661,6 +853,13 @@ fn same_hash(token: &Token, hash: &str) -> bool {
     constant_time_eq(token.hash.as_bytes(), hash.as_bytes())
 }
 
+/// Whether a row belongs to `workspace`. The canonical hex written on disk is the authority; the
+/// typed `owner` on a loaded record is only a caller-facing view and is re-typed on every read.
+fn owned_by(token: &Token, workspace: &WorkspaceId) -> bool {
+    let hex = workspace.as_hex();
+    token.owner_hex.as_deref() == Some(hex.as_str())
+}
+
 /// Whether `value` has the shape of an MCP tool name: `[A-Za-z0-9_.-]{1,64}` (spec §8.2).
 ///
 /// The file's tool names are checked for this shape, never against the registry: a plugin tool is
@@ -676,6 +875,14 @@ fn is_tool_name(value: &str) -> bool {
 /// Whether `value` is exactly 64 lowercase hex characters: the only shape this build writes.
 fn is_lower_hex_64(value: &str) -> bool {
     value.len() == TOKEN_HEX_CHARS
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `value` is exactly 32 lowercase hex characters: a sixteen-byte workspace id.
+fn is_lower_hex_32(value: &str) -> bool {
+    value.len() == 32
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -2047,6 +2254,464 @@ mod tests {
         assert!(
             data.join("tokens.json.bad").exists(),
             "the bytes are kept as evidence"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    // ── workspace ownership ────────────────────────────────────────────────────────────────────────
+    //
+    // A token is a bearer, so the hash is the only credential fact a request carries. Without an
+    // owner check, a token minted for one workspace is a bearer at the other workspace's MCP door.
+    // These tests pin that the hash lookup, use, rotation and revocation are all owner-scoped, that
+    // the cap is per workspace, and that an ownerless legacy file is adopted once at load.
+
+    #[test]
+    fn an_a_token_cannot_call_b_mcp() {
+        let data = tempdir("cross-mcp");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        let (meta_a, plaintext_a) = tokens
+            .create_for(
+                draft("a-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("A mints its own bearer");
+        let (meta_b, plaintext_b) = tokens
+            .create_for(
+                draft("b-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &b.id,
+            )
+            .expect("B mints its own bearer");
+        let hash_a = hash_token(&plaintext_a);
+        let hash_b = hash_token(&plaintext_b);
+
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &a.id)
+                .map(|token| token.id),
+            None,
+            "A cannot look up B's bearer at its MCP door"
+        );
+        assert!(
+            !tokens.mark_used_for(&hash_b, 2_000, &a.id),
+            "A cannot record a use of B's bearer"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_a, &a.id)
+                .map(|token| token.id),
+            Some(meta_a.id.clone()),
+            "A's own flow is unchanged"
+        );
+        assert!(
+            tokens.mark_used_for(&hash_a, 2_000, &a.id),
+            "A can still use its own bearer"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id.clone()),
+            "B's own bearer still works after A's refusal"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .and_then(|token| token.last_used_ms),
+            None,
+            "A's failed use wrote nothing onto B's token"
+        );
+        assert!(tokens.mark_used_for(&hash_b, 3_000, &b.id));
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert!(
+            reloaded.find_by_hash_for(&hash_b, &a.id).is_none(),
+            "the refusal survives a reload"
+        );
+        assert_eq!(
+            reloaded
+                .find_by_hash_for(&hash_b, &b.id)
+                .and_then(|token| token.last_used_ms),
+            Some(3_000),
+            "only B's own use reached the file"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn rotating_at_the_cap_keeps_the_count_for_each_workspace() {
+        let data = tempdir("rotate-cap-per-workspace");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        let mut a_ids = Vec::new();
+        for index in 0..MAX_TOKENS {
+            let (meta, _) = tokens
+                .create_for(
+                    draft(&format!("a-client-{index}"), &device_id(), &["files.read"]),
+                    |_| true,
+                    1_000 + index as u64,
+                    &a.id,
+                )
+                .expect("A can fill its own cap");
+            a_ids.push(meta.id);
+        }
+        let (b_meta, b_secret) = tokens
+            .create_for(
+                draft("b-client", &other_device(), &["files.read"]),
+                |_| true,
+                2_000,
+                &b.id,
+            )
+            .expect("B has a separate cap");
+
+        let (rotated_a, _) = tokens
+            .rotate_for(&a_ids[0], 3_000, &a.id)
+            .expect("A's rotation writes")
+            .expect("A's id is there");
+        let (rotated_b, rotated_b_secret) = tokens
+            .rotate_for(&b_meta.id, 3_000, &b.id)
+            .expect("B's rotation writes")
+            .expect("B's id is there");
+
+        assert_ne!(rotated_a.id, a_ids[0], "A's record was replaced");
+        assert_ne!(rotated_b.id, b_meta.id, "B's record was replaced");
+        assert_eq!(tokens.list_for(&a.id).len(), MAX_TOKENS);
+        assert_eq!(tokens.list_for(&b.id).len(), 1);
+        assert!(
+            tokens.list().is_empty(),
+            "the local wrapper sees only the persisted local workspace, not fixture A"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(reloaded.list_for(&a.id).len(), MAX_TOKENS);
+        assert_eq!(reloaded.list_for(&b.id).len(), 1);
+        assert_eq!(
+            reloaded
+                .find_by_hash_for(&hash_token(&rotated_b_secret), &b.id)
+                .map(|token| token.id),
+            Some(rotated_b.id),
+            "B's replacement is the one bearer that works"
+        );
+        let _ = b_secret;
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_revocation_by_a_leaves_bs_token_valid() {
+        let data = tempdir("revoke-cross");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        let (meta_a, secret_a) = tokens
+            .create_for(
+                draft("a-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("A mints its own token");
+        let (meta_b, secret_b) = tokens
+            .create_for(
+                draft("b-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &b.id,
+            )
+            .expect("B mints its own token");
+        let hash_a = hash_token(&secret_a);
+        let hash_b = hash_token(&secret_b);
+        let before = std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable");
+
+        assert_eq!(
+            tokens.revoke_for_owner(&meta_b.id, &a.id),
+            Err(TokenError::WorkspaceDenied(WS_TOKEN_DENIED)),
+            "A cannot revoke B's token"
+        );
+        assert_eq!(
+            tokens.rotate_for(&meta_b.id, 2_000, &a.id).err(),
+            Some(TokenError::WorkspaceDenied(WS_TOKEN_DENIED)),
+            "A cannot rotate B's token either"
+        );
+        assert_eq!(
+            std::fs::read(data.join(TOKENS_FILE)).expect("the file is readable"),
+            before,
+            "a foreign refusal does not write the other workspace's state"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id.clone()),
+            "B's token is still live after A's refusal"
+        );
+
+        let removed = tokens
+            .revoke_for_owner(&meta_a.id, &a.id)
+            .expect("A's revocation writes")
+            .expect("A's id is there");
+        assert_eq!(removed.id, meta_a.id);
+        assert!(tokens.find_by_hash_for(&hash_a, &a.id).is_none());
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id.clone()),
+            "revoking A's token does not reach B's"
+        );
+
+        let reloaded = Tokens::load(&data).expect("the store reloads");
+        assert!(reloaded.find_by_hash_for(&hash_a, &a.id).is_none());
+        assert_eq!(
+            reloaded
+                .find_by_hash_for(&hash_b, &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id),
+            "B's token survives the restart"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_device_revocation_in_a_does_not_touch_bs_tokens() {
+        let data = tempdir("revoke-device-cross");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        tokens
+            .create_for(
+                draft("a-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("A's token is minted");
+        let (meta_b, secret_b) = tokens
+            .create_for(
+                draft("b-machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &b.id,
+            )
+            .expect("B's token names the same device id");
+
+        let removed = tokens
+            .revoke_for_device_for(&device_id(), &a.id)
+            .expect("the revocation writes");
+        assert_eq!(removed.len(), 1, "only A's token is removed");
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_token(&secret_b), &b.id)
+                .map(|token| token.id),
+            Some(meta_b.id),
+            "B's token for the same device id is untouched"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn the_sixty_fifth_token_is_still_refused() {
+        let data = tempdir("cap-65-per-workspace");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+
+        for index in 0..MAX_TOKENS {
+            tokens
+                .create_for(
+                    draft(&format!("a-client-{index}"), &device_id(), &["files.read"]),
+                    |_| true,
+                    1_000 + index as u64,
+                    &a.id,
+                )
+                .expect("A is under its cap");
+        }
+
+        let refused = tokens.create_for(
+            draft("one-too-many", &device_id(), &["files.read"]),
+            |_| true,
+            2_000,
+            &a.id,
+        );
+        assert_eq!(refused.err(), Some(TokenError::TooManyTokens));
+        assert_eq!(tokens.list_for(&a.id).len(), MAX_TOKENS);
+        tokens
+            .create_for(
+                draft("b-client", &device_id(), &["files.read"]),
+                |_| true,
+                2_000,
+                &b.id,
+            )
+            .expect("B's first token is not A's sixty-fifth");
+        assert_eq!(tokens.list_for(&b.id).len(), 1);
+
+        let mut reloaded = Tokens::load(&data).expect("the store reloads");
+        assert_eq!(reloaded.list_for(&a.id).len(), MAX_TOKENS);
+        assert_eq!(reloaded.list_for(&b.id).len(), 1);
+        assert_eq!(
+            reloaded
+                .create_for(
+                    draft("still-too-many", &device_id(), &["files.read"]),
+                    |_| true,
+                    3_000,
+                    &a.id,
+                )
+                .err(),
+            Some(TokenError::TooManyTokens),
+            "the cap is a property of the reloaded workspace, not of one process"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn an_old_token_file_is_adopted_into_the_local_workspace() {
+        let data = tempdir("legacy-owner");
+        let path = data.join(TOKENS_FILE);
+        let local = Workspace::local(&data)
+            .expect("the local workspace is persisted first")
+            .id;
+        let foreign = Workspace::fixture(9).id;
+        let old = serde_json::json!([{
+            "id": "aa".repeat(32),
+            "name": "legacy",
+            "device_id": device_id(),
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "created_at_ms": 1_000,
+            "hash": "11".repeat(32),
+        }, {
+            "id": "bb".repeat(32),
+            "name": "uppercase-owner",
+            "device_id": device_id(),
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "created_at_ms": 2_000,
+            "hash": "22".repeat(32),
+            "owner_hex": local.as_hex().to_ascii_uppercase(),
+        }, {
+            "id": "cc".repeat(32),
+            "name": "foreign",
+            "device_id": device_id(),
+            "tools": ["files.read"],
+            "allow_destructive": false,
+            "created_at_ms": 3_000,
+            "hash": "33".repeat(32),
+            "owner_hex": foreign.as_hex(),
+        }]);
+        std::fs::write(&path, old.to_string()).expect("the legacy fixture is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+
+        let tokens = Tokens::load(&data).expect("an old file still loads");
+        assert_eq!(
+            tokens.list().len(),
+            2,
+            "the local view holds only local rows"
+        );
+        assert_eq!(tokens.list_for(&local).len(), 2);
+        assert_eq!(
+            tokens.list_for(&foreign).len(),
+            1,
+            "no foreign row is dropped"
+        );
+
+        let legacy = tokens
+            .find_by_hash_for(&"11".repeat(32), &local)
+            .expect("the ownerless row is served locally");
+        assert_eq!(legacy.owner, local, "the adopted row carries the local id");
+        assert_eq!(
+            legacy.owner_hex.as_deref().map(str::to_owned),
+            Some(local.as_hex()),
+            "the adoption is persisted as lowercase hex"
+        );
+        let upper = tokens
+            .find_by_hash_for(&"22".repeat(32), &local)
+            .expect("an uppercase owner is canonicalized, not discarded");
+        assert_eq!(
+            upper.owner_hex.as_deref().map(str::to_owned),
+            Some(local.as_hex())
+        );
+
+        let bytes = std::fs::read(&path).expect("the rewritten file is readable");
+        let text = String::from_utf8(bytes.clone()).expect("the file is UTF-8");
+        assert!(
+            text.contains(&format!("\"owner_hex\":\"{}\"", local.as_hex())),
+            "the owner is written once at load: {text}"
+        );
+        assert!(
+            !text.contains("\"owner_hex\":null"),
+            "no ownerless row survives"
+        );
+        assert!(
+            !data.join("tokens.json.bak").exists(),
+            "adoption creates no backup of an ownerless list"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "the rewritten file stays private");
+        }
+
+        let second = Tokens::load(&data).expect("a second load is a no-op");
+        assert_eq!(
+            std::fs::read(&path).expect("the file is readable"),
+            bytes,
+            "adoption happens once, not on every load"
+        );
+        assert!(second.find_by_hash_for(&"33".repeat(32), &local).is_none());
+        assert_eq!(
+            second
+                .find_by_hash_for(&"33".repeat(32), &foreign)
+                .map(|token| token.name),
+            Some("foreign".to_owned()),
+            "the foreign row is preserved for its own workspace"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_token_list_never_carries_an_owner_id() {
+        let data = tempdir("owner-not-in-response");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        tokens
+            .create_for(
+                draft("machine", &device_id(), &["files.read"]),
+                |_| true,
+                1_000,
+                &a.id,
+            )
+            .expect("a token is minted");
+
+        let listed = tokens.list_for(&a.id);
+        let json = serde_json::to_value(&listed).expect("a list serializes");
+        let encoded = json.to_string();
+        assert!(
+            json.as_array()
+                .is_some_and(|rows| rows.iter().all(|row| row.get("owner").is_none())),
+            "the page never sees an owner field: {encoded}"
+        );
+        assert!(
+            !encoded.contains(&a.id.as_hex()),
+            "the page never sees the workspace id: {encoded}"
         );
         std::fs::remove_dir_all(&data).ok();
     }

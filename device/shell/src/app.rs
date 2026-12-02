@@ -23,7 +23,6 @@ use wry::WebViewBuilder;
 use crate::browser;
 use crate::console;
 use crate::health::{self, State};
-use crate::helper;
 use crate::menu;
 
 /// Where the device's own panel lives: what works when the console does not. This is the product's
@@ -271,7 +270,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::sleep(POLL);
     });
 
-    register_with_the_device();
+    let _registration = crate::helper_runtime::Registration::start(
+        crate::helper_runtime::RegistrationConfig::production(),
+    )?;
 
     let mut last: Option<State> = None;
     event_loop.run(move |event, target, control_flow| {
@@ -356,51 +357,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 drop_window(&mut ui);
             }
             _ => {}
-        }
-    });
-}
-
-/// Keep this process registered with the device.
-///
-/// The device mints a token each boot and writes it to `ProgramData`; this thread reads it, serves the
-/// launch verb on loopback, and tells the device where. It repeats the registration every thirty
-/// seconds because that is all a device restart costs: the old port is forgotten, the next tick says
-/// where the new one is, and no reconnect protocol has to exist.
-fn register_with_the_device() {
-    std::thread::spawn(|| {
-        let mut current: Option<(String, helper::Server)> = None;
-        // The last failure, so a permanent 401 is said ONCE instead of every thirty seconds or not at
-        // all: the registration is what lets the device launch Chrome for the operator, and a silent
-        // failure there is a feature that quietly stops working.
-        let mut last_error: Option<String> = None;
-        loop {
-            if let Some(token) = helper::read_token() {
-                let unchanged = current.as_ref().is_some_and(|(known, _)| known == &token);
-                if !unchanged {
-                    current = helper::Server::start(token.clone())
-                        .ok()
-                        .map(|server| (token.clone(), server));
-                }
-                if let Some((token, server)) = current.as_ref() {
-                    let outcome = helper::register(
-                        helper::device(),
-                        token,
-                        server.port(),
-                        std::process::id(),
-                    );
-                    let failure = outcome.err().map(|error| error.to_string());
-                    if failure != last_error {
-                        match &failure {
-                            Some(reason) => crate::note(&format!(
-                                "the device did not accept the helper registration: {reason}"
-                            )),
-                            None => crate::note("the device accepted the helper registration"),
-                        }
-                        last_error = failure;
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_secs(30));
         }
     });
 }

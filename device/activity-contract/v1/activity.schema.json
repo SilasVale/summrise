@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "nullableString": {
+      "type": ["string", "null"]
+    },
+    "nullableUnsignedInteger": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "unsignedInteger": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resourceGroup": {
+      "type": "string",
+      "enum": ["terminal", "browser", "files", "runs", "other"]
+    },
+    "callStatus": {
+      "type": "string",
+      "enum": ["running", "ok", "failed", "refused", "unknown"]
+    },
+    "activityActor": {
+      "type": ["string", "null"],
+      "enum": ["console", "client", "session", "unknown", null]
+    },
+    "activityEvent": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string" },
+        "source_boot": { "type": "string" },
+        "call_id": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "source_seq": { "$ref": "#/$defs/unsignedInteger" },
+        "end_seq": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "at_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "ended_at_ms": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "tool": { "type": "string" },
+        "group": { "$ref": "#/$defs/resourceGroup" },
+        "summary": { "type": "string" },
+        "status": { "$ref": "#/$defs/callStatus" },
+        "session": { "$ref": "#/$defs/nullableString" },
+        "txn": { "$ref": "#/$defs/nullableString" },
+        "args_summary": { "$ref": "#/$defs/nullableString" },
+        "outcome_summary": { "$ref": "#/$defs/nullableString" },
+        "actor": { "$ref": "#/$defs/activityActor" }
+      },
+      "required": ["key", "source_boot", "call_id", "source_seq", "end_seq", "at_ms", "ended_at_ms", "tool", "group", "summary", "status", "session", "txn", "args_summary", "outcome_summary", "actor"],
+      "additionalProperties": false
+    },
+    "canonicalRecord": {
+      "type": "object",
+      "properties": {
+        "event": { "$ref": "#/$defs/activityEvent" },
+        "decision": { "$ref": "#/$defs/nullableString" },
+        "transport": { "$ref": "#/$defs/nullableString" },
+        "args": { "type": "string" },
+        "outcome": { "type": "string" },
+        "error_kind": { "$ref": "#/$defs/nullableString" },
+        "run_id": { "$ref": "#/$defs/nullableString" },
+        "duration_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "started": { "type": "string" }
+      },
+      "required": ["event", "decision", "transport", "args", "outcome", "error_kind", "run_id", "duration_ms", "started"],
+      "additionalProperties": false
+    },
+    "timeLabel": {
+      "type": "object",
+      "properties": {
+        "time": { "type": "string" },
+        "date_time": { "type": "string" }
+      },
+      "required": ["time", "date_time"],
+      "additionalProperties": false
+    },
+    "timeLabels": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/timeLabel" }
+    },
+    "activityRow": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/unsignedInteger" },
+        "seq": { "$ref": "#/$defs/unsignedInteger" },
+        "end_seq": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "at_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "time": { "type": "string" },
+        "started": { "type": "string" },
+        "duration_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "running": { "type": "boolean" },
+        "tool": { "type": "string" },
+        "verb": { "type": "string" },
+        "group": { "type": "string" },
+        "decision": { "type": "string" },
+        "status": { "type": "string" },
+        "failed": { "type": "boolean" },
+        "caller": { "type": "string" },
+        "args": { "type": "string" },
+        "outcome": { "type": "string" },
+        "error": { "type": "string" },
+        "run_id": { "type": "string" },
+        "session": { "type": "string" },
+        "turn": { "type": "boolean" },
+        "turn_label": { "type": "string" }
+      },
+      "required": ["id", "seq", "end_seq", "at_ms", "time", "started", "duration_ms", "running", "tool", "verb", "group", "decision", "status", "failed", "caller", "args", "outcome", "error", "run_id", "session", "turn", "turn_label"],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": 1 },
+    "profile": { "const": "activity" },
+    "source_boot": { "type": "string" },
+    "canonical": { "$ref": "#/$defs/canonicalRecord" },
+    "time_labels": { "$ref": "#/$defs/timeLabels" },
+    "expected_activity": { "$ref": "#/$defs/activityRow" }
+  },
+  "required": ["schema_version", "profile", "source_boot", "canonical", "time_labels", "expected_activity"],
+  "additionalProperties": false
+}

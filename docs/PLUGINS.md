@@ -10,7 +10,10 @@ built-ins do not have; it is not a second product, a second authorization model 
 
 This guide is for the author who has the hub installed and a directory to put the plugin in. The
 reference implementation is [`examples/plugins/hello/`](../examples/plugins/hello/); it has two tools,
-no dependencies, and fits in one PowerShell file.
+no dependencies, and fits in one PowerShell file. A second, optional example in
+[`examples/plugins/kiln/`](../examples/plugins/kiln/) shows a real `ssh.exec` plugin — a manifest with
+the broker capability and non-secret device/work configuration examples. Its README is the operator
+guide for profile/grant provisioning, the build-script JSON contract, retention, and rollback.
 
 ## The directory
 
@@ -40,6 +43,7 @@ manifest is validated before anything is spawned.
 | `command` | Required, non-empty array of strings. `command[0]` is the executable; the rest are arguments. |
 | `cwd` | Optional. Relative to the plugin directory, no `..`, no absolute or drive-rooted path. Default: the plugin directory. |
 | `env` | Optional object of strings. Keys `[A-Za-z_][A-Za-z0-9_]*`; added to the inherited environment. |
+| `capabilities` | Optional array of closed capability names. V1 supports `"ssh.exec"`; absent means no broker capability. |
 | `transport` | Optional. Must be `"stdio"`; absent means `stdio`. This is the only transport in v1. |
 
 `command[0]` must resolve when the plugin is added: an absolute path, a path containing `/` or `\`
@@ -73,7 +77,7 @@ The conversation the hub drives:
 | `initialize` | hub → plugin | Request with `protocolVersion: "2025-06-18"`, `capabilities: {}`, `clientInfo`. Answer with your `protocolVersion`, `capabilities` and `serverInfo`. |
 | `notifications/initialized` | hub → plugin | Notification, no answer. |
 | `tools/list` | hub → plugin | Return `{ "tools": [...] }`. |
-| `tools/call` | hub → plugin | `{ "name": "<tool without the namespace>", "arguments": {...} }`. |
+| `tools/call` | hub → plugin | `{ "name": "<tool without the namespace>", "arguments": {...} }`; `ssh.exec` calls also carry `_meta.summrise_call`, a single-use call token. |
 | `ping` | hub → plugin | Health check; answer with an empty result. |
 
 An older protocol version is accepted if the plugin answers `initialize`; the negotiated version is
@@ -128,6 +132,89 @@ Consequences for an author:
 
 The destructive flag decides the token consent, not a plugin-specific permission. There is no second
 policy object.
+
+## Optional SSH capability broker
+
+A plugin that needs to run a bounded command on an operator-approved SSH host declares:
+
+```json
+{
+  "id": "com.example.kiln",
+  "namespace": "kiln",
+  "capabilities": ["ssh.exec"]
+}
+```
+
+The complete, installable example is [`examples/plugins/kiln/`](../examples/plugins/kiln/): its
+manifest requests exactly `ssh.exec`, and its device/work configuration examples contain no
+credentials. See its README for the operator provisioning and rollback guide.
+
+The hub starts a private per-plugin broker and injects `SUMMRISE_PLUGIN_BROKER_ENDPOINT` and
+`SUMMRISE_PLUGIN_BROKER_TOKEN` into the child environment. Do not put those values in `plugin.json`.
+A plugin without `ssh.exec` gets neither variable and no call metadata.
+
+The broker is **policy and audit infrastructure, not an OS sandbox**. The plugin still runs with the
+device user's privileges. Install only trusted plugin code, keep the profile store owner-only, and
+grant the smallest executable/prefix set that works.
+
+### Profile store
+
+The device reads `<data>/ssh-profiles.json` only when an `ssh.exec` plugin starts. A missing or invalid
+store fails the start before the child is launched. The file must be owner-only (`0600` on Unix, a
+protected DACL on Windows). This illustrative profile contains no real host, key, or secret; replace
+every placeholder before use:
+
+```json
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "work-build",
+      "host": "build.example.internal",
+      "port": 22,
+      "user": "builder",
+      "key_path": "/absolute/path/to/owner-only-key",
+      "host_key": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "redact_patterns": ["<literal-secret-to-remove>"],
+      "grants": [
+        {
+          "plugin_id": "com.example.kiln",
+          "allowed_executables": ["/opt/kiln/bin/kiln"],
+          "read_only_prefixes": [
+            ["/opt/kiln/bin/kiln", "--json", "projects", "list"]
+          ],
+          "destructive_prefixes": [
+            ["/opt/kiln/bin/kiln", "--json", "build", "start"]
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Rules:
+
+- `host_key` is an explicit `SHA256:` fingerprint. There is no password authentication and no
+  trust-on-first-use.
+- `allowed_executables` is exact. Read-only and destructive argv prefixes must begin with one of
+  those executables and must not overlap by prefix.
+- A destructive MCP call token is required for a destructive prefix. The token is single-use, expires,
+  and is bound to the plugin id and namespaced MCP tool name.
+- The executor validates argv and quotes every element as data. It adds no arbitrary shell string and
+  no `sh -c` wrapper; the remote sshd still parses the quoted exec command with the login shell.
+- Output is bounded and credential-shaped values plus configured literal `redact_patterns` are removed.
+
+### Rust SDK
+
+`summrise-plugin-sdk` reads the injected environment, extracts `_meta.summrise_call`, and sends the
+closed `ssh.exec` request. The request includes `tool_name`, `profile`, `argv`, `timeout_ms`,
+`max_output_bytes`, `call_token`, and the broker token. Success returns exit status, bounded stdout/stderr,
+duration, and truncation flags; refusal returns a safe sentence.
+
+Broker audit records contain only plugin id, validated profile id, command class, outcome, duration,
+and truncation flags. They never contain argv values, host names, key paths, environment, tool names,
+or tokens. Records go to the plugin log and the `plugin.broker` bus event.
 
 ## Lifecycle
 

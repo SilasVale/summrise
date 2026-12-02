@@ -42,6 +42,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::audit::{self, Audit, Caller};
 use crate::grants::GrantEnvelope;
+use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
 
 /// What authorizes one request on the wire: the legacy signed grant, or the console's permanent
 /// token scope. The device accepts both (`remote::Admitted`); the console sends whichever the
@@ -109,8 +110,20 @@ pub(crate) enum Reply {
     Error(Value),
 }
 
+/// Why a follow on a device's channel was refused before it could reach the device.
+///
+/// `Copy + Eq` so Task 8 can match it in a handler and map only the workspace arm to
+/// `WS_STREAM_DENIED`; neither arm ever carries an owner id or a frame body.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StreamDenied {
+    /// The calling workspace does not own the device. The code is the wire code, nothing else.
+    WorkspaceDenied(&'static str),
+    /// The channel could not serve the follow for an existing transport reason.
+    Request(RequestError),
+}
+
 /// Why a device exchange ended without an answer.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RequestError {
     /// No live channel for this device; nothing was written, so a retry is safe.
     Offline,
@@ -272,6 +285,13 @@ pub(crate) struct ChannelRegistry {
     /// calls from the panel's, a mesh peer's and a direct loopback client's, which must still reach
     /// the page.
     minted_traces: Mutex<VecDeque<String>>,
+    /// Which workspace owns each device's channel. A follow is served only to that workspace.
+    /// Owners are in-process facts, never put on a frame, in an error, or on disk.
+    owners: Mutex<HashMap<String, WorkspaceId>>,
+    /// This store's pre-Task-8 namespace: an in-memory sentinel, not the persisted
+    /// `workspace.json` identity. The legacy wrapper uses it on open and subscribe so its path is
+    /// unchanged until Task 8 threads the verified principal through `subscribe_for`.
+    local: WorkspaceId,
 }
 
 /// How many of this process's traces the relay remembers.
@@ -316,6 +336,8 @@ impl ChannelRegistry {
             trace_prefix: mint_trace_prefix(),
             next_trace: AtomicU64::new(0),
             minted_traces: Mutex::new(VecDeque::new()),
+            owners: Mutex::new(HashMap::new()),
+            local: WorkspaceId::mint(),
         }
     }
 
@@ -367,6 +389,16 @@ impl ChannelRegistry {
             now,
             ..Self::new()
         }
+    }
+
+    /// Record which workspace owns a device's channel before any follow is served.
+    ///
+    /// Task 8 calls this with the owner resolved from `DeviceRegistry::get_for` at connect time;
+    /// until then the legacy open path records this store's local sentinel instead. The map is
+    /// small, in-process, and never serialized.
+    // Task 8 wires the only production caller; until then the ownership tests exercise it.
+    pub(crate) fn admit_for(&self, device_id: &str, workspace: &WorkspaceId) {
+        lock(&self.owners).insert(device_id.to_owned(), *workspace);
     }
 
     /// The deepest any outbound queue has been since the console started.
@@ -748,12 +780,12 @@ impl ChannelRegistry {
         }
     }
 
-    /// Open a terminal subscription on a device's channel.
+    /// Open a terminal subscription on a device's channel for the local workspace.
     ///
-    /// The frame carries a `terminal.read` as its request: that is what the device authorizes, what
-    /// it executes once (the ack is the first read), and what its audit records. What follows is
-    /// pushed — `{"term": {...}}` frames with no request id — until the caller drops the receiver
-    /// and [`ChannelRegistry::unsubscribe`] stops it.
+    /// The legacy wrapper supplies this store's own namespace on both open and subscribe, so its
+    /// path is byte-for-byte the old one until Task 8 serves foreign callers through
+    /// [`Self::subscribe_for`].
+    #[allow(dead_code)] // legacy local-namespace stream wrapper
     pub(crate) async fn subscribe(
         &self,
         device_id: &str,
@@ -763,12 +795,58 @@ impl ChannelRegistry {
         auth: &RequestAuth<'_>,
         trace: &str,
     ) -> Result<(u64, mpsc::Receiver<Value>, Reply), RequestError> {
-        let _in_flight = InFlight::begin(self, device_id)?;
+        self.subscribe_for(device_id, session_id, from, mcp, auth, trace, &self.local)
+            .await
+            .map_err(|denied| match denied {
+                // Unreachable: the legacy open path records this store's local owner, so the guard
+                // cannot deny the local wrapper. Task 8 maps the workspace arm to WS_STREAM_DENIED.
+                StreamDenied::WorkspaceDenied(_) => RequestError::Offline,
+                StreamDenied::Request(error) => error,
+            })
+    }
+
+    /// Open a terminal subscription on a device's channel for `workspace`.
+    ///
+    /// The frame carries a `terminal.read` as its request: that is what the device authorizes, what
+    /// it executes once (the ack is the first read), and what its audit records. What follows is
+    /// pushed — `{"term": {...}}` frames with no request id — until the caller drops the receiver
+    /// and [`ChannelRegistry::unsubscribe`] stops it.
+    ///
+    /// The owner check is the first thing this method does, **before** a request id is taken, a
+    /// sink is inserted, or a frame is queued: a workspace that does not own the device gets only
+    /// the denial code, no frame bytes on the socket and no state left behind. No owner id enters
+    /// the error, the frame, or a log.
+    // The arity is `subscribe`'s existing six arguments plus the caller's workspace; bundling
+    // them would churn every current caller and Task 8's wire-up for no behavior change.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn subscribe_for(
+        &self,
+        device_id: &str,
+        session_id: &str,
+        from: u64,
+        mcp: Value,
+        auth: &RequestAuth<'_>,
+        trace: &str,
+        workspace: &WorkspaceId,
+    ) -> Result<(u64, mpsc::Receiver<Value>, Reply), StreamDenied> {
+        {
+            let mut owners = lock(&self.owners);
+            if let Some(owner) = owners.get(device_id) {
+                if *owner != *workspace {
+                    return Err(StreamDenied::WorkspaceDenied(WS_STREAM_DENIED));
+                }
+            } else {
+                // A channel with no recorded owner is the legacy in-memory case: adopt it into the
+                // caller's workspace once, the same rule a persisted registry applies at load.
+                owners.insert(device_id.to_owned(), *workspace);
+            }
+        }
+        let _in_flight = InFlight::begin(self, device_id).map_err(StreamDenied::Request)?;
         let id = self.next_request.fetch_add(1, Ordering::Relaxed);
         let (outbound, pending, receiver) = self
             .wait_for_channel(device_id, id)
             .await
-            .ok_or(RequestError::Offline)?;
+            .ok_or(StreamDenied::Request(RequestError::Offline))?;
         // The sink exists before the frame is sent: a device may push before the ack is read.
         let (sink, stream) = mpsc::channel::<Value>(CHANNEL_CAPACITY);
         lock(&self.streams).insert(id, sink);
@@ -795,22 +873,26 @@ impl ChannelRegistry {
             accepted,
         }) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => return Err(RequestError::Busy),
-            Err(TrySendError::Closed(_)) => return Err(RequestError::Offline),
+            Err(TrySendError::Full(_)) => return Err(StreamDenied::Request(RequestError::Busy)),
+            Err(TrySendError::Closed(_)) => {
+                return Err(StreamDenied::Request(RequestError::Offline))
+            }
         }
         match tokio::time::timeout(self.send_timeout, accepted_rx).await {
-            Err(_) => return Err(RequestError::SendTimeout),
+            Err(_) => return Err(StreamDenied::Request(RequestError::SendTimeout)),
             Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(error))) => return Err(error),
-            Ok(Err(_)) => return Err(RequestError::Disconnected),
+            Ok(Ok(Err(error))) => return Err(StreamDenied::Request(error)),
+            Ok(Err(_)) => return Err(StreamDenied::Request(RequestError::Disconnected)),
         }
         match tokio::time::timeout(self.reply_timeout, receiver).await {
-            Err(_) => Err(RequestError::ReplyTimeout),
-            Ok(Ok(answer)) => answer.map(|answered| {
-                guard.disarm();
-                (id, stream, answered.reply)
-            }),
-            Ok(Err(_)) => Err(RequestError::Disconnected),
+            Err(_) => Err(StreamDenied::Request(RequestError::ReplyTimeout)),
+            Ok(Ok(answer)) => answer
+                .map(|answered| {
+                    guard.disarm();
+                    (id, stream, answered.reply)
+                })
+                .map_err(StreamDenied::Request),
+            Ok(Err(_)) => Err(StreamDenied::Request(RequestError::Disconnected)),
         }
     }
 
@@ -906,6 +988,11 @@ impl ChannelRegistry {
     /// read it. A replacement writes a second `device.joined` with no `device.left` between: the
     /// device was up the whole time, and the derivation reads that as no absence.
     async fn open(&self, device_id: &str) -> OpenChannel {
+        // A channel the legacy path opens belongs to this store's namespace. A real owner recorded
+        // by Task 8 survives a reconnect, so a re-open never reclassifies an admitted device.
+        lock(&self.owners)
+            .entry(device_id.to_owned())
+            .or_insert(self.local);
         let joined_at = (self.now)();
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let (outbound, commands) = mpsc::channel(CHANNEL_CAPACITY);
@@ -1627,6 +1714,97 @@ mod tests {
         assert!(lock(&registry.streams).is_empty());
         assert!(lock(&open.pending).is_empty());
         assert!(lock(&registry.in_flight).is_empty());
+    }
+
+    /// A fake device under workspace A, a principal from B: no store serves B, and no frame
+    /// reaches the device on B's behalf. The same calls from A still work in the same test.
+    #[tokio::test]
+    async fn a_b_session_cannot_subscribe_to_as_stream_or_read_its_events() {
+        use crate::audit::{Audit, AuditDenied};
+        use crate::captures::Captures;
+        use crate::workspace::{Workspace, WS_AUDIT_DENIED, WS_STREAM_DENIED};
+        // A 1×1 PNG, the same evidence the captures module stores byte for byte.
+        const ONE_PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+        let device = device_id();
+
+        let registry =
+            ChannelRegistry::with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
+        let mut open = registry.open(&device).await;
+        registry.admit_for(&device, &a.id);
+
+        let dir = std::env::temp_dir().join(format!("summrise-t6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let audit = Audit::new(&dir, crate::audit::AUDIT_MAX_BYTES);
+        audit.admit_for(&device, &a.id);
+        audit.publish(json!({
+            "device_event": { "device": device, "event": { "seq": 7 } }
+        }));
+
+        let captures = Captures::new();
+        let shot = captures
+            .remember_for(&device, ONE_PIXEL, &a.id)
+            .expect("a real PNG is evidence");
+
+        // B is refused by every store, with no content and no frame bytes.
+        assert!(
+            captures.get_for(&device, &shot, &b.id).is_none(),
+            "B must get no capture bytes"
+        );
+        assert_eq!(
+            audit.events_after_for(&device, 0, &b.id),
+            Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED))
+        );
+        let grant = grant();
+        let auth = RequestAuth::Grant(&grant);
+        let denied = registry
+            .subscribe_for(
+                &device,
+                "session-b",
+                0,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "terminal.read", "arguments": { "session": "session-b" } } }),
+                &auth,
+                "b-stream-denied",
+                &b.id,
+            )
+            .await;
+        assert_eq!(
+            denied.err(),
+            Some(StreamDenied::WorkspaceDenied(WS_STREAM_DENIED))
+        );
+        assert!(
+            open.commands.try_recv().is_err(),
+            "a refused subscription must write no frame bytes"
+        );
+        assert!(lock(&registry.in_flight).is_empty());
+        assert!(lock(&registry.streams).is_empty());
+
+        // The same calls from A succeed, without reclassifying B's refusal.
+        assert!(captures.get_for(&device, &shot, &a.id).is_some());
+        assert_eq!(audit.events_after_for(&device, 0, &a.id).unwrap().len(), 1);
+        let subscription = registry.subscribe_for(
+            &device,
+            "session-a",
+            0,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "terminal.read", "arguments": { "session": "session-a" } } }),
+            &auth,
+            "a-stream",
+            &a.id,
+        );
+        let (result, frame) = tokio::join!(subscription, accept_then_revoke(&registry, &mut open));
+        assert_eq!(frame["mcp"]["params"]["name"], json!("terminal.read"));
+        // The revoke helper accepts the frame and then disconnects, exactly as it does for the
+        // pre-existing subscribe test: A's frame reached the device, B's never did.
+        assert_eq!(
+            result.err(),
+            Some(StreamDenied::Request(RequestError::Disconnected))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

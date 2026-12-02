@@ -8,22 +8,24 @@
 //
 // WHY INVENTORY AND NOT A DIRECT COMPARISON. Measured 2026-11-12 against a LIVE DEVICE (`GET /fleet/<id>/tools` on
 // DESKTOP-9VH92BJ, 0.3.292): 46 tools, EVERY ONE namespaced with a dot — `terminal.read`, `files.read`, `plugins.list`,
-// `system.process_list` — and this page's list matches 31 of them exactly. The one it does not match is `forward.list`:
-// that build carries no forward plugin at all, so nothing can confirm or deny the name on it.
+// `system.process_list` — and this page's list matches 31 of them exactly. The two it does not match are
+// `forward.list` (that build carries no forward plugin) and `runs.status` (added after the snapshot).
 //
-//     the console's names (this list)   32, dotted
+//     the console's names (this list)   33, dotted
 //     a live device's catalogue         46, dotted (the same convention; `forward.*` absent on 0.3.292)
 //     the agent's declarations          55, underscored — `ToolDef::new("terminal_read", …)` and friends are the
 //                                       DECLARATION literals, not the wire names; the wire is dotted, as the live
 //                                       catalogue shows. Reading those literals as the vocabulary is what renamed the
 //                                       Forward section to `forward_list` for a round (corrected here).
 //
-// So the inventory is not waiting for permission: it is the census that keeps this list honest while the ONE unverified
-// name (`forward.list`) ships with the device's forward plugin, which no live build carries yet.
+// So the inventory is not waiting for permission: it is the census that keeps this list honest while the TWO unverified
+// names wait for a catalogue that can confirm them — `forward.list` ships with a plugin no live build carries, and
+// `runs.status` is a device tool added after this snapshot was measured.
 //
-// WHAT IS STILL UNVERIFIED: `forward.list`. The live catalogue proves the device's convention is dotted; it does not prove
-// the forward plugin's own names until a device ships that plugin. Until then this list carries one entry the catalogue has
-// never shown, and the test below says so rather than pretending otherwise.
+// WHAT IS STILL UNVERIFIED: `forward.list` and `runs.status`. The live catalogue proves the device's convention is
+// dotted; it does not prove the forward plugin's own names until a device ships that plugin, and it predates the
+// Runs workstream. Until then this list carries two entries the catalogue has never shown, and the test below says so
+// rather than pretending otherwise.
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -65,11 +67,12 @@ const SNAPSHOT = JSON.parse(
 ) as { release: string; measured_at: string; tools: SnapshotTool[] };
 
 /**
- * **THE ONE NAME NO LIVE BUILD HAS SHOWN.** `forward.list` is called by the Forward section, and no device on this fleet carries the
- * forward plugin (`0.3.292` advertises 46 tools, none of them `forward.*`). It is listed here rather than quietly accepted, so the
- * exemption is visible in the diff if a future device ships the plugin and this entry should go.
+ * **THE NAMES NO MEASURED LIVE BUILD HAS SHOWN.** `forward.list` is called by the Forward section, and no device on this fleet carries
+ * the forward plugin (`0.3.292` advertises 46 tools, none of them `forward.*`). `runs.status` is the console's bounded status read;
+ * the 2026-11-12 snapshot predates the device's Runs workstream (it holds `runs.exec`/`runs.get`/`runs.list` only). Both are listed
+ * here rather than quietly accepted, so each exemption is visible in the diff when a refreshed catalogue can confirm it.
  */
-const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list"] as const;
+const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list", "runs.status"] as const;
 
 describe("the console's tool vocabulary", () => {
   it("reads names at all — a scan over nothing must not pass", () => {
@@ -83,7 +86,7 @@ describe("the console's tool vocabulary", () => {
     expect(unknown, "a name this page calls that no measured catalogue has shown").toEqual([]);
   });
 
-  it("keeps the one exemption honest — it is still called, and still absent from the catalogue", () => {
+  it("keeps every exemption honest — each is still called, and still absent from the catalogue", () => {
     for (const name of NOT_IN_ANY_LIVE_CATALOGUE) {
       expect(calledNames().has(name), `${name} is exempted but no longer called`).toBe(true);
       expect(SNAPSHOT.tools.some((tool) => tool.name === name), `${name} is now in the catalogue — drop the exemption`).toBe(

@@ -17,15 +17,6 @@ pub fn device() -> &'static str {
     crate::port::health_addr()
 }
 
-/// The token for this boot, or `None` while the device has not written one yet.
-pub fn read_token() -> Option<String> {
-    let path = token_path();
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|token| token.trim().to_owned())
-        .filter(|token| !token.is_empty())
-}
-
 pub fn token_path() -> std::path::PathBuf {
     #[cfg(windows)]
     {

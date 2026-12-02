@@ -73,6 +73,34 @@ impl fmt::Display for SessionRef {
     }
 }
 
+/// The stable identity of device-scope work, as the device minted it (`work-<boot>-<n>`).
+///
+/// Its own type, with the same closed-string discipline as [`SessionRef`], because a work session
+/// is neither a terminal session nor a transaction: the panel may name one to select work that has
+/// no terminal, but a client cannot mint one by guessing a string. The device creates it when a
+/// transaction begins with no terminal session; absence is `None` on [`Txn::work_session`], never an
+/// empty reference.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkSessionId(String);
+
+impl WorkSessionId {
+    /// The id the device minted for a unit of device-scope work.
+    pub fn new(id: impl Into<String>) -> WorkSessionId {
+        WorkSessionId(id.into().trim().to_owned())
+    }
+
+    /// The id, exactly as the device minted it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for WorkSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A transaction's id, as the device minted it (`txn-<n>`).
 ///
 /// Its own type for the same reason as [`SessionRef`]: a string that is a transaction would
@@ -205,6 +233,7 @@ pub struct Txn {
     purpose: String,
     by: Holder,
     session: Option<SessionRef>,
+    work_session: Option<WorkSessionId>,
     state: TxnState,
     reason: Option<String>,
     started_at_ms: i64,
@@ -224,12 +253,19 @@ impl Txn {
         session: Option<SessionRef>,
         at_ms: i64,
         goal_at_start: Option<Goal>,
+        work_session: Option<WorkSessionId>,
     ) -> Result<Txn, TxnError> {
+        let purpose = bounded_text(purpose, TXN_PURPOSE_MAX_CHARS)?;
+        if let Some(work) = &work_session {
+            // Absence is `None`: an empty id would name no work while looking like a name.
+            bounded_work_session(work)?;
+        }
         Ok(Txn {
             id,
-            purpose: bounded_text(purpose, TXN_PURPOSE_MAX_CHARS)?.to_owned(),
+            purpose: purpose.to_owned(),
             by,
             session,
+            work_session,
             state: TxnState::Working,
             reason: None,
             started_at_ms: at_ms,
@@ -259,6 +295,12 @@ impl Txn {
     /// `Some` when the transaction acts on a session; `None` when it acts on the machine.
     pub fn session(&self) -> Option<&SessionRef> {
         self.session.as_ref()
+    }
+
+    /// `Some` when the transaction is device-scope work with a stable identity; `None` for a
+    /// session-bound transaction and for a manual panel control with no transaction.
+    pub fn work_session(&self) -> Option<&WorkSessionId> {
+        self.work_session.as_ref()
     }
 
     /// Where it is: `Working` until an author ends it.
@@ -416,6 +458,14 @@ fn bounded_text(text: &str, cap: usize) -> Result<&str, TxnError> {
     Ok(text)
 }
 
+/// A work session id must actually name work: an empty value is not a hidden `None`.
+fn bounded_work_session(id: &WorkSessionId) -> Result<(), TxnError> {
+    if id.as_str().is_empty() {
+        return Err(TxnError::TooManyText);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,8 +483,73 @@ mod tests {
     }
 
     fn open(id: &str, by: Holder, on: Option<SessionRef>, at_ms: i64) -> Txn {
-        Txn::open(TxnId::new(id), "verify the suite", by, on, at_ms, None)
-            .expect("a purpose is one line")
+        Txn::open(
+            TxnId::new(id),
+            "verify the suite",
+            by,
+            on,
+            at_ms,
+            None,
+            None,
+        )
+        .expect("a purpose is one line")
+    }
+
+    #[test]
+    fn a_device_scope_transaction_carries_its_work_session_id() {
+        let by = holder(HolderKind::Panel, None);
+        let work = WorkSessionId::new("work-bee001-1");
+        let txn = Txn::open(
+            TxnId::new("txn-bee001-1"),
+            "review the workspace",
+            by,
+            None,
+            10,
+            None,
+            Some(work.clone()),
+        )
+        .expect("a purpose is one line");
+
+        assert!(txn.is_device_scope());
+        assert_eq!(txn.work_session(), Some(&work));
+        assert_eq!(
+            txn.work_session().map(WorkSessionId::as_str),
+            Some("work-bee001-1")
+        );
+        assert_eq!(work.to_string(), "work-bee001-1");
+
+        let bound = Txn::open(
+            TxnId::new("txn-bee001-2"),
+            "work in a terminal",
+            holder(HolderKind::Token, Some("srm_a")),
+            Some(session("session-1")),
+            11,
+            None,
+            None,
+        )
+        .expect("a purpose is one line");
+        assert_eq!(
+            bound.work_session(),
+            None,
+            "a session-bound transaction carries no work session id"
+        );
+    }
+
+    #[test]
+    fn an_empty_work_session_id_is_not_a_work_session() {
+        assert_eq!(
+            Txn::open(
+                TxnId::new("txn-bee001-1"),
+                "review the workspace",
+                holder(HolderKind::Panel, None),
+                None,
+                10,
+                None,
+                Some(WorkSessionId::new("  ")),
+            ),
+            Err(TxnError::TooManyText),
+            "absence is None, never an empty work session id"
+        );
     }
 
     #[test]
@@ -627,17 +742,26 @@ mod tests {
         let by = holder(HolderKind::Install, None);
         let at_cap = "x".repeat(TXN_PURPOSE_MAX_CHARS);
         assert!(
-            Txn::open(TxnId::new("txn-1"), &at_cap, by.clone(), None, 10, None).is_ok(),
+            Txn::open(
+                TxnId::new("txn-1"),
+                &at_cap,
+                by.clone(),
+                None,
+                10,
+                None,
+                None
+            )
+            .is_ok(),
             "{TXN_PURPOSE_MAX_CHARS} characters is a purpose"
         );
         let over = "x".repeat(TXN_PURPOSE_MAX_CHARS + 1);
         assert_eq!(
-            Txn::open(TxnId::new("txn-1"), &over, by.clone(), None, 10, None),
+            Txn::open(TxnId::new("txn-1"), &over, by.clone(), None, 10, None, None),
             Err(TxnError::TooManyText)
         );
         for text in ["", "  ", "two\nlines"] {
             assert_eq!(
-                Txn::open(TxnId::new("txn-1"), text, by.clone(), None, 10, None),
+                Txn::open(TxnId::new("txn-1"), text, by.clone(), None, 10, None, None),
                 Err(TxnError::TooManyText),
                 "{text:?} is not one line of a purpose"
             );
@@ -688,6 +812,7 @@ mod tests {
             Some(session("session-1")),
             10,
             Some(goal.clone()),
+            None,
         )
         .expect("a purpose is one line");
         assert_eq!(txn.goal_at_start(), Some(&goal));

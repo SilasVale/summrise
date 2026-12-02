@@ -18,6 +18,9 @@ use maud::{html, Markup, PreEscaped, DOCTYPE};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::activity_contract::{
+    ActivityProfileAdapter, ActivityRowV1, CanonicalActivityRecordV1, ResourceGroup, TimeFormatter,
+};
 use crate::panel;
 
 /// The break between two turns, in milliseconds: the old transcript's `8000`, unchanged.
@@ -75,15 +78,23 @@ pub(crate) const STYLES: &str = r##"
   .session-work { min-width:0; }
   .goal { padding:0 0 var(--sp-5); border-bottom:1px solid var(--line); }
   .goal-label { margin:0 0 var(--sp-2); color:var(--muted); font-size:12px; font-weight:600; letter-spacing:.05em; }
-  .goal-title { margin:0 0 var(--sp-3); font-family:var(--font); font-size:var(--fs-xl); font-weight:var(--fw-display); line-height:var(--lh-page); letter-spacing:-.025em; overflow-wrap:anywhere; }
-  .goal-title.none, .goal-none, .goal-missing { margin:0 0 var(--sp-2); font-family:var(--font); font-size:13px; font-weight:500; line-height:1.55; }
-  .goal-missing { color:var(--error); }
+  /* THE ACTIVITY PAGE'S h1 IS ALWAYS THE PAGE TITLE. Every variant is scoped under `.goal`, because
+     a selector list does not pool specificity: a bare `.goal-missing` member is still (0,1,0) and
+     loses `font-size` to the shared `.local-workspace h1` (0,1,1) in device/ui — the page would only
+     look right while that shared rule happened to declare the same scale. Each scoped selector is
+     (0,2,0), so the activity surface states the scale itself; only the missing-session state adds the
+     alarm colour. */
+  .goal .goal-title, .goal .goal-none, .goal .goal-missing { margin:0 0 var(--sp-3); font-family:var(--font); font-size:var(--fs-xl); font-weight:var(--fw-display); line-height:var(--lh-page); letter-spacing:-.025em; overflow-wrap:anywhere; }
+  .goal .goal-missing { color:var(--error); }
   .goal-meta { margin:0; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
   .goal-totals { margin:var(--sp-3) 0 0; font-size:13px; font-weight:500; }
+  .goal-totals-label { color:var(--muted); font-weight:var(--fw-regular); }
   .goal-source { margin:var(--sp-2) 0 0; color:var(--muted); font-size:12px; }
   .ledger { margin-top:var(--sp-5); padding:var(--sp-5); border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); }
   .ledger-group-head { margin:0 0 var(--sp-3); font-size:13px; color:var(--muted); font-weight:600; }
-  .ledger-group-note { font-weight:400; overflow-wrap:anywhere; }
+  /* A group heading and its note are separate lines; the h2's own bottom margin is pulled in so
+     the pair reads as one block above the entries. */
+  .ledger-group-note { margin:calc(-1 * var(--sp-2)) 0 var(--sp-3); font-weight:var(--fw-regular); overflow-wrap:anywhere; }
   .ledger-entry { padding:var(--sp-4) 0; border-bottom:1px solid var(--line); }
   .ledger-entry:last-child { border-bottom:0; }
   .ledger-entry[data-expanded="true"] { padding-top:0; }
@@ -122,9 +133,14 @@ pub(crate) const STYLES: &str = r##"
   .receipt-big { font-family:var(--font); font-size:13px; font-weight:600; }
   .receipt-declared, .receipt-observed, .receipt-drift { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--sp-2); margin:0 0 var(--sp-2); }
   .receipt-label, .receipt-drift-label { font-size:13px; color:var(--muted); }
-  .receipt-summary, .receipt-dim, .receipt-pending, .receipt-reason { margin:var(--sp-2) 0; font-size:13px; overflow-wrap:anywhere; }
-  .receipt-dim { color:var(--muted); }
-  .receipt-pending, .receipt-drift { color:var(--error); font-size:13px; }
+  .receipt-summary, .receipt-dim, .receipt-pending, .receipt-clear, .receipt-reason { margin:var(--sp-2) 0; font-size:13px; overflow-wrap:anywhere; }
+  .receipt-dim, .receipt-clear { color:var(--muted); }
+  .receipt-pending, .receipt-alert, .receipt-drift { color:var(--error); font-size:13px; }
+  /* The Owner recovery form: a deliberate destructive control, not body text with a button. */
+  .txn-abort { display:grid; gap:var(--sp-2); margin:var(--sp-4) 0 0; padding:var(--sp-3); border:1px solid var(--line); border-left:2px solid var(--danger); border-radius:var(--radius-xs); background:var(--panel-2); }
+  .txn-abort .hint { margin:0; color:var(--muted); font-size:13px; }
+  .txn-abort button { justify-self:start; min-height:var(--control-h); padding:var(--sp-2) var(--sp-3); border:1px solid var(--danger); border-radius:var(--radius-xs); background:var(--surface); color:var(--danger); font:inherit; font-size:13px; font-weight:600; cursor:pointer; }
+  .txn-abort button:hover { background:var(--danger-soft); }
   .work-history, .older-activity, .transcript { padding:var(--sp-4) var(--sp-5); border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); }
   .work-history > summary, .older-activity > summary, .transcript > summary { color:var(--ink); font-size:13px; font-weight:600; }
   .work-history { margin-top:var(--sp-5); padding:var(--sp-3) 0 0; background:transparent; border-width:1px 0 0; border-radius:0; }
@@ -167,7 +183,14 @@ pub(crate) const STYLES: &str = r##"
     .activity-main { padding-top:var(--sp-4); }
     .ledger, .older-activity, .transcript, .ledger-missing { padding:var(--sp-4); }
     .rail-session { flex-basis:100%; }
-    .ledger-purpose { flex-basis:100%; }
+    /* One status row above the purpose, then the purpose, then the counts: the chip is never
+       orphaned between the title and the metadata. */
+    .ledger-line { display:grid; grid-template-columns:auto auto 1fr; align-items:center; column-gap:var(--sp-2); row-gap:var(--sp-1); }
+    .ledger-time { grid-area:1 / 1; }
+    .ledger-line > .chip { grid-area:1 / 2; justify-self:start; }
+    .ledger-spark { grid-area:1 / 3; justify-self:start; }
+    .ledger-purpose { grid-area:2 / 1 / auto / -1; }
+    .ledger-meta { grid-area:3 / 1 / auto / -1; }
     .activity-kv { grid-template-columns:4.5rem minmax(0,1fr); }
   }
 "##;
@@ -621,6 +644,35 @@ pub(crate) struct ActivityRow {
     pub(crate) turn_label: String,
 }
 
+impl From<ActivityRowV1> for ActivityRow {
+    fn from(row: ActivityRowV1) -> Self {
+        Self {
+            id: row.id,
+            seq: row.seq,
+            end_seq: row.end_seq,
+            at_ms: row.at_ms,
+            time: row.time,
+            started: row.started,
+            duration_ms: row.duration_ms,
+            running: row.running,
+            tool: row.tool,
+            verb: row.verb,
+            group: row.group,
+            decision: row.decision,
+            status: row.status,
+            failed: row.failed,
+            caller: row.caller,
+            args: row.args,
+            outcome: row.outcome,
+            error: row.error,
+            run_id: row.run_id,
+            session: row.session,
+            turn: row.turn,
+            turn_label: row.turn_label,
+        }
+    }
+}
+
 /// One answer of `/api/activity`: the rows, the cursor to ask after them, whether the record
 /// continues, and the server-computed counts of the whole window so the header never goes stale.
 #[derive(Debug, Serialize)]
@@ -676,19 +728,6 @@ impl GroupCounts {
     }
 }
 
-/// The filter group of a tool, the taxonomy the old transcript used.
-pub(crate) fn tool_group(tool: &str) -> &'static str {
-    if tool.starts_with("runs.") {
-        "runs"
-    } else if tool.starts_with("terminal.") {
-        "terminal"
-    } else if tool.starts_with("files.") {
-        "files"
-    } else {
-        "other"
-    }
-}
-
 /// The old transcript's one-line description of a tool; an unknown tool has none.
 pub(crate) fn tool_verb(tool: &str) -> &'static str {
     match tool {
@@ -719,7 +758,7 @@ pub(crate) fn tool_verb(tool: &str) -> &'static str {
 /// The pairing is the panel's (one `begin` and its `end`), and the order of the row's `begin` line
 /// is its `seq`. An `end` the pairing left over is still a fact and becomes an `unknown` row, as the
 /// old transcript's addition of a lone `end` did.
-pub(crate) fn rows(audit: &[Value], now_ms: u64) -> Vec<ActivityRow> {
+pub(crate) fn rows(audit: &[Value], now_ms: u64, boot: u64) -> Vec<ActivityRow> {
     let calls = panel::call_pairs(audit);
     let seqs = line_seqs(audit);
     let mut consumed = vec![false; audit.len()];
@@ -735,7 +774,7 @@ pub(crate) fn rows(audit: &[Value], now_ms: u64) -> Vec<ActivityRow> {
         }
         let begin_seq = seqs[begin_index];
         let end_seq = end_index.map(|index| seqs[index]);
-        if let Some(row) = call_row(begin, *end, begin_seq, end_seq, now_ms) {
+        if let Some(row) = call_row(begin, *end, begin_seq, end_seq, now_ms, boot) {
             rows.push(row);
         }
     }
@@ -747,7 +786,7 @@ pub(crate) fn rows(audit: &[Value], now_ms: u64) -> Vec<ActivityRow> {
         if line.get("event").and_then(Value::as_str) != Some("end") {
             continue;
         }
-        if let Some(row) = orphan_row(line, seqs[index], Some(seqs[index])) {
+        if let Some(row) = orphan_row(line, seqs[index], Some(seqs[index]), boot) {
             rows.push(row);
         }
     }
@@ -795,6 +834,97 @@ fn line_index(audit: &[Value], line: &Value) -> Option<usize> {
         .position(|candidate| std::ptr::eq(candidate, line))
 }
 
+struct ActivityTimeFormatter;
+
+impl TimeFormatter for ActivityTimeFormatter {
+    fn time(&self, at_ms: u64) -> Option<String> {
+        panel::local_at(at_ms).map(|at| at.format("%H:%M:%S").to_string())
+    }
+
+    fn date_time(&self, at_ms: u64) -> Option<String> {
+        Some(crate::store::format_utc(at_ms / 1_000))
+    }
+}
+
+/// Adapt one canonical record without letting an unrepresentable local instant become a blank row.
+fn activity_row(
+    record: &CanonicalActivityRecordV1,
+    time: &dyn TimeFormatter,
+) -> Option<ActivityRow> {
+    time.time(record.event.at_ms)?;
+    ActivityProfileAdapter::adapt(record, time)
+        .ok()
+        .map(ActivityRow::from)
+}
+
+fn text_option(line: &Value, key: &str) -> Option<String> {
+    line.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// The transcript's exact source facts in the shared canonical shape. Its public identity remains
+/// the boot/sequence cursor, and canonical records carry that same real process boot.
+fn canonical_call_record(
+    begin: &Value,
+    end: Option<&Value>,
+    seq: u64,
+    end_seq: Option<u64>,
+    now_ms: u64,
+    boot: u64,
+) -> Option<CanonicalActivityRecordV1> {
+    let tool = begin
+        .get("tool")
+        .and_then(Value::as_str)
+        .filter(|tool| !tool.is_empty())?;
+    let id = begin.get("id").and_then(Value::as_u64)?;
+    let at_ms = begin.get("ts_ms").and_then(Value::as_u64)?;
+    let args = text(begin, "args");
+    let outcome = end.map(|end| text(end, "outcome")).unwrap_or_default();
+    let duration_ms = match end {
+        Some(end) => end
+            .get("ts_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(at_ms)
+            .saturating_sub(at_ms),
+        None => now_ms.saturating_sub(at_ms),
+    };
+    let session = crate::activity_contract::activity_session(tool, &args);
+    let source_boot = boot.to_string();
+    let key = format!("{source_boot}:{id}");
+
+    Some(CanonicalActivityRecordV1 {
+        event: crate::activity_contract::ActivityEventV1 {
+            key,
+            source_boot,
+            call_id: Some(id),
+            source_seq: seq,
+            end_seq,
+            at_ms,
+            ended_at_ms: end.and_then(|end| end.get("ts_ms").and_then(Value::as_u64)),
+            tool: tool.to_owned(),
+            group: ResourceGroup::from_tool(tool),
+            summary: tool_verb(tool).to_owned(),
+            status: crate::activity_contract::call_status(
+                begin.get("decision").and_then(Value::as_str),
+                end.is_some(),
+                end.and_then(|line| line.get("ok").and_then(Value::as_bool)),
+            ),
+            session: (!session.is_empty()).then_some(session),
+            txn: text_option(begin, "txn").or_else(|| end.and_then(|end| text_option(end, "txn"))),
+            args_summary: Some(args.clone()),
+            outcome_summary: (!outcome.is_empty()).then_some(outcome.clone()),
+            actor: None,
+        },
+        decision: text_option(begin, "decision"),
+        transport: text_option(begin, "transport"),
+        args,
+        outcome,
+        error_kind: end.and_then(|end| text_option(end, "error_kind")),
+        run_id: end.and_then(|end| text_option(end, "run_id")),
+        duration_ms,
+        started: crate::store::format_utc(at_ms / 1_000),
+    })
+}
+
 /// One paired call as a row, or `None` when the begin line carries no tool, instant or local time.
 fn call_row(
     begin: &Value,
@@ -802,100 +932,62 @@ fn call_row(
     seq: u64,
     end_seq: Option<u64>,
     now_ms: u64,
+    boot: u64,
 ) -> Option<ActivityRow> {
-    let tool = begin
-        .get("tool")
-        .and_then(Value::as_str)
-        .filter(|tool| !tool.is_empty())?;
-    let at_ms = begin.get("ts_ms").and_then(Value::as_u64)?;
-    let at = panel::local_at(at_ms)?;
-    let args = text(begin, "args");
-    let (status, failed, duration_ms, outcome, error, run_id, running) = match end {
-        Some(end) => {
-            let ok = end.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            let end_ms = end.get("ts_ms").and_then(Value::as_u64).unwrap_or(at_ms);
-            (
-                if ok { "ok" } else { "failed" },
-                !ok,
-                end_ms.saturating_sub(at_ms),
-                text(end, "outcome"),
-                text(end, "error_kind"),
-                text(end, "run_id"),
-                false,
-            )
-        }
-        // The instant is the read's, not the row's: the page says "running", never an outcome.
-        None => (
-            "running",
-            false,
-            now_ms.saturating_sub(at_ms),
-            String::new(),
-            String::new(),
-            String::new(),
-            true,
-        ),
-    };
-
-    Some(ActivityRow {
-        id: begin.get("id").and_then(Value::as_u64)?,
-        seq,
-        end_seq,
-        at_ms,
-        time: at.format("%H:%M:%S").to_string(),
-        started: crate::store::format_utc(at_ms / 1_000),
-        duration_ms,
-        running,
-        tool: tool.to_owned(),
-        verb: tool_verb(tool).to_owned(),
-        group: tool_group(tool).to_owned(),
-        decision: text(begin, "decision"),
-        status: status.to_owned(),
-        failed,
-        caller: text(begin, "transport"),
-        session: session_of(tool, &args),
-        args,
-        outcome,
-        error,
-        run_id,
-        turn: false,
-        turn_label: String::new(),
-    })
+    let record = canonical_call_record(begin, end, seq, end_seq, now_ms, boot)?;
+    activity_row(&record, &ActivityTimeFormatter)
 }
 
 /// The `end` the pairing could not attach to a `begin` in the window.
 ///
 /// Its tool is genuinely unknown — the begin line that named it is not here — so the row says
 /// `unknown` and groups under `other`. The outcome fields are the end line's own; nothing is inferred.
-fn orphan_row(line: &Value, seq: u64, end_seq: Option<u64>) -> Option<ActivityRow> {
+fn canonical_orphan_record(
+    line: &Value,
+    seq: u64,
+    end_seq: Option<u64>,
+    boot: u64,
+) -> Option<CanonicalActivityRecordV1> {
     let id = line.get("id").and_then(Value::as_u64)?;
     let at_ms = line.get("ts_ms").and_then(Value::as_u64)?;
-    let at = panel::local_at(at_ms)?;
     let ok = line.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let outcome = text(line, "outcome");
+    let source_boot = boot.to_string();
+    let key = format!("{source_boot}:{id}");
 
-    Some(ActivityRow {
-        id,
-        seq,
-        end_seq,
-        at_ms,
-        time: at.format("%H:%M:%S").to_string(),
-        started: crate::store::format_utc(at_ms / 1_000),
-        duration_ms: 0,
-        running: false,
-        tool: "unknown".to_owned(),
-        verb: String::new(),
-        group: "other".to_owned(),
-        decision: String::new(),
-        status: if ok { "ok" } else { "failed" }.to_owned(),
-        failed: !ok,
-        caller: text(line, "transport"),
+    Some(CanonicalActivityRecordV1 {
+        event: crate::activity_contract::ActivityEventV1 {
+            key,
+            source_boot,
+            call_id: Some(id),
+            source_seq: seq,
+            end_seq,
+            at_ms,
+            ended_at_ms: Some(at_ms),
+            tool: "unknown".to_owned(),
+            group: ResourceGroup::from_tool("unknown"),
+            summary: String::new(),
+            status: crate::activity_contract::call_status(None, true, Some(ok)),
+            session: None,
+            txn: text_option(line, "txn"),
+            args_summary: None,
+            outcome_summary: (!outcome.is_empty()).then_some(outcome.clone()),
+            actor: None,
+        },
+        decision: None,
+        transport: text_option(line, "transport"),
         args: String::new(),
-        outcome: text(line, "outcome"),
-        error: text(line, "error_kind"),
-        run_id: text(line, "run_id"),
-        session: String::new(),
-        turn: false,
-        turn_label: String::new(),
+        outcome,
+        error_kind: text_option(line, "error_kind"),
+        run_id: text_option(line, "run_id"),
+        duration_ms: 0,
+        started: crate::store::format_utc(at_ms / 1_000),
     })
+}
+
+fn orphan_row(line: &Value, seq: u64, end_seq: Option<u64>, boot: u64) -> Option<ActivityRow> {
+    let record = canonical_orphan_record(line, seq, end_seq, boot)?;
+    activity_row(&record, &ActivityTimeFormatter)
 }
 
 /// One string field of an audit line, or the empty string when it did not write one.
@@ -904,15 +996,6 @@ fn text(line: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned()
-}
-
-/// The session a `terminal.*` begin line named, if any.
-fn session_of(tool: &str, args: &str) -> String {
-    if tool.starts_with("terminal.") {
-        args.strip_prefix("session=").unwrap_or("").to_owned()
-    } else {
-        String::new()
-    }
 }
 
 /// Marks the rows that start a turn and gives every row its turn's label.
@@ -1383,18 +1466,30 @@ fn expanded_id(facts: &ActivityFacts, groups: &[&LedgerGroup]) -> Option<String>
 /// One rule, five steps. A `?session` the record does not know selects nothing: the caller says it
 /// is not in this record rather than substituting another session for it.
 pub(crate) fn selected_session(facts: &ActivityFacts) -> Option<String> {
-    if let Some(id) = &facts.selected_session {
-        return record_names_session(facts, id).then(|| id.clone());
+    select_session(
+        &facts.sessions,
+        &facts.txns,
+        facts.selected_session.as_deref(),
+    )
+}
+
+/// The shared Session-selection rule: explicit known Session, working live Session, newest live
+/// Session, then newest transaction-only Session. An unknown explicit id selects nothing.
+pub(crate) fn select_session(
+    sessions: &[panel::SessionFacts],
+    txns: &[panel::TxnFact],
+    requested: Option<&str>,
+) -> Option<String> {
+    if let Some(id) = requested {
+        return record_names_session(sessions, txns, id).then(|| id.to_owned());
     }
-    if let Some(session) = newest_live_session(facts, true) {
+    if let Some(session) = newest_live_session(sessions, true) {
         return Some(session.id.clone());
     }
-    if let Some(session) = newest_live_session(facts, false) {
+    if let Some(session) = newest_live_session(sessions, false) {
         return Some(session.id.clone());
     }
-    facts
-        .txns
-        .iter()
+    txns.iter()
         .filter(|txn| txn.session.is_some())
         .max_by(|left, right| {
             left.started_at_ms
@@ -1405,19 +1500,22 @@ pub(crate) fn selected_session(facts: &ActivityFacts) -> Option<String> {
 }
 
 /// Whether the record knows a session: a live session's own id, or a ledger group naming it.
-fn record_names_session(facts: &ActivityFacts, id: &str) -> bool {
-    facts.sessions.iter().any(|session| session.id == id)
-        || facts
-            .txns
-            .iter()
-            .any(|txn| txn.session.as_deref() == Some(id))
+fn record_names_session(
+    sessions: &[panel::SessionFacts],
+    txns: &[panel::TxnFact],
+    id: &str,
+) -> bool {
+    sessions.iter().any(|session| session.id == id)
+        || txns.iter().any(|txn| txn.session.as_deref() == Some(id))
 }
 
 /// The live session with the newest `last_call_at_ms`; with `working_only`, one that has an open
 /// transaction. A session with no recorded call is the oldest, and the id breaks the tie.
-fn newest_live_session(facts: &ActivityFacts, working_only: bool) -> Option<&panel::SessionFacts> {
-    facts
-        .sessions
+fn newest_live_session(
+    sessions: &[panel::SessionFacts],
+    working_only: bool,
+) -> Option<&panel::SessionFacts> {
+    sessions
         .iter()
         .filter(|session| session.alive)
         .filter(|session| !working_only || session.open_txn.is_some())
@@ -1489,32 +1587,36 @@ fn effects(steps: &[LedgerStep]) -> Effects {
     effects
 }
 
-/// The selected session's four numbers, under the goal: its transactions, the receipts' calls and
-/// refusals, and the successful writes its own steps show in this window.
+/// The selected session's five numbers, under the goal: its transactions, the receipts' calls,
+/// failures and refusals, and the successful writes its own steps show in this window.
 struct SessionTotals {
     transactions: usize,
     calls: u64,
+    failures: u64,
     refusals: u64,
     files_written: usize,
 }
 
-/// Sum the selected session's groups. Calls and refusals are each retained receipt's own totals;
-/// a group without a retained receipt contributes only what this window observed.
+/// Sum the selected session's groups. Calls, failures and refusals are each retained receipt's own
+/// totals; a group without a retained receipt contributes only what this window observed.
 fn session_totals(groups: &[&LedgerGroup]) -> SessionTotals {
     let mut totals = SessionTotals {
         transactions: groups.len(),
         calls: 0,
+        failures: 0,
         refusals: 0,
         files_written: 0,
     };
     for group in groups {
         if group.retained {
             totals.calls += group.calls;
+            totals.failures += group.failures;
             totals.refusals += group.refusals;
         } else {
             // The plan pins this window fallback as the missing-receipt contract, even though
             // today's orphan groups carry no session and so never reach it.
             totals.calls += group.window_calls as u64;
+            totals.failures += group.window_failures as u64;
             totals.refusals += group.window_refusals as u64;
         }
         totals.files_written += effects(&group.steps).files_written;
@@ -1526,8 +1628,9 @@ fn session_totals(groups: &[&LedgerGroup]) -> SessionTotals {
 ///
 /// A session with a goal gets it as the title with its author; a session without
 /// one says so in the body face; and a machine with no session says which absence it is — never a
-/// transaction's purpose promoted to a goal. A selected session also gets its totals under the goal
-/// meta: the four numbers its own transactions, receipts and writes add up to.
+/// transaction's purpose promoted to a goal. A selected session also gets its totals under the goal:
+/// the numbers its own transactions, receipts and writes add up to, labelled as the session's so the
+/// page cannot be read as repeating one transaction's counts at two scales.
 fn goal_block(
     facts: &ActivityFacts,
     selected: Option<&str>,
@@ -1590,15 +1693,18 @@ fn goal_block(
             @if let Some(totals) = totals {
                 p
                     class="goal-totals"
-                    title="calls and refusals are the receipts' totals; files written are the successful `files.write` calls in this window."
+                    title="calls, failures and refusals are the receipts' totals; files written are the successful `files.write` calls in this window."
                 {
+                    span class="goal-totals-label" { "Session totals" }
+                    " — "
                     (count_noun(totals.transactions as u64, "transaction")) " · "
                     (count_noun(totals.calls, "call")) " · "
+                    (count_noun(totals.failures, "failure")) " · "
                     (totals.refusals) " refused · "
                     (count_noun(totals.files_written as u64, "file")) " written"
                 }
                 p class="goal-source" data-text-role="meta" {
-                    "Calls and refusals are receipt totals; files written are successful writes observed in this window."
+                    "Calls, failures and refusals are receipt totals; files written are successful writes observed in this window."
                 }
             }
         }
@@ -1620,6 +1726,11 @@ fn no_session_line(facts: &ActivityFacts, missing: Option<&str>) -> Markup {
             h1 class="goal-missing" { "Session " (id) " is not in this record." }
         } @else if facts.audit.is_none() {
             h1 class="goal-none" { "The record is unreadable." }
+            // The page has to say what it cannot know; the ledger cannot carry this sentence
+            // because an unreadable record selects no session and draws no ledger.
+            p class="goal-source" data-text-role="meta" {
+                "The device's audit could not be read, so this page cannot say what the session did."
+            }
         } @else if has_rows {
             h1 class="goal-none" {
                 "No session on this machine — the work in this record names no session."
@@ -1703,7 +1814,11 @@ fn ledger_entry(
                 }
             }
             @if expanded && refusals > 0 {
-                p class="current-refusal" { (refusals) " refused · " (count_noun(failures, "failure")) " recorded for this work." }
+                // A refusal is not a call that ran and failed: name it, and say why its count is
+                // separate, instead of printing a failure number beside it.
+                p class="current-refusal" {
+                    (count_noun(refusals, "refusal")) " recorded for this work. A refused call never reaches the command."
+                }
             }
             @if expanded {
                 (work_observation(group))
@@ -1721,8 +1836,25 @@ fn ledger_entry(
 }
 
 /// Display the existing Rust effects and counts without interpreting generic success as proof.
+///
+/// The window counts are printed only when they are not the same numbers the entry's summary line
+/// already carries: a receipt's totals and the rows in the bounded window can differ, and then the
+/// difference is what a reader must see. When they agree the repeated line only restated the
+/// summary at a third scale, so it is left out. A group without a receipt has no totals to compare:
+/// its summary line already says "<n> calls in this window", so only observed failures/refusals —
+/// which the summary cannot carry — earn the line.
 fn work_observation(group: &LedgerGroup) -> Markup {
     let counted = effects(&group.steps);
+    let window_differs = group.window_calls as u64 != group.calls
+        || group.window_failures as u64 != group.failures
+        || group.window_refusals as u64 != group.refusals;
+    let window_shows_what_the_summary_cannot =
+        !group.retained && (group.window_failures > 0 || group.window_refusals > 0);
+    let show_window_counts = if group.retained {
+        window_differs
+    } else {
+        window_shows_what_the_summary_cannot
+    };
     html! {
         div class="work-observation" {
             p class="effects-label" { "Observed in this work" }
@@ -1742,9 +1874,11 @@ fn work_observation(group: &LedgerGroup) -> Markup {
                     @if !step.outcome.is_empty() { " · " (step.outcome) }
                 }
             }
-            p class="observed" {
-                "Observed in this window: " (count_noun(group.window_calls as u64, "call")) " · "
-                (count_noun(group.window_failures as u64, "failure")) " · " (group.window_refusals) " refused"
+            @if show_window_counts {
+                p class="observed" {
+                    "Observed in this window: " (count_noun(group.window_calls as u64, "call")) " · "
+                    (count_noun(group.window_failures as u64, "failure")) " · " (group.window_refusals) " refused"
+                }
             }
         }
     }
@@ -1811,10 +1945,13 @@ fn ledger_spread(group: &LedgerGroup) -> Markup {
                             "This transaction's calls are still in the audit, but this process holds no receipt for it (it ended before a restart, or the receipt was evicted)."
                         }
                         @if group.window_calls > 0 {
-                            p class="receipt-pending" {
-                                (count_noun(group.window_calls as u64, "call"))
-                                " in this window · "
-                                (count_noun(group.window_failures as u64, "failure"))
+                            p class="receipt-clear" {
+                                (count_noun(group.window_calls as u64, "call")) " in this window"
+                                @if group.window_failures > 0 {
+                                    span class="receipt-alert" {
+                                        " · " (count_noun(group.window_failures as u64, "failure"))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1824,9 +1961,14 @@ fn ledger_spread(group: &LedgerGroup) -> Markup {
                         p class="receipt-dim" {
                             "The transaction is still working. Nothing is closed on the page until the AI commits or aborts."
                         }
-                        p class="receipt-pending" {
-                            (count_noun(group.failures, "failure"))
-                            " so far · " (group.refusals) " refused"
+                        @if group.failures > 0 || group.refusals > 0 {
+                            p class="receipt-pending" {
+                                (count_noun(group.failures, "failure"))
+                                " so far · " (group.refusals) " refused"
+                            }
+                        } @else {
+                            // A zero is not a warning: a clean working transaction reads calm.
+                            p class="receipt-clear" { "No failures or refusals so far." }
                         }
                     }
                 } @else {
@@ -1944,7 +2086,15 @@ fn ledger_rail(facts: &ActivityFacts, selected: Option<&str>) -> Markup {
             h2 class="rail-label" { "Device sessions" }
             div class="session-selector" {
             @if known.is_empty() {
-                p class="rail-none" { "No session on this machine." }
+                // An unreadable record has no session list to report; saying "none" there would
+                // print an unknown as an absence. A record with rows but no session names none.
+                @if facts.audit.is_none() {
+                    p class="rail-none" { "The session list is unavailable — the record is unreadable." }
+                } @else if rows > 0 {
+                    p class="rail-none" { "No session is named in this record." }
+                } @else {
+                    p class="rail-none" { "No session on this machine." }
+                }
             } @else {
                 @for (id, session) in &known {
                     @let live = session.is_some_and(|session| session.alive);
@@ -2023,7 +2173,6 @@ fn session_ledger(
         (Some(_), true) => "empty",
         (Some(_), false) => "rows",
     };
-    let live = facts.sessions.iter().find(|session| session.id == id);
     let earlier: Vec<_> = members
         .iter()
         .filter(|group| expanded != Some(group.id.as_str()))
@@ -2040,10 +2189,9 @@ fn session_ledger(
         .sum();
     html! {
         section id="ledger" class="ledger" data-state=(state) data-session=(id) data-transactions=(members.len()) {
-            p class="ledger-group-head" {
-                "Current work · Session " span class="mono" { (id) }
-                @if let Some(session) = live { " · " span class="ledger-group-note" { (session.holder) } }
-            }
+            // A section label, not a run-on sentence: the session and its holder are stated once in
+            // the goal meta, and "current work" is false for a committed or aborted transaction.
+            h2 class="ledger-group-head" { "Transactions" }
             @if state == "unreadable" {
                 p class="ledger-empty" {
                     b { "The record is unreadable." }
@@ -2131,11 +2279,11 @@ fn other_activity(
             }
             @if !machine.is_empty() {
                 section class="ledger-machine" data-group="machine" {
-                    h2 class="ledger-group-head" {
-                        "Machine"
-                        span class="ledger-group-note" {
-                            "the console, the panel, the install door — and receipts from before this rule"
-                        }
+                    h2 class="ledger-group-head" { "Machine" }
+                    // The note is its own line: an inline span after a heading concatenates into
+                    // one run-on sentence ("Machine the console, the panel…").
+                    p class="ledger-group-note" {
+                        "The console, the panel, the install door — and receipts from before this rule."
                     }
                     @for group in &machine {
                         (ledger_entry(group, expanded.as_deref() == Some(group.id.as_str()), selected, facts.selected_txn.as_deref() == Some(group.id.as_str()), &facts.panel_token))
@@ -2144,10 +2292,8 @@ fn other_activity(
             }
             @if !unscoped.is_empty() {
                 section class="ledger-unscoped" data-group="unscoped" {
-                    h2 class="ledger-group-head" {
-                        "No session recorded "
-                        span class="ledger-group-note" { "the audit kept the work, not its scope" }
-                    }
+                    h2 class="ledger-group-head" { "No session recorded" }
+                    p class="ledger-group-note" { "The audit kept the work, not its scope." }
                     p class="ledger-note" {
                         "These transactions cannot say whether they worked on a session or on the machine: the receipt that carried the scope is not retained."
                     }
@@ -2176,7 +2322,7 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
     let rows = facts
         .audit
         .as_deref()
-        .map(|audit| rows(audit, facts.now_ms))
+        .map(|audit| rows(audit, facts.now_ms, facts.boot))
         .unwrap_or_default();
     let page = page_of(&rows, None, MAX_ROWS, facts.boot, facts.truncated);
     let state = match (&facts.audit, page.rows.is_empty()) {
@@ -2496,10 +2642,52 @@ pub(crate) fn duration_text(duration_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::activity_contract::{
+        CallStatus, CanonicalActivityRecordV1, ResourceGroup, TimeFormatter,
+        WorkspaceProfileAdapter,
+    };
+    use serde::Deserialize;
     use serde_json::{json, Value};
+    use std::collections::BTreeMap;
 
     const BOOT: u64 = 1_761_566_400_000;
     const NOW: u64 = BOOT + 600_000;
+
+    #[derive(Deserialize)]
+    struct ActivityProfileFixture {
+        canonical: CanonicalActivityRecordV1,
+        time_labels: BTreeMap<String, ActivityTimeLabel>,
+        expected_activity: Value,
+    }
+
+    #[derive(Clone, Deserialize)]
+    struct ActivityTimeLabel {
+        time: String,
+        date_time: String,
+    }
+
+    struct ActivityFixtureTimeFormatter(BTreeMap<u64, ActivityTimeLabel>);
+
+    impl ActivityFixtureTimeFormatter {
+        fn from_labels(labels: &BTreeMap<String, ActivityTimeLabel>) -> Self {
+            Self(
+                labels
+                    .iter()
+                    .map(|(at_ms, label)| (at_ms.parse::<u64>().unwrap(), label.clone()))
+                    .collect(),
+            )
+        }
+    }
+
+    impl TimeFormatter for ActivityFixtureTimeFormatter {
+        fn time(&self, at_ms: u64) -> Option<String> {
+            self.0.get(&at_ms).map(|label| label.time.clone())
+        }
+
+        fn date_time(&self, at_ms: u64) -> Option<String> {
+            self.0.get(&at_ms).map(|label| label.date_time.clone())
+        }
+    }
 
     fn transcript(audit: Vec<Value>, now: u64) -> ActivityFacts {
         ActivityFacts {
@@ -2555,6 +2743,7 @@ mod tests {
             purpose: purpose.to_owned(),
             author: "the install door".to_owned(),
             session: session.map(str::to_owned),
+            work_session: None,
             state: state.to_owned(),
             reason: None,
             started_at_ms: started,
@@ -2916,6 +3105,314 @@ mod tests {
     }
 
     #[test]
+    fn activity_adapter_preserves_the_browser_denial_fixture() {
+        let fixture: ActivityProfileFixture = serde_json::from_str(include_str!(
+            "../../activity-contract/v1/fixtures/activity-browser-refused.json"
+        ))
+        .unwrap();
+        let time = ActivityFixtureTimeFormatter::from_labels(&fixture.time_labels);
+
+        let workspace =
+            WorkspaceProfileAdapter::adapt(&fixture.canonical, &time).expect("workspace adapter");
+        assert_eq!(workspace.group, ResourceGroup::Browser);
+        assert_eq!(workspace.status, CallStatus::Refused);
+
+        let activity = activity_row(&fixture.canonical, &time).expect("Activity adapter");
+        assert_eq!(activity.group, "other");
+        assert_eq!(activity.status, "failed");
+        assert_eq!(activity.decision, "deny");
+        assert_eq!(
+            serde_json::to_value(activity).unwrap(),
+            fixture.expected_activity,
+            "the Activity wire retains every legacy field"
+        );
+    }
+
+    #[test]
+    fn activity_session_attribution_uses_the_contract_legacy_terminal_rule() {
+        let at = 1_700_000_000_000;
+        let terminal = begin(
+            1,
+            at,
+            "terminal.write",
+            Some("session=session-a command=echo fixture"),
+        );
+        let browser = begin(
+            2,
+            at,
+            "browser.open",
+            Some("session=session-a url=https://example.test"),
+        );
+        let terminal_record =
+            canonical_call_record(&terminal, None, 10, None, NOW, BOOT).expect("terminal record");
+        let browser_record =
+            canonical_call_record(&browser, None, 20, None, NOW, BOOT).expect("browser record");
+
+        assert_eq!(
+            terminal_record.event.session.as_deref(),
+            Some("session-a command=echo fixture")
+        );
+        assert_eq!(browser_record.event.session, None);
+        assert_eq!(
+            crate::activity_contract::activity_session(
+                "terminal.write",
+                "session=session-a command=echo fixture",
+            ),
+            "session-a command=echo fixture"
+        );
+        assert_eq!(
+            crate::activity_contract::activity_session(
+                "browser.open",
+                "session=session-a url=https://example.test",
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn canonical_records_use_the_real_boot_identity_without_changing_activity_wire() {
+        let at = 1_700_000_000_000;
+        let begin = begin(7, at, "terminal.write", None);
+        let end = end(7, at, true, None);
+        let first = canonical_call_record(&begin, None, 10, None, NOW, BOOT)
+            .expect("first boot's canonical call");
+        let second = canonical_call_record(&begin, None, 10, None, NOW, BOOT + 1)
+            .expect("second boot's canonical call");
+        let first_orphan = canonical_orphan_record(&end, 20, Some(20), BOOT)
+            .expect("first boot's canonical orphan");
+        let second_orphan = canonical_orphan_record(&end, 20, Some(20), BOOT + 1)
+            .expect("second boot's canonical orphan");
+
+        assert_eq!(first.event.source_boot, BOOT.to_string());
+        assert_eq!(first.event.key, format!("{BOOT}:7"));
+        assert_eq!(second.event.source_boot, (BOOT + 1).to_string());
+        assert_eq!(second.event.key, format!("{}:7", BOOT + 1));
+        assert_ne!(first.event.key, second.event.key);
+        assert_ne!(first_orphan.event.key, second_orphan.event.key);
+        assert_eq!(first.event.call_id, Some(7));
+        assert_eq!(second.event.call_id, Some(7));
+
+        let time = ActivityFixtureTimeFormatter(BTreeMap::from([(
+            at,
+            ActivityTimeLabel {
+                time: "10:00:00".to_owned(),
+                date_time: "2023-11-14T22:13:20Z".to_owned(),
+            },
+        )]));
+        let first_wire = serde_json::to_value(activity_row(&first, &time).unwrap()).unwrap();
+        let second_wire = serde_json::to_value(activity_row(&second, &time).unwrap()).unwrap();
+        assert_eq!(
+            first_wire, second_wire,
+            "canonical boot identity stays out of Activity wire"
+        );
+    }
+
+    #[test]
+    fn canonical_call_records_use_contract_group_and_status_classification() {
+        let at = 1_700_000_000_000;
+        let cases = [
+            (
+                "browser.open",
+                "deny",
+                None,
+                ResourceGroup::Browser,
+                CallStatus::Refused,
+            ),
+            (
+                "terminal.write",
+                "allow",
+                None,
+                ResourceGroup::Terminal,
+                CallStatus::Running,
+            ),
+            (
+                "files.read",
+                "allow",
+                Some(true),
+                ResourceGroup::Files,
+                CallStatus::Ok,
+            ),
+            (
+                "runs.exec",
+                "ask",
+                Some(true),
+                ResourceGroup::Runs,
+                CallStatus::Refused,
+            ),
+            (
+                "mystery.tool",
+                "allow",
+                Some(false),
+                ResourceGroup::Other,
+                CallStatus::Failed,
+            ),
+        ];
+
+        for (tool, decision, ok, group, status) in cases {
+            let mut begin = begin(1, at, tool, None);
+            begin["decision"] = json!(decision);
+            let end = ok.map(|ok| {
+                json!({
+                    "id": 1,
+                    "ts_ms": at + 1_000,
+                    "event": "end",
+                    "ok": ok,
+                    "transport": "loopback",
+                })
+            });
+            let end_seq = end.as_ref().map(|_| 20);
+            let record = canonical_call_record(&begin, end.as_ref(), 10, end_seq, NOW, BOOT)
+                .expect("canonical record");
+
+            assert_eq!(record.event.group, group, "{tool}");
+            assert_eq!(record.event.status, status, "{tool}");
+            assert_eq!(
+                record.event.group,
+                crate::activity_contract::ResourceGroup::from_tool(tool),
+                "{tool}"
+            );
+            assert_eq!(
+                record.event.status,
+                crate::activity_contract::call_status(
+                    Some(decision),
+                    end.is_some(),
+                    end.as_ref()
+                        .and_then(|line| line.get("ok").and_then(Value::as_bool)),
+                ),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn transcript_rows_keep_profile_fields_turns_and_orphan_ends() {
+        let at = 1_700_000_000_000;
+        let audit = vec![
+            json!({
+                "id": 7,
+                "ts_ms": at,
+                "event": "begin",
+                "tool": "browser.open",
+                "decision": "deny",
+                "transport": "panel",
+                "args": "url=https://example.invalid/",
+            }),
+            json!({
+                "id": 7,
+                "ts_ms": at + 2_000,
+                "event": "end",
+                "ok": false,
+                "outcome": "denied by fixture policy",
+                "error_kind": "denied",
+                "transport": "panel",
+            }),
+            begin(8, at + 10_000, "runs.exec", Some("echo bounded")),
+            json!({
+                "id": 8,
+                "ts_ms": at + 11_500,
+                "event": "end",
+                "ok": true,
+                "outcome": "started",
+                "transport": "panel",
+                "run_id": "run-8",
+            }),
+            begin(9, at + 20_000, "terminal.write", Some("session=session-9")),
+            end(9, at + 20_500, true, None),
+            json!({
+                "id": 10,
+                "ts_ms": at + 30_000,
+                "event": "end",
+                "ok": false,
+                "outcome": "late failure",
+                "error_kind": "tool_failed",
+                "transport": "panel",
+                "run_id": "run-late",
+            }),
+        ];
+        let calls = rows(&audit, at + 40_000, BOOT);
+
+        assert_eq!(calls.len(), 4, "three calls and one orphan end");
+        let browser = &calls[0];
+        assert_eq!(browser.group, "other");
+        assert_eq!(browser.status, "failed");
+        assert!(browser.failed);
+        assert_eq!(browser.decision, "deny");
+        assert_eq!(browser.caller, "panel");
+        assert_eq!(browser.args, "url=https://example.invalid/");
+        assert_eq!(browser.outcome, "denied by fixture policy");
+        assert_eq!(browser.error, "denied");
+        assert_eq!(browser.run_id, "");
+        assert_eq!(browser.duration_ms, 2_000);
+        assert_eq!(browser.started, "2023-11-14T22:13:20Z");
+        assert_eq!(browser.verb, "open a browser");
+        assert!(browser.turn);
+        assert_eq!(browser.turn_label, browser.time);
+
+        let run = &calls[1];
+        assert_eq!(run.group, "runs");
+        assert_eq!(run.status, "ok");
+        assert_eq!(run.caller, "loopback");
+        assert_eq!(run.args, "echo bounded");
+        assert_eq!(run.outcome, "started");
+        assert_eq!(run.run_id, "run-8");
+        assert_eq!(run.duration_ms, 1_500);
+        assert_eq!(run.started, "2023-11-14T22:13:30Z");
+        assert_eq!(run.verb, "run a command");
+        assert!(run.turn);
+        assert_eq!(run.turn_label, run.time);
+
+        let terminal = &calls[2];
+        assert_eq!(terminal.group, "terminal");
+        assert_eq!(terminal.session, "session-9");
+        assert_eq!(terminal.verb, "type into a terminal");
+        assert_eq!(terminal.started, "2023-11-14T22:13:40Z");
+        assert!(terminal.turn);
+        assert_eq!(terminal.turn_label, terminal.time);
+
+        let orphan = &calls[3];
+        assert_eq!(orphan.tool, "unknown");
+        assert_eq!(orphan.group, "other");
+        assert_eq!(orphan.status, "failed");
+        assert_eq!(orphan.caller, "panel");
+        assert_eq!(orphan.outcome, "late failure");
+        assert_eq!(orphan.error, "tool_failed");
+        assert_eq!(orphan.run_id, "run-late");
+        assert_eq!(orphan.duration_ms, 0);
+        assert_eq!(orphan.started, "2023-11-14T22:13:50Z");
+        assert!(orphan.turn);
+        assert_eq!(orphan.turn_label, orphan.time);
+    }
+
+    #[test]
+    fn profile_adapted_rows_leave_receipt_grouping_intact() {
+        let at = BOOT + 1_000;
+        let [begin, end] = denied_call(7, at, "browser.open", "denied", "txn-browser");
+        let mut receipt = txn(
+            "txn-browser",
+            "inspect the bounded page",
+            None,
+            "committed",
+            at,
+        );
+        receipt.calls = 1;
+        receipt.refusals = 1;
+        let facts = ledger(vec![begin, end], vec![receipt], Vec::new(), None);
+
+        let record = super::ledger(&facts);
+        assert_eq!(record.groups.len(), 1, "the call stays with its receipt");
+        let group = &record.groups[0];
+        assert!(group.retained);
+        assert_eq!(group.state, "committed");
+        assert_eq!(group.purpose, "inspect the bounded page");
+        assert_eq!(group.steps.len(), 1);
+        assert_eq!(group.steps[0].status, "failed");
+        assert!(group.steps[0].refused);
+        assert_eq!(group.window_calls, 1);
+        assert_eq!(group.window_failures, 1);
+        assert_eq!(group.window_refusals, 1);
+    }
+
+    #[test]
     fn the_transcript_page_renders_calls_and_turns_from_the_audit() {
         let at = BOOT + 1_000;
         let audit = vec![
@@ -3076,7 +3573,7 @@ mod tests {
     fn a_begin_without_an_end_is_a_running_row() {
         let at = BOOT + 1_000;
         let audit = vec![begin(1, at, "runs.exec", Some("sleep 5"))];
-        let calls = rows(&audit, at + 2_500);
+        let calls = rows(&audit, at + 2_500, BOOT);
         assert!(
             calls[0].end_seq.is_none(),
             "a running row has no end sequence"
@@ -3120,7 +3617,7 @@ mod tests {
             end(1, at + 100, true, None),
             begin(2, at + 1_000, "runs.exec", Some("slow")),
         ];
-        let first_calls = rows(&first_audit, at + 1_500);
+        let first_calls = rows(&first_audit, at + 1_500, BOOT);
         let first = page_of(&first_calls, Some(0), 2, BOOT, false);
         assert_eq!(
             first.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
@@ -3148,7 +3645,7 @@ mod tests {
             end(4, at + 3_100, true, None),
             end(2, at + 8_000, true, None),
         ];
-        let calls = rows(&later_audit, at + 20_000);
+        let calls = rows(&later_audit, at + 20_000, BOOT);
         let second = page_of(&calls, Some(after), 2, BOOT, false);
         let ids: Vec<u64> = second.rows.iter().map(|row| row.id).collect();
         let new_begins = second.rows.iter().filter(|row| row.seq > after).count();
@@ -3192,7 +3689,7 @@ mod tests {
             audit.push(begin(index, at, "files.list", None));
             audit.push(end(index, at + 100, true, None));
         }
-        let calls = rows(&audit, BOOT + 300_000);
+        let calls = rows(&audit, BOOT + 300_000, BOOT);
         assert_eq!(calls.len(), 250);
 
         let newest_one = page_of(&calls, None, 0, BOOT, false);
@@ -3326,6 +3823,12 @@ mod tests {
             r#"name="panel_token" value="{}""#,
             facts.panel_token
         )));
+        assert!(
+            form.contains(r#"class="txn-abort""#)
+                && form.contains(r#"id="txn-abort-hint-txn-working""#)
+                && form.contains(r#"aria-describedby="txn-abort-hint-txn-working""#),
+            "the destructive form carries its danger surface and binds the consequence to the button: {form}"
+        );
         assert_eq!(html.matches(r#"action="/api/panel/txns/"#).count(), 1);
         for id in ["txn-committed", "txn-aborted", "txn-unretained"] {
             assert!(
@@ -3384,6 +3887,15 @@ mod tests {
             !html[older..=open_tag_end].contains(" open"),
             "the secondary section is collapsed by default: {}",
             &html[older..=open_tag_end]
+        );
+        // The group heading and its note are separate lines: an inline span after the h2 would
+        // concatenate into "Machine the console, the panel…".
+        assert!(
+            html.contains(r#"<h2 class="ledger-group-head">Machine</h2>"#)
+                && html.contains(
+                    r#"<p class="ledger-group-note">The console, the panel, the install door — and receipts from before this rule.</p>"#
+                ),
+            "the machine group names its scope on its own line: {html}"
         );
     }
 
@@ -3672,6 +4184,90 @@ mod tests {
             html.contains("No receipt yet") && html.contains("1 failure so far"),
             "a working transaction has no receipt, and its failure count is the window's: {html}"
         );
+    }
+
+    /// A zero is not an alarm and a repeated number is not evidence: a clean working transaction's
+    /// Left block reads calm and the entry does not restate the summary counts, while a refused call
+    /// makes the window line appear (its numbers differ from the receipt's) and the failure count
+    /// keeps the error colour.
+    #[test]
+    fn counts_are_printed_at_one_scale_unless_the_window_differs() {
+        let at = BOOT + 10_000;
+        let mut clean = txn("txn-1", "fix the parser", Some("session-1"), "working", at);
+        clean.calls = 1;
+        let html = page(&ledger(
+            vec![
+                tagged_begin(
+                    11,
+                    at + 1_000,
+                    "terminal.run",
+                    Some("session=session-1"),
+                    "txn-1",
+                ),
+                tagged_end(11, at + 1_500, true, "txn-1"),
+            ],
+            vec![clean],
+            vec![session_facts("session-1", "the operator", true)],
+            None,
+        ))
+        .into_string();
+        assert!(
+            html.contains(r#"<p class="receipt-clear">No failures or refusals so far.</p>"#),
+            "a clean working transaction reads calm: {html}"
+        );
+        assert!(
+            !html.contains(r#"class="receipt-pending""#)
+                && !html.contains("Observed in this window:"),
+            "zero is not an alarm and the summary is not repeated: {html}"
+        );
+
+        let mut refused_facts = ledger(
+            denied_call(11, at + 1_000, "terminal.run", "txn_required", "txn-1").to_vec(),
+            vec![txn(
+                "txn-1",
+                "fix the parser",
+                Some("session-1"),
+                "working",
+                at,
+            )],
+            vec![session_facts("session-1", "the operator", true)],
+            None,
+        );
+        refused_facts.txns[0].calls = 0;
+        refused_facts.txns[0].refusals = 1;
+        let html = page(&refused_facts).into_string();
+        assert!(
+            html.contains("Observed in this window: 1 call · 1 failure · 1 refused"),
+            "the window line returns when its counts differ from the receipt's: {html}"
+        );
+        assert!(
+            html.contains(r#"<p class="receipt-pending">0 failures so far · 1 refused</p>"#),
+            "a recorded refusal is a problem: {html}"
+        );
+    }
+
+    /// The ledger's section label is not a run-on sentence and does not call finished work current:
+    /// the session and holder already stand in the goal meta, and the ending says which work it is.
+    #[test]
+    fn the_ledger_labels_the_transactions_without_calling_ended_work_current() {
+        let at = BOOT + 10_000;
+        for state in ["working", "committed", "aborted"] {
+            let html = page(&ledger(
+                Vec::new(),
+                vec![txn("txn-1", "publish", Some("session-1"), state, at)],
+                vec![session_facts("session-1", "the operator", true)],
+                None,
+            ))
+            .into_string();
+            assert!(
+                html.contains(r#"<h2 class="ledger-group-head">Transactions</h2>"#),
+                "{state}: the ledger is labelled at its own level: {html}"
+            );
+            assert!(
+                !html.contains("Current work"),
+                "{state}: a held record is not automatically current work: {html}"
+            );
+        }
     }
 
     #[test]
@@ -4121,9 +4717,16 @@ mod tests {
             !html.contains("Committed.") && !html.contains("Aborted."),
             "a receipt the process does not hold declares no outcome: {html}"
         );
+        let orphan_entry = {
+            let start = html
+                .find(r#"data-txn="txn-9""#)
+                .expect("the orphan entry is drawn");
+            let rest = &html[start..];
+            &rest[..rest.find("</article>").expect("the entry closes")]
+        };
         assert!(
-            !html.contains("0 calls · 0 failures"),
-            "no count is invented for a missing receipt: {html}"
+            !orphan_entry.contains("0 calls · 0 failures") && !orphan_entry.contains("0 calls"),
+            "no count is invented for a missing receipt: {orphan_entry}"
         );
         // The claim is retained in the tail even when the receipt is not: the purpose and its
         // author are shown, and only the receipt is missing.
@@ -4141,6 +4744,152 @@ mod tests {
         assert!(
             !html.contains(r#"data-group="machine""#) && html.contains(r#"data-group="unscoped""#),
             "an orphan's scope is unknown, so it is not guessed into Machine: {html}"
+        );
+        assert!(
+            html.contains(r#"<h2 class="ledger-group-head">No session recorded</h2>"#)
+                && html.contains(
+                    r#"<p class="ledger-group-note">The audit kept the work, not its scope.</p>"#
+                ),
+            "the group heading and its note are separate lines: {html}"
+        );
+    }
+
+    /// An unreadable record must say what it cannot know: the body states the consequence, and the
+    /// rail calls its own list unavailable rather than printing "no session" (an unknown as an
+    /// absence).
+    #[test]
+    fn an_unreadable_record_says_the_session_list_is_unknown() {
+        let mut facts = transcript(Vec::new(), BOOT);
+        facts.audit = None;
+        let html = page(&facts).into_string();
+        assert!(
+            html.contains(r#"<h1 class="goal-none">The record is unreadable.</h1>"#),
+            "the page states the record's state as its title: {html}"
+        );
+        assert!(
+            html.contains(
+                "The device's audit could not be read, so this page cannot say what the session did."
+            ),
+            "the unreadable state explains itself instead of leaving a bare title: {html}"
+        );
+        assert!(
+            html.contains("The session list is unavailable — the record is unreadable."),
+            "an unreadable record does not claim there is no session: {html}"
+        );
+        assert!(
+            !html.contains("No session on this machine."),
+            "unknown is not printed as absence: {html}"
+        );
+    }
+
+    /// An unknown `?session` is the page's own title, and the known sessions stay reachable in the
+    /// rail (the panel's missing-session state is the sibling of this one). The h1 carries the
+    /// page-title scale from its own rule, not from the shared `.local-workspace h1`.
+    #[test]
+    fn a_missing_session_is_the_page_title_and_the_record_still_offers_its_sessions() {
+        let at = BOOT + 10_000;
+        let mut facts = ledger(
+            vec![
+                tagged_begin(
+                    11,
+                    at + 1_000,
+                    "terminal.run",
+                    Some("session=session-1"),
+                    "txn-1",
+                ),
+                tagged_end(11, at + 1_500, true, "txn-1"),
+            ],
+            vec![txn(
+                "txn-1",
+                "fix the parser",
+                Some("session-1"),
+                "working",
+                at,
+            )],
+            vec![session_facts("session-1", "the operator", true)],
+            None,
+        );
+        facts.selected_session = Some("session-missing".to_owned());
+        let html = page(&facts).into_string();
+
+        assert!(
+            html.contains(
+                r#"<h1 class="goal-missing">Session session-missing is not in this record.</h1>"#
+            ),
+            "the missing session is stated as the document's title: {html}"
+        );
+        assert!(
+            html.contains(r#"data-missing-session="session-missing""#),
+            "the state is declared in the goal block: {html}"
+        );
+        assert!(
+            !html.contains("Session totals"),
+            "no totals are summed for a session the record does not know: {html}"
+        );
+        assert!(
+            !html.contains(r#"id="ledger""#),
+            "no ledger is drawn for a session the record does not know: {html}"
+        );
+        assert!(
+            html.contains(r#"href="?session=session-1""#),
+            "the known session remains reachable in the rail: {html}"
+        );
+        // The state must not depend on the shared `.local-workspace h1` rule winning by cascade.
+        // A selector list does NOT pool specificity: `.goal-title.none, .goal-none, .goal-missing`
+        // left the missing h1 at (0,1,0) — still weaker than `.local-workspace h1` (0,1,1) — so the
+        // sizes matched only while the shared rule declared the same token. Every variant now has
+        // an own scoped selector, `.goal <variant>`, i.e. (0,2,0).
+        let missing_scale = rule(STYLES, ".goal .goal-missing");
+        assert!(
+            missing_scale.contains("font-size:var(--fs-xl)"),
+            "the missing-session h1 wins its page-title scale itself: {missing_scale}"
+        );
+        let missing_colour = rule(STYLES, ".goal .goal-missing { color");
+        assert!(
+            missing_colour.contains("color:var(--error);"),
+            "the missing-session h1 is the alarm colour: {missing_colour}"
+        );
+        for selector in [".goal .goal-title", ".goal .goal-none"] {
+            assert!(
+                rule(STYLES, selector).contains("font-size:var(--fs-xl)"),
+                "the activity sheet states the page scale for {selector}: {STYLES}"
+            );
+        }
+        assert!(
+            !STYLES.contains(".goal-title.none, .goal-none, .goal-missing"),
+            "the losing selector-list grouping must not come back: {STYLES}"
+        );
+        assert!(
+            !STYLES.contains("\n  .goal-missing {"),
+            "no bare .goal-missing rule may carry the alarm state: {STYLES}"
+        );
+    }
+
+    /// An unretained transaction with observed failures: the Left block says the receipt is gone,
+    /// and only the non-zero failure count takes the error colour (finding 2's
+    /// `.receipt-clear` + `.receipt-alert` split).
+    #[test]
+    fn an_unretained_window_failure_is_alerted_inside_the_calm_call_count() {
+        let at = BOOT + 10_000;
+        let mut audit = Vec::new();
+        audit.extend(txn_begin(10, at, "read the installer's config", "txn-9"));
+        audit.push(tagged_begin(
+            11,
+            at + 1_000,
+            "terminal.run",
+            Some("session=session-1"),
+            "txn-9",
+        ));
+        audit.push(tagged_end(11, at + 1_100, false, "txn-9"));
+        let mut orphan = txn("txn-9", "read the installer's config", None, "unknown", at);
+        orphan.retained = false;
+        let html = page(&ledger(audit, vec![orphan], vec![], None)).into_string();
+
+        assert!(
+            html.contains(
+                r#"<p class="receipt-clear">1 call in this window<span class="receipt-alert"> · 1 failure</span></p>"#
+            ),
+            "the call count is calm and the observed failure is the alert: {html}"
         );
     }
 
@@ -4554,14 +5303,9 @@ mod tests {
         );
         let css = css_of(&html);
         assert!(
-            rule(css, ".goal-title").contains("font-family:var(--font)"),
+            rule(css, ".goal .goal-title").contains("font-family:var(--font)"),
             "a real goal is the document face: {}",
-            rule(css, ".goal-title")
-        );
-        assert!(
-            rule(css, ".goal-title.none").contains("font-family:var(--font);"),
-            "the placeholder is the body face, never a serif headline: {}",
-            rule(css, ".goal-title.none")
+            rule(css, ".goal .goal-title")
         );
     }
 
@@ -4886,6 +5630,7 @@ mod tests {
             at,
         );
         first.calls = 2;
+        first.failures = 1;
         let mut second = txn(
             "txn-2",
             "verify the suite",
@@ -4894,6 +5639,7 @@ mod tests {
             at + 30_000,
         );
         second.calls = 2;
+        second.failures = 2;
         second.refusals = 1;
         let html = page(&ledger(
             audit,
@@ -4905,7 +5651,7 @@ mod tests {
 
         assert!(
             html.contains(
-                r#"<p class="goal-totals" title="calls and refusals are the receipts' totals; files written are the successful `files.write` calls in this window.">2 transactions · 4 calls · 1 refused · 1 file written</p>"#
+                r#"<p class="goal-totals" title="calls, failures and refusals are the receipts' totals; files written are the successful `files.write` calls in this window."><span class="goal-totals-label">Session totals</span> — 2 transactions · 4 calls · 3 failures · 1 refused · 1 file written</p>"#
             ),
             "the totals are the session's receipts and its own effects: {html}"
         );
@@ -4937,7 +5683,6 @@ mod tests {
         .into_string();
 
         for line in [
-            "Observed in this window: 1 call · 1 failure · 0 refused",
             "1 failure so far · 0 refused",
             "1 transaction · 1 call",
             "1 row with no transaction",

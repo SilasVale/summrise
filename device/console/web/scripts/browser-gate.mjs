@@ -589,6 +589,8 @@ function pushEvent(name, data) {
 }
 
 const unhandledRequests = [];
+/** How many bounded `runs.status` reads the recovery case's one "Check status" press made. */
+let statusReads = 0;
 const json = (body, status = 200) => ({ status, body });
 /** A reply that is not JSON: the export's JSON Lines body and its download headers. */
 const ndjson = (body, headers, status = 200) => ({ status, body, raw: body, headers });
@@ -1002,6 +1004,34 @@ function apiReply(request, url) {
     if (name === 'runs.list') {
       return json({
         result: { content: [{ type: 'text', text: JSON.stringify([LONG_RUN, RUN]) }] }
+      });
+    }
+    // RECOVERY FIXTURE (Task 9): the bounded answer to one "Check status" press on an uncertain
+    // run. The device asserts `unknown` and copies no exit, no command, no path and no output body;
+    // `readRunStatus` must render it as the neutral "The result is not confirmed" and never a
+    // success or a fabricated exit. This is the honest status-check branch of the runs.exec case
+    // pushed on the Overview leg below.
+    if (name === 'runs.status') {
+      statusReads += 1;
+      return json({
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                id: args.id,
+                state: 'unknown',
+                exit_code: null,
+                output: '',
+                cursor: 0,
+                next_cursor: null,
+                truncated: false,
+                pruned: false,
+                history_recorded: false
+              })
+            }
+          ]
+        }
       });
     }
     if (name === 'runs.get') {
@@ -3593,6 +3623,29 @@ try {
     .waitFor({ state: 'detached', timeout: 10_000 });
   step('the finished frame clears the running line');
 
+  // RECOVERY CASE (Task 9). The runs.exec in flight above lost its answer. The device eventually
+  // answered with `state:"unknown"` — the exchange itself was ok/200, but the device's verdict is
+  // `unknown_result` ("not confirmed"), not a success and not an exit. A lost answer must never be
+  // promoted to a green row or a fabricated exit code: the operator's only next action is the
+  // bounded "Check status", which the Runs leg below presses once against the fixture above.
+  pushEvent('finished', {
+    finished: {
+      id: 'gate-uncertain-run',
+      tool: 'runs.exec',
+      ok: true,
+      status: 200,
+      error_kind: 'unknown_result',
+      outcome: 'not confirmed'
+    }
+  });
+  if (await page.locator('.live-running-entry').count()) {
+    throw new Error('an uncertain runs.exec answer still drew a running line');
+  }
+  step(
+    'the lost runs.exec answer closed as an honest unknown verdict; the Now band shows no ' +
+      'success or exit wording and the only next action is a status check on Runs'
+  );
+
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   step('opened Device → Terminal with a session-scoped grant');
@@ -5210,6 +5263,67 @@ try {
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(300);
+
+  // RECOVERY CASE (Task 9, Runs leg). The uncertain runs.exec answer from the Overview leg is not
+  // re-run here: the operator presses "Check status" once, and the bounded read answers `unknown`.
+  // The status panel must say "not confirmed" in a warning chip, with no exit and no success word,
+  // and the button must stay offered so a person — not a timer — decides whether to ask again.
+  const checkButton = page
+    .locator('.runs-detail .actions')
+    .getByRole('button', { name: 'Check status', exact: true });
+  // A record replacement is brief (`detailId` disables the action while runs.get is pending); wait
+  // for the settled record rather than sampling a transient pending frame.
+  await page.waitForFunction(
+    () => {
+      const button = [...document.querySelectorAll('.runs-detail .actions button')].find(
+        (node) => node.textContent?.trim() === 'Check status'
+      );
+      return button !== undefined && !button.disabled;
+    },
+    undefined,
+    { timeout: 10_000 }
+  );
+  const checkButtons = await checkButton.count();
+  const checkDisabled = await checkButton.isDisabled();
+  if (checkButtons !== 1 || checkDisabled) {
+    throw new Error(
+      `the Runs record offered ${checkButtons} "Check status" action(s), disabled=${checkDisabled}`
+    );
+  }
+  await checkButton.click();
+  const statusPanel = page.locator('.runs-detail section.runs-status');
+  await statusPanel.waitFor({ timeout: 10_000 });
+  const statusText = (await statusPanel.innerText()).replace(/\s+/g, ' ').trim();
+  if (!/not confirmed/i.test(statusText)) {
+    throw new Error(`the status panel did not say "not confirmed": "${statusText}"`);
+  }
+  // The fixed limitation hint legitimately warns that an unknown result is "never a success ... or
+  // a zero exit"; what is forbidden is a *claim* of one. The chip and the exit line are that claim.
+  if (
+    /Observed exit|completed with exit|exited 0|The run failed with a non-zero exit/i.test(statusText)
+  ) {
+    throw new Error(`an unknown status borrowed success or exit wording: "${statusText}"`);
+  }
+  const chips = await statusPanel.locator('p.chip').allTextContents();
+  if (chips.length !== 1 || chips[0] !== 'The result is not confirmed') {
+    throw new Error(`the unknown verdict chip reads ${JSON.stringify(chips)}, not a neutral "not confirmed"`);
+  }
+  if ((await statusPanel.locator('p.chip-warn').count()) !== 1) {
+    throw new Error('the unknown status was not drawn as a neutral warning chip');
+  }
+  if ((await statusPanel.locator('.runs-status-exit').count()) !== 0) {
+    throw new Error('an unknown status drew an observed exit line');
+  }
+  if ((await checkButton.count()) !== 1) {
+    throw new Error('the "Check status" action disappeared after an honest unknown answer');
+  }
+  if (statusReads !== 1) {
+    throw new Error(`one status press made ${statusReads} bounded runs.status reads, not one`);
+  }
+  step(
+    `Check status on the uncertain run answered once and drew "${statusText}" in a warning chip ` +
+      'with no exit or success wording'
+  );
 
   // ONE TAB FOR WHAT THE MACHINE CAN DO. The run form, the catalogue and the plugin list are the
   // same answer, so the gate checks all three render on the same page before it moves on — and that

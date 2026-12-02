@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::auth::random_32;
 use crate::hex;
+use crate::workspace::WorkspaceId;
 
 /// The most frames one device may keep.
 const PER_DEVICE: usize = 4;
@@ -29,27 +30,49 @@ struct Shot {
     /// The short random id the event's path names.
     id: String,
     device_id: String,
+    /// The workspace whose operator caused this frame to be taken. Only that workspace may read
+    /// the bytes back; the key is an in-process value, never written to disk or an error.
+    owner: WorkspaceId,
     png: Arc<[u8]>,
 }
 
 /// The frames, least recently used first.
 pub(crate) struct Captures {
     shots: Mutex<VecDeque<Shot>>,
+    /// This store's pre-Task-8 namespace. It is an in-memory sentinel, not the persisted
+    /// `workspace.json` identity: the legacy wrappers use it on both write and read so they stay
+    /// byte-for-byte equivalent to the old global store. Task 8 replaces the wrappers at every
+    /// route with the verified caller's principal through the `*_for` methods.
+    #[allow(dead_code)] // legacy local-namespace capture wrappers
+    local: WorkspaceId,
 }
 
 impl Captures {
     pub(crate) fn new() -> Self {
         Self {
             shots: Mutex::new(VecDeque::new()),
+            local: WorkspaceId::mint(),
         }
     }
 
-    /// Remember one frame and return the id its route names.
+    /// Remember one frame for the local workspace and return the id its route names.
+    #[allow(dead_code)] // legacy local-namespace capture wrappers
+    pub(crate) fn remember(&self, device_id: &str, encoded: &str) -> Option<String> {
+        self.remember_for(device_id, encoded, &self.local)
+    }
+
+    /// Remember one frame for `workspace` and return the id its route names.
     ///
     /// `encoded` is the device's `screen.capture` base64. It is decoded and checked for the PNG
     /// signature here, before it has an id or a URL: a device answer that is not a PNG is not
-    /// evidence, and the caller publishes no `shot` for it.
-    pub(crate) fn remember(&self, device_id: &str, encoded: &str) -> Option<String> {
+    /// evidence, and the caller publishes no `shot` for it. The PNG bytes and the eviction bounds
+    /// are exactly the same as before; only the owner key is new.
+    pub(crate) fn remember_for(
+        &self,
+        device_id: &str,
+        encoded: &str,
+        workspace: &WorkspaceId,
+    ) -> Option<String> {
         let png = decode_png(encoded)?;
         let mut shots = lock(&self.shots);
         while shots
@@ -69,18 +92,32 @@ impl Captures {
         shots.push_back(Shot {
             id: id.clone(),
             device_id: device_id.to_owned(),
+            owner: *workspace,
             png: Arc::from(png),
         });
         Some(id)
     }
 
-    /// The exact bytes behind one id, or `None` when it was never stored, has been evicted, or
-    /// belongs to another device. A hit is the newest use, which is what keeps it from being next.
+    /// The local workspace's frame behind one id.
+    #[allow(dead_code)] // legacy local-workspace wrapper
     pub(crate) fn get(&self, device_id: &str, id: &str) -> Option<Arc<[u8]>> {
+        self.get_for(device_id, id, &self.local)
+    }
+
+    /// The exact bytes behind one id, or `None` when it was never stored, has been evicted,
+    /// belongs to another device, or belongs to another workspace. A hit is the newest use,
+    /// which is what keeps it from being next. A foreign caller learns nothing: no bytes, no
+    /// owner id, and no change to the stored frame.
+    pub(crate) fn get_for(
+        &self,
+        device_id: &str,
+        id: &str,
+        workspace: &WorkspaceId,
+    ) -> Option<Arc<[u8]>> {
         let mut shots = lock(&self.shots);
-        let index = shots
-            .iter()
-            .position(|shot| shot.id == id && shot.device_id == device_id)?;
+        let index = shots.iter().position(|shot| {
+            shot.id == id && shot.device_id == device_id && shot.owner == *workspace
+        })?;
         let shot = shots.remove(index)?;
         let png = Arc::clone(&shot.png);
         shots.push_back(shot);
@@ -191,6 +228,35 @@ mod tests {
         let captures = Captures::new();
         let id = captures.remember("device-a", ONE_PIXEL).unwrap();
         assert!(captures.get("device-b", &id).is_none());
+    }
+
+    #[test]
+    fn a_capture_is_served_only_to_its_device_owner() {
+        use crate::workspace::Workspace;
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+        let captures = Captures::new();
+        let id = captures
+            .remember_for("device-a", ONE_PIXEL, &a.id)
+            .expect("a real PNG is evidence");
+        // The owner gets the exact PNG bytes behind the id.
+        let bytes = captures
+            .get_for("device-a", &id, &a.id)
+            .expect("the owner can see its own frame");
+        assert_eq!(&*bytes, decode_base64(ONE_PIXEL).unwrap().as_slice());
+        // A second workspace with the right device and id gets no frame bytes at all.
+        assert!(
+            captures.get_for("device-a", &id, &b.id).is_none(),
+            "a foreign workspace must not receive the frame"
+        );
+        // The refusal did not consume or rotate the frame: the owner still has it.
+        assert!(captures.get_for("device-a", &id, &a.id).is_some());
+        // Nor can a foreign workspace reach A's store through its own capture id.
+        let b_id = captures
+            .remember_for("device-a", ONE_PIXEL, &b.id)
+            .expect("B can capture its own frame");
+        assert!(captures.get_for("device-a", &b_id, &a.id).is_none());
+        assert!(captures.get_for("device-a", &b_id, &b.id).is_some());
     }
 
     #[test]

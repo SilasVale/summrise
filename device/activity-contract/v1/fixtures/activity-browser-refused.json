@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "profile": "activity",
+  "source_boot": "boot-fixture-a",
+  "canonical": {
+    "event": {
+      "key": "boot-fixture-a:7",
+      "source_boot": "boot-fixture-a",
+      "call_id": 7,
+      "source_seq": 15,
+      "end_seq": 16,
+      "at_ms": 1700000000000,
+      "ended_at_ms": 1700000002000,
+      "tool": "browser.open",
+      "group": "browser",
+      "summary": "Opened https://example.invalid/",
+      "status": "refused",
+      "session": "session-fixture",
+      "txn": "txn-fixture",
+      "args_summary": "url=https://example.invalid/",
+      "outcome_summary": "denied",
+      "actor": "client"
+    },
+    "decision": "deny",
+    "transport": "panel",
+    "args": "url=https://example.invalid/",
+    "outcome": "denied by fixture policy",
+    "error_kind": "denied",
+    "run_id": null,
+    "duration_ms": 2000,
+    "started": "2023-11-14T22:13:20Z"
+  },
+  "time_labels": {
+    "1700000000000": {
+      "time": "22:13:20",
+      "date_time": "2023-11-14 22:13:20"
+    }
+  },
+  "expected_activity": {
+    "id": 7,
+    "seq": 15,
+    "end_seq": 16,
+    "at_ms": 1700000000000,
+    "time": "22:13:20",
+    "started": "2023-11-14T22:13:20Z",
+    "duration_ms": 2000,
+    "running": false,
+    "tool": "browser.open",
+    "verb": "open a browser",
+    "group": "other",
+    "decision": "deny",
+    "status": "failed",
+    "failed": true,
+    "caller": "panel",
+    "args": "url=https://example.invalid/",
+    "outcome": "denied by fixture policy",
+    "error": "denied",
+    "run_id": "",
+    "session": "",
+    "turn": false,
+    "turn_label": ""
+  }
+}

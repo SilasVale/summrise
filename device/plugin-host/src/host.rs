@@ -24,14 +24,14 @@
 //! the state — and with it the real child, whose command is built with `kill_on_drop`. [`stop_all`]
 //! is the orderly path (close stdin, grace, kill) and is called on the device's shutdown.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,11 +40,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use summrise_core::plugins::{tool_name, ManifestError, PluginManifest, MANIFEST_FILE};
 
+use super::broker::{AuditSink, BrokerAudit, BrokerHandle, BrokerServer, CallTokenRegistry};
 use super::logs::{self, LogSink};
 use super::session::{PluginTool, Session, SessionError};
+use crate::ssh_exec::RusshSshExecutor;
+use crate::ssh_profiles::SshProfileStore;
 
 /// The registry file under the data directory.
 const REGISTRY_FILE: &str = "plugins.json";
+/// The owner-only SSH profile store under the device data directory.
+const SSH_PROFILES_FILE: &str = "ssh-profiles.json";
 
 /// The registry file's schema version. A file this build does not know is not started.
 const REGISTRY_VERSION: u32 = 1;
@@ -559,6 +564,14 @@ pub struct LaunchSpec {
     pub cwd: PathBuf,
     /// The manifest's environment additions.
     pub env: BTreeMap<String, String>,
+    /// The per-plugin capability broker endpoint, when the manifest declares `ssh.exec`.
+    pub broker_endpoint: Option<String>,
+    /// The per-plugin broker token, when the manifest declares `ssh.exec`.
+    pub broker_token: Option<String>,
+    /// The plugin id bound into the broker, when it is enabled.
+    pub plugin_id: Option<String>,
+    /// The manifest's declared capabilities.
+    pub capabilities: Vec<String>,
     /// The plugin's log, for the session's protocol notes.
     pub log: LogSink,
 }
@@ -598,8 +611,9 @@ impl Launcher for ProcessLauncher {
         // The last line of defence against an orphan: if every handle to the host is dropped — a
         // panic, a test, a shutdown that did not reach `stop_all` — dropping the child kills it.
         command.kill_on_drop(true);
-        if !spec.env.is_empty() {
-            command.envs(&spec.env);
+        let env = merged_env(spec);
+        if !env.is_empty() {
+            command.envs(&env);
         }
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: a plugin is not a console app.
@@ -640,6 +654,20 @@ impl Launcher for ProcessLauncher {
             pid,
         })
     }
+}
+
+fn merged_env(spec: &LaunchSpec) -> BTreeMap<String, String> {
+    let mut env = spec.env.clone();
+    if let Some(endpoint) = &spec.broker_endpoint {
+        env.insert(
+            "SUMMRISE_PLUGIN_BROKER_ENDPOINT".to_owned(),
+            endpoint.clone(),
+        );
+    }
+    if let Some(token) = &spec.broker_token {
+        env.insert("SUMMRISE_PLUGIN_BROKER_TOKEN".to_owned(), token.clone());
+    }
+    env
 }
 
 /// The real child.
@@ -731,6 +759,9 @@ impl PluginHost {
                 wake: Arc::new(tokio::sync::Notify::new()),
                 stopping: Arc::new(AtomicBool::new(false)),
                 supervisor: Mutex::new(None),
+                start_tasks: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                executor_override: Mutex::new(None),
                 bus: OnceLock::new(),
             }),
             bus: OnceLock::new(),
@@ -975,7 +1006,8 @@ impl PluginHost {
     /// Forget the record and stop the process. The source directory is never touched (v1 registers a
     /// path; removal forgets it).
     pub async fn remove(&self, namespace: &str) -> Result<PluginStatus, PluginError> {
-        let (live, had_live, removed_tools, id, status, log) = {
+        self.inner.abort_start(namespace);
+        let (live, starting_broker, had_live, removed_tools, id, status, log) = {
             let mut state = self.inner.state();
             if !state.plugins.contains_key(namespace) {
                 return Err(PluginError::NotFound {
@@ -997,14 +1029,26 @@ impl PluginHost {
                 .remove(namespace)
                 .expect("the entry was just found under the same lock");
             let live = entry.live.take();
+            let starting_broker = entry.starting_broker.take();
             let had_live = live.is_some();
             let removed_tools = entry.tools.len();
             let id = entry.record.manifest.id.clone();
             entry.phase = Phase::Stopped;
             entry.tools.clear();
             let log = entry.log.clone();
-            (live, had_live, removed_tools, id, status_of(&entry), log)
+            (
+                live,
+                starting_broker,
+                had_live,
+                removed_tools,
+                id,
+                status_of(&entry),
+                log,
+            )
         };
+        if let Some(broker) = starting_broker {
+            broker.stop();
+        }
         if let Some(live) = live {
             stop_live(live, self.inner.options.stop_grace).await;
         }
@@ -1029,7 +1073,8 @@ impl PluginHost {
     /// Stop and start one plugin now, resetting the start budget. A manual restart is the operator's
     /// answer to "failed until restarted".
     pub async fn restart(&self, namespace: &str) -> Result<PluginStatus, PluginError> {
-        let (live, had_live, id, before, log) = {
+        self.inner.abort_start(namespace);
+        let (live, starting_broker, had_live, id, before, log) = {
             let mut state = self.inner.state();
             let Some(entry) = state.plugins.get_mut(namespace) else {
                 return Err(PluginError::NotFound {
@@ -1038,6 +1083,8 @@ impl PluginHost {
             };
             let before = registered_tool_names(entry);
             let live = entry.live.take();
+            let starting_broker = entry.starting_broker.take();
+            entry.generation = entry.generation.wrapping_add(1);
             let had_live = live.is_some();
             let id = entry.record.manifest.id.clone();
             entry.phase = Phase::Stopped;
@@ -1045,8 +1092,18 @@ impl PluginHost {
             entry.starts.clear();
             entry.failures = 0;
             entry.last_error = None;
-            (live, had_live, id, before, entry.log.clone())
+            (
+                live,
+                starting_broker,
+                had_live,
+                id,
+                before,
+                entry.log.clone(),
+            )
         };
+        if let Some(broker) = starting_broker {
+            broker.stop();
+        }
         if let Some(live) = live {
             stop_live(live, self.inner.options.stop_grace).await;
         }
@@ -1110,7 +1167,7 @@ impl PluginHost {
                 tool: tool.to_owned(),
             });
         };
-        let (session, call_lock) = {
+        let (session, call_lock, broker_registry, plugin_id, destructive) = {
             let state = self.inner.state();
             let Some(entry) = state.plugins.get(namespace) else {
                 return Err(PluginError::NotFound {
@@ -1129,23 +1186,44 @@ impl PluginHost {
                     state: state_of(&entry.phase).as_str(),
                 });
             };
-            if !entry
+            let Some(candidate) = entry
                 .tools
                 .iter()
-                .any(|candidate| advertised_name(entry, candidate).as_deref() == Some(tool))
-            {
+                .find(|candidate| advertised_name(entry, candidate).as_deref() == Some(tool))
+            else {
                 return Err(PluginError::ToolNotFound {
                     tool: tool.to_owned(),
                 });
-            }
-            (Arc::clone(&live.session), Arc::clone(&entry.call_lock))
+            };
+            let destructive = candidate.destructive();
+            let broker_registry = live
+                .broker
+                .as_ref()
+                .map(|broker| Arc::clone(&broker.registry));
+            let plugin_id = entry.record.manifest.id.clone();
+            (
+                Arc::clone(&live.session),
+                Arc::clone(&entry.call_lock),
+                broker_registry,
+                plugin_id,
+                destructive,
+            )
         };
 
         let _one_at_a_time = call_lock.lock().await;
+        let meta = broker_registry.map(|registry| {
+            let token = registry.issue(
+                &plugin_id,
+                tool,
+                destructive,
+                self.inner.options.call_timeout + Duration::from_secs(5),
+            );
+            json!({ "summrise_call": token })
+        });
         match session
             // The plugin knows its own tool names, not the device's namespace: send `greet`, not
             // `hello.greet`. The namespaced name is what the device advertises and audits.
-            .call_tool(local, arguments, self.inner.options.call_timeout)
+            .call_tool_with_meta(local, arguments, meta, self.inner.options.call_timeout)
             .await
         {
             Ok(text) => Ok(text),
@@ -1176,7 +1254,9 @@ impl PluginHost {
         {
             handle.abort();
         }
+        self.inner.abort_all_starts();
         let mut stopped = Vec::new();
+        let mut brokers = Vec::new();
         let lives: Vec<Live> = {
             let mut state = self.inner.state();
             state
@@ -1184,7 +1264,11 @@ impl PluginHost {
                 .values_mut()
                 .filter_map(|entry| {
                     entry.phase = Phase::Stopped;
+                    entry.generation = entry.generation.wrapping_add(1);
                     entry.tools.clear();
+                    if let Some(broker) = entry.starting_broker.take() {
+                        brokers.push(broker);
+                    }
                     let live = entry.live.take();
                     if live.is_some() {
                         stopped.push((
@@ -1196,6 +1280,9 @@ impl PluginHost {
                 })
                 .collect()
         };
+        for broker in brokers {
+            broker.stop();
+        }
         let grace = self.inner.options.stop_grace;
         let mut stopping = tokio::task::JoinSet::new();
         for live in lives {
@@ -1228,6 +1315,7 @@ impl Drop for PluginHost {
         {
             handle.abort();
         }
+        self.inner.abort_all_starts();
     }
 }
 
@@ -1240,6 +1328,9 @@ struct Inner {
     wake: Arc<tokio::sync::Notify>,
     stopping: Arc<AtomicBool>,
     supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    start_tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    #[cfg(test)]
+    executor_override: Mutex<Option<Arc<dyn crate::ssh_exec::SshExecutor>>>,
     /// The same bus as the host's. The supervisor task holds only a `Weak<Inner>`, so it cannot
     /// reach the `PluginHost` handle; [`PluginHost::attach_bus`] sets both and the first attach wins.
     bus: OnceLock<Arc<summrise_bus::Bus>>,
@@ -1250,6 +1341,36 @@ impl Inner {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn abort_start(&self, namespace: &str) {
+        if let Some(task) = self
+            .start_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(namespace)
+        {
+            task.abort();
+        }
+    }
+
+    fn abort_all_starts(&self) {
+        let mut tasks = self
+            .start_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, task) in tasks.drain() {
+            task.abort();
+        }
+    }
+
+    fn attempt_is_current(&self, namespace: &str, generation: u64) -> bool {
+        if self.stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        self.state().plugins.get(namespace).is_some_and(|entry| {
+            entry.generation == generation && matches!(entry.phase, Phase::Starting { .. })
+        })
     }
 
     /// Publish one lifecycle event when a bus is attached. The journal's failure is not the
@@ -1373,9 +1494,14 @@ impl Inner {
         }
         for namespace in starts {
             let inner = Arc::clone(self);
-            tokio::spawn(async move {
+            let task_namespace = namespace.clone();
+            let task = tokio::spawn(async move {
                 let _ = inner.attempt_start(&namespace, false).await;
             });
+            self.start_tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(task_namespace, task);
         }
     }
 
@@ -1417,6 +1543,63 @@ impl Inner {
         }
     }
 
+    /// Start the per-plugin capability broker for one `ssh.exec` plugin.
+    async fn start_broker(
+        &self,
+        record: &PluginRecord,
+        log: LogSink,
+    ) -> Result<Arc<BrokerRuntime>, PluginError> {
+        let namespace = &record.manifest.namespace;
+        let profiles = Arc::new(
+            SshProfileStore::load(&ssh_profiles_path(&self.data_dir)).map_err(|_| {
+                PluginError::Failed {
+                    namespace: namespace.clone(),
+                    detail: "the SSH profile store is missing or invalid".to_owned(),
+                }
+            })?,
+        );
+        let endpoint = prepare_broker_endpoint(&self.data_dir, namespace).map_err(|error| {
+            PluginError::Failed {
+                namespace: namespace.clone(),
+                detail: format!("the capability broker endpoint was refused: {error}"),
+            }
+        })?;
+        let registry = Arc::new(CallTokenRegistry::default());
+        let token = super::broker::new_broker_token();
+        let audit = Arc::new(HostBrokerAudit {
+            log,
+            bus: self.bus.get().cloned(),
+        });
+        #[cfg(test)]
+        let executor: Arc<dyn crate::ssh_exec::SshExecutor> = self
+            .executor_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| Arc::new(RusshSshExecutor));
+        #[cfg(not(test))]
+        let executor = Arc::new(RusshSshExecutor);
+        let handle = BrokerServer::bind_with_audit(
+            endpoint,
+            record.manifest.id.clone(),
+            token.clone(),
+            Arc::clone(&registry),
+            profiles,
+            executor,
+            Some(audit),
+        )
+        .await
+        .map_err(|_| PluginError::Failed {
+            namespace: namespace.clone(),
+            detail: "the capability broker could not bind".to_owned(),
+        })?;
+        Ok(Arc::new(BrokerRuntime {
+            handle,
+            registry,
+            token,
+        }))
+    }
+
     /// One start attempt: spawn, handshake, catalogue, collision check, then Running.
     ///
     /// `manual` is the operator's restart: it ignores the start budget and the pending backoff, so a
@@ -1429,7 +1612,7 @@ impl Inner {
         manual: bool,
     ) -> Result<PluginStatus, PluginError> {
         let now = Instant::now();
-        let (record, log, previous) = {
+        let (record, log, previous, generation) = {
             let mut state = self.state();
             let Some(entry) = state.plugins.get_mut(namespace) else {
                 return Err(PluginError::NotFound {
@@ -1487,24 +1670,68 @@ impl Inner {
             }
             entry.starts.push_back(now);
             entry.phase = Phase::Starting { since: now };
+            entry.generation = entry.generation.wrapping_add(1);
+            let generation = entry.generation;
             entry.tools.clear();
             entry.last_error = None;
             entry.misses = 0;
             let previous = entry.live.take();
-            (entry.record.clone(), entry.log.clone(), previous)
+            (
+                entry.record.clone(),
+                entry.log.clone(),
+                previous,
+                generation,
+            )
         };
         if let Some(previous) = previous {
             stop_live(previous, self.options.stop_grace).await;
+        }
+        if !self.attempt_is_current(namespace, generation) {
+            return self.status_or_not_found(namespace);
         }
         self.publish(
             "plugin.starting",
             json!({ "id": &record.manifest.id, "namespace": namespace }),
         );
 
+        let broker = if record
+            .manifest
+            .capabilities
+            .iter()
+            .any(|capability| capability == "ssh.exec")
+        {
+            match self.start_broker(&record, log.clone()).await {
+                Ok(broker) => Some(broker),
+                Err(error) => {
+                    self.record_failure(namespace, generation, error).await;
+                    return self.status_or_not_found(namespace);
+                }
+            }
+        } else {
+            None
+        };
+        if !self.attempt_is_current(namespace, generation) {
+            if let Some(broker) = &broker {
+                broker.stop();
+            }
+            return self.status_or_not_found(namespace);
+        }
+        if let Some(broker) = &broker {
+            let mut state = self.state();
+            if let Some(entry) = state.plugins.get_mut(namespace) {
+                entry.starting_broker = Some(Arc::clone(broker));
+            }
+        }
         let spec = LaunchSpec {
             command: record.manifest.command.clone(),
             cwd: resolve_cwd(&record.path, record.manifest.cwd.as_deref()),
             env: record.manifest.env.clone(),
+            broker_endpoint: broker
+                .as_ref()
+                .map(|broker| broker.handle.endpoint().to_owned()),
+            broker_token: broker.as_ref().map(|broker| broker.token.clone()),
+            plugin_id: broker.as_ref().map(|_| record.manifest.id.clone()),
+            capabilities: record.manifest.capabilities.clone(),
             log: log.clone(),
         };
         let launched = match self.launcher.launch(&spec) {
@@ -1512,6 +1739,7 @@ impl Inner {
             Err(detail) => {
                 self.record_failure(
                     namespace,
+                    generation,
                     PluginError::Spawn {
                         namespace: namespace.to_owned(),
                         detail,
@@ -1529,6 +1757,7 @@ impl Inner {
                 launched.child.kill();
                 self.record_failure(
                     namespace,
+                    generation,
                     PluginError::Failed {
                         namespace: namespace.to_owned(),
                         detail: format!("the handshake failed: {error}"),
@@ -1538,6 +1767,13 @@ impl Inner {
                 return self.status_or_not_found(namespace);
             }
         };
+        if !self.attempt_is_current(namespace, generation) {
+            launched.child.kill();
+            if let Some(broker) = &broker {
+                broker.stop();
+            }
+            return self.status_or_not_found(namespace);
+        }
         log.line(format!(
             "summrise: plugin {namespace} negotiated MCP protocol {version}"
         ));
@@ -1547,6 +1783,7 @@ impl Inner {
                 launched.child.kill();
                 self.record_failure(
                     namespace,
+                    generation,
                     PluginError::Failed {
                         namespace: namespace.to_owned(),
                         detail: format!("tools/list failed: {error}"),
@@ -1556,6 +1793,13 @@ impl Inner {
                 return self.status_or_not_found(namespace);
             }
         };
+        if !self.attempt_is_current(namespace, generation) {
+            launched.child.kill();
+            if let Some(broker) = &broker {
+                broker.stop();
+            }
+            return self.status_or_not_found(namespace);
+        }
 
         // Namespaced names are the device's contract: an illegal one fails the plugin with the
         // offending name, and a duplicate inside one plugin is the same kind of malformed catalogue.
@@ -1567,6 +1811,7 @@ impl Inner {
                     launched.child.kill();
                     self.record_failure(
                         namespace,
+                        generation,
                         PluginError::InvalidToolName {
                             namespace: namespace.to_owned(),
                             tool: tool.name.clone(),
@@ -1581,6 +1826,7 @@ impl Inner {
                 launched.child.kill();
                 self.record_failure(
                     namespace,
+                    generation,
                     PluginError::InvalidToolName {
                         namespace: namespace.to_owned(),
                         tool: tool.name.clone(),
@@ -1608,7 +1854,8 @@ impl Inner {
                 tool,
                 owner: owner.to_owned(),
             };
-            self.record_failure(namespace, error.clone()).await;
+            self.record_failure(namespace, generation, error.clone())
+                .await;
             return Err(error);
         }
 
@@ -1624,8 +1871,11 @@ impl Inner {
         let mut live_session = None;
         {
             let mut state = self.state();
-            if !state.plugins.contains_key(namespace) {
-                post = PostStart::Gone;
+            let current = state.plugins.get(namespace).is_some_and(|entry| {
+                entry.generation == generation && matches!(entry.phase, Phase::Starting { .. })
+            });
+            if !current {
+                post = PostStart::Stale;
             } else {
                 // Another plugin's record may have started while this handshake ran. Namespaces are
                 // unique, but a tool carrying the other namespace's prefix is not impossible (`a`
@@ -1667,7 +1917,9 @@ impl Inner {
                             session: Arc::clone(&session),
                             child: Arc::clone(&launched.child),
                             pid,
+                            broker: broker.clone(),
                         });
+                        entry.starting_broker = None;
                         entry.phase = Phase::Running {
                             next_ping: Instant::now() + self.options.ping_interval,
                         };
@@ -1683,6 +1935,17 @@ impl Inner {
             }
         }
         let _ = live_session;
+        if !matches!(post, PostStart::Running) {
+            if let Some(broker) = &broker {
+                broker.stop();
+            }
+            if !matches!(post, PostStart::Stale) && self.attempt_is_current(namespace, generation) {
+                let mut state = self.state();
+                if let Some(entry) = state.plugins.get_mut(namespace) {
+                    entry.starting_broker = None;
+                }
+            }
+        }
 
         match post {
             PostStart::Running => {
@@ -1702,27 +1965,31 @@ impl Inner {
             }
             PostStart::Collision(error) => {
                 launched.child.kill();
-                self.record_failure(namespace, error.clone()).await;
+                self.record_failure(namespace, generation, error.clone())
+                    .await;
                 Err(error)
             }
-            PostStart::Gone => {
+            PostStart::Stale => {
                 launched.child.kill();
-                Err(PluginError::NotFound {
-                    namespace: namespace.to_owned(),
-                })
+                self.status_or_not_found(namespace)
             }
         }
     }
 
     /// Put a plugin into `Failed` with a backoff (or permanently, when the budget is spent).
-    async fn record_failure(&self, namespace: &str, error: PluginError) {
+    async fn record_failure(&self, namespace: &str, generation: u64, error: PluginError) {
+        if !self.attempt_is_current(namespace, generation) {
+            return;
+        }
         let reason = error.to_string();
-        let (live, id) = {
+        let (live, starting_broker, id) = {
             let mut state = self.state();
             let Some(entry) = state.plugins.get_mut(namespace) else {
                 return;
             };
             let live = entry.live.take();
+            let starting_broker = entry.starting_broker.take();
+            entry.generation = entry.generation.wrapping_add(1);
             entry.tools.clear();
             entry.failures = entry.failures.saturating_add(1);
             entry.last_error = Some(reason.clone());
@@ -1752,8 +2019,11 @@ impl Inner {
                     delay.as_millis()
                 )
             });
-            (live, entry.record.manifest.id.clone())
+            (live, starting_broker, entry.record.manifest.id.clone())
         };
+        if let Some(broker) = starting_broker {
+            broker.stop();
+        }
         if let Some(live) = live {
             stop_live(live, Duration::ZERO).await;
         }
@@ -1765,15 +2035,18 @@ impl Inner {
 
     /// A running plugin died or stopped answering: take it out of `Running` now, schedule the retry.
     async fn fail_restart(&self, namespace: &str, reason: &str) {
-        let (live, id) = {
+        self.abort_start(namespace);
+        let (live, starting_broker, id) = {
             let mut state = self.state();
             let Some(entry) = state.plugins.get_mut(namespace) else {
                 return;
             };
-            if !matches!(entry.phase, Phase::Running { .. }) {
+            if !matches!(entry.phase, Phase::Running { .. } | Phase::Starting { .. }) {
                 return;
             }
             let live = entry.live.take();
+            let starting_broker = entry.starting_broker.take();
+            entry.generation = entry.generation.wrapping_add(1);
             entry.tools.clear();
             entry.failures = entry.failures.saturating_add(1);
             entry.misses = 0;
@@ -1804,8 +2077,11 @@ impl Inner {
                     delay.as_millis()
                 )
             });
-            (live, entry.record.manifest.id.clone())
+            (live, starting_broker, entry.record.manifest.id.clone())
         };
+        if let Some(broker) = starting_broker {
+            broker.stop();
+        }
         if let Some(live) = live {
             stop_live(live, Duration::ZERO).await;
         }
@@ -1865,7 +2141,7 @@ enum PostStart {
     Running,
     Stopped,
     Collision(PluginError),
-    Gone,
+    Stale,
 }
 
 /// What the supervisor decided to do with one entry this tick.
@@ -1887,6 +2163,8 @@ struct Entry {
     phase: Phase,
     tools: Vec<PluginTool>,
     live: Option<Live>,
+    starting_broker: Option<Arc<BrokerRuntime>>,
+    generation: u64,
     last_error: Option<String>,
     /// The start attempts inside the window, oldest first.
     starts: VecDeque<Instant>,
@@ -1906,6 +2184,8 @@ impl Entry {
             phase: Phase::Stopped,
             tools: Vec::new(),
             live: None,
+            starting_broker: None,
+            generation: 0,
             last_error: None,
             starts: VecDeque::new(),
             failures: 0,
@@ -1935,12 +2215,43 @@ enum Phase {
     },
 }
 
+struct HostBrokerAudit {
+    log: LogSink,
+    bus: Option<Arc<summrise_bus::Bus>>,
+}
+
+impl AuditSink for HostBrokerAudit {
+    fn record(&self, audit: BrokerAudit) {
+        let Ok(record) = serde_json::to_value(&audit) else {
+            return;
+        };
+        self.log.line(format!("summrise: broker audit {record}"));
+        if let Some(bus) = &self.bus {
+            let _ = bus.publish("plugin.broker", record);
+        }
+    }
+}
+
+/// The per-plugin capability broker; dropping it closes the listener.
+struct BrokerRuntime {
+    handle: BrokerHandle,
+    registry: Arc<CallTokenRegistry>,
+    token: String,
+}
+
+impl BrokerRuntime {
+    fn stop(&self) {
+        self.handle.stop();
+    }
+}
+
 /// The live half of a running plugin.
 struct Live {
     session: Arc<Session>,
     child: Arc<dyn ChildProcess>,
     #[allow(dead_code)]
     pid: Option<u32>,
+    broker: Option<Arc<BrokerRuntime>>,
 }
 
 /// One registry row: the manifest as installed, where it lives, and when it was installed.
@@ -2023,6 +2334,9 @@ fn registered_tool_names(entry: &Entry) -> BTreeSet<String> {
 
 /// Close stdin, wait the grace, then kill whatever is left.
 async fn stop_live(live: Live, grace: Duration) {
+    if let Some(broker) = &live.broker {
+        broker.stop();
+    }
     live.session.shutdown(grace).await;
     live.child.kill();
 }
@@ -2037,6 +2351,43 @@ fn log_path(data_dir: &Path, namespace: &str) -> PathBuf {
 /// Where the registry lives: `<data>/plugins.json`.
 fn registry_path(data_dir: &Path) -> PathBuf {
     data_dir.join(REGISTRY_FILE)
+}
+
+fn ssh_profiles_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SSH_PROFILES_FILE)
+}
+
+fn prepare_broker_endpoint(data_dir: &Path, namespace: &str) -> io::Result<String> {
+    let run = data_dir.join("run");
+    fs::create_dir_all(&run)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(windows)]
+    summrise_winsec::protect_dir(&run).map_err(|detail| {
+        io::Error::other(format!("the broker directory was refused: {detail}"))
+    })?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+    #[cfg(unix)]
+    {
+        Ok(run
+            .join(format!(
+                "plugin-{namespace}-{}-{nonce}.sock",
+                std::process::id()
+            ))
+            .display()
+            .to_string())
+    }
+    #[cfg(windows)]
+    {
+        Ok(format!(
+            r"\\.\pipe\summrise-plugin-{}-{nonce}",
+            std::process::id()
+        ))
+    }
 }
 
 /// Read and validate the registry. Missing is normal; a bad file is a log line and an empty host.
@@ -2208,7 +2559,7 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use serde_json::Value;
@@ -2218,6 +2569,32 @@ mod tests {
     use crate::test_support::{
         host, options as test_options, plugin_dir, wait_until, ScriptedLauncher,
     };
+
+    #[test]
+    fn production_env_merge_prevents_manifest_broker_override() {
+        let spec = LaunchSpec {
+            command: vec!["kiln-plugin".to_owned()],
+            cwd: PathBuf::from("."),
+            env: BTreeMap::from([
+                (
+                    "SUMMRISE_PLUGIN_BROKER_ENDPOINT".to_owned(),
+                    "manifest-endpoint".to_owned(),
+                ),
+                (
+                    "SUMMRISE_PLUGIN_BROKER_TOKEN".to_owned(),
+                    "manifest-token".to_owned(),
+                ),
+            ]),
+            broker_endpoint: Some("real-endpoint".to_owned()),
+            broker_token: Some("real-token".to_owned()),
+            plugin_id: Some("com.example.kiln".to_owned()),
+            capabilities: vec!["ssh.exec".to_owned()],
+            log: LogSink::to_memory(Arc::new(Mutex::new(Vec::new()))),
+        };
+        let env = merged_env(&spec);
+        assert_eq!(env["SUMMRISE_PLUGIN_BROKER_ENDPOINT"], "real-endpoint");
+        assert_eq!(env["SUMMRISE_PLUGIN_BROKER_TOKEN"], "real-token");
+    }
 
     #[test]
     fn a_missing_directory_asks_for_the_path_not_another_plugins_add() {
@@ -2240,6 +2617,28 @@ mod tests {
     /// The longest a test waits for a state change. The supervisor's timings are milliseconds, so
     /// this is only a guard against a real hang, not a budget the machine is expected to use.
     const WAIT: Duration = Duration::from_secs(10);
+
+    struct SuccessExecutor(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::ssh_exec::SshExecutor for SuccessExecutor {
+        async fn exec(
+            &self,
+            _profile: &crate::ssh_profiles::SshProfile,
+            _argv: &[String],
+            _limits: crate::ssh_exec::ExecLimits,
+        ) -> Result<crate::ssh_exec::ExecOutcome, crate::ssh_exec::ExecError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::ssh_exec::ExecOutcome {
+                exit_code: Some(0),
+                stdout: "ok".to_owned(),
+                stderr: String::new(),
+                duration_ms: 1,
+                stdout_truncated: false,
+                stderr_truncated: false,
+            })
+        }
+    }
 
     async fn is_state(host: &PluginHost, namespace: &str, wanted: PluginState) -> bool {
         host.status(namespace)
@@ -2271,6 +2670,59 @@ mod tests {
 
     fn host_with(dir: &TempDir, launcher: Arc<ScriptedLauncher>, options: Options) -> PluginHost {
         PluginHost::with_launcher(&dir.join("data"), launcher, options)
+    }
+
+    fn ssh_plugin_dir(dir: &TempDir, namespace: &str) -> PathBuf {
+        let source = plugin_dir(dir, namespace);
+        let path = source.join(MANIFEST_FILE);
+        let mut manifest: Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        manifest["capabilities"] = json!(["ssh.exec"]);
+        fs::write(path, manifest.to_string()).unwrap();
+        source
+    }
+
+    fn write_ssh_profiles(dir: &TempDir) {
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let command = std::env::current_exe().unwrap().display().to_string();
+        let document = json!({
+            "version": 1,
+            "profiles": [{
+                "id": "work-build",
+                "host": "10.10.61.83",
+                "port": 22122,
+                "user": "zhengsaisi",
+                "key_path": "/home/operator/.ssh/work-build",
+                "host_key": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "grants": [{
+                    "plugin_id": "com.example.kiln",
+                    "allowed_executables": [command],
+                    "read_only_prefixes": [[command, "--json", "projects", "list"]],
+                    "destructive_prefixes": [[command, "--json", "build", "start"]]
+                }]
+            }]
+        });
+        let path = data.join("ssh-profiles.json");
+        fs::write(&path, document.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(windows)]
+        summrise_winsec::protect_file(&path).unwrap();
+    }
+
+    fn recorded_broker_host(
+        dir: &TempDir,
+        launcher: Arc<ScriptedLauncher>,
+        options: Options,
+    ) -> Arc<PluginHost> {
+        write_ssh_profiles(dir);
+        let source = ssh_plugin_dir(dir, "kiln");
+        write_registry(dir, vec![record_for(&source)]);
+        Arc::new(host_with(dir, launcher, options))
     }
 
     #[tokio::test]
@@ -2323,6 +2775,477 @@ mod tests {
         assert_eq!(registry["version"], 1);
         assert_eq!(registry["plugins"][0]["manifest"]["namespace"], "hello");
         assert_eq!(registry["plugins"][0]["path"], status.path);
+    }
+
+    #[tokio::test]
+    async fn an_ssh_exec_plugin_gets_a_private_broker_and_call_token() {
+        let dir = TempDir::new("plugin-broker");
+        write_ssh_profiles(&dir);
+        let launcher = ScriptedLauncher::hello();
+        let host = host(&dir, Arc::clone(&launcher));
+        let status = host
+            .add(&ssh_plugin_dir(&dir, "kiln"))
+            .await
+            .expect("the brokered plugin starts")
+            .0;
+        assert_eq!(status.state, PluginState::Running);
+
+        let spec = launcher.specs().pop().expect("one launch spec");
+        assert_eq!(spec.plugin_id.as_deref(), Some("com.example.kiln"));
+        assert!(spec
+            .capabilities
+            .iter()
+            .any(|capability| capability == "ssh.exec"));
+        let endpoint = spec.broker_endpoint.expect("broker endpoint");
+        let broker_token = spec.broker_token.clone().expect("broker token");
+        assert!(!broker_token.is_empty());
+        #[cfg(unix)]
+        assert!(Path::new(&endpoint).exists(), "the broker listener is live");
+
+        host.call("kiln.greet", json!({ "name": "Bob" }))
+            .await
+            .expect("the brokered tool call answers");
+        let calls = launcher.calls.lock().unwrap().clone();
+        let token = calls
+            .last()
+            .expect("one call")
+            .pointer("/_meta/summrise_call")
+            .and_then(Value::as_str)
+            .expect("the host injected a call token");
+        assert!(!token.is_empty());
+
+        #[cfg(unix)]
+        {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            use tokio::net::UnixStream;
+
+            let request = json!({
+                "kind": "ssh.exec",
+                "broker_token": broker_token.clone(),
+                "tool_name": "kiln.projects",
+                "profile": "work-build",
+                "argv": ["super-secret-argv"],
+                "timeout_ms": 1000,
+                "max_output_bytes": 1024,
+                "call_token": "super-secret-call-token"
+            });
+            let mut stream = UnixStream::connect(&endpoint).await.unwrap();
+            stream
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reader = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let response: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["ok"], false);
+            let log = fs::read_to_string(dir.join("data/logs/plugin-kiln.log")).unwrap();
+            assert!(log.contains("broker audit"), "{log}");
+            assert!(log.contains("com.example.kiln"), "{log}");
+            assert!(!log.contains("super-secret"), "{log}");
+            assert!(!log.contains(&broker_token), "{log}");
+        }
+
+        host.stop_all().await;
+        #[cfg(unix)]
+        assert!(
+            !Path::new(&endpoint).exists(),
+            "stop closes and removes the broker"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_call_tokens_bind_tool_consent_and_replay() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        use tokio::net::UnixStream;
+
+        async fn call(
+            endpoint: &str,
+            broker_token: &str,
+            tool_name: &str,
+            call_token: &str,
+            argv: Vec<String>,
+        ) -> Value {
+            let request = json!({
+                "kind": "ssh.exec",
+                "broker_token": broker_token,
+                "tool_name": tool_name,
+                "profile": "work-build",
+                "argv": argv,
+                "timeout_ms": 1000,
+                "max_output_bytes": 1024,
+                "call_token": call_token
+            });
+            let mut stream = UnixStream::connect(endpoint).await.unwrap();
+            stream
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reader = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        let dir = TempDir::new("plugin-broker-token-binding");
+        write_ssh_profiles(&dir);
+        let launcher = ScriptedLauncher::new(vec![
+            json!({
+                "name": "greet",
+                "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } } },
+                "annotations": { "readOnlyHint": true, "destructiveHint": false }
+            }),
+            json!({
+                "name": "build",
+                "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } } },
+                "annotations": { "readOnlyHint": false, "destructiveHint": true }
+            }),
+        ]);
+        let executor = Arc::new(SuccessExecutor(AtomicUsize::new(0)));
+        let mut options = test_options();
+        options.call_timeout = Duration::from_millis(50);
+        let host = host_with(&dir, Arc::clone(&launcher), options);
+        *host
+            .inner
+            .executor_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(executor.clone());
+        host.add(&ssh_plugin_dir(&dir, "kiln")).await.unwrap();
+        let spec = launcher.specs().pop().unwrap();
+        let endpoint = spec.broker_endpoint.unwrap();
+        let broker_token = spec.broker_token.unwrap();
+        for name in ["one", "two", "three"] {
+            host.call("kiln.greet", json!({ "name": name }))
+                .await
+                .unwrap();
+        }
+        host.call("kiln.build", json!({ "name": "build" }))
+            .await
+            .unwrap();
+        let calls = launcher.calls.lock().unwrap().clone();
+        let tokens: Vec<String> = calls
+            .iter()
+            .map(|call| call["_meta"]["summrise_call"].as_str().unwrap().to_owned())
+            .collect();
+        let command = std::env::current_exe().unwrap().display().to_string();
+        let read = vec![
+            command.clone(),
+            "--json".to_owned(),
+            "projects".to_owned(),
+            "list".to_owned(),
+        ];
+        let destructive = vec![
+            command,
+            "--json".to_owned(),
+            "build".to_owned(),
+            "start".to_owned(),
+        ];
+        assert_eq!(
+            call(
+                &endpoint,
+                &broker_token,
+                "kiln.other",
+                &tokens[0],
+                read.clone()
+            )
+            .await["ok"],
+            false
+        );
+        assert_eq!(executor.0.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            call(
+                &endpoint,
+                &broker_token,
+                "kiln.greet",
+                &tokens[1],
+                read.clone()
+            )
+            .await["ok"],
+            true
+        );
+        assert_eq!(executor.0.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            call(
+                &endpoint,
+                &broker_token,
+                "kiln.greet",
+                &tokens[1],
+                read.clone()
+            )
+            .await["ok"],
+            false
+        );
+        assert_eq!(
+            call(
+                &endpoint,
+                &broker_token,
+                "kiln.greet",
+                &tokens[2],
+                destructive.clone()
+            )
+            .await["ok"],
+            false
+        );
+        assert_eq!(executor.0.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            call(
+                &endpoint,
+                &broker_token,
+                "kiln.build",
+                &tokens[3],
+                destructive
+            )
+            .await["ok"],
+            true
+        );
+        assert_eq!(executor.0.load(Ordering::SeqCst), 2);
+        host.call("kiln.greet", json!({ "name": "expiry" }))
+            .await
+            .unwrap();
+        let expired = launcher.calls.lock().unwrap()[4]["_meta"]["summrise_call"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        assert_eq!(
+            call(&endpoint, &broker_token, "kiln.greet", &expired, read).await["ok"],
+            false
+        );
+        assert_eq!(executor.0.load(Ordering::SeqCst), 2);
+        host.stop_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_during_start_closes_the_starting_broker() {
+        let dir = TempDir::new("plugin-broker-stop-starting");
+        let mut launcher = ScriptedLauncher::hello();
+        Arc::get_mut(&mut launcher).unwrap().initialize_delay = Duration::from_millis(500);
+        let host = recorded_broker_host(&dir, Arc::clone(&launcher), test_options());
+        host.start_all().await;
+        assert!(wait_until(WAIT, || async { !launcher.specs().is_empty() }).await);
+        let endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        assert_eq!(host.status("kiln").unwrap().state, PluginState::Starting);
+        host.stop_all().await;
+        assert!(!Path::new(&endpoint).exists());
+        assert_eq!(host.status("kiln").unwrap().state, PluginState::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_the_host_during_start_closes_the_starting_broker() {
+        let dir = TempDir::new("plugin-broker-drop-starting");
+        let mut launcher = ScriptedLauncher::hello();
+        Arc::get_mut(&mut launcher).unwrap().initialize_delay = Duration::from_millis(500);
+        let host = recorded_broker_host(&dir, Arc::clone(&launcher), test_options());
+        host.start_all().await;
+        assert!(wait_until(WAIT, || async { !launcher.specs().is_empty() }).await);
+        let endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        drop(host);
+        assert!(wait_until(WAIT, || async { !Path::new(&endpoint).exists() }).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restart_during_start_replaces_the_old_broker() {
+        let dir = TempDir::new("plugin-broker-restart-starting");
+        let mut launcher = ScriptedLauncher::hello();
+        Arc::get_mut(&mut launcher).unwrap().initialize_delay = Duration::from_millis(200);
+        let host = recorded_broker_host(&dir, Arc::clone(&launcher), test_options());
+        host.start_all().await;
+        assert!(wait_until(WAIT, || async { !launcher.specs().is_empty() }).await);
+        let old_endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        let status = host.restart("kiln").await.unwrap();
+        assert_eq!(status.state, PluginState::Running);
+        let specs = launcher.specs();
+        let new_endpoint = specs.last().unwrap().broker_endpoint.clone().unwrap();
+        assert_ne!(old_endpoint, new_endpoint);
+        assert!(!Path::new(&old_endpoint).exists());
+        assert!(Path::new(&new_endpoint).exists());
+        host.stop_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn starting_timeout_closes_the_broker_and_records_failure() {
+        let dir = TempDir::new("plugin-broker-start-timeout");
+        let mut launcher = ScriptedLauncher::hello();
+        Arc::get_mut(&mut launcher).unwrap().initialize_delay = Duration::from_millis(500);
+        let mut options = test_options();
+        options.startup_timeout = Duration::from_millis(50);
+        options.ping_interval = Duration::from_millis(10);
+        let host = recorded_broker_host(&dir, Arc::clone(&launcher), options);
+        host.start_all().await;
+        assert!(wait_until(WAIT, || async { !launcher.specs().is_empty() }).await);
+        let endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        assert!(wait_until(WAIT, || async { !Path::new(&endpoint).exists() }).await);
+        assert_eq!(host.status("kiln").unwrap().state, PluginState::Failed);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removing_during_start_closes_the_broker() {
+        let dir = TempDir::new("plugin-broker-remove-starting");
+        let mut launcher = ScriptedLauncher::hello();
+        Arc::get_mut(&mut launcher).unwrap().initialize_delay = Duration::from_millis(500);
+        let host = recorded_broker_host(&dir, Arc::clone(&launcher), test_options());
+        host.start_all().await;
+        assert!(wait_until(WAIT, || async { !launcher.specs().is_empty() }).await);
+        let endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        host.remove("kiln").await.unwrap();
+        assert!(!Path::new(&endpoint).exists());
+        assert!(host.status("kiln").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_direct_add_cannot_overwrite_a_newer_restart() {
+        let dir = TempDir::new("plugin-broker-stale-add");
+        write_ssh_profiles(&dir);
+        let mut launcher = ScriptedLauncher::hello();
+        {
+            let inner = Arc::get_mut(&mut launcher).unwrap();
+            inner.initialize_delays =
+                Mutex::new(VecDeque::from([Duration::from_millis(400), Duration::ZERO]));
+        }
+        let host = Arc::new(host_with(&dir, Arc::clone(&launcher), test_options()));
+        let source = ssh_plugin_dir(&dir, "kiln");
+        let adding = {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move { host.add(&source).await })
+        };
+        assert!(wait_until(WAIT, || async { !launcher.specs().is_empty() }).await);
+        let old_endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        host.restart("kiln").await.unwrap();
+        let new_endpoint = launcher
+            .specs()
+            .last()
+            .unwrap()
+            .broker_endpoint
+            .clone()
+            .unwrap();
+        adding.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert_eq!(host.status("kiln").unwrap().state, PluginState::Running);
+        assert_eq!(launcher.launches.load(Ordering::SeqCst), 2);
+        assert!(!Path::new(&old_endpoint).exists());
+        assert!(Path::new(&new_endpoint).exists());
+        host.stop_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broker_stops_before_the_mcp_shutdown_grace() {
+        let dir = TempDir::new("plugin-broker-stop-order");
+        write_ssh_profiles(&dir);
+        let launcher = ScriptedLauncher::hello();
+        let mut options = test_options();
+        options.stop_grace = Duration::from_millis(500);
+        let host = Arc::new(host_with(&dir, Arc::clone(&launcher), options));
+        host.add(&ssh_plugin_dir(&dir, "kiln"))
+            .await
+            .expect("the brokered plugin starts");
+        let endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        let stopping = {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move { host.stop_all().await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!Path::new(&endpoint).exists(), "broker closes before grace");
+        stopping.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn brokered_plugin_crash_closes_the_old_listener_before_restart() {
+        let dir = TempDir::new("plugin-broker-crash");
+        write_ssh_profiles(&dir);
+        let launcher = ScriptedLauncher::hello();
+        let host = host(&dir, Arc::clone(&launcher));
+        host.add(&ssh_plugin_dir(&dir, "kiln")).await.unwrap();
+        host.start_all().await;
+        let old_endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        launcher.die.notify_one();
+        assert!(
+            wait_until(WAIT, || async {
+                launcher.launches.load(Ordering::SeqCst) >= 2
+            })
+            .await
+        );
+        let specs = launcher.specs();
+        let new_endpoint = specs.last().unwrap().broker_endpoint.clone().unwrap();
+        assert_ne!(old_endpoint, new_endpoint);
+        assert!(!Path::new(&old_endpoint).exists());
+        assert!(Path::new(&new_endpoint).exists());
+        host.stop_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broker_closes_even_when_the_mcp_writer_is_blocked() {
+        let dir = TempDir::new("plugin-broker-blocked-writer");
+        write_ssh_profiles(&dir);
+        let launcher = ScriptedLauncher::hello();
+        launcher.block_after_list.store(true, Ordering::SeqCst);
+        let host = Arc::new(host_with(&dir, Arc::clone(&launcher), test_options()));
+        host.add(&ssh_plugin_dir(&dir, "kiln")).await.unwrap();
+        let endpoint = launcher.specs()[0].broker_endpoint.clone().unwrap();
+        let calling = {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move {
+                host.call("kiln.greet", json!({ "name": "x".repeat(1024 * 1024) }))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let stopping = {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move { host.stop_all().await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !Path::new(&endpoint).exists(),
+            "broker closes before writer shutdown"
+        );
+        calling.abort();
+        stopping.abort();
+    }
+
+    #[tokio::test]
+    async fn a_plugin_without_capability_gets_no_broker_or_call_metadata() {
+        let dir = TempDir::new("plugin-no-broker");
+        let launcher = ScriptedLauncher::hello();
+        let host = host(&dir, Arc::clone(&launcher));
+        host.add(&plugin_dir(&dir, "hello"))
+            .await
+            .expect("the plain plugin starts");
+        let spec = launcher.specs().pop().expect("one launch spec");
+        assert!(spec.broker_endpoint.is_none());
+        assert!(spec.broker_token.is_none());
+        assert!(spec.plugin_id.is_none());
+        assert!(spec.capabilities.is_empty());
+        assert!(spec.env.is_empty());
+
+        host.call("hello.greet", json!({ "name": "Bob" }))
+            .await
+            .unwrap();
+        let calls = launcher.calls.lock().unwrap().clone();
+        assert!(calls.last().unwrap()["params"].get("_meta").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_ssh_exec_plugin_without_a_profile_store_fails_before_launch() {
+        let dir = TempDir::new("plugin-broker-no-profiles");
+        let launcher = ScriptedLauncher::hello();
+        let host = host(&dir, Arc::clone(&launcher));
+        let (status, tools) = host
+            .add(&ssh_plugin_dir(&dir, "kiln"))
+            .await
+            .expect("add reports the failed start");
+        assert_eq!(status.state, PluginState::Failed);
+        assert_eq!(tools, 0);
+        assert_eq!(launcher.launches.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

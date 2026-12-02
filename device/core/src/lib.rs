@@ -14,6 +14,7 @@ pub mod grant;
 pub mod manifest;
 pub mod mesh;
 pub mod plugins;
+pub mod receipt;
 pub mod registry;
 pub mod repair_task;
 pub mod session;
@@ -27,6 +28,7 @@ pub use auth::{
 pub use event::{Family, RowKind};
 pub use manifest::{Manifest, Version, VersionError};
 pub use mesh::{backoff, GiveUpReason, Path, PathAction, PathEvent, PathState, RelayReason};
+pub use receipt::{canonical_message, OutputScope, ReceiptError, ReceiptFacts};
 pub use registry::{
     is_destructive, session_arg, tool, txn_policy, Capability, ToolDef, TxnPolicy, BOOTSTRAP_TXNS,
     CAPABILITIES, EXEMPT_READ_TXNS, WORKING_TXN_ARG,

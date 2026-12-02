@@ -589,6 +589,10 @@ struct LiveCall<'a> {
     txn: Option<&'a str>,
     /// The machine journal's `seq` for this call's outcome half, when the device named one.
     machine_seq: Option<u64>,
+    /// The device's run verdict: closed names only, and only for a `runs.exec` answer. `ok` stays
+    /// the transport fact; the page decides which of the two draws the row.
+    error_kind: Option<&'static str>,
+    outcome: Option<&'static str>,
 }
 
 /// A running call, cleared when the proxy stops waiting.
@@ -873,6 +877,14 @@ impl Inner {
         }
         if let Some(evidence) = call.evidence {
             event["evidence"] = evidence;
+        }
+        // Additive run verdict: no existing key is touched, and a frame that is not a run carries
+        // neither field. The page reads these beside `ok`, which remains the transport fact.
+        if let Some(error_kind) = call.error_kind {
+            event["error_kind"] = json!(error_kind);
+        }
+        if let Some(outcome) = call.outcome {
+            event["outcome"] = json!(outcome);
         }
         self.audit.publish(event);
     }
@@ -1199,6 +1211,64 @@ fn run_detail(reply: &Reply) -> Option<String> {
             None => format!("run {id} exited {code}"),
         }),
         None => Some(format!("run {id} ended without an exit code")),
+    }
+}
+
+/// The verdict's "no error kind" sentinel: an observed exit 0 has an outcome but nothing to draw as
+/// a failure. `LiveCall` turns it into `None`, so the frame carries no `error_kind` key at all.
+const NO_ERROR_KIND: &str = "";
+
+/// The closed outcome phrase family for an observed exit: `exit <n>` across the 8-bit range devices
+/// report, and one fixed phrase outside it. A phrase is derived from the observed fact alone; no
+/// answer text, argument, path, secret or output byte can enter it.
+macro_rules! exit_phrases {
+    ($($code:literal),+ $(,)?) => {
+        fn bounded_exit_outcome(code: i64) -> &'static str {
+            match code {
+                $($code => concat!("exit ", stringify!($code)),)+
+                _ => "exit non-zero",
+            }
+        }
+    };
+}
+
+exit_phrases!(
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+    74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
+    98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+    117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+    136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154,
+    155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+    174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192,
+    193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211,
+    212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230,
+    231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
+    250, 251, 252, 253, 254, 255,
+);
+
+/// The device's verdict on a `runs.exec` answer, as a pair of additive live-frame fields.
+///
+/// `error_kind` is what the device asserted, not the transport's `ok`: an `unknown` replay still
+/// answered, so `ok` stays true while the verdict says the result is not confirmed. `outcome` is a
+/// bounded phrase from the observed exit alone, never the answer's own words. A body that names no
+/// run — another tool, an error envelope, an unparsed text — names no verdict.
+fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)> {
+    let run = run_body(reply)?;
+    let id = run.get("id").and_then(Value::as_str)?;
+    if id.is_empty() {
+        return None;
+    }
+    if run.get("state").and_then(Value::as_str) == Some("unknown") {
+        return Some(("unknown_result", "not confirmed"));
+    }
+    match run.get("exit_code").and_then(Value::as_i64) {
+        Some(code) if code == 0 => Some((NO_ERROR_KIND, bounded_exit_outcome(code))),
+        Some(code) => Some(("executed_failure", bounded_exit_outcome(code))),
+        // No observed exit — an accept, a running answer, a timeout, a signal or a replay — is never
+        // promoted to success by its own `state` spelling.
+        None => Some(("unknown_result", "not confirmed")),
     }
 }
 
@@ -4478,6 +4548,8 @@ async fn proxy_reply(
                         trace: Some(&failed_trace),
                         txn: failed_txn.as_deref(),
                         machine_seq: None,
+                        error_kind: None,
+                        outcome: None,
                     },
                 );
                 app.record_facts(AuditFacts {
@@ -4516,6 +4588,8 @@ async fn proxy_reply(
                         trace: Some(&failed_trace),
                         txn: failed_txn.as_deref(),
                         machine_seq: None,
+                        error_kind: None,
+                        outcome: None,
                     },
                 );
                 app.record_facts(AuditFacts {
@@ -4572,6 +4646,8 @@ async fn proxy_reply(
                     trace: Some(&trace),
                     txn: row_txn.as_deref(),
                     machine_seq,
+                    error_kind: None,
+                    outcome: None,
                 },
             );
             app.record_facts(AuditFacts {
@@ -4690,6 +4766,17 @@ async fn proxy_reply(
                 }
             }
         }
+        // **THE DEVICE'S VERDICT IS NOT THE TRANSPORT'S `ok`.** An `unknown` replay still answered,
+        // so `ok` stays true while these additive fields say the result was not confirmed. Only a
+        // `runs.exec` answer carries them; the web decides which of the two draws the row.
+        let (error_kind, outcome) = if tool.as_deref() == Some("runs.exec") {
+            match run_verdict(&reply) {
+                Some((kind, phrase)) => ((kind != NO_ERROR_KIND).then_some(kind), Some(phrase)),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
         // A successful poll of a screen read is the console redrawing what it already has.
         // It is neither an audit line nor a live event; a failed poll still writes its `poll`
         // line below, so the operator can find the machine's silence in the Activity Table.
@@ -4711,6 +4798,8 @@ async fn proxy_reply(
                     trace: Some(&trace),
                     txn: row_txn.as_deref(),
                     machine_seq,
+                    error_kind,
+                    outcome,
                 },
             );
             app.record_facts(AuditFacts {
@@ -8271,6 +8360,115 @@ mod tests {
             Some("jsonrpc error -32603")
         );
         assert_eq!(run_detail(&result("not json")), None);
+    }
+
+    /// A restart replay answers `unknown` with no exit fact. The transport still answered, so `ok`
+    /// stays the transport fact; the device's verdict is the separate `unknown_result` pair.
+    #[test]
+    fn an_unknown_run_answer_yields_the_unknown_result_verdict() {
+        let replay = Reply::Result(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{ "type": "text", "text": r#"{"id":"r","state":"unknown","replayed":true}"# }],
+                "structuredContent": { "id": "r", "state": "unknown", "replayed": true },
+                "isError": false,
+            },
+        }));
+        assert_eq!(
+            run_verdict(&replay),
+            Some(("unknown_result", "not confirmed"))
+        );
+        // An error envelope names no run body and so names no verdict either.
+        assert_eq!(
+            run_verdict(&Reply::Error(json!({"error": {"code": -32603}}))),
+            None
+        );
+    }
+
+    /// Malformed text and a string shaped like an exit are not observed facts: neither may borrow
+    /// a success word from the answer. The transport's `ok` is untouched by the verdict.
+    #[test]
+    fn a_malformed_run_answer_is_unknown_not_success() {
+        let malformed_text = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": "the command may have run" }],
+                "structuredContent": { "id": "r", "state": "unknown", "replayed": true },
+            },
+        }));
+        assert_eq!(
+            run_verdict(&malformed_text),
+            Some(("unknown_result", "not confirmed"))
+        );
+        // The device did not mark this a tool failure, so the transport's `ok` is still true while
+        // the verdict says the result is unconfirmed: the two facts are deliberately independent.
+        assert!(tool_failure(&malformed_text, Some("runs.exec")).is_none());
+
+        let string_exit = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": r#"{"id":"r","exit_code":"0"}"# }],
+            },
+        }));
+        assert_eq!(
+            run_verdict(&string_exit),
+            Some(("unknown_result", "not confirmed"))
+        );
+    }
+
+    /// Another tool's answer never carries the run pair, not even when its text parses as JSON.
+    #[test]
+    fn a_non_runs_tool_answer_has_no_verdict_fields() {
+        let files_read = Reply::Result(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{ "type": "text", "text": "line one\nline two" }],
+                "isError": false,
+            },
+        }));
+        assert_eq!(run_verdict(&files_read), None);
+
+        let structured_other = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": "ignored" }],
+                "structuredContent": { "path": "/tmp/f", "lines": 2 },
+            },
+        }));
+        assert_eq!(run_verdict(&structured_other), None);
+    }
+
+    /// An observed exit is the only success fact; its phrase is closed and bounded, never answer
+    /// text. `NO_ERROR_KIND` is the sentinel the live frame turns into an absent key.
+    #[test]
+    fn run_verdict_maps_an_observed_exit_to_a_bounded_outcome_phrase() {
+        let run = |exit: Value| {
+            Reply::Result(json!({
+                "result": {
+                    "content": [{ "type": "text", "text": "ignored" }],
+                    "structuredContent": { "id": "r", "exit_code": exit },
+                },
+            }))
+        };
+        assert_eq!(run_verdict(&run(json!(0))), Some((NO_ERROR_KIND, "exit 0")));
+        assert_eq!(
+            run_verdict(&run(json!(7))),
+            Some(("executed_failure", "exit 7"))
+        );
+        // Outside the bounded phrase family the fixed spelling still names the observed fact.
+        assert_eq!(
+            run_verdict(&run(json!(70_000))),
+            Some(("executed_failure", "exit non-zero"))
+        );
+        // A named state without an exit fact is never upgraded to success by its own spelling.
+        let no_exit = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": r#"{"id":"r","state":"succeeded"}"# }],
+            },
+        }));
+        assert_eq!(
+            run_verdict(&no_exit),
+            Some(("unknown_result", "not confirmed"))
+        );
     }
 
     #[test]

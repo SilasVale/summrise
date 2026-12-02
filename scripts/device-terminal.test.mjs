@@ -15,11 +15,13 @@ async function settle() {
 // Execute the production IIFE unchanged. These doubles expose only its DOM/xterm,
 // HTTP and timer boundaries; requests, cursors, bytes and session ownership are real
 // production behavior. The page auth value and serial port are synthetic fixtures.
-function panel() {
+function panel(options = {}) {
   const elements = new Map();
   const requests = [];
   const timers = new Map();
+  const windowListeners = new Map();
   let nextTimer = 0;
+  let fitCalls = 0;
   let terminal;
 
   function element(id) {
@@ -27,7 +29,12 @@ function panel() {
       elements.set(id, {
         value: id === 'term-port' ? 'COM_TEST' : '57600',
         textContent: '',
+        hidden: id === 'term-retry' || (id === 'terminal-pane' && Boolean(options.paneHidden)),
+        attributes: id === 'terminal-pane' && options.selectedSession
+          ? { 'data-session': options.selectedSession }
+          : {},
         listeners: {},
+        getAttribute(name) { return this.attributes[name] ?? null; },
         addEventListener(event, callback) { this.listeners[event] = callback; },
       });
     }
@@ -47,14 +54,16 @@ function panel() {
 
   vm.runInNewContext(source, {
     Terminal,
-    FitAddon: { FitAddon: class { fit() {} } },
+    FitAddon: { FitAddon: class { fit() { fitCalls += 1; } } },
     document: {
       documentElement: {},
       getElementById: element,
       querySelector: () => ({ content: 'test-page-auth' }),
     },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
-    window: { addEventListener() {} },
+    window: {
+      addEventListener(event, callback) { windowListeners.set(event, callback); },
+    },
     fetch(url, options) {
       return new Promise((resolve, reject) => requests.push({ url, options, resolve, reject }));
     },
@@ -96,6 +105,8 @@ function panel() {
     element, take, respond, reject, tick, requests, terminal,
     click: id => element(id).listeners.click(),
     status: () => element('term-status').textContent,
+    fits: () => fitCalls,
+    emit: (event, payload) => windowListeners.get(event)?.(payload),
   };
 }
 
@@ -270,6 +281,77 @@ for (const shape of ['object', 'array']) {
     assert.equal(app.requests.length, 0, 'a naturally ended session stops polling');
   });
 }
+
+test('the selected Terminal Session attaches instead of the first listed session', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.respond(app.take('/api/terminal'), {
+    sessions: [{ id: 'other', kind: 'pty' }, { id: 'chosen', kind: 'pty' }],
+  });
+  assert.equal(app.status(), 'pty chosen · live');
+  app.take('/api/terminal/chosen/read?cursor=0&wait_ms=15000');
+  assert.equal(app.requests.some(request => request.url.startsWith('/api/terminal/other/')), false);
+});
+
+test('a rejected terminal list reports unknown state and offers retry, never not-live', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.reject(app.take('/api/terminal'));
+  assert.equal(app.status(), 'Could not refresh live terminals; selected Session state is unknown.');
+  assert.equal(app.element('term-retry').hidden, false);
+  assert.doesNotMatch(app.status(), /not live/i);
+  assert.equal(app.requests.length, 0, 'no other session is attached or read');
+});
+
+test('an API-failed terminal list is unknown rather than a successful empty list', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.respond(app.take('/api/terminal'), { error: 'controlled_list_failure' }, 503);
+  assert.equal(app.status(), 'Could not refresh live terminals; selected Session state is unknown.');
+  assert.equal(app.element('term-retry').hidden, false);
+  assert.doesNotMatch(app.status(), /not live/i);
+});
+
+test('retry after a failed terminal list attaches the explicitly selected Session', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.reject(app.take('/api/terminal'));
+  const retrying = app.click('term-retry');
+  await app.respond(app.take('/api/terminal'), { sessions: [{ id: 'other', kind: 'pty' }, { id: 'chosen', kind: 'pty' }] });
+  await retrying;
+  assert.equal(app.status(), 'pty chosen · live');
+  assert.equal(app.element('term-retry').hidden, true);
+  app.take('/api/terminal/chosen/read?cursor=0&wait_ms=15000');
+  assert.equal(app.requests.some(request => request.url.startsWith('/api/terminal/other/')), false);
+});
+
+test('an empty terminal list reports an explicitly selected session as not live', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.respond(app.take('/api/terminal'), { sessions: [] });
+  assert.equal(app.status(), 'selected session chosen is not live');
+  assert.equal(app.requests.length, 0, 'no other session is attached or read');
+});
+
+test('a nonmatching terminal list never substitutes the first session for an explicit selection', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.respond(app.take('/api/terminal'), { sessions: [{ id: 'other', kind: 'pty' }] });
+  assert.equal(app.status(), 'selected session chosen is not live');
+  assert.equal(app.requests.length, 0, 'the first session is not attached or read');
+});
+
+test('terminal view events fit and focus only while the Terminal pane is visible', async () => {
+  const app = panel({ selectedSession: 'chosen' });
+  await app.respond(app.take('/api/terminal'), { sessions: [{ id: 'chosen', kind: 'pty' }] });
+  app.take('/api/terminal/chosen/read?cursor=0&wait_ms=15000');
+  const calls = terminalCalls(app.terminal);
+  const fits = app.fits();
+  const focuses = calls().focus;
+
+  app.emit('summrise:terminal-view');
+  assert.equal(app.fits(), fits + 1, 'a visible Terminal view is fitted after the tab change');
+  assert.equal(calls().focus, focuses + 1, 'a visible Terminal view receives focus');
+
+  app.element('terminal-pane').hidden = true;
+  app.emit('summrise:terminal-view');
+  assert.equal(app.fits(), fits + 1, 'a hidden Terminal pane is not fitted');
+  assert.equal(calls().focus, focuses + 1, 'a hidden Terminal pane does not steal focus');
+});
 
 test('serial creation sends explicit port and baud and displays a controlled refusal', async () => {
   const app = await emptyPanel();

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mergeActivity } from "./activityMerge";
+import { outcomeOf, toneOf } from "./sessionActivity";
 import {
   deviceLine,
   liveActivityPath,
@@ -586,5 +587,39 @@ describe("the live activity stream", () => {
     source.emit("reset", { device: "abc", snapshot_seq: 1000, lost: { from: "41", to: 999 } });
     source.emit("reset", {});
     expect(handlers.reset).not.toHaveBeenCalled();
+  });
+
+  it("a malformed frame is neither ok nor failed", () => {
+    const source = new FakeSource("/events");
+    const handlers = { snapshot: vi.fn(), activity: vi.fn(), lagged: vi.fn(), error: vi.fn() };
+    openLiveActivity(handlers, () => source);
+
+    // A replay whose body names no exit still answered: the transport fact is `ok: true` with status
+    // 200, and the device's additive verdict says the result is not confirmed. The reader must carry
+    // the verdict through, not upgrade the green transport answer into a success row.
+    source.emit("activity", {
+      ...line(7, "Ran a command"),
+      tool: "runs.exec",
+      ok: true,
+      status: 200,
+      error_kind: "unknown_result",
+      outcome: "not confirmed",
+      evidence: { session: "session-1" },
+      live: true
+    });
+    const verdictLine = handlers.activity.mock.calls[0][0];
+    expect(verdictLine.error_kind).toBe("unknown_result");
+    expect(verdictLine.ok).toBe(true);
+    expect(verdictLine.status).toBe(200);
+    expect(toneOf(verdictLine)).toBe("unknown");
+    expect(outcomeOf(verdictLine)).toBe("unknown_result");
+
+    // Additive only: a frame that carries no verdict keeps today's behaviour — no invented field,
+    // and the transport fact still draws a plain ok row.
+    source.emit("activity", { ...line(8, "Read a file"), tool: "files.read", ok: true, status: 200 });
+    const plain = handlers.activity.mock.calls[1][0];
+    expect(plain.error_kind).toBeUndefined();
+    expect(toneOf(plain)).toBe("ok");
+    expect(outcomeOf(plain)).toBe("ok");
   });
 });

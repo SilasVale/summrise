@@ -132,6 +132,9 @@ pub(crate) fn describe(tool: &str, arguments: &Value) -> String {
         },
         "runs.list" => "Read the run history".to_owned(),
         "runs.get" => "Read one run's record".to_owned(),
+        // A read-only check of the executor's live state. It neither starts a run nor reports a
+        // result of its own, so no execution or success wording belongs here.
+        "runs.status" => "Checked a run's status".to_owned(),
         "state.get" => "Read the machine's state".to_owned(),
         "journal.get" => "Read the machine's journal".to_owned(),
         "journal.read" => "Read the machine's record".to_owned(),
@@ -573,6 +576,18 @@ mod tests {
             describe("runs.exec", &json!({ "command": "hostname" })),
             "Ran `hostname`"
         );
+    }
+
+    #[test]
+    fn a_status_check_is_not_reported_as_a_run() {
+        let sentence = describe("runs.status", &json!({ "id": "run-1" }));
+        assert_eq!(sentence, "Checked a run's status");
+        for word in ["Ran", "Executed", "Succeeded", "Completed"] {
+            assert!(
+                !sentence.contains(word),
+                "a read-only check must not claim execution or success: {sentence}"
+            );
+        }
     }
 
     #[test]

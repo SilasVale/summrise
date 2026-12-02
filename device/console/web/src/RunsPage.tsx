@@ -13,10 +13,15 @@ import {
   commandLine,
   exitChip,
   exitSentence,
+  isTerminalRunState,
+  runStateChip,
+  runStateSentence,
   shortCommand,
   spellDuration,
   type RunRecord
 } from "./runFormat";
+import { runLimitation } from "./runHonesty";
+import { readRunStatus, type StatusRead } from "./runStatus";
 
 /**
  * Runs, as a page: the history of the last runs and the record one kept.
@@ -52,6 +57,10 @@ export function RunsPage({
   const [detail, setDetail] = useState<RunRecord | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  // A status check is one separate, bounded question about the open run. Its answer is a
+  // `StatusRead`, not a `RunRecord`, so it is never merged into the record above.
+  const [status, setStatus] = useState<StatusRead | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
   const [copied, setCopied] = useState<"command" | null>(null);
   // The record opens on its short command. A 4,590-character `-EncodedCommand` used to be painted
   // whole and push Exit/Duration/Started more than a screen below the card; the full line is one
@@ -69,6 +78,10 @@ export function RunsPage({
   // a refresh of the list must not discard a record that is still waiting.
   const historyGate = useRequestGate();
   const detailGate = useRequestGate();
+  // The status answer has its own ticket: a refresh of the list or a new record must not make a
+  // status read look current, and a status read must not hold up either of those requests.
+  const statusGate = useRequestGate();
+  const statusPending = useRef<string | null>(null);
   // The Activity → Runs handoff is consumed once. `show` is re-created every render, so the effect
   // reads the latest one through a ref instead of taking it as a dependency.
   const showRef = useRef<(row: RunRecord, supersede?: boolean) => boolean>(() => false);
@@ -77,6 +90,15 @@ export function RunsPage({
   const onFocusConsumedRef = useRef(onFocusConsumed);
   focusRef.current = focusRunId;
   onFocusConsumedRef.current = onFocusConsumed;
+
+  // Leaving an open record — for another run, a different machine or Close — retires its status.
+  // `begin()` invalidates a read still in flight, so a late answer cannot describe the new row.
+  const clearStatus = useCallback(() => {
+    statusGate.begin();
+    statusPending.current = null;
+    setStatus(null);
+    setStatusBusy(false);
+  }, [statusGate]);
 
   const read = useCallback(async () => {
     const ticket = historyGate.begin();
@@ -109,6 +131,7 @@ export function RunsPage({
   useEffect(() => {
     historyGate.begin();
     detailGate.begin();
+    clearStatus();
     detailPending.current = null;
     setLoadingHistory(false);
     listed.current = false;
@@ -129,7 +152,7 @@ export function RunsPage({
       return;
     }
     void read();
-  }, [read, historyGate, detailGate, offline]);
+  }, [read, historyGate, detailGate, clearStatus, offline]);
 
   // **A RUN LINK CAN ARRIVE AT A PAGE THAT IS ALREADY OPEN.** The focus used to be consumed only
   // inside a history read, so a hash change to #run/… while Runs was mounted loaded nothing and left
@@ -156,6 +179,7 @@ export function RunsPage({
     if (detailPending.current !== null && !supersede) return false;
     const ticket = detailGate.begin();
     detailPending.current = row.id;
+    clearStatus();
     setDetailId(row.id);
     setDetailError(null);
     void (async () => {
@@ -164,6 +188,9 @@ export function RunsPage({
           await callTool(grant, "runs.get", { id: row.id })
         ) as RunRecord;
         if (detailGate.stale(ticket)) return;
+        // The status of the record being replaced is never the new record's status. Clear it here
+        // as well as at admission: nothing from the outgoing card can survive the replacement.
+        clearStatus();
         setDetail(record);
         setFullCommand(false);
       } catch (cause) {
@@ -206,12 +233,38 @@ export function RunsPage({
     // cannot reopen the pane or release the busy state of a newer selection.
     detailGate.begin();
     detailPending.current = null;
+    clearStatus();
     setDetailId(null);
     setDetail(null);
     setDetailError(null);
     setFullCommand(false);
     const opener = selectedId ? rowButtons.current.get(selectedId) : null;
     (opener ?? refreshRef.current)?.focus();
+  };
+
+  // **ONE PRESS, ONE BOUNDED READ.** There is no interval and no retry: the device's answer can be
+  // `unknown`, and asking again automatically would turn an unconfirmed result into a guess. The
+  // operator can press again when they choose; each press asks `readRunStatus` exactly once.
+  const checkStatus = () => {
+    if (!detail || offline || statusPending.current === detail.id) return;
+    const id = detail.id;
+    const ticket = statusGate.begin();
+    statusPending.current = id;
+    setStatus(null);
+    setStatusBusy(true);
+    void (async () => {
+      try {
+        const answer = await readRunStatus(grant, id);
+        if (statusGate.stale(ticket)) return;
+        setStatus(answer);
+      } finally {
+        // An answer that was superseded cannot release the gate of the check that replaced it.
+        if (!statusGate.stale(ticket)) {
+          statusPending.current = null;
+          setStatusBusy(false);
+        }
+      }
+    })();
   };
 
   // **THE RECORD SHOWS THE COMMAND'S START, NOT ALL OF IT.** The history row has always done this;
@@ -357,6 +410,23 @@ export function RunsPage({
                 <strong className="mono">{detail.id}</strong>
               </div>
               <div className="actions">
+                {/* The outgoing card stays visible while a replacement runs.get is pending;
+                    a status press there would ask about a record about to be discarded. */}
+                <button
+                  type="button"
+                  className="mini"
+                  disabled={offline || statusBusy || detailId !== null}
+                  title={
+                    detailId !== null
+                      ? "The next record is still loading"
+                      : offline
+                        ? "The machine is offline; its status cannot be read"
+                        : undefined
+                  }
+                  onClick={checkStatus}
+                >
+                  {statusBusy ? "Checking status…" : "Check status"}
+                </button>
                 <button
                   type="button"
                   className="mini"
@@ -415,6 +485,21 @@ export function RunsPage({
                 <dd>{bytes(detail.stderr_bytes)}</dd>
               </div>
             </dl>
+            {status && (
+              <section className="runs-status" aria-label="Run status">
+                <h3>Run status</h3>
+                <p className={runStateChip(status.state)}>{runStateSentence(status.state)}</p>
+                {/* Only an observed result carries an exit, and only then when the bounded read
+                    actually confirmed one. A non-terminal state never borrows the record's exit. */}
+                {isTerminalRunState(status.state) && status.exit_code !== null && (
+                  <p className="runs-status-exit">Observed exit {status.exit_code}</p>
+                )}
+                {status.next_action && <p className="hint">{status.next_action}</p>}
+                {runLimitation(status.state) !== "" && (
+                  <p className="hint">{runLimitation(status.state)}</p>
+                )}
+              </section>
+            )}
             <div className="runs-detail-command">
               <h3>Command</h3>
               <p className="mono" id="runs-detail-command-text">

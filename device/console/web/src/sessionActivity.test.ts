@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LiveLine, StartedCall } from "./liveActivity";
-import { actorOf, sessionActivity, sessionOf } from "./sessionActivity";
+import { actorOf, outcomeOf, sessionActivity, sessionOf, toneOf } from "./sessionActivity";
 
 const device = "device-1";
 const session = "session-1";
@@ -440,5 +440,81 @@ describe("the session's activity", () => {
     expect(sessionOf({ evidence: { session } })).toBe(session);
     expect(sessionOf({ session: "", evidence: { session: "" } })).toBeNull();
     expect(sessionOf({})).toBeNull();
+  });
+
+  it("an unknown result is neither ok nor failed", () => {
+    // The transport answered (`ok` stays true) but the device's verdict says the result was not
+    // confirmed. The verdict, not the transport fact, must draw the row: neutral on both surfaces.
+    const unknown = line({
+      ts_ms: 1,
+      tool: "runs.exec",
+      ok: true,
+      error_kind: "unknown_result",
+      evidence: { session },
+      sentence: "Ran a command"
+    });
+
+    expect(toneOf(unknown)).toBe("unknown");
+    expect(outcomeOf(unknown)).toBe("unknown_result");
+
+    // The row the rail draws carries the same neutral tone and outcome as the verdict.
+    const result = sessionActivity([unknown], [], device, session, new Map());
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].tone).toBe("unknown");
+    expect(result.rows[0].outcome).toBe("unknown_result");
+  });
+
+  it("the audit and the activity agree on one verdict", () => {
+    // One verdict vocabulary on both surfaces: a device failure stays failed even when the exchange
+    // answered, while only `unknown_result` is the neutral state. Neither is painted green.
+    const runFailure = line({
+      ts_ms: 1,
+      tool: "runs.exec",
+      ok: true,
+      error_kind: "run_failed",
+      evidence: { session },
+      sentence: "Ran a command"
+    });
+    const executedFailure = line({
+      ts_ms: 2,
+      tool: "runs.exec",
+      ok: true,
+      error_kind: "executed_failure",
+      evidence: { session },
+      sentence: "Ran a command"
+    });
+    const unknown = line({
+      ts_ms: 3,
+      tool: "runs.exec",
+      ok: true,
+      error_kind: "unknown_result",
+      evidence: { session },
+      sentence: "Ran a command"
+    });
+
+    expect(toneOf(runFailure)).toBe("failed");
+    expect(outcomeOf(runFailure)).toBe("failed");
+    expect(toneOf(executedFailure)).toBe("failed");
+    expect(outcomeOf(executedFailure)).toBe("failed");
+    expect(toneOf(unknown)).toBe("unknown");
+    expect(outcomeOf(unknown)).toBe("unknown_result");
+  });
+
+  it("a non-runs tool row keeps its old tone", () => {
+    // The new guard is additive: it fires only on a `runs.exec` verdict. Every other tool's answer
+    // is still read from the transport facts exactly as before — a failed read stays failed.
+    const filesRead = line({
+      ts_ms: 1,
+      tool: "files.read",
+      ok: false,
+      evidence: { session, path: "notes.txt" },
+      sentence: "Read a file"
+    });
+
+    expect(toneOf(filesRead)).toBe("failed");
+    expect(outcomeOf(filesRead)).toBe("failed");
+    const result = sessionActivity([filesRead], [], device, session, new Map());
+    expect(result.rows[0].tone).toBe("failed");
+    expect(result.rows[0].outcome).toBe("failed");
   });
 });

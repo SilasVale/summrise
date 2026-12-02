@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "profile": "workspace",
+  "source_boot": "boot-fixture-a",
+  "facts": {
+    "source_boot": "boot-fixture-a",
+    "now_ms": 1700000005000,
+    "sessions": [
+      {
+        "kind": "pty",
+        "shell": "sh",
+        "id": "session-fixture",
+        "holder": "the panel",
+        "goal": null,
+        "goal_by": null,
+        "open_txn": "txn-fixture",
+        "open_purpose": "fixture work",
+        "last_call": "terminal.write",
+        "last_call_at_ms": 1700000000000,
+        "alive": true
+      }
+    ],
+    "txns": [
+      {
+        "id": "txn-fixture",
+        "purpose": "fixture work",
+        "author": "the panel",
+        "session": "session-fixture",
+        "state": "working",
+        "reason": null,
+        "started_at_ms": 1699999999000,
+        "ended_at_ms": null,
+        "calls": 1,
+        "failures": 0,
+        "refusals": 0,
+        "duration_ms": 0,
+        "retained": true
+      }
+    ],
+    "audit": [
+      {
+        "id": 7,
+        "ts_ms": 1700000000000,
+        "event": "begin",
+        "tool": "terminal.write",
+        "decision": "allow",
+        "transport": "panel",
+        "args": "session=session-fixture",
+        "txn": "txn-fixture",
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      },
+      {
+        "id": 6,
+        "ts_ms": 1700000001000,
+        "event": "begin",
+        "tool": "terminal.read",
+        "decision": "allow",
+        "transport": "panel",
+        "args": "session=session-fixture",
+        "txn": "txn-fixture",
+        "ok": null,
+        "outcome": null,
+        "error_kind": null,
+        "run_id": null
+      }
+    ],
+    "audit_truncated": false
+  },
+  "query": {
+    "requested_session": null,
+    "limit": 50
+  },
+  "time_labels": {
+    "1700000000000": {
+      "time": "22:13:20",
+      "date_time": "2023-11-14 22:13:20"
+    }
+  },
+  "expected": {
+    "schema_version": 1,
+    "selected_session": "session-fixture",
+    "machine_work": false,
+    "missing_session": false,
+    "audit_unreadable": false,
+    "sessions": [
+      {
+        "id": "session-fixture",
+        "kind": "pty",
+        "shell": "sh",
+        "holder": "the panel",
+        "goal": null,
+        "goal_by": null,
+        "state": "working",
+        "open_txn": "txn-fixture",
+        "open_purpose": "fixture work",
+        "last_call": "terminal.write",
+        "last_call_at_ms": 1700000000000,
+        "alive": true,
+        "started_at_ms": 1699999999000
+      }
+    ],
+    "events": [
+      {
+        "id": 7,
+        "at_ms": 1700000000000,
+        "time": "22:13:20",
+        "tool": "terminal.write",
+        "group": "terminal",
+        "summary": "Typed into a terminal",
+        "status": "running",
+        "session": "session-fixture",
+        "txn": "txn-fixture",
+        "args": "session=session-fixture",
+        "outcome": "",
+        "source_boot": "boot-fixture-a",
+        "key": "boot-fixture-a:7"
+      }
+    ],
+    "counts": {
+      "calls": 1,
+      "failures": 0,
+      "refusals": 0
+    },
+    "truncated": false
+  }
+}

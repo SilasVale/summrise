@@ -5,6 +5,10 @@
 //! The switches are the interesting failures: a handshake that errors, pings that are ignored, a
 //! peer that dies during a call, a slow call that never answers.
 
+#[cfg(test)]
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
@@ -18,6 +22,16 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::host::{ChildProcess, LaunchSpec, Launched, Launcher, Options, PluginHost};
 use crate::session::Session;
 
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct SpecSnapshot {
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) broker_endpoint: Option<String>,
+    pub(crate) broker_token: Option<String>,
+    pub(crate) plugin_id: Option<String>,
+    pub(crate) capabilities: Vec<String>,
+}
+
 /// A launcher whose children are duplex peers.
 pub struct ScriptedLauncher {
     /// How many times a plugin was started.
@@ -26,18 +40,28 @@ pub struct ScriptedLauncher {
     pub(crate) kills: Arc<AtomicUsize>,
     /// Whether `initialize` answers with an error.
     pub(crate) fail_initialize: AtomicBool,
+    /// How long `initialize` waits before answering.
+    pub(crate) initialize_delay: Duration,
+    /// Per-launch delays used by race tests.
+    #[cfg(test)]
+    pub(crate) initialize_delays: Mutex<VecDeque<Duration>>,
     /// Whether `ping` is ignored (a plugin that stopped answering health checks).
     pub(crate) ignore_pings: Arc<AtomicBool>,
     /// Whether the next `tools/call` makes the peer close instead of answering.
     pub(crate) drop_on_call: Arc<AtomicBool>,
     /// Whether `tools/call` is ignored (a slow call).
     pub(crate) ignore_calls: Arc<AtomicBool>,
+    /// Stop reading after `tools/list`, modelling a blocked child stdin.
+    pub(crate) block_after_list: Arc<AtomicBool>,
     /// Break the peer's loop, closing its stdout the way a crashed process would.
     pub(crate) die: Arc<tokio::sync::Notify>,
     /// Every `tools/call` params object the peers received.
     pub(crate) calls: Arc<Mutex<Vec<Value>>>,
     /// The tools each launch advertises.
     pub(crate) tools: Vec<Value>,
+    /// The launch contract seen by each child.
+    #[cfg(test)]
+    pub(crate) specs: Arc<Mutex<Vec<SpecSnapshot>>>,
 }
 
 impl ScriptedLauncher {
@@ -47,12 +71,18 @@ impl ScriptedLauncher {
             launches: AtomicUsize::new(0),
             kills: Arc::new(AtomicUsize::new(0)),
             fail_initialize: AtomicBool::new(false),
+            initialize_delay: Duration::ZERO,
+            #[cfg(test)]
+            initialize_delays: Mutex::new(VecDeque::new()),
             ignore_pings: Arc::new(AtomicBool::new(false)),
             drop_on_call: Arc::new(AtomicBool::new(false)),
             ignore_calls: Arc::new(AtomicBool::new(false)),
+            block_after_list: Arc::new(AtomicBool::new(false)),
             die: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(Mutex::new(Vec::new())),
             tools,
+            #[cfg(test)]
+            specs: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -75,19 +105,42 @@ impl ScriptedLauncher {
             }
         })])
     }
+
+    #[cfg(test)]
+    pub(crate) fn specs(&self) -> Vec<SpecSnapshot> {
+        self.specs.lock().unwrap().clone()
+    }
 }
 
 impl Launcher for ScriptedLauncher {
     fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
         self.launches.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        self.specs.lock().unwrap().push(SpecSnapshot {
+            env: spec.env.clone(),
+            broker_endpoint: spec.broker_endpoint.clone(),
+            broker_token: spec.broker_token.clone(),
+            plugin_id: spec.plugin_id.clone(),
+            capabilities: spec.capabilities.clone(),
+        });
         let (client, peer) = tokio::io::duplex(64 * 1024);
         let session = Session::new(client, spec.log.clone());
 
         let tools = self.tools.clone();
         let fail_initialize = self.fail_initialize.load(Ordering::SeqCst);
+        #[cfg(test)]
+        let initialize_delay = self
+            .initialize_delays
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(self.initialize_delay);
+        #[cfg(not(test))]
+        let initialize_delay = self.initialize_delay;
         let ignore_pings = Arc::clone(&self.ignore_pings);
         let drop_on_call = Arc::clone(&self.drop_on_call);
         let ignore_calls = Arc::clone(&self.ignore_calls);
+        let block_after_list = Arc::clone(&self.block_after_list);
         let die = Arc::clone(&self.die);
         let calls = Arc::clone(&self.calls);
 
@@ -119,6 +172,7 @@ impl Launcher for ScriptedLauncher {
                     |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
                 let answer = match method {
                     "initialize" => {
+                        tokio::time::sleep(initialize_delay).await;
                         if fail_initialize {
                             json!({
                                 "jsonrpc": "2.0",
@@ -197,6 +251,9 @@ impl Launcher for ScriptedLauncher {
                     .is_err()
                 {
                     break;
+                }
+                if method == "tools/list" && block_after_list.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
                 }
             }
         });

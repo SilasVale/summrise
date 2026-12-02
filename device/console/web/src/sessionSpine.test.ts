@@ -462,4 +462,29 @@ describe("the session spine", () => {
     expect(header.owner).toBe("unattributed");
     expect(header.claim).toBe("an unattributed claim");
   });
+
+  it("an unknown_result verdict stays a visible call, not a failure", () => {
+    // `unknown_result` is a closed, classifiable outcome — not the spine's "cannot place this"
+    // `unknown`. The row stays a normal call (so it is counted and drawn in its group) with its own
+    // neutral tone, and is never relabelled as a failed call that opens no group.
+    const spine = buildSessionSpine([
+      row({
+        id: "unknown",
+        atMs: 10,
+        // No published row kind: the older console shape classifies the row by its outcome alone.
+        outcome: "unknown_result",
+        tone: "unknown",
+        title: "Ran a command"
+      })
+    ]);
+
+    expect(spine.counts.unknown).toBe(0);
+    expect(spine.counts.calls).toBe(1);
+    expect(spine.entries).toHaveLength(1);
+    const entry = spine.entries[0];
+    expect(entry.kind).toBe("row");
+    expect(entry.kind === "row" && entry.neutral).toBe(false);
+    expect(entry.kind === "row" && entry.row.outcome).toBe("unknown_result");
+    expect(entry.kind === "row" && entry.row.tone).toBe("unknown");
+  });
 });

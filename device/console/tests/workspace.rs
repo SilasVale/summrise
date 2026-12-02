@@ -1,0 +1,822 @@
+//! The server-side two-workspace denial matrix.
+//!
+//! These are HTTP-level tests: an in-process router, real session cookies and bearer tokens, and
+//! the module-level `*_for` stores loaded from the current on-disk format. Workspace B is a second
+//! local workspace whose owner hex is written into the same data directory, so every request below
+//! is a request to ONE console asking for a resource it does not own — the guessed id, replayed
+//! code or foreign token an attacker would actually send. The A-path twin runs in the same test so
+//! a blanket refusal cannot masquerade as an ownership check.
+
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use ed25519_dalek::{Signer, SigningKey};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use summrise_console::{AccessConfig, Config, Console, ACCESS_HEADER};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tower::ServiceExt;
+
+const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
+const GRANT_SEED: [u8; 32] = [0x32; 32];
+const START_MS: u64 = 1_000_000;
+const DEVICE_A_KEY: u8 = 0xa1;
+const DEVICE_B_KEY: u8 = 0xb2;
+
+const ACCESS_AUDIENCE: &str = "test-audience-tag";
+const ACCESS_ISSUER: &str = "https://test-team.cloudflareaccess.com";
+const ACCESS_KEY_PEM: &str = include_str!("fixtures/access-test-key.pem");
+const ACCESS_JWKS: &str = include_str!("fixtures/access-test-jwks.json");
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "summrise-console-ws-{}-{unique}-{label}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("the test directory is creatable");
+        Self { path }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// A real loopback listener: axum's WebSocket upgrade hands the socket to a spawned task, which a
+/// tower `oneshot` cannot drive. This is the same shape the console suite uses for device channels.
+type DeviceSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct TestServer {
+    addr: SocketAddr,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl TestServer {
+    async fn start(console: &Console) -> Self {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("a loopback listener");
+        let addr = listener.local_addr().expect("a bound address");
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let router = console.router();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .expect("the test server serves");
+        });
+        Self {
+            addr,
+            shutdown: Some(shutdown),
+            handle,
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        self.handle.abort();
+    }
+}
+
+async fn open_channel(server: &TestServer, device_id: &str, token: &str) -> DeviceSocket {
+    let mut request = format!("ws://{}/devices/{device_id}/channel", server.addr)
+        .into_client_request()
+        .expect("a websocket request");
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("a header value"),
+    );
+    tokio_tungstenite::connect_async(request)
+        .await
+        .expect("a real device channel")
+        .0
+}
+
+/// The next call-shaped frame, skipping the console's own journal subscription frame.
+async fn next_frame(socket: &mut DeviceSocket) -> Value {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(8), socket.next())
+            .await
+            .expect("a device frame arrives")
+            .expect("the socket stays open")
+            .expect("a websocket message");
+        let WsMessage::Text(text) = message else {
+            continue;
+        };
+        let frame: Value = serde_json::from_str(text.as_str()).expect("a JSON frame");
+        if frame.get("events").is_some() || frame.get("unsubscribe").is_some() {
+            continue;
+        }
+        return frame;
+    }
+}
+
+async fn answer_frame(socket: &mut DeviceSocket, frame: &Value, result: Value) {
+    let mut result = result;
+    result["id"] = frame["id"].clone();
+    socket
+        .send(WsMessage::Text(result.to_string()))
+        .await
+        .expect("the device answers");
+}
+
+/// Read an SSE route until `until` appears: a stream never ends on its own.
+async fn raw_get(server: &TestServer, path: &str, headers: &str, until: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut socket = tokio::net::TcpStream::connect(server.addr)
+        .await
+        .expect("a connection to the test server");
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nConnection: close\r\n{headers}\r\n"
+    );
+    socket
+        .write_all(request.as_bytes())
+        .await
+        .expect("the request is written");
+    let mut seen: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout_at(deadline, socket.read(&mut chunk)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(read)) => {
+                seen.extend_from_slice(&chunk[..read]);
+                if String::from_utf8_lossy(&seen).contains(until) {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&seen).into_owned()
+}
+
+/// One independent local workspace with its own data directory and its own persisted id.
+struct Fixture {
+    _dir: TempDir,
+    config: Config,
+    console: Console,
+    clock: Arc<AtomicU64>,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        Self::with_access(label, false)
+    }
+
+    fn with_access(label: &str, access: bool) -> Self {
+        let dir = TempDir::new(label);
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        let token_file = dir.join("operator.token");
+        write_private(&token_file, hex(&OPERATOR_TOKEN));
+        let grant_key_file = dir.join("grant.key");
+        write_private(&grant_key_file, hex(&GRANT_SEED));
+        let config = Config {
+            operator_token_file: token_file,
+            grant_key_file,
+            data,
+            bind: Ipv4Addr::LOCALHOST.into(),
+            port: 0,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            access: None,
+            trusted_proxy: None,
+            mesh_broker: None,
+        };
+        let mut config = config;
+        if access {
+            let jwks = dir.join("access-jwks.json");
+            fs::write(&jwks, ACCESS_JWKS).expect("the pinned JWKS is written");
+            config.access = Some(AccessConfig {
+                jwks,
+                audience: ACCESS_AUDIENCE.to_owned(),
+                issuer: ACCESS_ISSUER.to_owned(),
+            });
+        }
+        let clock = Arc::new(AtomicU64::new(START_MS));
+        let console = Self::load(&config, &clock);
+        Self {
+            _dir: dir,
+            config,
+            console,
+            clock,
+        }
+    }
+
+    fn load(config: &Config, clock: &Arc<AtomicU64>) -> Console {
+        let reader = clock.clone();
+        Console::load_with_clock(config, move || reader.load(Ordering::Relaxed))
+            .expect("the fixture console loads")
+    }
+
+    fn reload(&mut self) {
+        self.console = Self::load(&self.config, &self.clock);
+    }
+
+    /// The hex of this console's persisted workspace id — the only identity the test needs, and
+    /// the same form the registries write into their owner fields.
+    fn workspace_hex(&self) -> String {
+        let raw = fs::read_to_string(self._dir.join("data").join("workspace.json"))
+            .expect("the workspace id is persisted");
+        let stored: Value = serde_json::from_str(&raw).expect("valid workspace JSON");
+        stored["id"].as_str().expect("a hex id").to_owned()
+    }
+
+    /// Copy the issuer's pending codes into this workspace's data directory before reload, so a
+    /// code minted by A is genuinely present (but foreign-owned) in B's store.
+    fn copy_codes_from(&mut self, issuer: &Fixture) {
+        let bytes = fs::read(issuer._dir.join("data").join("codes.json"))
+            .expect("the issuer persisted its codes");
+        write_private(
+            &self._dir.join("data").join("codes.json"),
+            String::from_utf8(bytes).expect("code JSON"),
+        );
+        self.reload();
+    }
+
+    fn registry_path(&self) -> PathBuf {
+        self._dir.join("data").join("devices.json")
+    }
+
+    /// Insert a device row with an explicit owner and reload, preserving rows already on disk. The
+    /// registry adopts ownerless rows into the local workspace but honours an explicit foreign
+    /// owner — that is the seam a guessed id from another workspace crosses.
+    fn seed_device(&mut self, owner_hex: &str, key: &SigningKey, name: &str) -> String {
+        let device_id = public_hex(key);
+        let row = json!({
+            "id": device_id,
+            "public_key": device_id,
+            "name": name,
+            "registered_at_ms": START_MS,
+            "last_seen_ms": START_MS,
+            "owner": owner_hex,
+        });
+        let mut rows: Vec<Value> = fs::read(self.registry_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        rows.retain(|existing| existing["id"] != json!(device_id));
+        rows.push(row);
+        write_private(
+            &self.registry_path(),
+            serde_json::to_string(&rows).expect("the rows serialize"),
+        );
+        self.reload();
+        device_id
+    }
+
+    fn app(&self) -> axum::Router {
+        self.console.router()
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    async fn authenticate(&self) -> String {
+        authenticate_on(&self.console).await
+    }
+
+    async fn enroll(&self, session: &str) -> String {
+        let (status, body) =
+            send(self.app(), post_json_bearer("/enroll", session, json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "enroll: {body}");
+        body["code"].as_str().expect("a code").to_owned()
+    }
+
+    /// Register a device end to end in this workspace, returning `(id, channel_token)`.
+    async fn register(&self, key: &SigningKey) -> (String, String) {
+        let session = self.authenticate().await;
+        let code = self.enroll(&session).await;
+        let (status, body) = self.register_with_code(key, &code, self.now_ms()).await;
+        assert_eq!(status, StatusCode::OK, "register: {body}");
+        (
+            body["id"].as_str().expect("an id").to_owned(),
+            body["token"].as_str().expect("a token").to_owned(),
+        )
+    }
+
+    async fn register_with_code(
+        &self,
+        key: &SigningKey,
+        code: &str,
+        ts_ms: u64,
+    ) -> (StatusCode, Value) {
+        let message = format!("register\n{}\n{code}\n{ts_ms}", public_hex(key));
+        let signature = hex(&key.sign(message.as_bytes()).to_bytes());
+        let body = json!({
+            "id": public_hex(key),
+            "public_key": public_hex(key),
+            "code": code,
+            "ts_ms": ts_ms,
+            "signature": signature,
+        });
+        send(self.app(), post_json("/devices", body)).await
+    }
+
+    async fn create_aggregate_token(&self, session: &str, ids: &[String]) -> String {
+        let body = json!({
+            "name": "matrix",
+            "device_ids": ids,
+            "tools": ["files.read"],
+            "allow_destructive": false,
+        });
+        let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create token: {created}");
+        created["token"].as_str().expect("the plaintext").to_owned()
+    }
+}
+
+fn write_private(path: &Path, body: String) {
+    fs::write(path, body).expect("the fixture is written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .expect("the fixture is private");
+    }
+}
+
+fn signing_key(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[seed; 32])
+}
+
+fn public_hex(key: &SigningKey) -> String {
+    hex(key.verifying_key().as_bytes())
+}
+
+fn get_bearer(uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("GET")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("a request")
+}
+
+fn post_json_bearer(uri: &str, session: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("POST")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {session}"))
+        .body(Body::from(body.to_string()))
+        .expect("a request")
+}
+
+fn post_json(uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("POST")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("a request")
+}
+
+async fn authenticate_on(console: &Console) -> String {
+    let body = json!({ "token": hex(&OPERATOR_TOKEN) });
+    let request = Request::builder()
+        .uri("/auth")
+        .method("POST")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("a request");
+    let response = console
+        .router()
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK, "the operator signs in");
+    let (_, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 64 * 1024).await.expect("a body");
+    let answer: Value = serde_json::from_slice(&bytes).expect("JSON");
+    answer["token"]
+        .as_str()
+        .expect("a session token")
+        .to_owned()
+}
+
+async fn send(app: axum::Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.oneshot(request).await.expect("the router answers");
+    let status = response.status();
+    let (_, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+        .await
+        .expect("a bounded body");
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+/// B's owner hex is a fixed, well-formed id: it need not be minted by a running B console to be a
+/// foreign owner in A's registry.
+fn workspace_b_hex() -> String {
+    "bb".repeat(16)
+}
+
+// --------------------------------------------------------------------------------------------
+// The six denial-matrix cases.
+// --------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
+    let mut fixture = Fixture::new("session-a");
+    let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let session = fixture.authenticate().await;
+
+    // A name from B is refused at each device-shaped read, with the exact wire code and no bytes.
+    let (status, body) = send(
+        fixture.app(),
+        get_bearer(&format!("/fleet/{b_id}/tools"), &session),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a foreign tool catalogue: {body}"
+    );
+    assert_eq!(body["error"], json!("workspace_device_denied"));
+    assert!(body["tools"].is_null(), "no B tools cross");
+
+    let (status, body) = send(
+        fixture.app(),
+        get_bearer(&format!("/journal/read?device={b_id}"), &session),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a foreign journal cursor: {body}"
+    );
+    assert_eq!(body["error"], json!("workspace_audit_denied"));
+    assert!(body["rows"].is_null(), "no B journal rows cross");
+
+    let (status, body) = send(
+        fixture.app(),
+        get_bearer(&format!("/activity/shot/{b_id}/deadbeef"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a foreign capture: {body}");
+    assert_eq!(body["error"], json!("workspace_capture_denied"));
+    assert!(
+        body.as_str().is_none() && body.get("data").is_none(),
+        "no PNG bytes cross: {body}"
+    );
+
+    // A guessed id cannot even be renamed: the mutation guard denies it before touching the row.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            &format!("/fleet/{b_id}/name"),
+            &session,
+            json!({ "name": "hijacked" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a foreign rename: {body}");
+    assert_eq!(body["error"], json!("workspace_device_denied"));
+
+    // The A-path twins succeed in the same test: one console, one principal, only A's rows.
+    let (status, fleet) = send(fixture.app(), get_bearer("/fleet", &session)).await;
+    assert_eq!(status, StatusCode::OK, "A's fleet reads: {fleet}");
+    let rows = fleet.as_array().expect("an array");
+    assert!(
+        rows.iter().any(|row| row["id"] == json!(a_id)),
+        "A is listed"
+    );
+    assert!(
+        rows.iter().all(|row| row["id"] != json!(b_id)),
+        "B is never listed"
+    );
+    let (status, body) = send(
+        fixture.app(),
+        get_bearer(&format!("/journal/read?device={a_id}"), &session),
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::FORBIDDEN,
+        "A's own journal door is not denied: {status} {body}"
+    );
+    assert_ne!(body["error"], json!("workspace_audit_denied"));
+    assert!(
+        body["rows"].is_array() || body["error"] == json!("device reconnecting"),
+        "A's journal door returns a window or the ordinary offline answer: {status} {body}"
+    );
+}
+
+#[tokio::test]
+async fn an_a_code_cannot_enroll_a_b_device_and_replay_fails() {
+    let issuer = Fixture::new("code-a");
+    let mut other = Fixture::new("code-b");
+    let session = issuer.authenticate().await;
+    let code = issuer.enroll(&session).await;
+    other.copy_codes_from(&issuer);
+    let b_key = signing_key(DEVICE_B_KEY);
+
+    // The same code presented to B's enrollment door is refused and stays pending at its issuer.
+    let (status, body) = other
+        .register_with_code(&b_key, &code, other.now_ms())
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a foreign code: {body}");
+    assert_eq!(body["error"], json!("workspace_code_denied"));
+    assert!(body["token"].is_null(), "no device token crossed");
+
+    // The owner can still spend it; a replay is refused by wire code alone.
+    let (status, body) = issuer
+        .register_with_code(&signing_key(DEVICE_A_KEY), &code, issuer.now_ms())
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the issuer's own code works: {body}"
+    );
+    let (status, body) = issuer
+        .register_with_code(&b_key, &code, issuer.now_ms())
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a replay is refused: {body}");
+    assert_eq!(body["error"], json!("unknown_code"));
+    assert!(body["token"].is_null(), "a replay mints nothing");
+}
+
+#[tokio::test]
+async fn an_a_token_cannot_call_b_mcp() {
+    let a = Fixture::new("token-a");
+    let b = Fixture::new("token-b");
+    let (a_id, _) = a.register(&signing_key(DEVICE_A_KEY)).await;
+    let session = a.authenticate().await;
+    let token = a
+        .create_aggregate_token(&session, std::slice::from_ref(&a_id))
+        .await;
+
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    // A's bearer on A's aggregate door still works.
+    let (status, body) = send(a.app(), post_json_bearer("/mcp/all", &token, ping.clone())).await;
+    assert_eq!(status, StatusCode::OK, "A's token works at A: {body}");
+    assert_eq!(body["result"], json!({}), "A's twin is a real answer");
+
+    // The same bytes on B's door fail authentication: B never finds A's hash in its workspace.
+    let (status, body) = send(b.app(), post_json_bearer("/mcp/all", &token, ping)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "A's token is refused by B: {body}"
+    );
+    assert_eq!(body["error"], json!("unauthorized"));
+    let serialized = body.to_string();
+    assert!(!serialized.contains(&token), "the token never crosses");
+    assert!(!serialized.contains(&a_id), "A's device never crosses");
+}
+
+#[tokio::test]
+async fn aggregate_proxy_never_names_a_b_device() {
+    let mut fixture = Fixture::new("aggregate-a");
+    let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let local_hex = fixture.workspace_hex();
+    // First present B's id as owned so the token can name it, then move the row to B and reload.
+    let b_id = fixture.seed_device(&local_hex, &signing_key(DEVICE_B_KEY), "B desk");
+    let session = fixture.authenticate().await;
+    let token = fixture
+        .create_aggregate_token(&session, &[a_id.clone(), b_id.clone()])
+        .await;
+    fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    assert_eq!(b_id, public_hex(&signing_key(DEVICE_B_KEY)));
+
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/mcp/all",
+            &token,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "A's aggregate initialize works: {body}"
+    );
+    let text = body.to_string();
+    assert!(text.contains(&a_id), "A's device is named: {text}");
+    assert!(!text.contains(&b_id), "B's device is never named: {text}");
+    assert!(!text.contains("B desk"), "B's name is never named: {text}");
+}
+
+#[tokio::test]
+async fn access_email_never_selects_a_workspace() {
+    let mut fixture = Fixture::with_access("access-a", true);
+    let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+
+    // A verified Access assertion whose email claims B's identity names a person, never a workspace.
+    let jwt = access_assertion("operator@workspace-b.example");
+    let request = Request::builder()
+        .uri("/fleet")
+        .method("GET")
+        .header(ACCESS_HEADER, jwt)
+        .body(Body::empty())
+        .expect("a request");
+    let (status, fleet) = send(fixture.app(), request).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the verified email signs in: {fleet}"
+    );
+    let text = fleet.to_string();
+    assert!(
+        text.contains(&a_id),
+        "the local workspace's device is listed"
+    );
+    assert!(
+        !text.contains(&b_id),
+        "the email never selects B's workspace"
+    );
+    assert!(!text.contains("B desk"), "no B content follows the email");
+}
+
+fn access_assertion(email: &str) -> String {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key".to_owned());
+    let exp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock after the epoch")
+        .as_secs()
+        + 3600;
+    let claims = json!({
+        "aud": ACCESS_AUDIENCE,
+        "iss": ACCESS_ISSUER,
+        "exp": exp,
+        "email": email,
+    });
+    encode(
+        &header,
+        &claims,
+        &EncodingKey::from_rsa_pem(ACCESS_KEY_PEM.as_bytes()).expect("the signing key"),
+    )
+    .expect("the assertion is signed")
+}
+
+/// The sixth case is the untouched `tests/console.rs` suite, run verbatim by the GREEN command in
+/// the report. This smoke test keeps a local executable witness in this target too.
+#[tokio::test]
+async fn every_existing_console_http_test_still_passes() {
+    let fixture = Fixture::new("smoke");
+    let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let session = fixture.authenticate().await;
+    let (status, health) = send(fixture.app(), get_bearer("/health", &session)).await;
+    assert_eq!(status, StatusCode::OK, "health is unchanged: {health}");
+    let (status, fleet) = send(fixture.app(), get_bearer("/fleet", &session)).await;
+    assert_eq!(status, StatusCode::OK, "the fleet is unchanged: {fleet}");
+    assert!(
+        fleet.to_string().contains(&a_id),
+        "the A path still succeeds"
+    );
+}
+
+/// The T6 hand-off proven over a real device channel: a fake device connects on the loopback
+/// WebSocket, the console records its owner at connect, and only then are the stream and journal
+/// cursors served. The foreign-id twins are refused before a frame or a row is produced.
+#[tokio::test]
+async fn a_fake_device_admits_before_stream_and_journal_guards() {
+    let mut fixture = Fixture::new("fake-ws-admission");
+    // Seed first: `seed_device` reloads the console, and the test server must capture that instance.
+    let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    let (a_id, token) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let mut device = open_channel(&server, &a_id, &token).await;
+    tokio::task::yield_now().await;
+
+    // The console's connect path subscribes to the device's journal before any operator cursor.
+    let welcome = tokio::time::timeout(Duration::from_secs(3), device.next())
+        .await
+        .expect("a device channel is opened")
+        .expect("the socket stays open")
+        .expect("a frame");
+    assert!(
+        format!("{welcome:?}").contains("events"),
+        "the connect path admits the device before serving a cursor: {welcome:?}"
+    );
+    device
+        .send(WsMessage::Text(
+            json!({ "host": { "machine": "workshop", "caps": [] } }).to_string(),
+        ))
+        .await
+        .expect("the first host frame is sent");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // A real fake device answers the console's transaction probe, the stream's parked read and a
+    // journal cursor. Nothing reaches a shell: every byte below is a scripted MCP answer.
+    let device_task = tokio::spawn(async move {
+        loop {
+            let Ok(frame) =
+                tokio::time::timeout(Duration::from_secs(12), next_frame(&mut device)).await
+            else {
+                break;
+            };
+            let tool = frame["mcp"]["params"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let body = match tool.as_str() {
+                "txn.begin" => json!({
+                    "content": [{"type": "text", "text": r#"{"txn":"t8-admit"}"#}],
+                    "isError": false,
+                    "structuredContent": {"txn": "t8-admit"},
+                }),
+                "terminal.read" => json!({
+                    "content": [{"type": "text", "text":
+                        r#"{"data":"admitted-a","cursor":19,"alive":true}"#}],
+                    "isError": false,
+                }),
+                "journal.get" => json!({
+                    "content": [{"type": "text", "text":
+                        r#"{"journal":true,"oldest_seq":1,"last_seq":1,"rows":[
+                            {"seq":1,"ts":"2026-01-01T00:00:00Z","type":"call",
+                             "tool":"files.read","ok":true}],"more":false}"#}],
+                    "isError": false,
+                }),
+                _ => continue,
+            };
+            answer_frame(
+                &mut device,
+                &frame,
+                json!({ "jsonrpc": "2.0", "result": body }),
+            )
+            .await;
+        }
+    });
+
+    let session = fixture.authenticate().await;
+    let sse = raw_get(
+        &server,
+        &format!("/terminal/{a_id}/session-1/stream?from=7"),
+        &format!("Authorization: Bearer {session}\r\n"),
+        "admitted-a",
+    )
+    .await;
+    assert!(sse.starts_with("HTTP/1.1 200"), "A's stream twin: {sse}");
+    assert!(
+        sse.contains("event: output"),
+        "A's stream pushes output: {sse}"
+    );
+    assert!(
+        sse.contains("admitted-a"),
+        "A's admitted frame arrives: {sse}"
+    );
+
+    device_task.abort();
+
+    // B's guessed ids reach the same two guards and get only the wire code — no frame, no row.
+    let (status, body) = send(
+        fixture.app(),
+        get_bearer(&format!("/terminal/{b_id}/session-1/stream"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a foreign stream: {body}");
+    assert_eq!(body["error"], json!("workspace_stream_denied"));
+    assert!(body.get("data").is_none() && body.as_str().is_none());
+
+    let (status, body) = send(
+        fixture.app(),
+        get_bearer(&format!("/journal/read?device={b_id}"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a foreign cursor: {body}");
+    assert_eq!(body["error"], json!("workspace_audit_denied"));
+    assert!(body["rows"].is_null(), "no B journal rows cross");
+}

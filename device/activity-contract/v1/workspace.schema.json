@@ -1,0 +1,259 @@
+{
+  "$defs": {
+    "nullableString": {
+      "type": ["string", "null"]
+    },
+    "nullableUnsignedInteger": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "unsignedInteger": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resourceGroup": {
+      "type": "string",
+      "enum": ["terminal", "browser", "files", "runs", "other"]
+    },
+    "callStatus": {
+      "type": "string",
+      "enum": ["running", "ok", "failed", "refused", "unknown"]
+    },
+    "activityActor": {
+      "type": ["string", "null"],
+      "enum": ["console", "client", "session", "unknown", null]
+    },
+    "sessionFacts": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string" },
+        "shell": { "type": "string" },
+        "id": { "type": "string" },
+        "holder": { "type": "string" },
+        "goal": { "$ref": "#/$defs/nullableString" },
+        "goal_by": { "$ref": "#/$defs/nullableString" },
+        "open_txn": { "$ref": "#/$defs/nullableString" },
+        "open_purpose": { "$ref": "#/$defs/nullableString" },
+        "last_call": { "$ref": "#/$defs/nullableString" },
+        "last_call_at_ms": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "alive": { "type": "boolean" }
+      },
+      "required": ["kind", "shell", "id", "holder", "goal", "goal_by", "open_txn", "open_purpose", "last_call", "last_call_at_ms", "alive"],
+      "additionalProperties": false
+    },
+    "txnFacts": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "purpose": { "type": "string" },
+        "author": { "type": "string" },
+        "session": { "$ref": "#/$defs/nullableString" },
+        "work_session": { "$ref": "#/$defs/nullableString" },
+        "state": { "type": "string" },
+        "reason": { "$ref": "#/$defs/nullableString" },
+        "started_at_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "ended_at_ms": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "calls": { "$ref": "#/$defs/unsignedInteger" },
+        "failures": { "$ref": "#/$defs/unsignedInteger" },
+        "refusals": { "$ref": "#/$defs/unsignedInteger" },
+        "duration_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "retained": { "type": "boolean" }
+      },
+      "required": ["id", "purpose", "author", "session", "state", "reason", "started_at_ms", "ended_at_ms", "calls", "failures", "refusals", "duration_ms", "retained"],
+      "additionalProperties": false
+    },
+    "auditLine": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/unsignedInteger" },
+        "ts_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "event": { "type": "string" },
+        "tool": { "$ref": "#/$defs/nullableString" },
+        "decision": { "$ref": "#/$defs/nullableString" },
+        "transport": { "$ref": "#/$defs/nullableString" },
+        "args": { "$ref": "#/$defs/nullableString" },
+        "txn": { "$ref": "#/$defs/nullableString" },
+        "ok": { "type": ["boolean", "null"] },
+        "outcome": { "$ref": "#/$defs/nullableString" },
+        "error_kind": { "$ref": "#/$defs/nullableString" },
+        "run_id": { "$ref": "#/$defs/nullableString" }
+      },
+      "required": ["id", "ts_ms", "event"],
+      "additionalProperties": true
+    },
+    "workspaceFacts": {
+      "type": "object",
+      "properties": {
+        "source_boot": { "type": "string" },
+        "now_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "sessions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/sessionFacts" }
+        },
+        "txns": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/txnFacts" }
+        },
+        "audit": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/auditLine" }
+        },
+        "audit_truncated": { "type": "boolean" }
+      },
+      "required": ["source_boot", "now_ms", "sessions", "txns", "audit", "audit_truncated"],
+      "additionalProperties": false
+    },
+    "workspaceQuery": {
+      "type": "object",
+      "properties": {
+        "requested_session": { "$ref": "#/$defs/nullableString" },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        }
+      },
+      "required": ["requested_session", "limit"],
+      "additionalProperties": false
+    },
+    "timeLabel": {
+      "type": "object",
+      "properties": {
+        "time": { "type": "string" },
+        "date_time": { "type": "string" }
+      },
+      "required": ["time", "date_time"],
+      "additionalProperties": false
+    },
+    "timeLabels": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/timeLabel" }
+    },
+    "workspaceSession": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string" },
+        "shell": { "type": "string" },
+        "holder": { "type": "string" },
+        "goal": { "$ref": "#/$defs/nullableString" },
+        "goal_by": { "$ref": "#/$defs/nullableString" },
+        "state": { "enum": ["created", "idle", "working", "closed", "unknown"] },
+        "open_txn": { "$ref": "#/$defs/nullableString" },
+        "open_purpose": { "$ref": "#/$defs/nullableString" },
+        "last_call": { "$ref": "#/$defs/nullableString" },
+        "last_call_at_ms": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "alive": { "type": "boolean" },
+        "started_at_ms": { "$ref": "#/$defs/unsignedInteger" }
+      },
+      "required": ["id", "kind", "shell", "holder", "goal", "goal_by", "state", "open_txn", "open_purpose", "last_call", "last_call_at_ms", "alive", "started_at_ms"],
+      "additionalProperties": false
+    },
+    "workspaceEvent": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/unsignedInteger" },
+        "at_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "time": { "type": "string" },
+        "tool": { "type": "string" },
+        "group": { "$ref": "#/$defs/resourceGroup" },
+        "summary": { "type": "string" },
+        "status": { "$ref": "#/$defs/callStatus" },
+        "session": { "$ref": "#/$defs/nullableString" },
+        "txn": { "$ref": "#/$defs/nullableString" },
+        "args": { "type": "string" },
+        "outcome": { "type": "string" },
+        "source_boot": { "type": "string" },
+        "key": { "type": "string" }
+      },
+      "required": ["id", "at_ms", "time", "tool", "group", "summary", "status", "session", "txn", "args", "outcome", "source_boot", "key"],
+      "additionalProperties": false
+    },
+    "workspaceCounts": {
+      "type": "object",
+      "properties": {
+        "calls": { "$ref": "#/$defs/unsignedInteger" },
+        "failures": { "$ref": "#/$defs/unsignedInteger" },
+        "refusals": { "$ref": "#/$defs/unsignedInteger" }
+      },
+      "required": ["calls", "failures", "refusals"],
+      "additionalProperties": false
+    },
+    "workspaceView": {
+      "type": "object",
+      "properties": {
+        "schema_version": { "const": 1 },
+        "selected_session": { "$ref": "#/$defs/nullableString" },
+        "machine_work": { "type": "boolean" },
+        "missing_session": { "type": "boolean" },
+        "audit_unreadable": { "type": "boolean" },
+        "sessions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/workspaceSession" }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/workspaceEvent" }
+        },
+        "counts": { "$ref": "#/$defs/workspaceCounts" },
+        "truncated": { "type": "boolean" }
+      },
+      "required": ["schema_version", "selected_session", "machine_work", "missing_session", "audit_unreadable", "sessions", "events", "counts", "truncated"],
+      "additionalProperties": false
+    },
+    "activityEvent": {
+      "type": "object",
+      "properties": {
+        "key": { "type": "string" },
+        "source_boot": { "type": "string" },
+        "call_id": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "source_seq": { "$ref": "#/$defs/unsignedInteger" },
+        "end_seq": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "at_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "ended_at_ms": { "$ref": "#/$defs/nullableUnsignedInteger" },
+        "tool": { "type": "string" },
+        "group": { "$ref": "#/$defs/resourceGroup" },
+        "summary": { "type": "string" },
+        "status": { "$ref": "#/$defs/callStatus" },
+        "session": { "$ref": "#/$defs/nullableString" },
+        "txn": { "$ref": "#/$defs/nullableString" },
+        "args_summary": { "$ref": "#/$defs/nullableString" },
+        "outcome_summary": { "$ref": "#/$defs/nullableString" },
+        "actor": { "$ref": "#/$defs/activityActor" }
+      },
+      "required": ["key", "source_boot", "call_id", "source_seq", "end_seq", "at_ms", "ended_at_ms", "tool", "group", "summary", "status", "session", "txn", "args_summary", "outcome_summary", "actor"],
+      "additionalProperties": false
+    },
+    "canonicalRecord": {
+      "type": "object",
+      "properties": {
+        "event": { "$ref": "#/$defs/activityEvent" },
+        "decision": { "$ref": "#/$defs/nullableString" },
+        "transport": { "$ref": "#/$defs/nullableString" },
+        "args": { "type": "string" },
+        "outcome": { "type": "string" },
+        "error_kind": { "$ref": "#/$defs/nullableString" },
+        "run_id": { "$ref": "#/$defs/nullableString" },
+        "duration_ms": { "$ref": "#/$defs/unsignedInteger" },
+        "started": { "type": "string" }
+      },
+      "required": ["event", "decision", "transport", "args", "outcome", "error_kind", "run_id", "duration_ms", "started"],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "schema_version": { "const": 1 },
+    "profile": { "const": "workspace" },
+    "source_boot": { "type": "string" },
+    "facts": { "$ref": "#/$defs/workspaceFacts" },
+    "query": { "$ref": "#/$defs/workspaceQuery" },
+    "time_labels": { "$ref": "#/$defs/timeLabels" },
+    "expected": { "$ref": "#/$defs/workspaceView" },
+    "canonical": { "$ref": "#/$defs/canonicalRecord" },
+    "expected_workspace": { "$ref": "#/$defs/workspaceEvent" }
+  },
+  "required": ["schema_version", "profile", "source_boot", "time_labels"],
+  "additionalProperties": false
+}

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "profile": "workspace",
+  "source_boot": "boot-fixture-a",
+  "facts": {
+    "source_boot": "boot-fixture-a",
+    "now_ms": 1700000005000,
+    "sessions": [],
+    "txns": [],
+    "audit": null,
+    "audit_truncated": false
+  },
+  "query": {
+    "requested_session": "machine",
+    "limit": 50
+  },
+  "time_labels": {},
+  "expected": {
+    "schema_version": 1,
+    "selected_session": null,
+    "machine_work": true,
+    "missing_session": false,
+    "audit_unreadable": true,
+    "sessions": [],
+    "events": [],
+    "counts": {
+      "calls": 0,
+      "failures": 0,
+      "refusals": 0
+    },
+    "truncated": false
+  }
+}

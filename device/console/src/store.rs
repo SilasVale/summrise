@@ -74,33 +74,78 @@ pub(crate) fn backup_path(path: &Path) -> std::path::PathBuf {
 pub(crate) const LOGIN_CODE_FILE: &str = "login.code";
 
 /// A login code and the instant it stops working.
+///
+/// The public shape stays as it was: `setup` and existing callers construct it with just these two
+/// fields. The owner is added to the on-disk form below, at write time, from the local workspace.
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoginCode {
     pub code: String,
     pub expires_at_ms: u64,
 }
 
+/// The on-disk form of a login code, with the workspace that issued it.
+///
+/// `workspace` is `#[serde(default)]`: a file written before workspaces existed loads with `None`
+/// and is adopted once by the workspace that spends it (see `spend_login_code_for`).
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct StoredLoginCode {
+    code: String,
+    expires_at_ms: u64,
+    #[serde(default)]
+    workspace: Option<String>,
+}
+
 /// Write a login code for a running console to find, replacing any earlier one.
 ///
 /// The code is a short-lived alternative to typing the operator token. It lives in the data
 /// directory because the process that runs the console and the process that prints the link are two
-/// different invocations; the file is the only thing they share.
+/// different invocations; the file is the only thing they share. The issuer's workspace is captured
+/// here — at write time, from `workspace.json` — so a code minted for one workspace cannot be spent
+/// by another even if that other one tries first.
 pub(crate) fn write_login_code(data: &Path, code: &LoginCode) -> std::io::Result<PathBuf> {
     create_data_dir(data)?;
     let path = data.join(LOGIN_CODE_FILE);
+    let workspace = crate::workspace::Workspace::local(data).map_err(|error| {
+        std::io::Error::other(format!("cannot load the local workspace: {error}"))
+    })?;
+    let stored = StoredLoginCode {
+        code: code.code.clone(),
+        expires_at_ms: code.expires_at_ms,
+        workspace: Some(workspace.id.as_hex()),
+    };
     // No recovery copy: this file is a 256-bit one-time password with minutes to live, and a `.bak`
     // would keep a superseded or spent code on disk for no recovery anyone wants.
-    write_json_atomic_without_backup(&path, code)?;
+    write_json_atomic_without_backup(&path, &stored)?;
     Ok(path)
 }
 
-/// Spend a login code: `Ok(())` when it matched and is still valid, and the file is removed either
-/// way, so a code works once and a stale one cannot be replayed.
-pub(crate) fn spend_login_code(data: &Path, presented: &str, now_ms: u64) -> Result<(), String> {
+/// Spend a login code issued by `workspace`: `Ok(())` when it matched and is still valid. An
+/// expired or spent code is removed so it cannot be replayed; a wrong or foreign code is left in
+/// place, because a mistyped link is not an attack and a refusal must not burn the real one.
+pub(crate) fn spend_login_code_for(
+    data: &Path,
+    presented: &str,
+    now_ms: u64,
+    workspace: &crate::workspace::WorkspaceId,
+) -> Result<(), String> {
     let path = data.join(LOGIN_CODE_FILE);
     let bytes = fs::read(&path).map_err(|_| "no login code is waiting".to_owned())?;
-    let stored: LoginCode = serde_json::from_slice(&bytes)
+    let mut stored: StoredLoginCode = serde_json::from_slice(&bytes)
         .map_err(|_| "the login code file is unreadable".to_owned())?;
+
+    let own_hex = workspace.as_hex();
+    if stored.workspace.is_none() {
+        // A pre-change code has no issuer. Adopt the caller's workspace at spend time and rewrite
+        // once with the same 0600/no-`.bak` writer used for every credential file.
+        stored.workspace = Some(own_hex.clone());
+        if let Err(error) = write_json_atomic_without_backup(&path, &stored) {
+            eprintln!("summrise-console: a legacy login code could not be adopted: {error}");
+        }
+    }
+    if stored.workspace.as_deref() != Some(own_hex.as_str()) {
+        // Same sentence as a wrong code: a refusal names neither workspace and burns nothing.
+        return Err("the login code does not match".to_owned());
+    }
     if stored.expires_at_ms <= now_ms {
         let _ = fs::remove_file(&path);
         return Err("the login code has expired".to_owned());
@@ -115,6 +160,14 @@ pub(crate) fn spend_login_code(data: &Path, presented: &str, now_ms: u64) -> Res
     // spent, so no copy of a used code outlives the code itself.
     let _ = fs::remove_file(backup_path(&path));
     Ok(())
+}
+
+/// Spend a login code in the local workspace. The wrapper resolves the workspace at spend time so
+/// no caller can hold an id across a re-mint of `workspace.json`.
+pub(crate) fn spend_login_code(data: &Path, presented: &str, now_ms: u64) -> Result<(), String> {
+    let workspace = crate::workspace::Workspace::local(data)
+        .map_err(|_| "the local workspace is unavailable".to_owned())?;
+    spend_login_code_for(data, presented, now_ms, &workspace.id)
 }
 
 /// Compare two strings byte by byte without an early exit, so a caller learns nothing from timing.

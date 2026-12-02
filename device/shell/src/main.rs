@@ -38,6 +38,8 @@ mod console;
 mod health;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod helper;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod helper_runtime;
 // The desktop chrome's rows: portable, so the ids/labels/chords are tested where no tray can be.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod menu;

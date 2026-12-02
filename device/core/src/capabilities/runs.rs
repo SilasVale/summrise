@@ -11,7 +11,7 @@ pub const DEFAULT_LIST_LIMIT: usize = 20;
 pub const MAX_LIST_LIMIT: usize = 100;
 
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The runs capability runs one command and keeps its history. runs.exec takes an argv array (or a shell line with shell true), an optional cwd inside the files root, a timeout (default 60 s, at most 10 min) and up to 32 environment variables; stdout and stderr keep 1 MiB each, and a run that does not start or does not exit zero is a refusal naming why. runs.list returns the recent rows newest first (default 20, at most 100; output bodies are not stored, and the history keeps 10 000 rows per file), and runs.get returns one row by id.";
+pub const GUIDE: &str = "The runs capability runs one command and keeps its history. runs.exec takes an argv array (or a shell line with shell true), an optional cwd inside the files root, a timeout (default 60 s, at most 10 min) and up to 32 environment variables; stdout and stderr keep 1 MiB each, and a run that does not start or does not exit zero is a refusal naming why. runs.list returns the recent rows newest first (default 20, at most 100; output bodies are not stored, and the history keeps 10 000 rows per file), and runs.get returns one row by id. runs.exec also takes an optional idempotency_key (at most 128 bytes) that the executor confirms: a retry with the same key and an identical request returns the original run id without starting a second process, while reusing a key for a different request is refused. Set wait to false to accept a run and get its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. runs.status is read-only: it pages a live run's captured output by id with an optional byte cursor, and never starts, stops or mutates a run; a run whose terminal state cannot be confirmed is reported as unknown, never as success, and no exit code is invented.";
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -35,6 +35,12 @@ pub const CAPABILITY: Capability = Capability {
             destructive: false,
             description: "Return one run's history row by id; output bodies are not stored.",
             schema: Some(get_schema),
+        },
+        ToolDef {
+            name: "runs.status",
+            destructive: false,
+            description: "Read a live run's bounded status and captured output page by id, with an optional byte cursor; this never starts, stops or mutates a run, and an unconfirmed run is reported unknown rather than success.",
+            schema: Some(status_schema),
         },
     ],
 };
@@ -70,6 +76,17 @@ fn exec_schema() -> Value {
                 "shell": {
                     "type": "boolean",
                     "description": "Run command through the platform shell (sh -c on Unix, cmd /C on Windows); false runs it as an argv array with no shell."
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    // Mirrors LIVE_MAX_KEY_BYTES in device/runs_live.rs: the two crates cannot
+                    // share that constant, so the device refuses a longer key before spawn too.
+                    "maxLength": 128,
+                    "description": "An executor-confirmed key, at most 128 bytes. A retry with the same key and identical request returns the original run without starting a second process; reusing the key for a different request is refused."
+                },
+                "wait": {
+                    "type": "boolean",
+                    "description": "When false, accept the run and return its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. Defaults to true."
                 }
             },
             "required": ["command"],
@@ -99,6 +116,25 @@ fn get_schema() -> Value {
                 "id": {
                     "type": "string",
                     "description": "A run id runs.exec or runs.list returned; output bodies are not stored."
+                }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+    })
+}
+
+fn status_schema() -> Value {
+    json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "description": "The id of a live run; live state is boot-scoped, so a restart has no record to query."
+                },
+                "cursor": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The absolute byte offset of the output page to read; defaults to 0, and a cursor older than the retained window is reported pruned rather than as an empty page."
                 }
             },
             "required": ["id"],

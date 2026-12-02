@@ -4,10 +4,15 @@ import { RunsPage } from "./RunsPage";
 import { copyText } from "./copy";
 import { age } from "./age";
 import { clockTime, clockTimeSeconds, exactMoment, isoDate } from "./format";
-import { commandLine, shortCommand } from "./runFormat";
+import { commandLine, runStateSentence, shortCommand } from "./runFormat";
+import { RUN_LIMITATIONS, runLimitation } from "./runHonesty";
+import { readRunStatus, type StatusRead } from "./runStatus";
 import { callTool, type Grant } from "./terminal";
 
 vi.mock("./copy", () => ({ copyText: vi.fn().mockResolvedValue(true) }));
+// The page's status control talks to one bounded reader; the reader's own parsing is tested in
+// runStatus.test.ts. The page is tested here against the shape it is allowed to render.
+vi.mock("./runStatus", () => ({ readRunStatus: vi.fn() }));
 
 // The page's whole device surface is `callTool`; the module's other exports are kept as they are.
 vi.mock("./terminal", async (importOriginal) => {
@@ -16,8 +21,19 @@ vi.mock("./terminal", async (importOriginal) => {
 });
 
 const mocked = vi.mocked(callTool);
+const statusRead = vi.mocked(readRunStatus);
 
 const GRANT: Grant = { deviceId: "device-1", envelope: { token: "envelope" } };
+
+const ACCEPTED_STATUS: StatusRead = {
+  state: "accepted",
+  id: "run-2",
+  exit_code: null,
+  truncated: false,
+  pruned: false,
+  history_recorded: false,
+  next_action: null
+};
 
 // The page's `RunRecord` is private; this is its wire shape, not a second definition.
 type RunRecord = {
@@ -63,6 +79,18 @@ const EMPTY_NOTE =
   "No runs yet on this machine. Run one from Tools → Run a command; this page asks for the newest " +
   "20 runs, and the machine keeps more history than that.";
 
+// The record a status check is opened against carries a real multiline command and a host path:
+// neither may migrate into the status panel, which renders StatusRead fields only.
+const MULTILINE_COMMAND = "echo first\n/tmp/status-check\nsecond";
+const STATUS_RECORD: RunRecord = {
+  ...HELLO,
+  id: "run-status",
+  command: MULTILINE_COMMAND,
+  args: [],
+  cwd: "/tmp/status-check",
+  started_at_ms: Date.now() - 60_000
+};
+
 // THE AUDIT'S SHAPE: the measured record's `powershell.exe -NoProfile -EncodedCommand …` line is
 // 4,590 characters. `commandLine` joins the three words and the payload to exactly that length.
 const LONG_PAYLOAD = "JABF" + "A".repeat(4_544);
@@ -82,9 +110,26 @@ const LONG_RUN: RunRecord = {
 /// The calls made to one tool, as `[grant, name, args]` triples, in the order the page made them.
 const called = (name: string) => mocked.mock.calls.filter((call) => call[1] === name);
 
+/// Open HELLO's record, press Check status once, and hand back the panel for copy assertions.
+async function openStatus(read: StatusRead) {
+  statusRead.mockResolvedValueOnce(read);
+  mocked.mockImplementation(async (_grant, name) => {
+    if (name === "runs.list") return JSON.stringify([HELLO]);
+    if (name === "runs.get") return JSON.stringify(HELLO);
+    throw new Error(`the test did not expect ${name}`);
+  });
+  const view = render(<RunsPage grant={GRANT} />);
+  fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
+  const detail = await screen.findByRole("region", { name: "Run record" });
+  fireEvent.click(within(detail).getByRole("button", { name: "Check status" }));
+  const panel = await within(detail).findByRole("region", { name: "Run status" });
+  return { panel, view };
+}
+
 describe("RunsPage", () => {
   beforeEach(() => {
     mocked.mockReset();
+    statusRead.mockReset();
   });
 
   it("does not ask a machine the fleet says is down, and says why", async () => {
@@ -695,5 +740,229 @@ describe("RunsPage", () => {
       within(detail).queryByRole("button", { name: "Show full command" })
     ).not.toBeInTheDocument();
     expect(within(detail).queryByText(/characters hidden/)).not.toBeInTheDocument();
+  });
+
+  it("checking a status shows accepted without a result", async () => {
+    // An accept is boot-scoped: the panel states the observed fact and the mapped limitation, never
+    // an exit, a finished verdict or a button that would run the command again.
+    statusRead.mockResolvedValue(ACCEPTED_STATUS);
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "runs.list") return JSON.stringify([HELLO]);
+      if (name === "runs.get") return JSON.stringify(HELLO);
+      throw new Error(`the test did not expect ${name}`);
+    });
+
+    render(<RunsPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
+    const detail = await screen.findByRole("region", { name: "Run record" });
+
+    fireEvent.click(within(detail).getByRole("button", { name: "Check status" }));
+
+    const panel = await within(detail).findByRole("region", { name: "Run status" });
+    expect(panel).toHaveTextContent(runStateSentence("accepted"));
+    expect(panel).toHaveTextContent(runLimitation("accepted"));
+    expect(statusRead).toHaveBeenCalledTimes(1);
+    expect(statusRead).toHaveBeenCalledWith(GRANT, "run-2");
+    // The record itself has an exit; the status of an accepted run must not borrow it.
+    expect(panel.textContent).not.toMatch(/exit\s*-?\d/i);
+    expect(within(panel).queryByRole("button", { name: /retry|check again|run again/i })).not.toBeInTheDocument();
+  });
+
+  it("a status row has no command no output and no path", async () => {
+    statusRead.mockResolvedValue({ ...ACCEPTED_STATUS, id: "run-status" });
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "runs.list") return JSON.stringify([STATUS_RECORD]);
+      if (name === "runs.get") return JSON.stringify(STATUS_RECORD);
+      throw new Error(`the test did not expect ${name}`);
+    });
+
+    render(<RunsPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: /echo first/ }));
+    const detail = await screen.findByRole("region", { name: "Run record" });
+    // Sanity: the command and the path really are in the record — only the status panel drops them.
+    expect(detail.textContent).toContain(MULTILINE_COMMAND);
+    expect(detail.textContent).toContain("/tmp/status-check");
+
+    fireEvent.click(within(detail).getByRole("button", { name: "Check status" }));
+
+    const panel = await within(detail).findByRole("region", { name: "Run status" });
+    expect(panel.textContent).not.toContain(MULTILINE_COMMAND);
+    expect(panel.textContent).not.toContain("echo first");
+    expect(panel.textContent).not.toContain("second");
+    expect(panel.textContent).not.toContain("/tmp");
+    expect(panel.textContent).not.toMatch(/stdout|stderr|output/i);
+    expect(panel.querySelector("pre, textarea, input")).toBeNull();
+    expect(within(panel).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(panel.textContent).not.toMatch(/exit\s*-?\d/i);
+  });
+
+  it("no background status polling is started", async () => {
+    statusRead.mockResolvedValue(ACCEPTED_STATUS);
+    mocked.mockImplementation(async (_grant, name) => {
+      if (name === "runs.list") return JSON.stringify([HELLO]);
+      if (name === "runs.get") return JSON.stringify(HELLO);
+      throw new Error(`the test did not expect ${name}`);
+    });
+
+    render(<RunsPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
+    const detail = await screen.findByRole("region", { name: "Run record" });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(within(detail).getByRole("button", { name: "Check status" }));
+      });
+      // Three minutes of clock: a poller would have asked again. One press, one bounded read.
+      await act(async () => { await vi.advanceTimersByTimeAsync(180_000); });
+      expect(statusRead).toHaveBeenCalledTimes(1);
+      expect(statusRead).toHaveBeenCalledWith(GRANT, "run-2");
+      expect(within(detail).getByRole("region", { name: "Run status" })).toBeInTheDocument();
+      expect(
+        within(detail).queryByRole("button", { name: /retry|check again/i })
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards a status answer whose record is no longer open", async () => {
+    let resolveStatus!: (read: StatusRead) => void;
+    const pending = new Promise<StatusRead>((resolve) => { resolveStatus = resolve; });
+    statusRead.mockReturnValueOnce(pending);
+    mocked.mockImplementation(async (_grant, name, args) => {
+      if (name === "runs.list") return JSON.stringify([HELLO, CARGO]);
+      if (name === "runs.get") {
+        return JSON.stringify((args as { id: string }).id === "run-2" ? HELLO : CARGO);
+      }
+      throw new Error(`the test did not expect ${name}`);
+    });
+
+    render(<RunsPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "echo hello" }));
+    const detail = await screen.findByRole("region", { name: "Run record" });
+    fireEvent.click(within(detail).getByRole("button", { name: "Check status" }));
+    await waitFor(() => expect(statusRead).toHaveBeenCalledTimes(1));
+
+    // A different record supersedes the first; its late status must not land on this panel.
+    fireEvent.click(screen.getByRole("button", { name: "cargo test" }));
+    const next = await screen.findByRole("region", { name: "Run record" });
+    await waitFor(() => expect(within(next).getByText("cargo test")).toBeInTheDocument());
+    await act(async () => { resolveStatus(ACCEPTED_STATUS); await pending; });
+
+    expect(within(next).queryByRole("region", { name: "Run status" })).not.toBeInTheDocument();
+    expect(statusRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stale record cannot leak a status answer into the record replacing it", async () => {
+    // The old card stays on screen while runs.get(new) is pending. A press there used to start a
+    // status ticket NEWER than the clear at admission, so its answer was not stale by gate and
+    // survived into the new record's panel. The control must not be available in that window.
+    const runA: RunRecord = { ...HELLO, id: "run-a", command: "echo a", args: [] };
+    const runB: RunRecord = { ...CARGO, id: "run-b", command: "echo b", args: [] };
+    let resolveB!: (value: string) => void;
+    const pendingB = new Promise<string>((resolve) => { resolveB = resolve; });
+    mocked.mockImplementation(async (_grant, name, args) => {
+      if (name === "runs.list") return JSON.stringify([runA, runB]);
+      if (name === "runs.get") {
+        return (args as { id: string }).id === "run-a" ? JSON.stringify(runA) : pendingB;
+      }
+      throw new Error(`the test did not expect ${name}`);
+    });
+    statusRead.mockResolvedValue({
+      state: "no_such_run",
+      id: "run-a",
+      exit_code: null,
+      truncated: false,
+      pruned: false,
+      history_recorded: false,
+      next_action: "LEAKED_NEXT_ACTION"
+    });
+
+    render(<RunsPage grant={GRANT} />);
+    fireEvent.click(await screen.findByRole("button", { name: "echo a" }));
+    const oldCard = await screen.findByRole("region", { name: "Run record" });
+    await waitFor(() => expect(within(oldCard).getByText("run-a")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "echo b" }));
+    const check = within(oldCard).getByRole("button", { name: "Check status" });
+    expect(check).toBeDisabled();
+    fireEvent.click(check);
+    expect(statusRead).not.toHaveBeenCalled();
+
+    await act(async () => { resolveB(JSON.stringify(runB)); await pendingB; });
+    const newCard = await screen.findByRole("region", { name: "Run record" });
+    await waitFor(() => expect(within(newCard).getByText("echo b")).toBeInTheDocument());
+    expect(screen.queryByText("LEAKED_NEXT_ACTION")).not.toBeInTheDocument();
+    expect(within(newCard).queryByRole("region", { name: "Run status" })).not.toBeInTheDocument();
+  });
+
+  it("shows the verbatim status limitation copy, never a reworded sentence", async () => {
+    // RUN_LIMITATIONS is the only source. The replayed sentence is the fourth constant; it belongs
+    // to a replay wire answer and is asserted absent on a real terminal result in the next test.
+    const cases: Array<{ read: StatusRead; copy: string }> = [
+      { read: ACCEPTED_STATUS, copy: RUN_LIMITATIONS.accepted },
+      { read: { ...ACCEPTED_STATUS, state: "unknown" }, copy: RUN_LIMITATIONS.unknown },
+      {
+        read: {
+          ...ACCEPTED_STATUS,
+          state: "no_such_run",
+          next_action: "Check the run history for another id"
+        },
+        copy: RUN_LIMITATIONS.finalRecord
+      }
+    ];
+    for (const { read, copy } of cases) {
+      const { panel, view } = await openStatus(read);
+      // Byte-exact: the DOM text contains the imported constant itself, not an abbreviation.
+      expect(panel.textContent).toContain(copy);
+      expect(panel.textContent?.includes(copy)).toBe(true);
+      view.unmount();
+    }
+    expect(RUN_LIMITATIONS.unknown).toContain("The result is not confirmed:");
+    expect(RUN_LIMITATIONS.finalRecord).toContain("runs.get");
+    expect(runLimitation("running")).toBe("");
+  });
+
+  it("a terminal status answer shows its next action and only an observed exit", async () => {
+    const noSuch: StatusRead = {
+      ...ACCEPTED_STATUS,
+      state: "no_such_run",
+      exit_code: null,
+      next_action: "Check the run history for another id"
+    };
+    {
+      const { panel, view } = await openStatus(noSuch);
+      expect(panel.textContent).toContain(runStateSentence("no_such_run"));
+      expect(panel.textContent).toContain(noSuch.next_action as string);
+      expect(panel.textContent).toContain(RUN_LIMITATIONS.finalRecord);
+      expect(panel.textContent).not.toMatch(/exit\s*-?\d/i);
+      view.unmount();
+    }
+    for (const state of ["accepted", "unknown", "running"] as const) {
+      const { panel, view } = await openStatus({ ...ACCEPTED_STATUS, state });
+      expect(panel.textContent).not.toMatch(/exit\s*-?\d/i);
+      if (state === "running") expect(panel.textContent).not.toContain(RUN_LIMITATIONS.replayed);
+      view.unmount();
+    }
+    {
+      const { panel, view } = await openStatus({ ...ACCEPTED_STATUS, state: "succeeded", exit_code: 0 });
+      expect(panel.textContent).toContain("Observed exit 0");
+      // The replay caveat never replaces a durable observed result.
+      expect(panel.textContent).not.toContain(RUN_LIMITATIONS.replayed);
+      expect(panel.textContent).not.toContain(RUN_LIMITATIONS.unknown);
+      view.unmount();
+    }
+    {
+      const { panel, view } = await openStatus({ ...ACCEPTED_STATUS, state: "failed", exit_code: 2 });
+      expect(panel.textContent).toContain("Observed exit 2");
+      view.unmount();
+    }
+    {
+      // A result state with no confirmed exit cannot print one.
+      const { panel, view } = await openStatus({ ...ACCEPTED_STATUS, state: "succeeded", exit_code: null });
+      expect(panel.textContent).not.toContain("Observed exit");
+      view.unmount();
+    }
   });
 });

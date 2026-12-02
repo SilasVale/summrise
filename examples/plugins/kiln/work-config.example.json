@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "projects": {
+    "firmware": {
+      "root": "/work/src/firmware",
+      "preflight_script": "scripts/preflight.sh",
+      "build_script": "scripts/build.sh",
+      "package_mode": true,
+      "allowed_packages": ["core", "app"],
+      "artifact_globs": ["out/**/*.bin"],
+      "allow_empty_artifacts": false
+    },
+    "tools": {
+      "root": "/work/src/tools",
+      "preflight_script": "scripts/preflight.sh",
+      "build_script": "scripts/build.sh",
+      "package_mode": false,
+      "allowed_packages": [],
+      "artifact_globs": ["dist/**/*"],
+      "allow_empty_artifacts": false
+    }
+  }
+}

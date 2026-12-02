@@ -89,8 +89,17 @@ export type LiveLine = {
   tool?: string;
   /** Why, for a refusal. */
   detail?: string;
-  /** Whether the device's answer was a success. */
+  /** Whether the device's answer was a success. This stays the transport fact, never the verdict. */
   ok?: boolean;
+  /**
+   * The device's verdict on a `runs.exec`, when the console published one. Additive: an older event,
+   * another tool or an observed exit 0 carries no key at all. The closed verdict names are
+   * `unknown_result` (result not confirmed), `executed_failure` and the audit's `run_failed`; the
+   * page decides which of these, rather than the transport's `ok`, draws the row.
+   */
+  error_kind?: string;
+  /** A bounded phrase from the observed exit alone (`not confirmed`, `exit 7`), never answer text. */
+  outcome?: string;
   /**
    * Whether this line was watched live. A line in a `snapshot` was read back from the audit file and
    * does not carry it; only an event published as it happened does.
@@ -180,6 +189,10 @@ export type DevicePayload = {
   tool?: string;
   /** Whether the call's outcome was a success, on `call.finished` and `call.denied`. */
   ok?: boolean;
+  /** The device verdict on a run's journal outcome, when that line carries one. Additive. */
+  error_kind?: string;
+  /** A bounded phrase from the observed exit, when that journal line carries one. Additive. */
+  outcome?: string;
   /** Why a call was refused, as a machine-readable code (`denied`, `approval_required`, …). */
   reason?: string;
   /** The closed set's answer for this row (`txn.started`, `call`, `goal.cleared`, …). */
@@ -325,6 +338,13 @@ export function deviceLine(device: string, event: DeviceEvent): LiveLine | null 
       kind: "mcp",
       status: ok ? 200 : 424,
       ok,
+      // The verdict is additive and authoritative over `ok`: the console builds the 200/424 from
+      // the transport, while these are what the device asserted about the run. A line without them
+      // keeps today's behaviour, and no payload text is relayed into the row.
+      ...(textOf(event.payload.error_kind) !== undefined
+        ? { error_kind: event.payload.error_kind! }
+        : {}),
+      ...(textOf(event.payload.outcome) !== undefined ? { outcome: event.payload.outcome! } : {}),
       device_id: device,
       tool,
       ...(event.trace?.call !== undefined ? { trace: event.trace.call } : {}),
@@ -541,6 +561,11 @@ function asLine(value: unknown): LiveLine | null {
     ...(typeof frame.tool === "string" ? { tool: frame.tool } : {}),
     ...(typeof frame.detail === "string" ? { detail: frame.detail } : {}),
     ...(typeof frame.ok === "boolean" ? { ok: frame.ok } : {}),
+    // The verdict's two additive keys, read from the same bounded allow-list as every other row
+    // field. No verdict key on the frame means no guessed verdict here; an unrecognised string is
+    // carried as-is and falls through to the transport rule in `toneOf`/`outcomeOf`.
+    ...(textOf(frame.error_kind) !== undefined ? { error_kind: textOf(frame.error_kind)! } : {}),
+    ...(textOf(frame.outcome) !== undefined ? { outcome: textOf(frame.outcome)! } : {}),
     ...(typeof frame.live === "boolean" ? { live: frame.live } : {}),
     ...(frame.caller === "console" || frame.caller === "client"
       ? { caller: frame.caller }
@@ -707,6 +732,8 @@ function asDevicePayload(value: unknown): DevicePayload {
     ...(typeof value.kind === "string" ? { kind: value.kind } : {}),
     ...(typeof value.tool === "string" && value.tool !== "" ? { tool: value.tool } : {}),
     ...(typeof value.ok === "boolean" ? { ok: value.ok } : {}),
+    ...(textOf(value.error_kind) !== undefined ? { error_kind: textOf(value.error_kind)! } : {}),
+    ...(textOf(value.outcome) !== undefined ? { outcome: textOf(value.outcome)! } : {}),
     ...(typeof value.reason === "string" && value.reason !== ""
       ? { reason: value.reason }
       : {}),

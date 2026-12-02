@@ -129,7 +129,7 @@ jobs:
           # `target/release/summrise-shell.exe` from an earlier build would otherwise be packaged
           # silently on a developer's machine while a clean runner fails; this checks freshly built
           # files, so both see the same verdict.
-          for exe in summrise-launch summrise-device summrise-console summrise-shell; do
+          for exe in summrise-launch summrise-device summrise-console summrise-shell summrise-helper; do
             test -f "device/target/release/$exe.exe" || {
               echo "::error::$exe.exe was not built but summrise.nsi ships it"
               exit 1
@@ -137,10 +137,10 @@ jobs:
           done
 
       # **THE BINARIES INSIDE THE SETUP ARE SIGNED TOO, AND BEFORE MAKENSIS COPIES THEM.**
-      # `publish-canary.bash` signs all four exes for the canary update path; the installer build used
-      # to sign only the setup, so a signed install shipped four unsigned executables. Signing is
+      # `publish-canary.bash` signs all five exes for the canary update path; the installer build used
+      # to sign only the setup, so a signed install shipped five unsigned executables. Signing is
       # still opt-in: without the certificate secret this prints and continues.
-      - name: sign the four exes, when a certificate is configured
+      - name: sign the five exes, when a certificate is configured
         shell: bash
         env:
           PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX }}
@@ -148,12 +148,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${PFX_BASE64:-}" ]; then
-            echo "no signing certificate configured; the four exes are unsigned"
+            echo "no signing certificate configured; the five exes are unsigned"
             exit 0
           fi
           pfx="$RUNNER_TEMP/signing.pfx"
           printf '%s' "$PFX_BASE64" | base64 -d > "$pfx"
-          for exe in summrise-launch summrise-device summrise-console summrise-shell; do
+          for exe in summrise-launch summrise-device summrise-console summrise-shell summrise-helper; do
             signtool sign /f "$pfx" /p "$PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 \
               "device/target/release/$exe.exe"
           done
@@ -182,7 +182,9 @@ jobs:
           # THE TYPE CHECK AND UNIT TESTS ARE THE PAYLOAD'S OWN GATE, BEFORE PACKAGING. The fallback
           # trigger and its tray row are TypeScript and committed JS; a build that skips its tests
           # would package a host the tests reject.
-          npx tsc --noEmit
+          npx tsc
+          cmp dist/main.js src/main.js
+          cmp dist/helper-host.js src/helper-host.js
           node --test test/*.mjs
           npm run dist -- --win dir
           test -f dist/win-unpacked/SummriseDesktop.exe
@@ -198,6 +200,14 @@ jobs:
           fi
           rm -f "$asar_list"
           echo "payload asar carries src/fallback-shell.js"
+          node - <<'NODE'
+          const fs = require('fs');
+          const asar = require('@electron/asar');
+          for (const file of ['main.js', 'helper-host.js']) {
+            const packaged = asar.extractFile('dist/win-unpacked/resources/app.asar', 'src/' + file);
+            if (!packaged.equals(fs.readFileSync('src/' + file))) throw new Error('ASAR bytes differ: ' + file);
+          }
+          NODE
 
       - name: install NSIS
         shell: powershell
@@ -244,6 +254,17 @@ jobs:
           test -f "$desktop_dir/SummriseDesktop.exe"
           desktop_source="$(cygpath -w "$desktop_dir")"
           cd device/installer
+          # Compile a deliberately incomplete source first: missing helper must fail packaging.
+          missing_source="$(mktemp -d)"
+          for exe in summrise-launch summrise-device summrise-console summrise-shell; do
+            cp "../target/release/$exe.exe" "$missing_source/"
+          done
+          cp ../target/release/summrise-device.sidecar.json "$missing_source/"
+          if "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
+            -DSOURCE="$(cygpath -w "$missing_source")" -DDESKTOP_SOURCE="$desktop_source" summrise.nsi; then
+            echo "::error::NSIS accepted a payload without summrise-helper.exe"
+            exit 1
+          fi
           "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
             -DSOURCE="$(cygpath -w ../target/release)" \
             -DDESKTOP_SOURCE="$desktop_source" summrise.nsi
@@ -311,6 +332,24 @@ jobs:
           Write-Host "installed shell sha256: $installedShellHash"
           Write-Host "built shell sha256:     $builtShellHash"
           if ($installedShellHash -ne $builtShellHash) { throw "the installed summrise-shell.exe is not the one this run built" }
+
+          $installedHelper = 'C:\SummriseCI\summrise-helper.exe'
+          $builtHelper = 'device/target/release/summrise-helper.exe'
+          foreach ($path in @($installedHelper, $builtHelper)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing helper: $path" }
+          }
+          $builtHelperHash = (Get-FileHash -LiteralPath $builtHelper -Algorithm SHA256).Hash
+          $installedHelperHash = (Get-FileHash -LiteralPath $installedHelper -Algorithm SHA256).Hash
+          if ($builtHelperHash -ne $installedHelperHash -or (Get-Item $builtHelper).Length -ne (Get-Item $installedHelper).Length) { throw 'installed helper bytes differ from build' }
+          Write-Host "helper SHA256: $installedHelperHash size: $((Get-Item $installedHelper).Length)"
+          # Refusals precede token access; this never starts a fixture runtime or writes credentials.
+          foreach ($probe in @(@{ Args = '--unknown'; Exit = 64 }, @{ Args = ''; Exit = 77 })) {
+            $start = @{ FilePath = $installedHelper; PassThru = $true }
+            if ($probe.Args) { $start.ArgumentList = $probe.Args }
+            $child = Start-Process @start
+            if (-not $child.WaitForExit(5000)) { $child.Kill(); throw 'strict helper probe timed out' }
+            if ($child.ExitCode -ne $probe.Exit) { throw "helper refusal: $($child.ExitCode), expected $($probe.Exit)" }
+          }
 
           # WEBVIEW2 IS THE FALLBACK'S RENDERER. The Electron default ships its own Chromium and does
           # not need it; the window-only fallback does. The installer logs the machine property; a
@@ -462,6 +501,7 @@ jobs:
           $installedShell = 'C:\SummriseCI\summrise-shell.exe'
           if (Test-Path -LiteralPath $installedShell) { throw "the fallback shell survived the uninstall: $installedShell" }
           Write-Host "fallback shell is gone"
+          if (Test-Path -LiteralPath 'C:\SummriseCI\summrise-helper.exe') { throw 'helper survived uninstall' }
           $reconnectTask = Get-ScheduledTask -TaskName 'SummriseShellOnReconnect' -ErrorAction SilentlyContinue
           if ($null -ne $reconnectTask) { throw "SummriseShellOnReconnect survived the uninstall" }
           Write-Host "SummriseShellOnReconnect is gone"

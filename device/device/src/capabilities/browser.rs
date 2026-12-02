@@ -53,14 +53,14 @@
 //! must be able to take without an approval when a page is wedged, and they create no new effect a
 //! reader would have to undo. (A page's unsaved state is the page's, not the device's.)
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
@@ -245,6 +245,8 @@ pub struct Screenshot {
 /// rule it proves.
 #[derive(Debug)]
 pub enum BrowserError {
+    /// No browser is live, or an explicit Stop ended it. Reads must not relaunch it.
+    Stopped,
     /// Neither `SUMMRISE_CHROME` nor a conventional path names a Chrome executable.
     ChromeNotFound,
     /// The executable exists but the process could not be started.
@@ -303,6 +305,8 @@ pub enum BrowserError {
     },
     /// The target id names no open page.
     UnknownTarget,
+    /// The target belongs to another work Session, or to Machine work.
+    TargetSessionMismatch,
     /// The requested URL did not produce a loaded document: Chrome refused it, showed its error
     /// page, or no commit arrived within [`COMMAND_TIMEOUT_MS`].
     Navigation {
@@ -339,6 +343,9 @@ pub enum BrowserError {
 impl fmt::Display for BrowserError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            BrowserError::Stopped => {
+                write!(f, "the browser is stopped; open a tab to start it")
+            }
             BrowserError::ChromeNotFound => write!(
                 f,
                 "no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable"
@@ -379,6 +386,9 @@ impl fmt::Display for BrowserError {
                     f,
                     "the target is not an open page in this browser; use browser.list"
                 )
+            }
+            BrowserError::TargetSessionMismatch => {
+                write!(f, "the target belongs to another work session")
             }
             BrowserError::Navigation { url, message } => {
                 write!(f, "the page {url} did not load: {message}")
@@ -895,6 +905,7 @@ impl Browser {
         chrome: Option<&Path>,
         managed: Option<&Path>,
         readiness_timeout_ms: u64,
+        allow_user_session: bool,
     ) -> Result<Browser, BrowserError> {
         // **HEADLESS UNLESS SOMEONE ASKED TO WATCH.** The user-session browser is the one the person at
         // the machine can see, take over, and whose profile has their cookies — which is exactly why it
@@ -903,7 +914,7 @@ impl Browser {
         // asks for it; without that the service's own headless Chrome serves every call and nobody's
         // screen changes. If the flag is set and the helper cannot start it, the headless path below is
         // still there: the feature degrades, it does not fail.
-        if visible_by_request() {
+        if allow_user_session && visible_by_request() {
             if let Some(browser) = launch_in_the_user_session(readiness_timeout_ms).await {
                 return Ok(browser);
             }
@@ -1687,10 +1698,16 @@ pub struct BrowserRegistry {
     /// The discovered executable, or `None` to discover per launch. The tests name one so their
     /// skip decision is the one the launch uses.
     chrome: Option<PathBuf>,
+    /// Production may honor `SUMMRISE_BROWSER_VISIBLE`; an explicit test executable is headless-only
+    /// so inherited operator environment cannot turn a fixture into a real user-session launch.
+    allow_user_session: bool,
     /// How long Chrome may take to answer `/json/version`; production uses
     /// [`READINESS_TIMEOUT_MS`], a test can shorten it.
     readiness_timeout_ms: u64,
     browser: tokio::sync::Mutex<Option<Browser>>,
+    /// Persistent tab ownership. A missing entry is unattributed Machine work, never a guessed
+    /// Session; entries are added only after Chrome confirms a successful open.
+    target_owners: Mutex<HashMap<String, Option<String>>>,
     /// Screencasts by target id. Kept apart from `browser` so a running stream does not hold the
     /// browser's lock while other tools use it.
     casts: std::sync::Mutex<std::collections::HashMap<String, Cast>>,
@@ -1724,22 +1741,28 @@ impl BrowserRegistry {
             data: data.to_owned(),
             install: Some(install.to_owned()),
             chrome: None,
+            allow_user_session: true,
             readiness_timeout_ms: READINESS_TIMEOUT_MS,
             browser: tokio::sync::Mutex::new(None),
+            target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
             closed: AtomicBool::new(false),
         }
     }
 
-    /// A registry that starts exactly `chrome`; the Linux tests use it after one skip decision.
-    #[cfg(all(test, target_os = "linux"))]
-    fn with_chrome(data: &Path, chrome: PathBuf) -> BrowserRegistry {
+    /// A registry that starts exactly `chrome` and never launches the user's session browser. Tests
+    /// pin the executable so inherited `SUMMRISE_CHROME` and `SUMMRISE_BROWSER_VISIBLE` cannot escape
+    /// the fixture.
+    #[cfg(test)]
+    pub(crate) fn with_chrome(data: &Path, chrome: PathBuf) -> BrowserRegistry {
         BrowserRegistry {
             data: data.to_owned(),
             install: None,
             chrome: Some(chrome),
+            allow_user_session: false,
             readiness_timeout_ms: READINESS_TIMEOUT_MS,
             browser: tokio::sync::Mutex::new(None),
+            target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -1756,8 +1779,10 @@ impl BrowserRegistry {
             data: data.to_owned(),
             install: None,
             chrome: Some(chrome),
+            allow_user_session: false,
             readiness_timeout_ms,
             browser: tokio::sync::Mutex::new(None),
+            target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -1784,9 +1809,25 @@ impl BrowserRegistry {
                     self.chrome.as_deref(),
                     self.install.as_deref(),
                     self.readiness_timeout_ms,
+                    self.allow_user_session,
                 )
                 .await?,
             );
+        }
+        Ok(slot)
+    }
+
+    /// Return the already-live browser without ever launching one. `closed` is checked both before
+    /// and after the lock so a stale reader released after Stop cannot clear or bypass it.
+    async fn browser_existing(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, Option<Browser>>, BrowserError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(BrowserError::Stopped);
+        }
+        let mut slot = self.browser.lock().await;
+        if self.closed.load(Ordering::SeqCst) || !slot.as_mut().is_some_and(Browser::alive) {
+            return Err(BrowserError::Stopped);
         }
         Ok(slot)
     }
@@ -1803,11 +1844,120 @@ impl BrowserRegistry {
             .collect())
     }
 
+    /// List only a browser that is already live; a panel read never relaunches Chrome.
+    pub(crate) async fn list_existing(&self) -> Result<Vec<TargetInfo>, BrowserError> {
+        let mut slot = self.browser_existing().await?;
+        let browser = slot.as_mut().expect("the registry just found it live");
+        Ok(browser
+            .targets()
+            .await?
+            .into_iter()
+            .map(TargetInfo::from)
+            .collect())
+    }
+
+    /// The tabs owned by `session`; `None` is Machine work. Missing ownership is Machine work.
+    pub async fn list_for_session(
+        &self,
+        session: Option<&str>,
+    ) -> Result<Vec<TargetInfo>, BrowserError> {
+        let targets = self.list_existing().await?;
+        Ok(targets
+            .into_iter()
+            .filter(|target| self.target_allowed(&target.id, session))
+            .collect())
+    }
+
+    /// Whether `target` is visible to this Session scope. Unknown ownership is Machine work.
+    pub fn target_allowed(&self, target: &str, session: Option<&str>) -> bool {
+        self.target_owner(target).unwrap_or(None) == session.map(str::to_owned)
+    }
+
+    fn target_owner(&self, target: &str) -> Option<Option<String>> {
+        self.target_owners
+            .lock()
+            .expect("the target ownership table")
+            .get(target)
+            .cloned()
+    }
+
+    /// Whether persisted ownership explicitly attributes `target` to this concrete Session.
+    /// Missing ownership and Machine-owned targets provide no Session evidence.
+    pub(crate) fn target_owned_by(&self, target: &str, session: &str) -> bool {
+        self.target_owner(target)
+            .is_some_and(|owner| owner.as_deref() == Some(session))
+    }
+
+    /// Validate a panel target without touching Chrome for a known ownership mismatch. Unknown
+    /// ownership is Machine work; only that case needs the live target list to distinguish mismatch
+    /// from a target that has already gone.
+    pub(crate) async fn validate_target_for_session(
+        &self,
+        target: &str,
+        session: Option<&str>,
+    ) -> Result<(), BrowserError> {
+        if let Some(owner) = self.target_owner(target) {
+            return if owner.as_deref() == session {
+                Ok(())
+            } else {
+                Err(BrowserError::TargetSessionMismatch)
+            };
+        }
+        let targets = self.list_existing().await?;
+        if targets.iter().any(|entry| entry.id == target) {
+            if session.is_none() {
+                Ok(())
+            } else {
+                Err(BrowserError::TargetSessionMismatch)
+            }
+        } else {
+            Err(BrowserError::UnknownTarget)
+        }
+    }
+
+    fn require_target_session(
+        &self,
+        target: &str,
+        session: Option<&str>,
+    ) -> Result<(), BrowserError> {
+        if self.target_allowed(target, session) {
+            Ok(())
+        } else {
+            Err(BrowserError::TargetSessionMismatch)
+        }
+    }
+
+    fn require_existing_target_session(
+        &self,
+        target: &str,
+        session: Option<&str>,
+    ) -> Result<(), BrowserError> {
+        if self.closed.load(Ordering::SeqCst) {
+            Err(BrowserError::Stopped)
+        } else {
+            self.require_target_session(target, session)
+        }
+    }
+
     /// Open a tab at `url` and wait for its document to be parsed; returns the target id.
     pub async fn open(&self, url: &str) -> Result<String, BrowserError> {
+        self.open_owned(url, None).await
+    }
+
+    /// Open a tab and attribute it to `session` only after Chrome confirms the open.
+    pub async fn open_owned(
+        &self,
+        url: &str,
+        session: Option<String>,
+    ) -> Result<String, BrowserError> {
         let mut slot = self.browser().await?;
         let browser = slot.as_mut().expect("the registry just made it live");
-        browser.open(url).await
+        let target = browser.open(url).await?;
+        self.target_owners
+            .lock()
+            .expect("the target ownership table")
+            .insert(target.clone(), session);
+        Ok(target)
     }
 
     /// Navigate an existing page and wait for the new document to be parsed.
@@ -1815,6 +1965,23 @@ impl BrowserRegistry {
         let mut slot = self.browser().await?;
         let browser = slot.as_mut().expect("the registry just made it live");
         browser.navigate(target, url).await
+    }
+
+    async fn navigate_existing(&self, target: &str, url: &str) -> Result<(), BrowserError> {
+        let mut slot = self.browser_existing().await?;
+        let browser = slot.as_mut().expect("the registry just found it live");
+        browser.navigate(target, url).await
+    }
+
+    /// Navigate only an owned target in an already-live browser. Navigation retains ownership.
+    pub async fn navigate_for_session(
+        &self,
+        target: &str,
+        url: &str,
+        session: Option<&str>,
+    ) -> Result<(), BrowserError> {
+        self.require_existing_target_session(target, session)?;
+        self.navigate_existing(target, url).await
     }
 
     /// Evaluate `expression` in a page's current document.
@@ -1831,13 +1998,30 @@ impl BrowserRegistry {
         browser.screenshot(target).await
     }
 
+    /// Capture only an owned target in an already-live browser.
+    pub async fn screenshot_for_session(
+        &self,
+        target: &str,
+        session: Option<&str>,
+    ) -> Result<Screenshot, BrowserError> {
+        self.require_existing_target_session(target, session)?;
+        let mut slot = self.browser_existing().await?;
+        let browser = slot.as_mut().expect("the registry just found it live");
+        browser.screenshot(target).await
+    }
+
     /// The newest frame of a screencast for `target`, starting one if none is running.
     ///
     /// Chrome pushes frames; this returns the newest one, so the caller's cadence is its own and a
     /// slow reader loses frames instead of falling behind. A stream nobody asks for stops itself
     /// after CAST_IDLE_MS.
     pub async fn cast(&self, target: &str) -> Result<CastFrame, BrowserError> {
-        let (latest, asked_at_ms, reader) = self.cast_slot(target).await?;
+        let slot = self.cast_slot(target).await?;
+        self.wait_for_cast(slot).await
+    }
+
+    async fn wait_for_cast(&self, slot: CastSlot) -> Result<CastFrame, BrowserError> {
+        let (latest, asked_at_ms, reader) = slot;
         asked_at_ms.store(now_unix_ms(), Ordering::Relaxed);
         let deadline = Instant::now() + Duration::from_millis(CAST_WAIT_MS);
         loop {
@@ -1861,6 +2045,17 @@ impl BrowserRegistry {
         }
     }
 
+    /// Read a screencast only for an owned target in an already-live browser.
+    pub async fn cast_for_session(
+        &self,
+        target: &str,
+        session: Option<&str>,
+    ) -> Result<CastFrame, BrowserError> {
+        self.require_existing_target_session(target, session)?;
+        let slot = self.cast_slot_existing(target).await?;
+        self.wait_for_cast(slot).await
+    }
+
     /// Stop one screencast; `false` when none was running.
     pub async fn cast_stop(&self, target: &str) -> bool {
         let cast = self.casts.lock().expect("the cast table").remove(target);
@@ -1881,20 +2076,43 @@ impl BrowserRegistry {
     /// because the loser's `Cast` (and its stop handle) would otherwise be dropped on the floor and
     /// the orphan stream could only be ended by its own idle timer.
     async fn cast_slot(&self, target: &str) -> Result<CastSlot, BrowserError> {
+        self.cast_slot_inner(target, false).await
+    }
+
+    async fn cast_slot_existing(&self, target: &str) -> Result<CastSlot, BrowserError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(BrowserError::Stopped);
+        }
+        self.cast_slot_inner(target, true).await
+    }
+
+    async fn cast_slot_inner(
+        &self,
+        target: &str,
+        existing_only: bool,
+    ) -> Result<CastSlot, BrowserError> {
         if let Some((latest, asked_at_ms, reader)) = self.live_cast(target) {
             return Ok((latest, asked_at_ms, reader));
         }
         // No live stream: resolve the page's endpoint through the browser, then spawn its reader.
         let url = {
-            let mut slot = self.browser().await?;
-            let browser = slot.as_mut().expect("the registry just made it live");
+            let mut slot = if existing_only {
+                self.browser_existing().await?
+            } else {
+                self.browser().await?
+            };
+            let browser = slot.as_mut().expect("the registry just found it live");
             browser.page_url(target).await?
         };
         let mut casts = self.casts.lock().expect("the cast table");
         // A shutdown that ran while the endpoint was resolved wins: no stream starts after it.
         if self.closed.load(Ordering::SeqCst) {
-            return Err(BrowserError::WebSocket {
-                message: "the browser is shutting down".to_owned(),
+            return Err(if existing_only {
+                BrowserError::Stopped
+            } else {
+                BrowserError::WebSocket {
+                    message: "the browser is shutting down".to_owned(),
+                }
             });
         }
         if let Some(cast) = casts.get(target) {
@@ -1959,15 +2177,37 @@ impl BrowserRegistry {
 
     /// Close one page; the browser keeps running (and any other tab stays).
     pub async fn close(&self, target: &str) -> Result<(), BrowserError> {
-        let mut slot = self.browser().await?;
-        let browser = slot.as_mut().expect("the registry just made it live");
+        self.close_inner(target, false).await
+    }
+
+    async fn close_inner(&self, target: &str, existing_only: bool) -> Result<(), BrowserError> {
+        let mut slot = if existing_only {
+            self.browser_existing().await?
+        } else {
+            self.browser().await?
+        };
+        let browser = slot.as_mut().expect("the registry just found it live");
         let closed = browser.close(target).await;
         drop(slot);
         // A closed tab cannot be watched, and its reader would wait on a dead endpoint.
         if closed.is_ok() {
+            self.target_owners
+                .lock()
+                .expect("the target ownership table")
+                .remove(target);
             self.cast_stop(target).await;
         }
         closed
+    }
+
+    /// Close only an owned target in an already-live browser.
+    pub async fn close_for_session(
+        &self,
+        target: &str,
+        session: Option<&str>,
+    ) -> Result<(), BrowserError> {
+        self.require_existing_target_session(target, session)?;
+        self.close_inner(target, true).await
     }
 
     /// Stop the browser this registry started; returns whether one was running.
@@ -2003,12 +2243,16 @@ impl BrowserRegistry {
         // Taking the browser drops it (killing the tree) while the lock is still held, so a call
         // that arrives during shutdown cannot see a half-shut browser.
         let stopped = slot.take();
+        self.target_owners
+            .lock()
+            .expect("the target ownership table")
+            .clear();
         (stopped.is_some(), closed)
     }
 
     /// The running Chrome's pid, for the tests that prove it is reaped.
     #[cfg(all(test, target_os = "linux"))]
-    fn pid(&self) -> Option<u32> {
+    pub(crate) fn pid(&self) -> Option<u32> {
         self.browser.try_lock().ok().and_then(|slot| {
             slot.as_ref()
                 .and_then(|browser| browser.child.as_ref().map(|child| child.id()))
@@ -2195,6 +2439,79 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+mod registry_launch_mode_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn browser_registry_constructors_select_the_intended_launch_path() {
+        let dir = TempDir::new("browser-registry-launch-mode");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+
+        let production = BrowserRegistry::new(&data, &dir.join("install"));
+        assert!(
+            production.allow_user_session,
+            "the production constructor keeps the operator's visible-browser opt-in"
+        );
+
+        let chrome = dir.join("explicit-chrome");
+        let explicit = BrowserRegistry::with_chrome(&data, chrome.clone());
+        assert!(
+            !explicit.allow_user_session,
+            "an explicit test executable must never launch the user's session browser"
+        );
+        assert_eq!(explicit.chrome, Some(chrome));
+    }
+
+    #[tokio::test]
+    async fn a_known_cross_session_target_is_refused_without_touching_chrome() {
+        let dir = TempDir::new("browser-known-owner-refusal");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+        let registry =
+            BrowserRegistry::with_chrome(&data, PathBuf::from("/nonexistent/summrise-chrome"));
+        registry
+            .target_owners
+            .lock()
+            .expect("ownership table")
+            .insert("target-a".to_owned(), Some("session-a".to_owned()));
+
+        let error = registry
+            .validate_target_for_session("target-a", Some("session-b"))
+            .await
+            .expect_err("the known owner mismatch is refused");
+        assert!(
+            matches!(error, BrowserError::TargetSessionMismatch),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_owned_open_does_not_record_target_ownership() {
+        let dir = TempDir::new("browser-owned-open-failure");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+        let registry =
+            BrowserRegistry::with_chrome(&data, PathBuf::from("/nonexistent/summrise-chrome"));
+
+        let error = registry
+            .open_owned(
+                "data:text/html,<title>not opened</title>",
+                Some("session-a".to_owned()),
+            )
+            .await
+            .expect_err("the fixture executable cannot start");
+        assert!(matches!(error, BrowserError::Spawn { .. }), "{error:?}");
+        assert!(registry
+            .target_owners
+            .lock()
+            .expect("ownership table")
+            .is_empty());
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
 
@@ -2350,6 +2667,193 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn owned_targets_are_isolated_by_session_and_machine_work() {
+        let _gate = launch_gate().await;
+        let Some((_dir, _data, registry)) = fixture("browser-owned-targets") else {
+            return;
+        };
+
+        let target_a = registry
+            .open_owned(&data_url(FIRST_TITLE), Some("session-a".to_owned()))
+            .await
+            .expect("session A opens a tab");
+        let target_b = registry
+            .open_owned(&data_url(SECOND_TITLE), Some("session-b".to_owned()))
+            .await
+            .expect("session B opens a tab");
+        let machine_target = registry
+            .open(&data_url("SUMMRISE_MACHINE_TARGET"))
+            .await
+            .expect("an unattributed caller opens a Machine tab");
+
+        let ids = async |session: Option<&str>| {
+            registry
+                .list_for_session(session)
+                .await
+                .expect("the owned list reads")
+                .into_iter()
+                .map(|target| target.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some("session-a")).await, vec![target_a.clone()]);
+        assert_eq!(ids(Some("session-b")).await, vec![target_b.clone()]);
+        let machine_ids = ids(None).await;
+        assert!(machine_ids.contains(&machine_target));
+        assert!(!machine_ids.contains(&target_a) && !machine_ids.contains(&target_b));
+        assert!(registry.target_allowed(&target_a, Some("session-a")));
+        assert!(!registry.target_allowed(&target_a, Some("session-b")));
+        assert!(!registry.target_allowed(&target_a, None));
+        assert!(registry.target_allowed(&machine_target, None));
+        assert!(!registry.target_allowed(&machine_target, Some("session-a")));
+
+        registry
+            .navigate_for_session(
+                &target_a,
+                &data_url("SUMMRISE_A_NAVIGATED"),
+                Some("session-a"),
+            )
+            .await
+            .expect("the owner navigates its own tab");
+        registry
+            .screenshot_for_session(&target_a, Some("session-a"))
+            .await
+            .expect("the owner captures its own tab");
+        assert!(matches!(
+            registry
+                .cast_for_session(&target_a, Some("session-b"))
+                .await,
+            Err(BrowserError::TargetSessionMismatch)
+        ));
+        assert!(matches!(
+            registry
+                .navigate_for_session(&target_a, &data_url(FIRST_TITLE), None)
+                .await,
+            Err(BrowserError::TargetSessionMismatch)
+        ));
+        assert!(matches!(
+            registry
+                .screenshot_for_session(&target_b, Some("session-a"))
+                .await,
+            Err(BrowserError::TargetSessionMismatch)
+        ));
+
+        registry
+            .close_for_session(&target_b, Some("session-b"))
+            .await
+            .expect("the owner closes its own tab");
+        assert!(!registry.target_allowed(&target_b, Some("session-b")));
+        assert!(registry
+            .list_for_session(Some("session-b"))
+            .await
+            .expect("B lists")
+            .is_empty());
+        assert!(registry.shutdown().await);
+        assert!(registry
+            .target_owners
+            .lock()
+            .expect("ownership table")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_live_target_with_missing_ownership_is_machine_work() {
+        let _gate = launch_gate().await;
+        let Some((_dir, _data, registry)) = fixture("browser-missing-owner") else {
+            return;
+        };
+        let target = registry
+            .open(&data_url("SUMMRISE_MISSING_OWNER"))
+            .await
+            .expect("a real target opens");
+        registry
+            .target_owners
+            .lock()
+            .expect("ownership table")
+            .remove(&target);
+
+        let machine_validation = registry.validate_target_for_session(&target, None).await;
+        assert!(
+            matches!(machine_validation, Ok(())),
+            "{machine_validation:?}"
+        );
+        assert!(matches!(
+            registry
+                .validate_target_for_session(&target, Some("session-a"))
+                .await,
+            Err(BrowserError::TargetSessionMismatch)
+        ));
+        assert!(matches!(
+            registry
+                .validate_target_for_session("missing-target", None)
+                .await,
+            Err(BrowserError::UnknownTarget)
+        ));
+
+        let screenshot = registry
+            .screenshot_for_session(&target, None)
+            .await
+            .expect("Machine work captures a live target with missing ownership");
+        assert!(!screenshot.data.is_empty());
+        let cast = registry
+            .cast_for_session(&target, None)
+            .await
+            .expect("Machine work casts a live target with missing ownership");
+        assert!(!cast.data.is_empty());
+        registry
+            .close_for_session(&target, None)
+            .await
+            .expect("Machine work closes a live target with missing ownership");
+    }
+
+    #[tokio::test]
+    async fn stopped_reads_never_relaunch_chrome_but_explicit_open_does() {
+        let _gate = launch_gate().await;
+        let Some((_dir, _data, registry)) = fixture("browser-stopped-reads") else {
+            return;
+        };
+        let target = registry
+            .open_owned(&data_url(FIRST_TITLE), Some("session-a".to_owned()))
+            .await
+            .expect("the explicit open starts Chrome");
+        let pid = registry.pid().expect("Chrome is live");
+        assert!(registry.shutdown().await);
+        assert!(registry.pid().is_none());
+
+        for error in [
+            registry.list_for_session(Some("session-a")).await.err(),
+            registry
+                .cast_for_session(&target, Some("session-a"))
+                .await
+                .err(),
+            registry
+                .screenshot_for_session(&target, Some("session-a"))
+                .await
+                .err(),
+            registry
+                .close_for_session(&target, Some("session-a"))
+                .await
+                .err(),
+            registry
+                .navigate_for_session(&target, &data_url(SECOND_TITLE), Some("session-a"))
+                .await
+                .err(),
+        ] {
+            assert!(matches!(error, Some(BrowserError::Stopped)), "{error:?}");
+        }
+        assert!(
+            registry.pid().is_none(),
+            "stale reads must not recreate Chrome"
+        );
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+
+        registry
+            .open_owned(&data_url(SECOND_TITLE), Some("session-a".to_owned()))
+            .await
+            .expect("explicit Open is allowed to relaunch after Stop");
+        assert!(registry.pid().is_some());
     }
 
     #[tokio::test]
@@ -2860,19 +3364,23 @@ mod tests {
         };
         registry.list().await.expect("the browser starts");
         let pages = page_count(&registry).await;
+        // Chrome aborts FTP navigation deterministically. An unreachable HTTP port can spend several
+        // seconds in Chrome's network stack before producing the same typed error, which would make
+        // the latency assertion measure Chrome's retry policy rather than this client.
+        let url = "ftp://127.0.0.1:1/";
 
         for attempt in 0..2 {
             let started = Instant::now();
             let error = registry
-                .open("http://127.0.0.1:1/")
+                .open(url)
                 .await
-                .expect_err("a URL that never loads is refused");
+                .expect_err("a URL that cannot load is refused");
             assert!(
                 matches!(error, BrowserError::Navigation { .. }),
                 "attempt {attempt}: {error:?}"
             );
             assert!(
-                error.to_string().contains("http://127.0.0.1:1/"),
+                error.to_string().contains(url),
                 "attempt {attempt}: the refusal names the URL: {error}"
             );
             assert!(
@@ -3332,6 +3840,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 /// Run one of this capability's tools against the browser registry.
 pub async fn call(
     browser: &BrowserRegistry,
+    session: Option<&str>,
     tool: &str,
     arguments: Map<String, Value>,
 ) -> Result<String, ToolError> {
@@ -3353,10 +3862,14 @@ pub async fn call(
         }
         "browser.open" => {
             let arguments: BrowserOpenArgs = parse(arguments, tool)?;
-            let target = browser
-                .open(&arguments.url)
-                .await
-                .map_err(|error| refused(tool, error))?;
+            let target = if let Some(session) = session {
+                browser
+                    .open_owned(&arguments.url, Some(session.to_owned()))
+                    .await
+            } else {
+                browser.open(&arguments.url).await
+            }
+            .map_err(|error| refused(tool, error))?;
             Ok(json!({ "target": target, "url": arguments.url }).to_string())
         }
         "browser.navigate" => {

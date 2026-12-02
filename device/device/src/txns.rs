@@ -23,6 +23,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use summrise_core::txn::WorkSessionId;
 use summrise_core::{
     may_begin, Goal, Holder, HolderKind, SessionRef, Txn, TxnError, TxnId, TxnState, MAX_OPEN_TXNS,
     MAX_RETAINED_TXNS,
@@ -312,14 +313,25 @@ impl TxnRegistry {
             .map_err(BeginError::Txn)?;
         // The value type owns validation. Probe before the goal operation or id mint, so no later
         // text refusal can leave a goal behind or consume an id.
-        Txn::open(TxnId::new("txn-probe"), purpose, by.clone(), None, 0, None)
-            .map_err(BeginError::Txn)?;
+        Txn::open(
+            TxnId::new("txn-probe"),
+            purpose,
+            by.clone(),
+            None,
+            0,
+            None,
+            None,
+        )
+        .map_err(BeginError::Txn)?;
         let goal_at_start = goal().map_err(BeginError::Goal)?;
-        let id = TxnId::new(format!(
-            "txn-{}-{}",
-            self.boot,
-            self.next_id.fetch_add(1, Ordering::Relaxed)
-        ));
+        // The transaction id and the work id share one counter value, so a work session names
+        // exactly the begin that minted it. A session-bound begin has its terminal session as its
+        // only attribution and mints no work id.
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = TxnId::new(format!("txn-{}-{}", self.boot, seq));
+        let work_session = session
+            .is_none()
+            .then(|| WorkSessionId::new(format!("work-{}-{}", self.boot, seq)));
         let txn = Txn::open(
             id.clone(),
             purpose,
@@ -327,6 +339,7 @@ impl TxnRegistry {
             session.clone(),
             at_ms,
             goal_at_start,
+            work_session,
         )
         .expect("the same purpose was validated before the goal operation");
         inner.txns.insert(id.clone(), txn.clone());
@@ -445,6 +458,22 @@ impl TxnRegistry {
             .get(session)
             .filter(|id| inner.txns.get(*id).is_some_and(Txn::is_working))
             .cloned()
+    }
+
+    /// The working device-scope transaction this work session names, if it has one.
+    ///
+    /// Only a working record answers: an ended work session is selectable history, not an open
+    /// slot. A session-bound transaction carries no work id and can never be resolved here.
+    #[allow(dead_code)] // the panel's "End work session" dispatch consumes this next
+    pub(crate) fn working_on_work(&self, work: &WorkSessionId) -> Option<TxnId> {
+        let inner = self.lock();
+        inner
+            .txns
+            .values()
+            .find(|txn| {
+                txn.is_working() && txn.is_device_scope() && txn.work_session() == Some(work)
+            })
+            .map(|txn| txn.id().clone())
     }
 
     /// The working device-scope transaction of `by`, if it has one (`install` never does).
@@ -682,7 +711,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use summrise_core::txn::{MAX_OPEN_TXNS, MAX_RETAINED_TXNS};
+    use summrise_core::txn::{WorkSessionId, MAX_OPEN_TXNS, MAX_RETAINED_TXNS};
 
     fn holder(kind: HolderKind, token_id: Option<&str>) -> Holder {
         Holder {
@@ -701,6 +730,96 @@ mod tests {
         session: Option<SessionRef>,
     ) -> Result<Txn, TxnError> {
         registry.begin(by, "a unit of work", session, None, 10)
+    }
+
+    #[test]
+    fn a_device_scope_begin_mints_a_work_session_id_from_the_same_counter() {
+        let registry = TxnRegistry::new("bee001");
+        let panel = holder(HolderKind::Panel, None);
+        let first = begin(&registry, panel, None).expect("the panel begins device-scope work");
+        let second =
+            begin(&registry, Holder::install(), None).expect("a second device-scope begin");
+
+        assert_eq!(first.id().as_str(), "txn-bee001-1");
+        assert_eq!(second.id().as_str(), "txn-bee001-2");
+        assert_eq!(
+            first.work_session().map(WorkSessionId::as_str),
+            Some("work-bee001-1")
+        );
+        assert_eq!(
+            second.work_session().map(WorkSessionId::as_str),
+            Some("work-bee001-2"),
+            "two device-scope transactions have two distinct work sessions"
+        );
+        assert_ne!(first.work_session(), second.work_session());
+    }
+
+    #[test]
+    fn a_session_bound_begin_mints_no_work_session_id() {
+        let registry = TxnRegistry::new("bee001");
+        let by = holder(HolderKind::Token, Some("srm_a"));
+        let txn = begin(&registry, by, Some(session("session-1"))).expect("a session-bound begin");
+
+        assert_eq!(txn.id().as_str(), "txn-bee001-1");
+        assert_eq!(txn.work_session(), None);
+    }
+
+    #[test]
+    fn a_refused_begin_mints_no_work_session_id_and_consumes_no_counter() {
+        let registry = TxnRegistry::new("bee001");
+        let refused = registry.begin_with_goal(
+            Holder::install(),
+            "two\nlines",
+            None,
+            1,
+            || -> Result<Option<Goal>, ()> {
+                panic!("an invalid purpose must not reach the goal operation")
+            },
+        );
+        assert!(matches!(
+            refused,
+            Err(BeginError::Txn(TxnError::TooManyText))
+        ));
+        assert_eq!(registry.working_count(), 0);
+
+        let accepted = begin(&registry, Holder::install(), None).expect("no id was consumed");
+        assert_eq!(accepted.id().as_str(), "txn-bee001-1");
+        assert_eq!(
+            accepted.work_session().map(WorkSessionId::as_str),
+            Some("work-bee001-1"),
+            "the refusal minted no work session id"
+        );
+    }
+
+    #[test]
+    fn working_on_work_session_resolves_only_working_device_scope_records() {
+        let registry = TxnRegistry::new("bee001");
+        let by = holder(HolderKind::Panel, None);
+        let txn = begin(&registry, by.clone(), None).expect("a work session begins");
+        let work = txn
+            .work_session()
+            .expect("a device-scope begin has a work session id")
+            .clone();
+
+        assert_eq!(registry.working_on_work(&work).as_ref(), Some(txn.id()));
+
+        let bound = begin(
+            &registry,
+            holder(HolderKind::Token, Some("srm_a")),
+            Some(session("session-1")),
+        )
+        .expect("a session-bound begin mints no work id");
+        assert_eq!(bound.work_session(), None);
+        assert_eq!(registry.working_on_work(&work).as_ref(), Some(txn.id()));
+
+        registry
+            .end(txn.id(), &by, TxnState::Committed, None, None, 20)
+            .expect("its author may end it");
+        assert_eq!(
+            registry.working_on_work(&work),
+            None,
+            "an ended record is no longer a working work session"
+        );
     }
 
     #[test]

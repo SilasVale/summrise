@@ -37,6 +37,7 @@ mod running;
 mod setup;
 mod store;
 mod tokens;
+pub(crate) mod workspace;
 
 pub use access::{Access, AccessError, ACCESS_HEADER};
 pub use config::{

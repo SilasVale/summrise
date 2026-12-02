@@ -1,0 +1,17 @@
+[package]
+name = "summrise-kiln"
+description = "Summrise-owned remote compile orchestration."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+summrise-plugin-sdk = { path = "../plugin-sdk" }
+tokio = { version = "1", features = ["io-std", "macros", "net", "io-util", "rt", "rt-multi-thread", "time"] }
+
+[[bin]]
+name = "kiln-plugin"
+path = "src/bin/kiln-plugin.rs"

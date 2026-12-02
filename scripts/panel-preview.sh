@@ -7,8 +7,10 @@
 # runs it and serves the result, so a panel change can be reviewed, screenshotted and diffed while it
 # is still only a commit.
 #
-# Three pages, because they are three different screens: the panel with a console and sessions, the
-# empty one, and the first run (no console, no history), which is the one an operator meets first.
+# Six pages cover the normal, empty and first-run screens plus a working Session, Machine work and
+# the bounded long-content workspace. The workspace script copied below carries the Files preview
+# lifecycle (per-file action, bounded token-gated fetch and focus return), so this preview serves the
+# same client code the device does; no separate fixture copy is needed.
 #
 # Usage: scripts/panel-preview.sh [port]     (default 8098; cargo must be on PATH)
 set -euo pipefail
@@ -23,9 +25,12 @@ SUMMRISE_PANEL_DIR="$dir" cargo test -p summrise-device --bin summrise-device --
   render_panel_for_review >/dev/null
 mkdir -p "$dir/panel"
 cp device/assets/* "$dir/panel/"
+if [ -f device/assets/panel-workspace.js ]; then
+  cp device/assets/panel-workspace.js "$dir/panel/"
+fi
 
 echo "panel preview on port $port:"
-for page in panel.html panel-empty.html panel-fresh.html; do
+for page in panel.html panel-empty.html panel-fresh.html panel-workspace-working.html panel-workspace-machine.html panel-workspace-bounded-long.html; do
   echo "  http://127.0.0.1:$port/$page"
 done
 echo "Ctrl-C stops the server and deletes the rendered pages."

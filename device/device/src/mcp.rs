@@ -1187,7 +1187,11 @@ impl DeviceServer {
             self.txns.record_call(txn);
         }
 
-        match self.invoke(name, arguments, &holder).await {
+        let session = admitted
+            .as_ref()
+            .and_then(|id| self.txns.get(id))
+            .and_then(|txn| txn.session().map(|session| session.as_str().to_owned()));
+        match self.invoke(name, arguments, &holder, session).await {
             Ok(text) => {
                 let outcome = summarize_outcome(name, &text);
                 let run_id = run_id_of(name, &text);
@@ -1458,10 +1462,13 @@ impl DeviceServer {
         }
         match txn.admits(resolution.session.as_ref()) {
             Ok(()) => Ok(Some(id.clone())),
-            // The lawful client path: a session-bound transaction riding a tool that names no
-            // session. `admits` calls the shapes unequal, so the gate states the rule it means.
+            // A client's session-bound transaction is the umbrella for a tool that names no
+            // session. The install door keeps its existing machine-call scope rule, except that
+            // `browser.open` explicitly adopts the carried Session as the new tab's owner.
             Err(summrise_core::TxnError::ScopeMismatch)
-                if client && resolution.session.is_none() && !txn.is_device_scope() =>
+                if (client || name == "browser.open")
+                    && resolution.session.is_none()
+                    && !txn.is_device_scope() =>
             {
                 Ok(Some(id.clone()))
             }
@@ -1544,6 +1551,7 @@ impl DeviceServer {
         name: &str,
         arguments: Map<String, Value>,
         holder: &Holder,
+        session: Option<String>,
     ) -> Result<String, ToolError> {
         // **A CAPABILITY THAT DECLARES ITSELF IS ROUTED BY ITS MODULE (round 15).** The
         // declaration in `summrise_core::capabilities` is the one list; a capability that migrated
@@ -1558,6 +1566,7 @@ impl DeviceServer {
                 terminal: self.terminal.as_ref(),
                 txns: self.txns.as_ref(),
                 browser: self.browser.as_ref(),
+                session,
                 monitor: &self.monitor,
                 runs: &self.runs,
                 forwards: &self.forwards,
@@ -2249,7 +2258,15 @@ const OUTCOME_SUMMARY_MAX: usize = 160;
 /// `authorization`) has its value replaced whatever it looks like, and a VALUE shaped like one
 /// (`srm_…`, `sk-…`, `ghp_…`, a PEM header) is replaced whatever its key is called. The cap is on
 /// characters, not bytes, so a multi-byte command cannot be cut mid-character.
-fn summarize_args(tool: &str, args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+pub(crate) fn summarize_args(
+    tool: &str,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    if matches!(tool, "browser.open" | "browser.navigate") {
+        let url = args.get("url").and_then(|value| value.as_str())?;
+        let url = scrub_browser_url(url)?;
+        return Some(cap_chars(&format!("url={url}"), ARGS_SUMMARY_MAX));
+    }
     // THE AUDIT DOES NOT STORE ARGUMENT VALUES, and that rule is older than this field
     // (`the_audit_never_records_an_argument_value`). One exception is worth its risk: the command
     // line of `runs.exec`, because a transcript that says "ran a command" and not which command
@@ -2296,6 +2313,18 @@ fn summarize_args(tool: &str, args: &serde_json::Map<String, serde_json::Value>)
         &format!("command={}", scrub_command(command)),
         ARGS_SUMMARY_MAX,
     ))
+}
+
+/// A Browser URL safe to keep in the audit: scheme, host, optional port and path only.
+/// Invalid or hostless URLs are not echoed at all; their payload may itself be private.
+fn scrub_browser_url(raw: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(raw).ok()?;
+    url.host_str()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    Some(url.to_string())
 }
 
 /// Remove the shapes a credential takes inside a command line. Key-name scrubbing does not reach
@@ -2477,6 +2506,7 @@ mod tests {
     struct Device {
         mcp_url: String,
         config: Config,
+        browser: Arc<browser::BrowserRegistry>,
         _dir: TempDir,
         _server: tokio::task::JoinHandle<()>,
     }
@@ -2531,7 +2561,7 @@ mod tests {
             mesh_stun: None,
         };
         let store = Store::new(&config.install, &config.data, config.release());
-        let app = crate::http::router_with_limits(&config, store, limits);
+        let (app, browser) = crate::http::router_with_limits(&config, store, limits);
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback listener");
@@ -2543,6 +2573,7 @@ mod tests {
         Device {
             mcp_url: format!("http://{address}/mcp"),
             config,
+            browser,
             _dir: dir,
             _server: server,
         }
@@ -6026,10 +6057,29 @@ mod tests {
         let mut client = Client::authorized(&device);
         client.initialize().await;
 
-        let opened = client
+        let created = client
             .call(
+                "terminal.create",
+                json!({"kind": "pty", "shell": "/bin/cat"}),
+            )
+            .await;
+        assert_eq!(created["result"]["isError"], false, "{created}");
+        let created: Value = serde_json::from_str(text_of(&created)).expect("create is JSON");
+        let session = created["id"]
+            .as_str()
+            .expect("create answers a session")
+            .to_owned();
+        let begun = client
+            .call_raw(
+                "txn.begin",
+                json!({"session": session, "purpose": "own a browser tab"}),
+            )
+            .await;
+        let txn = txn_id_of(&begun);
+        let opened = client
+            .call_raw(
                 "browser.open",
-                json!({ "url": "data:text/html,<title>SUMMRISE_MCP_TITLE</title>" }),
+                json!({"url": "data:text/html,<title>SUMMRISE_MCP_TITLE</title>", "txn": txn}),
             )
             .await;
         assert_eq!(opened["result"]["isError"], false, "{opened}");
@@ -6038,6 +6088,19 @@ mod tests {
             .as_str()
             .expect("open answers the target")
             .to_owned();
+
+        let owned = device
+            .browser
+            .list_for_session(Some(&session))
+            .await
+            .expect("the Session-owned list reads");
+        assert!(owned.iter().any(|entry| entry.id == target));
+        let machine = device
+            .browser
+            .list_for_session(None)
+            .await
+            .expect("the Machine list reads");
+        assert!(!machine.iter().any(|entry| entry.id == target));
 
         let evaluated = client
             .call(
@@ -6528,6 +6591,53 @@ mod tests {
             super::summarize_args("terminal.goal", clear.as_object().expect("object")),
             Some("session=session-3 action=clear".to_owned())
         );
+    }
+
+    #[test]
+    fn browser_url_summary_scrubs_credentials_query_and_fragment() {
+        for tool in ["browser.open", "browser.navigate"] {
+            let args = serde_json::json!({
+                "url": "https://alice:password-secret@example.test/private/path?token=query-secret#fragment-secret"
+            });
+            let summary = super::summarize_args(tool, args.as_object().expect("object"))
+                .expect("a valid Browser URL is summarized");
+
+            assert_eq!(summary, "url=https://example.test/private/path");
+            for secret in [
+                "alice",
+                "password-secret",
+                "query-secret",
+                "fragment-secret",
+            ] {
+                assert!(!summary.contains(secret), "credential leaked: {summary}");
+            }
+        }
+    }
+
+    #[test]
+    fn browser_url_summary_caps_and_rejects_invalid_urls() {
+        let long = serde_json::json!({
+            "url": format!("https://example.test/{}", "a".repeat(300))
+        });
+        let summary = super::summarize_args("browser.open", long.as_object().expect("object"))
+            .expect("a long valid URL is summarized");
+        assert!(
+            summary.starts_with("url=https://example.test/"),
+            "{summary}"
+        );
+        assert!(summary.chars().count() <= 200, "{summary}");
+
+        for url in [
+            "not a URL token=secret",
+            "data:text/html,<title>secret</title>",
+        ] {
+            let args = serde_json::json!({ "url": url });
+            assert_eq!(
+                super::summarize_args("browser.navigate", args.as_object().expect("object")),
+                None,
+                "an invalid or hostless URL is never echoed raw: {url}"
+            );
+        }
     }
 
     #[tokio::test]

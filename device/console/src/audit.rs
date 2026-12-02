@@ -48,12 +48,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::jsonl::JsonLines;
+use crate::workspace::{WorkspaceId, WS_AUDIT_DENIED};
 
 /// The audit record's retention budget: the rows' JSON bytes.
 pub(crate) const AUDIT_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -336,6 +337,14 @@ pub(crate) struct Audit {
     /// reconnect buffer is a property of the stream the page follows, not of the channel registry.
     /// Shared by every clone, like the broadcast.
     recent_device_events: std::sync::Arc<Mutex<VecDeque<Value>>>,
+    /// Which workspace owns each device's journal. A cursor is served only to that workspace.
+    /// Owners are in-process facts, never written into an audit line or an error.
+    owners: Arc<Mutex<HashMap<String, WorkspaceId>>>,
+    /// This store's pre-Task-8 namespace: an in-memory sentinel, not the persisted
+    /// `workspace.json` identity. The legacy cursor uses it so its path is unchanged until
+    /// Task 8 serves foreign callers through `events_after_for`.
+    #[allow(dead_code)] // legacy local-namespace cursor wrapper
+    local: WorkspaceId,
 }
 
 /// How many appended lines the live stream may carry before a slow subscriber is told it lagged.
@@ -343,6 +352,16 @@ pub(crate) const LIVE_AUDIT_CAPACITY: usize = 256;
 
 /// How many relayed device events the page's reconnect buffer keeps.
 pub(crate) const DEVICE_EVENT_REPLAY_CAPACITY: usize = 512;
+
+/// Why a device journal cursor was refused before any buffered event was read.
+///
+/// `Copy + Eq` so Task 8 can match it in a handler and map the single arm to `WS_AUDIT_DENIED`.
+/// The code is a wire constant; no owner id or event body is carried.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AuditDenied {
+    /// The calling workspace does not own the device whose journal is being replayed.
+    WorkspaceDenied(&'static str),
+}
 
 impl Audit {
     /// The audit file under `data`, capped at `max_bytes`.
@@ -352,6 +371,8 @@ impl Audit {
             file: std::sync::Arc::new(JsonLines::new(data.join(AUDIT_FILE), max_bytes)),
             live,
             recent_device_events: std::sync::Arc::new(Mutex::new(VecDeque::new())),
+            owners: Arc::new(Mutex::new(HashMap::new())),
+            local: WorkspaceId::mint(),
         }
     }
 
@@ -383,16 +404,59 @@ impl Audit {
         let _ = self.live.send(value);
     }
 
-    /// The buffered device events for one device after `seq`, oldest first.
+    /// Record which workspace owns a device's journal before any cursor is served.
+    ///
+    /// Task 8 calls this with the owner resolved from `DeviceRegistry::get_for`; until then a
+    /// device with no recorded owner is adopted into the caller's workspace on its first read.
+    /// Shared by every clone, like the replay buffer and the live stream.
+    // Task 8 wires the only production caller; until then the ownership tests exercise it.
+    pub(crate) fn admit_for(&self, device: &str, workspace: &WorkspaceId) {
+        self.owners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(device.to_owned(), *workspace);
+    }
+
+    /// The local workspace's buffered device events after `seq`, oldest first.
+    ///
+    /// The legacy cursor supplies this store's own namespace. It cannot be denied by construction:
+    /// events published here are local and legacy devices are adopted into the local workspace.
+    #[allow(dead_code)] // legacy local-namespace cursor wrapper
+    pub(crate) fn events_after(&self, device: &str, seq: u64) -> Vec<Value> {
+        self.events_after_for(device, seq, &self.local)
+            .unwrap_or_default()
+    }
+
+    /// The buffered device events for one device after `seq`, oldest first, for `workspace`.
     ///
     /// A page that reconnects with `Last-Event-ID: device:<device>:<seq>` gets these before the live
     /// stream. Past the buffer the answer is a snapshot: S1 does not re-open the device journal.
-    pub(crate) fn events_after(&self, device: &str, seq: u64) -> Vec<Value> {
+    /// The ownership check precedes the read, so a foreign cursor returns only the denial code and
+    /// no event bytes — no owner id and no body reaches the caller, an error or a log.
+    pub(crate) fn events_after_for(
+        &self,
+        device: &str,
+        seq: u64,
+        workspace: &WorkspaceId,
+    ) -> Result<Vec<Value>, AuditDenied> {
+        {
+            let mut owners = self
+                .owners
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(owner) = owners.get(device) {
+                if *owner != *workspace {
+                    return Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED));
+                }
+            } else {
+                owners.insert(device.to_owned(), *workspace);
+            }
+        }
         let events = self
             .recent_device_events
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        events
+        Ok(events
             .iter()
             .filter(|value| {
                 let event = &value["device_event"];
@@ -400,7 +464,7 @@ impl Audit {
                     && event["event"]["seq"].as_u64().is_some_and(|row| row > seq)
             })
             .cloned()
-            .collect()
+            .collect())
     }
 
     /// Follow the audit as it is written. Subscribe BEFORE reading the newest lines: a line written
@@ -1015,6 +1079,47 @@ mod tests {
         // A clone is the same index: the page and the console's control role share one stream.
         let other = audit.clone();
         assert_eq!(other.events_after("b", 0).len(), 1);
+    }
+
+    #[test]
+    fn an_audit_cursor_is_served_only_to_the_device_owner() {
+        use crate::workspace::{Workspace, WS_AUDIT_DENIED};
+        let a = Workspace::fixture(1);
+        let b = Workspace::fixture(2);
+        let dir = TempDir::new("owner");
+        let audit = Audit::new(&dir.0, AUDIT_MAX_BYTES);
+        audit.admit_for(DEVICE, &a.id);
+        audit.publish(serde_json::json!({
+            "device_event": { "device": DEVICE, "event": { "seq": 1 } }
+        }));
+
+        // B gets only the denial code: no event bytes cross the workspace boundary.
+        assert_eq!(
+            audit.events_after_for(DEVICE, 0, &b.id),
+            Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED))
+        );
+        assert_eq!(audit.events_after_for(DEVICE, 0, &a.id).unwrap().len(), 1);
+        // The legacy local cursor cannot reach a device admitted to another workspace: it fails
+        // closed rather than serving A's events to a caller whose namespace does not own them.
+        // The unchanged `buffered_device_events_replay_after_a_cursor` test pins the legacy path.
+        assert!(audit.events_after(DEVICE, 0).is_empty());
+
+        // A device with no recorded owner is adopted into the caller's workspace once, rather
+        // than silently hidden from every caller (the in-memory form of the load-time rule).
+        let unowned = TempDir::new("unowned");
+        let other = Audit::new(&unowned.0, AUDIT_MAX_BYTES);
+        other.publish(serde_json::json!({
+            "device_event": { "device": DEVICE, "event": { "seq": 3 } }
+        }));
+        let adopted = other
+            .events_after_for(DEVICE, 0, &b.id)
+            .expect("legacy adoption");
+        assert_eq!(adopted.len(), 1);
+        assert_eq!(
+            other.events_after_for(DEVICE, 0, &a.id),
+            Err(AuditDenied::WorkspaceDenied(WS_AUDIT_DENIED)),
+            "once adopted into B, A cannot read it"
+        );
     }
 
     #[test]

@@ -2,7 +2,27 @@
 
 use serde_json::{json, Value};
 
+use crate::plugins::ManifestError;
 use crate::registry::{Capability, ToolDef};
+
+/// A capability a plugin manifest may request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PluginCapability {
+    /// Use the device's SSH broker under an operator-provisioned profile grant.
+    SshExec,
+}
+
+impl PluginCapability {
+    /// Parse a manifest capability name; v1 has exactly one.
+    pub fn parse(value: &str) -> Result<Self, ManifestError> {
+        match value {
+            "ssh.exec" => Ok(Self::SshExec),
+            _ => Err(ManifestError::Capability {
+                capability: value.to_owned(),
+            }),
+        }
+    }
+}
 
 /// The most lines `plugins.logs` returns, and the default.
 pub const MAX_LOG_LINES: usize = 2_000;
@@ -137,4 +157,20 @@ fn logs_schema() -> Value {
         "required": ["namespace"],
         "additionalProperties": false
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ssh_exec_is_a_plugin_capability() {
+        assert_eq!(
+            PluginCapability::parse("ssh.exec"),
+            Ok(PluginCapability::SshExec)
+        );
+        for value in ["", "files.write", "SSH.EXEC", "ssh.exec "] {
+            assert!(PluginCapability::parse(value).is_err(), "{value:?}");
+        }
+    }
 }

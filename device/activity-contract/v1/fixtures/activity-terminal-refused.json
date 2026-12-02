@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "profile": "activity",
+  "source_boot": "boot-fixture-a",
+  "canonical": {
+    "event": {
+      "key": "boot-fixture-a:9",
+      "source_boot": "boot-fixture-a",
+      "call_id": 9,
+      "source_seq": 19,
+      "end_seq": 20,
+      "at_ms": 1700000000000,
+      "ended_at_ms": 1700000002000,
+      "tool": "terminal.write",
+      "group": "terminal",
+      "summary": "Typed into a terminal",
+      "status": "refused",
+      "session": "session-fixture",
+      "txn": "txn-fixture",
+      "args_summary": "session=session-fixture",
+      "outcome_summary": "denied",
+      "actor": "client"
+    },
+    "decision": "ask",
+    "transport": "panel",
+    "args": "session=session-fixture",
+    "outcome": "denied by fixture policy",
+    "error_kind": "denied",
+    "run_id": null,
+    "duration_ms": 2000,
+    "started": "2023-11-14T22:13:20Z"
+  },
+  "time_labels": {
+    "1700000000000": {
+      "time": "22:13:20",
+      "date_time": "2023-11-14 22:13:20"
+    }
+  },
+  "expected_activity": {
+    "id": 9,
+    "seq": 19,
+    "end_seq": 20,
+    "at_ms": 1700000000000,
+    "time": "22:13:20",
+    "started": "2023-11-14T22:13:20Z",
+    "duration_ms": 2000,
+    "running": false,
+    "tool": "terminal.write",
+    "verb": "type into a terminal",
+    "group": "terminal",
+    "decision": "ask",
+    "status": "failed",
+    "failed": true,
+    "caller": "panel",
+    "args": "session=session-fixture",
+    "outcome": "denied by fixture policy",
+    "error": "denied",
+    "run_id": "",
+    "session": "session-fixture",
+    "turn": false,
+    "turn_label": ""
+  }
+}

@@ -219,6 +219,13 @@ fn no_journal_day_document(day_start: u64, day_end: u64) -> Value {
     })
 }
 
+/// The single failure rule for a day row: only an explicit boolean `true` on the `ok` the device
+/// published is a successful call. Everything else — false, absent, null, a non-boolean — is a
+/// failed call. This reads the one verdict T2 publishes; it never derives a second one.
+fn row_failed(payload: &Value) -> bool {
+    payload.get("ok").and_then(Value::as_bool) != Some(true)
+}
+
 fn day_calls_document(
     bus: &summrise_bus::Bus,
     day_start: u64,
@@ -290,7 +297,7 @@ fn day_calls_document(
             .map(String::as_str)
             .filter(|door| matches!(*door, "console" | "panel" | "mesh" | "loopback"))
             .unwrap_or("unknown");
-        let failed = row.payload.get("ok").and_then(Value::as_bool) != Some(true);
+        let failed = row_failed(&row.payload);
         let entry = counts
             .get_mut(door)
             .expect("the five doors are initialized");
@@ -423,6 +430,18 @@ fn machine_row(envelope: &summrise_bus::Envelope) -> Value {
         if let Some(door) = payload.get("door").and_then(Value::as_str) {
             row["door"] = json!(door);
         }
+        // The verdict fields the audit and the bus already agree on, each a named scalar from the
+        // allow-list. There is no generic payload relay: a secret, path, command, argument or output
+        // body on the row stays off the projection, and no field is invented here.
+        if let Some(error_kind) = payload.get("error_kind").and_then(Value::as_str) {
+            row["error_kind"] = json!(error_kind);
+        }
+        if let Some(outcome) = payload.get("outcome").and_then(Value::as_str) {
+            row["outcome"] = json!(outcome);
+        }
+        if let Some(run_id) = payload.get("run_id").and_then(Value::as_str) {
+            row["run_id"] = json!(run_id);
+        }
     }
     row
 }
@@ -508,4 +527,28 @@ fn journal_traces_document(
         "traces": found,
         "missing": if bounded { Vec::new() } else { missing },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_failed;
+    use serde_json::json;
+
+    /// `journal.day` follows the one `ok` the device publishes. Nothing less than a real boolean
+    /// `true` is a success: an absent `ok`, a null, or a string that merely looks like one is a
+    /// failed call, never a silent success.
+    #[test]
+    fn a_row_without_ok_counts_as_failed() {
+        assert!(!row_failed(&json!({"ok": true})));
+        assert!(row_failed(&json!({"ok": false})));
+        assert!(row_failed(&json!({})), "a missing ok is not a success");
+        assert!(
+            row_failed(&json!({"ok": "true"})),
+            "a non-bool ok is not a success"
+        );
+        assert!(
+            row_failed(&json!({"ok": null})),
+            "a null ok is not a success"
+        );
+    }
 }

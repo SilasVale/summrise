@@ -12,9 +12,12 @@
 
 mod fsutil;
 
+pub mod broker;
 pub mod host;
 pub mod logs;
 pub mod session;
+pub mod ssh_exec;
+pub mod ssh_profiles;
 
 // The scripted launcher is also driven by the app's MCP tests, and a dependency's `cfg(test)` is not
 // the app's. The feature is enabled from the device's `[dev-dependencies]`, so a shipped build never

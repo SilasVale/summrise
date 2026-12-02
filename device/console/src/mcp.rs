@@ -41,6 +41,16 @@ pub(crate) enum BearerProblem {
     Unreadable,
 }
 
+/// A cross-workspace MCP target was refused, at the header, the aggregate surface or a tool list.
+///
+/// The payload is only the wire denial code: it never names the device, the workspace or any tool
+/// content from the other workspace. Task 8 maps `WorkspaceDenied(code)` to
+/// `ApiError::forbidden(code)` with `WS_MCP_DENIED`, in the same shape as the other ownership gates.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum McpWorkspaceDenied {
+    WorkspaceDenied(&'static str),
+}
+
 /// Classify a request that [`bearer_from_headers`] could not turn into a bearer.
 ///
 /// Call only when that function returned `None`: this reads the same header a second time, so the
@@ -104,6 +114,24 @@ fn permanent_token(token: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn grant_from_headers(headers: &HeaderMap) -> Option<GrantEnvelope> {
     grant_from_value(bearer_value(headers)?)
+}
+
+/// Parse a grant bearer and refuse it unless its device belongs to `workspace`.
+///
+/// The registry, not the header and not the request, is the authority on ownership. The check runs
+/// before any scope is minted or anything is proxied to the device, so a replayed grant for a
+/// foreign machine yields only the wire denial code. A malformed bearer is refused the same way —
+/// this is a pure gate, so there is no second, richer answer to give a caller here.
+pub(crate) fn grant_from_headers_for(
+    registry: &crate::devices::DeviceRegistry,
+    headers: &HeaderMap,
+    workspace: &crate::workspace::WorkspaceId,
+) -> Result<GrantEnvelope, McpWorkspaceDenied> {
+    let denied = McpWorkspaceDenied::WorkspaceDenied(crate::workspace::WS_MCP_DENIED);
+    let token = bearer_value(headers).ok_or(denied)?;
+    let grant = grant_from_value(token).ok_or(denied)?;
+    device_ref_for(registry, &grant.grant.device_id, workspace)?;
+    Ok(grant)
 }
 
 fn grant_from_value(token: &str) -> Option<GrantEnvelope> {
@@ -173,6 +201,47 @@ pub(crate) fn initialize_result(device_id: &str, version: &str) -> Value {
 pub(crate) struct DeviceRef {
     pub id: String,
     pub name: Option<String>,
+}
+
+/// Resolve a device id through the registry for `workspace`, or refuse it.
+///
+/// This is the gate a proxy crosses before it builds a scope or sends anything to a machine. The
+/// registry is keyed by `(owner, id)`, so a device registered to another workspace is simply absent
+/// for this one — the denial carries the wire code and no hint that the id exists elsewhere.
+pub(crate) fn device_ref_for(
+    registry: &crate::devices::DeviceRegistry,
+    device_id: &str,
+    workspace: &crate::workspace::WorkspaceId,
+) -> Result<DeviceRef, McpWorkspaceDenied> {
+    let device =
+        registry
+            .get_for(device_id, workspace)
+            .ok_or(McpWorkspaceDenied::WorkspaceDenied(
+                crate::workspace::WS_MCP_DENIED,
+            ))?;
+    Ok(DeviceRef {
+        id: device.id.clone(),
+        name: device.name.clone(),
+    })
+}
+
+/// The devices `workspace` owns, in registry order, as the aggregate surface's scope.
+///
+/// `list_for` returns only rows keyed to this workspace, so the resulting `initialize` instructions
+/// and injected `device` argument cannot name a machine from another workspace even when the same
+/// registry holds both.
+pub(crate) fn aggregate_devices_for(
+    registry: &crate::devices::DeviceRegistry,
+    workspace: &crate::workspace::WorkspaceId,
+) -> Vec<DeviceRef> {
+    registry
+        .list_for(workspace)
+        .into_iter()
+        .map(|device| DeviceRef {
+            id: device.id,
+            name: device.name,
+        })
+        .collect()
 }
 
 /// The `initialize` result for the aggregate endpoint: the devices its token may reach and the one
@@ -279,6 +348,57 @@ pub(crate) fn filter_tools(response: &mut Value, allowed: &[String]) {
     });
 }
 
+/// Whether a tool names a device the caller's workspace does not own.
+///
+/// A tool is bound when it carries an explicit `workspace`/`owner` marker beside a `device` value —
+/// on the tool object itself or on its `inputSchema.properties.device` argument. The console's own
+/// injected `device` argument has no such marker: it is built from `aggregate_devices_for`, so it is
+/// owned by construction. A marked binding to any other workspace drops the whole tool; neither its
+/// name, its schema nor its device id reaches the client.
+fn tool_bound_elsewhere(tool: &Value, workspace: &crate::workspace::WorkspaceId) -> bool {
+    let own_hex = workspace.as_hex();
+    if let Some(marker) = tool
+        .get("workspace")
+        .or_else(|| tool.get("owner"))
+        .and_then(Value::as_str)
+    {
+        return marker != own_hex;
+    }
+    let Some(binding) = tool.get("device").or_else(|| {
+        tool.get("inputSchema")
+            .and_then(|schema| schema.get("properties"))
+            .and_then(|properties| properties.get("device"))
+    }) else {
+        return false;
+    };
+    binding
+        .get("workspace")
+        .or_else(|| binding.get("owner"))
+        .and_then(Value::as_str)
+        .is_some_and(|marker| marker != own_hex)
+}
+
+/// The allow-list filter plus a cross-workspace device-argument gate, for a `tools/list` answer.
+///
+/// The order matters: first keep only the tools the credential names (and the control plane), then
+/// drop any surviving tool explicitly bound to another workspace. A response that is not a
+/// `result.tools` array is left alone by both halves.
+pub(crate) fn filter_tools_for(
+    response: &mut Value,
+    allowed: &[String],
+    workspace: &crate::workspace::WorkspaceId,
+) {
+    filter_tools(response, allowed);
+    let Some(tools) = response
+        .get_mut("result")
+        .and_then(|result| result.get_mut("tools"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    tools.retain(|tool| !tool_bound_elsewhere(tool, workspace));
+}
+
 /// A JSON-RPC 2.0 result envelope.
 pub(crate) fn jsonrpc_result(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -296,6 +416,8 @@ pub(crate) fn jsonrpc_error_body(id: Value, code: i64, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devices::{Device, DeviceRegistry};
+    use crate::workspace::{Workspace, WorkspaceId, WS_MCP_DENIED};
     use summrise_core::grant::Grant;
 
     fn envelope() -> GrantEnvelope {
@@ -570,5 +692,175 @@ mod tests {
         let before = result.clone();
         add_device_argument(&mut result, &[device("a", Some("ALPHA"))]);
         assert_eq!(result, before);
+    }
+
+    fn temp_data(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("summrise-mcp-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// A real registry row: its id is the hex of a real Ed25519 public key, which is what
+    /// `register_for` validates before it stores anything.
+    fn registry_device(seed: u8, name: &str, owner: WorkspaceId) -> (String, Device) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let id = crate::hex::encode(&key.verifying_key().to_bytes());
+        (
+            id.clone(),
+            Device {
+                id: id.clone(),
+                public_key: id,
+                name: Some(name.to_owned()),
+                registered_at_ms: 1_000,
+                last_seen_ms: 1_000,
+                last_version: None,
+                owner,
+            },
+        )
+    }
+
+    fn envelope_for(device_id: &str) -> GrantEnvelope {
+        GrantEnvelope {
+            grant: Grant {
+                device_id: device_id.to_owned(),
+                tools: vec!["files.read".to_owned()],
+                expires_at_ms: 1_000,
+                allow_destructive: false,
+                nonce: String::new(),
+            },
+            signature: "cd".repeat(64),
+        }
+    }
+
+    fn grant_headers(envelope: &GrantEnvelope) -> HeaderMap {
+        let bytes = serde_json::to_vec(envelope).expect("the envelope serializes");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", crate::hex::encode(&bytes))
+                .parse()
+                .expect("a header value"),
+        );
+        headers
+    }
+
+    #[test]
+    fn aggregate_proxy_never_names_a_b_device() {
+        let dir = temp_data("aggregate");
+        let a = Workspace::local(&dir).expect("local workspace");
+        let b = Workspace::fixture(2);
+        let mut registry = DeviceRegistry::load(&dir).expect("registry");
+        let (a_id, a_device) = registry_device(11, "ALPHA", a.id);
+        let (b_id, b_device) = registry_device(12, "BETA", b.id);
+        registry
+            .register_for(a_device, &a.id)
+            .expect("A's device registers");
+        registry
+            .register_for(b_device, &b.id)
+            .expect("B's device registers");
+
+        // The aggregate surface is built from owned rows only, so initialize cannot name B's
+        // device even though the same registry holds it.
+        let owned = aggregate_devices_for(&registry, &a.id);
+        assert_eq!(owned, vec![device(&a_id, Some("ALPHA"))]);
+        let answer = aggregate_initialize_result(&owned, "0.3.43");
+        let text = answer["instructions"].as_str().expect("instructions");
+        assert!(text.contains(&a_id), "{text}");
+        assert!(text.contains("ALPHA"), "{text}");
+        assert!(!text.contains(&b_id), "{text}: B's id must not be named");
+        assert!(!text.contains("BETA"), "{text}: B's name must not be named");
+
+        // Resolving a device is the gate before a proxy call; B's device is refused for A,
+        // so no envelope can be built or forwarded for it. A's own call still resolves.
+        assert_eq!(
+            device_ref_for(&registry, &b_id, &a.id),
+            Err(McpWorkspaceDenied::WorkspaceDenied(WS_MCP_DENIED))
+        );
+        assert_eq!(
+            device_ref_for(&registry, &a_id, &a.id),
+            Ok(device(&a_id, Some("ALPHA")))
+        );
+        assert_eq!(
+            device_ref_for(&registry, &b_id, &b.id),
+            Ok(device(&b_id, Some("BETA")))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_grant_for_as_device_is_not_accepted_by_b() {
+        let dir = temp_data("grant");
+        let a = Workspace::local(&dir).expect("local workspace").id;
+        let b = Workspace::fixture(3).id;
+        let mut registry = DeviceRegistry::load(&dir).expect("registry");
+        let (a_id, a_device) = registry_device(13, "ALPHA", a);
+        registry.register_for(a_device, &a).expect("A's device");
+
+        let headers = grant_headers(&envelope_for(&a_id));
+        assert_eq!(
+            grant_from_headers_for(&registry, &headers, &a),
+            Ok(envelope_for(&a_id)),
+            "the grant is accepted in the workspace that owns its device"
+        );
+        let denied = grant_from_headers_for(&registry, &headers, &b)
+            .expect_err("the same grant is refused for B");
+        assert_eq!(denied, McpWorkspaceDenied::WorkspaceDenied(WS_MCP_DENIED));
+        let rendered = format!("{denied:?}");
+        assert!(!rendered.contains(&a_id), "{rendered}");
+        assert!(!rendered.contains(&b.as_hex()), "{rendered}");
+        assert_eq!(
+            rendered,
+            format!("WorkspaceDenied(\"{WS_MCP_DENIED}\")"),
+            "the refusal carries only the wire code"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cross_workspace_device_argument_is_removed_from_tools_list() {
+        let a = Workspace::fixture(1).id;
+        let b = Workspace::fixture(2).id;
+        let b_hex = b.as_hex();
+        let a_hex = a.as_hex();
+        let b_id = "ab".repeat(32);
+        let mut response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "tools": [
+                { "name": "files.read", "device": { "id": b_id, "workspace": b_hex } },
+                { "name": "files.write", "inputSchema": { "type": "object",
+                    "properties": { "device": { "type": "string",
+                        "const": b_id, "workspace": b_hex } } } },
+                { "name": "terminal.list", "inputSchema": { "type": "object",
+                    "properties": { "device": { "type": "string",
+                        "description": "a device id in this token's scope" } } } },
+                { "name": "files.exec", "device": { "id": "cd".repeat(32), "workspace": a_hex } },
+                { "name": "txn.begin", "description": "begin" },
+            ]},
+        });
+
+        filter_tools_for(
+            &mut response,
+            &[
+                "files.read".to_owned(),
+                "files.write".to_owned(),
+                "terminal.list".to_owned(),
+                "files.exec".to_owned(),
+            ],
+            &a,
+        );
+
+        let names = response["result"]["tools"]
+            .as_array()
+            .expect("the tool array survives")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("a tool name"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec!["terminal.list", "files.exec", "txn.begin"],
+            "only tools bound to this workspace (or to no specific device) survive"
+        );
     }
 }

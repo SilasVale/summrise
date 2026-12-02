@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "fixtures": [
+    {
+      "file": "activity-browser-failed.json",
+      "kind": "adapter",
+      "profile": "activity",
+      "schema": "activity.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_activity",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "activity-browser-refused.json",
+      "kind": "adapter",
+      "profile": "activity",
+      "schema": "activity.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_activity",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "activity-terminal-refused.json",
+      "kind": "adapter",
+      "profile": "activity",
+      "schema": "activity.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_activity",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "activity-unknown-tool.json",
+      "kind": "adapter",
+      "profile": "activity",
+      "schema": "activity.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_activity",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-browser-failed.json",
+      "kind": "adapter",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_workspace",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-browser-refused.json",
+      "kind": "adapter",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_workspace",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-empty-unreadable.json",
+      "kind": "projection",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/facts",
+      "query": "/query",
+      "expected": "/expected",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-operations.json",
+      "kind": "projection",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/facts",
+      "query": "/query",
+      "expected": "/expected",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-running-update.json",
+      "kind": "projection",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/facts",
+      "query": "/query",
+      "expected": "/expected",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-terminal-refused.json",
+      "kind": "adapter",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/canonical",
+      "expected": "/expected_workspace",
+      "time_labels": "/time_labels"
+    },
+    {
+      "file": "workspace-work-sessions.json",
+      "kind": "projection",
+      "profile": "workspace",
+      "schema": "workspace.schema.json",
+      "input": "/facts",
+      "query": "/query",
+      "expected": "/expected",
+      "time_labels": "/time_labels"
+    }
+  ]
+}

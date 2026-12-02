@@ -217,89 +217,9 @@ FunctionEnd
 ; STAGED AND PROVEN** (or on a first install, where there is nothing to stop): an upgrade that
 ; cannot prove its candidate must leave the old service serving.
 ;
-; `$R6` is "0" when a registered service was asked to stop and did not — the caller aborts before
-; replacing any image — else "1". `$6` must be the open setup log.
-Function StopRuntime
-  StrCpy $R6 "1"
-  nsExec::ExecToStack 'sc.exe query ${SERVICE}'
-  Pop $0
-  Pop $1
-  ${If} $0 == "0"
-    FileWrite $6 "stop: ${SERVICE} is registered; stopping it$\r$\n"
-    nsExec::Exec 'sc.exe stop ${SERVICE}'
-    Pop $0
-    FileWrite $6 "stop: sc stop: exit $0$\r$\n"
-    ; THE SERVICE STOPS ASYNCHRONOUSLY, AND THE FILES CANNOT BE REPLACED UNTIL IT HAS. `sc stop`
-    ; returns when the control is accepted, not when the process is gone; copying over a running
-    ; image fails with a sharing violation. Wait for the launcher process to disappear, bounded.
-    StrCpy $2 0
-    StrCpy $7 "0"
-    ${Do}
-      IntOp $2 $2 + 1
-      nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq summrise-launch.exe" | findstr /I summrise-launch'
-      Pop $0
-      Pop $1
-      ${If} $0 != "0"
-        StrCpy $7 "1"
-      ${ElseIf} $2 >= 45
-        StrCpy $7 "1"
-      ${Else}
-        Sleep 1000
-      ${EndIf}
-    ${LoopUntil} $7 == "1"
-    FileWrite $6 "stop: launcher waited out after $2 attempt(s)$\r$\n"
-    ; The control was accepted but the SCM may still be stopping it (or it may have failed to
-    ; stop). Proving STOPPED is what makes the copy below safe.
-    StrCpy $2 0
-    StrCpy $3 "0"
-    ${Do}
-      IntOp $2 $2 + 1
-      nsExec::ExecToStack 'cmd /c sc.exe query ${SERVICE} | findstr /I "STOPPED"'
-      Pop $0
-      Pop $1
-      ${If} $0 == "0"
-        StrCpy $3 "1"
-        ${ExitDo}
-      ${EndIf}
-      ${If} $2 >= 30
-        ${ExitDo}
-      ${EndIf}
-      Sleep 1000
-    ${Loop}
-    FileWrite $6 "stop: service stopped after $2 attempt(s)$\r$\n"
-    ${If} $3 != "1"
-      StrCpy $R6 "0"
-    ${EndIf}
-  ${Else}
-    FileWrite $6 "stop: ${SERVICE} is not registered; nothing to stop$\r$\n"
-  ${EndIf}
-  ; THE APP IS A CHILD OF THE LAUNCHER, BUT ITS IMAGE IS THE ONE BEING REPLACED. A supervisor that
-  ; exited does not guarantee the app did, and a running `summrise-device.exe` holds its image open.
-  nsExec::Exec 'taskkill /F /IM summrise-device.exe'
-  Pop $0
-  StrCpy $2 0
-  StrCpy $7 "0"
-  ${Do}
-    IntOp $2 $2 + 1
-    nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq summrise-device.exe" | findstr /I summrise-device'
-    Pop $0
-    Pop $1
-    ${If} $0 != "0"
-      StrCpy $7 "1"
-    ${ElseIf} $2 >= 15
-      StrCpy $7 "1"
-    ${Else}
-      Sleep 1000
-    ${EndIf}
-  ${LoopUntil} $7 == "1"
-  FileWrite $6 "stop: app waited out after $2 attempt(s)$\r$\n"
-  ; The tray is a per-user process, not the service: close it before its image is replaced, and the
-  ; login Run entry (plus the start-shell task at the end of the section) starts the new one.
-  nsExec::Exec 'taskkill /F /IM summrise-shell.exe'
-  Pop $0
-  nsExec::Exec 'taskkill /F /IM SummriseDesktop.exe'
-  Pop $0
-FunctionEnd
+; `$R6` is "0" when runtime/desktop cleanup was not verified — the caller aborts before replacing
+; root payload images — else "1". `$6` must be the open setup log.
+!include "runtime-stop.nsh"
 
 ; **THE SERVICE IS THE INSTALL'S VERDICT, NOT ITS SIDE EFFECT.** A setup that ends with
 ; `${SERVICE}` stopped has installed files and no product: `/S` has no window in which to notice,
@@ -711,24 +631,24 @@ Section "Summrise runtime" SecRuntime
   ; stop is skipped; a failed proof above never reaches this line.
   Call StopRuntime
   ${If} $R6 == "0"
-    ; The setup did stop it (or is still doing so) but could not prove STOPPED, so it is aborting
-    ; before replacing images. **PUT THE SERVICE BACK.** A failed install must not also take the
-    ; running product down; if it had reached STOPPED, this starts it again, and if it is still
-    ; stopping the wait covers that. Silent mode has no dialog, so the log and exit code carry it.
+    ; Runtime/desktop cleanup was not verified. Abort before replacing root payload images and
+    ; independently recover the service: a failed cleanup must not also leave it down. If it
+    ; reached STOPPED, this starts it again; if it is still stopping, the wait covers that.
+    ; Silent mode has no dialog, so the log and exit code carry both cleanup and recovery facts.
     Call EnsureServiceRunning
     ${If} $R7 == "1"
       StrCpy $R4 "The ${SERVICE} service is running again."
     ${Else}
       StrCpy $R4 "The ${SERVICE} service is NOT running and $R2 start attempt(s) did not make it answer RUNNING."
     ${EndIf}
-    FileWrite $6 "stop: ${SERVICE} did not stop; no image was replaced. $R4$\r$\n"
+    FileWrite $6 "stop: runtime/desktop cleanup was not verified; root payload images were not replaced. $R4$\r$\n"
     FileClose $6
     SetErrorLevel 1
     ${IfNot} ${Silent}
       ${If} $R8 == "2"
-        MessageBox MB_ICONSTOP "The ${SERVICE} service did not stop. Installed files were not replaced.$\r$\n$\r$\n$R4$\r$\n$\r$\n$INSTDIR\current.txt already names ${VERSION}. The serving process uses the version it booted; the pointer can be rolled back with one write.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
+        MessageBox MB_ICONSTOP "Runtime/desktop cleanup was not verified. Root payload images were not replaced.$\r$\n$\r$\n$R4$\r$\n$\r$\n$INSTDIR\current.txt already names ${VERSION}. The serving process uses the version it booted; the pointer can be rolled back with one write.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
       ${Else}
-        MessageBox MB_ICONSTOP "The ${SERVICE} service did not stop. Installed files were not replaced.$\r$\n$\r$\n$R4$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
+        MessageBox MB_ICONSTOP "Runtime/desktop cleanup was not verified. Root payload images were not replaced.$\r$\n$\r$\n$R4$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log"
       ${EndIf}
     ${EndIf}
     Abort
@@ -740,6 +660,13 @@ Section "Summrise runtime" SecRuntime
   File /oname=summrise-device.exe "${SOURCE}\summrise-device.exe"
   File /oname=summrise-console.exe "${SOURCE}\summrise-console.exe"
   File /oname=summrise-shell.exe "${SOURCE}\summrise-shell.exe"
+  File /oname=summrise-helper.exe "${SOURCE}\summrise-helper.exe"
+  ${IfNot} ${FileExists} "$INSTDIR\summrise-helper.exe"
+    FileWrite $6 "helper: missing after copy; refusing incomplete desktop$\r$\n"
+    FileClose $6
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   ; **THE FALLBACK'S BINARY MUST BE THERE WHEN THE COPY IS DONE.** `File` is compile-time packaging,
   ; so a release that omitted `summrise-shell.exe` fails at makensis; this runtime check catches the
   ; other case — a copy that did not land (a locked or denied path) — before the setup reports a
@@ -1173,6 +1100,13 @@ Section "Uninstall"
   SetShellVarContext all
   SetRegView 64
   FileOpen $9 "$TEMP\summrise-uninstall.log" w
+  Call un.StopDesktopHelper
+  ${If} $R5 != "1"
+    FileWrite $9 "helper: cleanup failed; no payload deleted$\r$\n"
+    FileClose $9
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   nsExec::Exec 'taskkill /F /IM summrise-shell.exe'
   nsExec::ExecToStack '"$INSTDIR\summrise-launch.exe" --uninstall-service'
   Pop $0
@@ -1198,6 +1132,7 @@ Section "Uninstall"
   Delete "$INSTDIR\repair.cmd"
   Delete "$INSTDIR\summrise-launch.exe"
   Delete "$INSTDIR\summrise-shell.exe"
+  Delete "$INSTDIR\summrise-helper.exe"
   Delete "$INSTDIR\summrise-device.exe"
   Delete "$INSTDIR\summrise-console.exe"
   Delete "$INSTDIR\summrise-device.sidecar.json"

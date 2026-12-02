@@ -27,7 +27,10 @@ export type SpineOutcome =
   | "committed"
   | "aborted"
   | "session"
-  | "unknown";
+  | "unknown"
+  // The device's honest "result not confirmed": a closed classifiable verdict, not the spine's
+  // "cannot place this row" `unknown`. It is drawn neutrally but is a real call outcome.
+  | "unknown_result";
 
 /** One row, reduced to the fields the spine reads. */
 export type SpineRow = {
@@ -60,7 +63,7 @@ export type SpineRow = {
   facts?: readonly string[];
   jump?: string;
   /** The card's tone, when a view already assigned one. */
-  tone?: "running" | "ok" | "failed" | "session";
+  tone?: "running" | "ok" | "failed" | "unknown" | "session";
 };
 
 /** One transaction, as the record describes it. */
@@ -168,7 +171,10 @@ const KNOWN_OUTCOMES = new Set<string>([
   "refused",
   "committed",
   "aborted",
-  "session"
+  "session",
+  // An unknown *result* is a named verdict, not an unplaceable row: the spine keeps it as a call
+  // with its neutral tone, while a genuinely unclassifiable outcome is still `unknown`.
+  "unknown_result"
 ]);
 
 type RowClass = "begin" | "end" | "goal" | "call" | "unknown";

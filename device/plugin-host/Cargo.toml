@@ -18,7 +18,15 @@ summrise-core = { path = "../core" }
 summrise-bus = { path = "../bus" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
+async-trait = "0.1"
+rand_core = { version = "0.6", features = ["getrandom"] }
+subtle = "2"
+russh = { version = "0.55", default-features = false, features = ["ring"] }
 # `process` is the real child, `io-util` the stdio transports (and the tests' duplex peer), `sync`
 # the waiter map and supervisor wake channel, `time` the deadlines and backoff, and `rt`/`macros`
 # the tasks and `#[tokio::test]`. Nothing here needs a multi-threaded runtime of its own.
-tokio = { version = "1", features = ["rt", "macros", "io-util", "process", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "net", "process", "sync", "time", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+summrise-winsec = { path = "../winsec" }
