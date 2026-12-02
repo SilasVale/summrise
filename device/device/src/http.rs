@@ -8773,6 +8773,7 @@ mod tests {
             })
             .map(PathBuf::from)
             .expect("the real-browser gate needs an installed headless Chromium");
+        let chrome_env = chrome.clone();
         let browser = Arc::new(browser::BrowserRegistry::with_chrome(
             &fixture.config.data,
             chrome,
@@ -8849,7 +8850,7 @@ mod tests {
                 // driver each used to resolve their own Chromium from CHROME/PATH; a step that
                 // changes PATH can give them different binaries, and the cast interaction then
                 // compares frames from one browser while driving another.
-                .env("CHROME", &chrome)
+                .env("CHROME", &chrome_env)
                 .kill_on_drop(true)
                 .output(),
         )
