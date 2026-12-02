@@ -59,3 +59,13 @@ dsh state.get                                        # 设备 live 版本 / heal
 - 发布与指针：`.superpowers/sdd/round36-release/publish-2.0.24.md`、`.superpowers/sdd/round36-release/post-publish-2.0.24.md`、`.superpowers/sdd/round36-release/push-2.0.26.md`。
 - 舰队与限制：`.superpowers/sdd/round36-release/FLEET-TRUTH.md`、`.superpowers/sdd/round36-release/FINAL-REPORT-2026-12-02.md`。
 - 测试修复与 CI：`.superpowers/sdd/round36-release/lifecycle-fix.md`、`.superpowers/sdd/round36-release/ci-rerun-2.0.26.md`、`.superpowers/sdd/round36-release/ci-fixes.md`。
+
+## 7. 2026-12-02 追加 — 2.0.27 失败记录与 2.0.28 官方尝试（finalize FAILED / NO-GO）
+
+- **2.0.27（保留失败记录，未改写）**：tag `v2.0.27` 对象 `23c62fea226a91034ab69e4f42ccd282ccb8ee65`、peeled `5b69ba3f642ee190b393b05a2b6e53af7a73ab07`；CI run `46921607942`（main）step 27 `the device UI passes browser acceptance` 失败，installer run `46921787024` step 20 draft-authority guard 下游失败；无 draft / 16 资产、未 finalize、指针未动。根因为全局 `CHROME` 把 setup-chrome 的 Chrome for Testing 158 强加给 Rust 验收（`panel-workspace-browser`）。证据：`result-2.0.27.json`、`execute-2.0.27.md`、`finalize-2.0.27.md`、`browser-gate-2.0.27.md`。
+- **2.0.28 修复**：`f97ca132`（ci-browser-fix 工作树）cherry-pick 到 main 为 `65c84909664153607e4b46f4804b99e62eeec9db`「ci: scope browser gate CHROME to the node regressions step」，仅改 `.github/workflows/ci.yml`（7+/4-）；CAS `update-ref` 后经 relay push，远端 main 验证相等；tag 创建不属于该提交。证据：`integrate-browser-fix.md`。
+- **2.0.28 官方尝试（失败记录）**：annotated tag `v2.0.28` 对象 `7cae52098db4e3785273a14168fe89b94665e568`、peeled `65c84909…` 已 push；CI run `46927624865` 在 step 26 同一 `panel-workspace-browser` 真实浏览器交互失败（artifact `15632541672`，66/66 cases、36/37 interactions），installer run `46928903319` step 20 下游失败；`GET /releases/tags/v2.0.28` 404、无 draft id、**无 16 资产/16 leaves 落盘、无 publish**。按规则未 rerun。证据：`execute-2.0.28.md`、`result-2.0.28.json`、`watch-2.0.28.md`。
+- **finalize 结果：FAILED / NO-GO（未执行）**：WAIT 门禁未清，未运行 `--execute --phase draft` 或 `--phase finalize`，无 CAS / 指针写入 / GitHub PATCH；**公共指针未移动，仍为 `2.0.20`/canary**（文档 sha256 `fc35232c31c5dada8cea354b0385bb8f7dc4998b1e4cb4479bbbdde4c007567d`，605 B），console 页面与设备不变。v2.0.28 tag 仅为保留的失败记录；解锁需新版本（如 v2.0.29）。证据：`finalize-2.0.28.md`、`pointer-live-before-2.0.28.json`。
+- **设备**：仍为 2.0.24/canary，forward-only（旧签名被拒、不 stage、不降级）；官方 tag 不改变机器版本。证据：`device-selfcheck.md`、本文 §4。
+- **公共 2.0.20 安装包修复**：块级损坏的 `SummriseSetup-2.0.20-canary.exe` 已由候选副本恢复为声明哈希 `f1cfc9d94d159bb86f23be7d9ee8e2ee6dff00b6897d7c2d4f6fc92b96c85dbd`，`sha256sum -c SHA256SUMS` 14/14 OK、公共 URL 全量下载哈希一致；未 re-sign、未改指针。证据：`public-2.0.20-setup-fix.md`。
+- 结论：**2.0.28 不是已发布版本**；指针 2.0.28 与 16 leaves 均未发生，勿据此升级。
