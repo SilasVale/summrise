@@ -44,6 +44,7 @@ canary 设备每 `interval_s:3600` 拉公共指针 → 校验版本（更旧则 
 - `host_facts.update.current=2.0.19` 为陈旧展示字段，仅 cosmetic；以 `/api/health`/`current.txt` 为准。
 - `events.jsonl` 无独立 update 生命周期事件；setup exe（93 MB）仅 HEAD 校验；CPH4KB2 细节来自 `/fleet`。
 - 回滚：device 仅自动 health-fail 回 `previous`；console 可用 `.bak-2.0.24` 换回；指针/GitHub 不手工回退。
+- **post-release fix（2026-12-02 已部署）**：9VH console 升至 2.0.31 时只换了 `summrise-console.exe`，`<data>\installer\`（`C:\SummriseConsole\installer\`）自 2026-11-08 起仍为 0.3.280–0.3.291，故 `/installer` 仍报 `0.3.291`（6,645,395 B，sha `0adcbd7c…5c34`）；route 每次请求按 mtime 选最新 setup，重启不会重填。已将官方 `SummriseSetup-2.0.31-canary.exe`（**93,378,003 B**，sha256 **119382e869476451846e3c05ee6e2ccf7c2d66209df4ada7e662ca1563f4fb5f**）stage 到该目录；`/installer` 现报 `version=2.0.31` / `filename=SummriseSetup-2.0.31-canary.exe` / `size_bytes=93378003` / `sha256=119382e8…fb5f`，`/installer/download` 下载校验一致，**无 console 重启**（pid 59860 不变）。预防：分支 `fix/console-installer-stage` 的 `8ff30b8c` 为 `scripts/stage-console-deploy.bash` 增加 `--installer-base/--installer-url/--installer-sha256`，待 review/整合；回滚=仅删除新 setup，mtime 选择器回退 0.3.291，旧 setup 保留。证据：`.superpowers/sdd/round36-release/console-installer-fix.md`、`installer-endpoint-stale.md`、`console-deploy-installer-fix.md`。
 
 ## 8. 验证命令
 ```sh

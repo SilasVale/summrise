@@ -312,3 +312,38 @@ empty and the plugin process was gone.
 
 The directory accumulates `summrise-console.exe.bak-0.3.x` files; `docs/RELEASE.md` asks for two.
 Keep the last two and delete the rest as part of a deploy.
+
+## Incident: console `/installer` served 0.3.291 after the 2.0.31 deploy — fixed 2026-12-02
+
+- **Symptom and cause.** After the 2.0.31 console binary swap on DESKTOP-9VH92BJ,
+  `GET https://console.saisi.online/installer` still answered `SummriseSetup-0.3.291.exe`
+  (6,645,395 B, sha256 `0adcbd7c…5c34`, version `0.3.291`). The deploy swapped only
+  `summrise-console.exe`; `<data>\installer\` (`C:\SummriseConsole\installer\`) had not been refreshed
+  since 2026-11-08 and held twelve 0.3.280–0.3.291 setups, with no 2.0.x setup ever staged. The route
+  picks the newest-mtime file under `<data>/installer` and re-reads the directory on every request
+  (`device/console/src/http.rs:60-74,1736-1839`), so neither the binary swap nor its restart
+  repopulates it. This was an operational omission in the deploy runbook/script, not a routing,
+  hard-coded version, pointer or release-artifact bug: the public canary pointer and the 2.0.31 setup
+  on the release mirror were correct, and OTA device updates were unaffected.
+- **Fix executed 2026-12-02 (~20:37Z).** Downloaded the official setup from
+  `https://console.saisi.online/installers/releases/v2.0.31/canary/SummriseSetup-2.0.31-canary.exe`,
+  gated size **93,378,003 B** and SHA-256
+  **119382e869476451846e3c05ee6e2ccf7c2d66209df4ada7e662ca1563f4fb5f** (both OK), then copied it to
+  `C:\SummriseConsole\installer\SummriseSetup-2.0.31-canary.exe`. No old setup was deleted or changed,
+  and there was **no console restart** (pid 59860 before and after) — the route re-reads the directory.
+- **Verified.** `GET /installer` → `{"available":true,"filename":"SummriseSetup-2.0.31-canary.exe","sha256":"119382e8…fb5f","size_bytes":93378003,"version":"2.0.31"}`;
+  `GET /installer/download` returned the same bytes (93,378,003 B, sha256 `119382e8…fb5f`);
+  `/health` stayed 200 with `version=2.0.31`.
+- **Prevention (review/integration pending).** Branch `fix/console-installer-stage`, commit
+  `8ff30b8c834882984e17946c99df9186296c70ff`, adds `--installer-base`, `--installer-url` and
+  `--installer-sha256` (plus `--console-data`) to `scripts/stage-console-deploy.bash` and documents
+  the staging step in this runbook: it downloads and digest-checks the setup with the console release
+  and verifies `/installer` afterwards. It is not yet integrated, so step 1 above does not stage a
+  setup by default. See `.superpowers/sdd/round36-release/console-deploy-installer-fix.md`.
+- **Rollback.** Delete only the newly staged `SummriseSetup-2.0.31-canary.exe`; the newest-mtime
+  selector then falls back to `SummriseSetup-0.3.291.exe`. No console action is needed. Do not delete
+  the older setups until the new `/installer` answer has been verified.
+- **Evidence.** `.superpowers/sdd/round36-release/console-installer-fix.md` (execution),
+  `installer-endpoint-stale.md` (root cause) and `console-deploy-installer-fix.md` (script/docs fix);
+  device runs `run-1796243827785-28` … `run-1796243893098-31` on DESKTOP-9VH92BJ
+  (session-11, txn `txn-4e71d5-14`).
