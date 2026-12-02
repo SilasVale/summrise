@@ -21,7 +21,7 @@ const cliOutput = mkdtempSync(join(tmpdir(), 'device-ui-browser-cli-tests-'));
 // Their bodies and the public CDP/browser implementation remain production code.
 // No alternate driver, baseline source, or product page is supplied by these tests.
 const privateSource = driverSource
-  .replace(/(?<!export )async function (click|executeInteraction|key|keyboardStart|tabTo|installNetworkBoundary|resetInteraction|navigate)\(/g, 'export async function $1(')
+  .replace(/(?<!export )async function (click|executeInteraction|key|keyboardStart|tabTo|installNetworkBoundary|resetInteraction|navigate|waitForDiffHold)\(/g, 'export async function $1(')
   .replace('function inspectEnrollmentContract(', 'export function inspectEnrollmentContract(')
   .replace('function workspaceFixtureView(', 'export function workspaceFixtureView(')
   .replace('const requireThat =', 'export const requireThat =');
@@ -1807,4 +1807,74 @@ test('the real browser inserts diff line text as textContent, never as HTML', as
     assert.equal(observed.diffRequests, 1, 'no automatic retry');
     assert.equal(observed.paneHidden, false, 'a successful paint unhides the pane');
   });
+});
+
+test('every held diff trigger arms the hold before it fires', () => {
+  const start = driverSource.indexOf('async function filesDiffInteractions(');
+  assert.ok(start >= 0, 'production diff interaction must be extractable');
+  const end = driverSource.indexOf('\n}\n', start);
+  assert.ok(end > start, 'production diff interaction must have a bounded body');
+  const lines = driverSource.slice(start, end).split('\n');
+  const waits = lines.flatMap((line, i) => /^\s*await waitForHeld\(/.test(line) ? [i] : []);
+  assert.equal(waits.length, 3, 'all three held diff cases must wait for an in-flight request');
+  for (const wait of waits) {
+    let trigger = -1;
+    for (let i = wait - 1; i >= 0; i--) {
+      if (/^\s*await (key\(cdp, 'Enter'|click\(cdp, '#file-diff')/.test(lines[i])) { trigger = i; break; }
+    }
+    assert.ok(trigger >= 0, `wait ${wait} has no preceding diff trigger`);
+    let arm = -1;
+    for (let i = trigger - 1; i >= 0; i--) {
+      if (/^\s*hold\s*=\s*true\s*;/.test(lines[i])) { arm = i; break; }
+    }
+    assert.ok(arm >= 0, `diff trigger ${trigger} fires before the hold is armed`);
+    for (let i = arm + 1; i <= trigger; i++) {
+      assert.ok(!/^\s*hold\s*=\s*false\s*;/.test(lines[i]),
+        `the hold is disarmed between arming and trigger ${trigger}`);
+    }
+  }
+});
+
+test('an early auto-fulfilled diff request re-arms the hold and one re-fire yields a held request', async () => {
+  const state = { hold: false, held: null, requests: [] };
+  const observed = [];
+  const requestPaused = () => {
+    state.requests.push({ path: 'note.md', session: 'session-a' });
+    if (state.hold) { state.held = { requestId: 'held-after-re-fire' }; observed.push('held'); }
+    else observed.push('auto-fulfilled');
+  };
+  // The CDP pause for the trigger lands after the wait takes its baseline but before the hold is
+  // armed: the exact race that used to fail on a loaded CI lane.
+  const early = setTimeout(requestPaused, 5);
+  try {
+    await actions.waitForDiffHold(state, requestPaused, { timeoutMs: 1000, pollMs: 5 });
+  } finally {
+    clearTimeout(early);
+  }
+  assert.deepEqual(observed, ['auto-fulfilled', 'held']);
+  assert.equal(state.hold, true);
+  assert.equal(state.requests.length, 2);
+  assert.equal(state.held.requestId, 'held-after-re-fire');
+});
+
+test('a diff hold wait stays bounded and reports request count, hold and elapsed on failure', async () => {
+  const state = { hold: false, held: null, requests: [] };
+  let refires = 0;
+  const early = setTimeout(() => { state.requests.push('early'); }, 5);
+  try {
+    await assert.rejects(
+      actions.waitForDiffHold(state, async () => { refires++; state.requests.push('re-fire'); },
+        { timeoutMs: 200, pollMs: 5 }),
+      error => {
+        assert.match(error.message, /the diff request was not held in flight/);
+        assert.match(error.message, /requests 0->2/);
+        assert.match(error.message, /hold=true/);
+        assert.match(error.message, /re-fired=true/);
+        assert.match(error.message, /elapsed=\d+ms/);
+        return true;
+      });
+  } finally {
+    clearTimeout(early);
+  }
+  assert.equal(refires, 1, 'the retry is bounded to a single re-fire');
 });

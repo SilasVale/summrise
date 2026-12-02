@@ -2272,6 +2272,27 @@ async function filesPreviewInteractions({ cdp, baseUrl, record, network, runDir,
   } finally { network.handler = null; }
 }
 
+// A diff request can reach Fetch.requestPaused before the caller arms the hold. In that race the
+// request is auto-fulfilled and `held` never appears, even though the trigger really fired. Detect
+// it from the request count growing without a held request, re-arm, and re-fire the same trigger
+// once. The success path never re-fires; diagnostics live only in the failure detail.
+async function waitForDiffHold(state, refire, { timeoutMs = 5000, pollMs = 50 } = {}) {
+  const startedAt = Date.now();
+  const baseline = state.requests.length;
+  let reFired = false;
+  while (!state.held && Date.now() - startedAt < timeoutMs) {
+    await delay(pollMs);
+    if (!state.held && !reFired && state.requests.length > baseline) {
+      state.hold = true;
+      reFired = true;
+      await refire();
+    }
+  }
+  requireThat(!!state.held,
+    `the diff request was not held in flight (requests ${baseline}->${state.requests.length}, ` +
+    `hold=${state.hold}, re-fired=${reFired}, elapsed=${Date.now() - startedAt}ms)`);
+}
+
 // The bounded file diff is driven through the production page and its own production JS. The
 // controlled surface is a fixture that already SSR-renders one files.write row with a path; every
 // answer is held or fulfilled at the CDP boundary so a session/tab/pagehide change really happens
@@ -2287,11 +2308,13 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
   const diffAnswer = (path, session) => ({ schema_version: 1, path, session,
     baseline: 'available', new_file: false, truncated: false,
     lines: [{ kind: 'context', text: 'bounded diff line' }] });
-  const waitForHeld = async () => {
-    const end = Date.now() + 5000;
-    while (!held && Date.now() < end) await delay(50);
-    requireThat(!!held, 'the diff request was not held in flight');
+  const holdState = {
+    requests,
+    get held() { return held; },
+    get hold() { return hold; },
+    set hold(value) { hold = value; },
   };
+  const waitForHeld = refire => waitForDiffHold(holdState, refire);
   network.handler = async request => {
     const url = new URL(request.request.url);
     if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
@@ -2345,12 +2368,12 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
     requireThat(before.paneHidden && before.diffTextLength === 0 && before.diffCloseHidden,
       'the diff pane must start hidden and empty');
 
-    // The first real button click is held: the generation guard is exercised only if the switch
-    // below happens BEFORE this answer is delivered.
+    // Arm the hold BEFORE the trigger: under CI load requestPaused can otherwise land first and
+    // auto-fulfill the request, leaving the generation guard no in-flight diff to retire.
     await tabTo(cdp, '#file-diff');
-    await key(cdp, 'Enter', 'Enter', 13);
     hold = true;
-    await waitForHeld();
+    await key(cdp, 'Enter', 'Enter', 13);
+    await waitForHeld(() => key(cdp, 'Enter', 'Enter', 13));
     requireThat((await filesDiffObservation(cdp)).paneHidden, 'a loading diff must not open the pane');
 
     // Case 1: change #session-select mid-flight, then fulfil the old session's answer.
@@ -2411,7 +2434,7 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
     // Case 2: Files -> non-Files tab switch mid-flight, then fulfil the stale answer.
     hold = true;
     await click(cdp, '#file-diff');
-    await waitForHeld();
+    await waitForHeld(() => click(cdp, '#file-diff'));
     await click(cdp, '#terminal-tab');
     const tabSwitched = await filesDiffObservation(cdp);
     requireThat(tabSwitched.paneHidden && tabSwitched.diffTextLength === 0,
@@ -2428,7 +2451,7 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
     // Case 3: pagehide mid-flight; pagehide retires the page, so this is the last interaction.
     hold = true;
     await click(cdp, '#file-diff');
-    await waitForHeld();
+    await waitForHeld(() => click(cdp, '#file-diff'));
     await cdp.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide'))`);
     const pagehidden = await filesDiffObservation(cdp);
     requireThat(pagehidden.paneHidden && pagehidden.diffTextLength === 0, 'pagehide did not invalidate the diff pane');
