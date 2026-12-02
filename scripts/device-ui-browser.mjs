@@ -233,6 +233,37 @@ export async function browserObservation(cdp) {
   })()`);
 }
 
+// Chromium's own targets are not pages the panel can drive. Newer builds add auxiliary kinds
+// (`service_worker`, `browser_ui`, ...); a browser-control page is only useful when it has a page
+// socket and is not one of Chrome's internal UI schemes. Keep about: acceptable: a fresh browser
+// often exposes only about:blank, and older Chromium did too.
+const INTERNAL_PAGE_SCHEMES = ['devtools://', 'chrome://', 'chrome-untrusted://', 'edge://'];
+const isRealPageTarget = target => !!target && target.type === 'page' && target.type !== 'browser_ui' && target.type !== 'service_worker'
+  && typeof target.webSocketDebuggerUrl === 'string' && target.webSocketDebuggerUrl.startsWith('ws')
+  && !INTERNAL_PAGE_SCHEMES.some(scheme => String(target.url || '').toLowerCase().startsWith(scheme));
+
+// A target label is `${title} — ${url}`. Chrome can report the URL before the document title
+// reaches /json/list, and data: URLs carry the title percent-encoded. Match the marker in either
+// spelling so the real newly opened page is found even when its title arrives late. Browser-safe:
+// this function is stringified into CDP Runtime.evaluate expressions below.
+function openedPageLabelMatches(label, marker) {
+  const plain = String(marker || '').replace(/\s+/g, ' ');
+  if (!plain) return false;
+  const encoded = encodeURIComponent(plain);
+  let text = String(label || '');
+  // A target label is `${title} — ${url}`: the title may be plain or percent-encoded, and the
+  // data: URL can be encoded more than once. Decode a bounded number of times, accepting either
+  // spelling of the marker at every step, without ever trusting the label as code.
+  for (let i = 0; i < 3; i += 1) {
+    if (text.includes(plain) || text.includes(encoded)) return true;
+    let decoded;
+    try { decoded = decodeURIComponent(text.replace(/\+/g, ' ')); } catch { return false; }
+    if (decoded === text) return false;
+    text = decoded;
+  }
+  return text.includes(plain);
+}
+
 export async function filesObservation(cdp) {
   return cdp.evaluate(`(() => {
     const pane = document.querySelector('#files-pane');
@@ -529,7 +560,11 @@ export class Cdp {
     if (release) { this.paused.delete(params.requestId); this.pauseMetadata.delete(params.requestId); }
     const command = new Promise((resolveCommand, reject) => {
       const id = ++this.next;
-      const timer = setTimeout(() => { this.pending.delete(id); reject(Object.assign(new Error('CDP command timeout: ' + method), { kind: 'timeout', method })); }, 15000);
+      // A loaded runner can hold a renderer command (notably Emulation.setDeviceMetricsOverride)
+      // longer than 15 s; one premature timeout leaves Fetch in a broken state and every later
+      // interaction then reports "Fetch navigation boundary is not active". A 45 s bound covers the
+      // observed stall while still failing a genuinely hung command.
+      const timer = setTimeout(() => { this.pending.delete(id); reject(Object.assign(new Error('CDP command timeout: ' + method), { kind: 'timeout', method })); }, Number(process.env.PANEL_FIX_CDP_TIMEOUT_MS || 45000));
       this.pending.set(id, { resolve: resolveCommand, reject, timer, method, fetch, lease, releaseSequence, firstClaim });
       try { this.socket.send(JSON.stringify({ id, method, params })); }
       catch { clearTimeout(timer); this.pending.delete(id); reject(Object.assign(new Error('CDP send failed'), { kind: 'transport', method })); }
@@ -685,13 +720,13 @@ export async function openBrowser(chrome = findChrome()) {
         const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) });
         const listed = await response.json();
         pages = Array.isArray(listed) ? listed : [];
-        if (pages.some(item => item.type === 'page')) break;
+        if (pages.some(isRealPageTarget)) break;
       } catch (error) {
         if (i === 19) throw error;
       }
       await delay(250);
     }
-    const page = pages.find(item => item.type === 'page');
+    const page = pages.find(isRealPageTarget) || pages.find(item => item.type === 'page');
     requireThat(page?.webSocketDebuggerUrl, 'Chromium has no page target');
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((r, reject) => {
@@ -3001,11 +3036,26 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       await click(cdp, '#browser-tab');
       // A fresh registry may expose only Chrome's filtered new-tab page. Open the real fixture
       // target first instead of requiring an internal page to survive the panel's target filter.
-      await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(html('Workspace cast A', '#b91c1c'))}`);
+      const markerA = 'Workspace cast A';
+      // The panel's option text is title — url. On a loaded runner Chrome can publish the new
+      // target's data: URL before its title, so a title-only predicate misses the real tab even
+      // though it is listed. Accept the title or either spelling of the URL, and give the target
+      // list the same full window the cast cycle below uses.
+      const matchesA = `(text) => (${openedPageLabelMatches.toString()})(text, ${JSON.stringify(markerA)})`;
+      await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(html(markerA, '#b91c1c'))}`);
       await click(cdp, '#browser-open');
-      await cdp.until(`[...document.querySelectorAll('#browser-targets option')].some(option => option.textContent.includes('Workspace cast A'))`, 'Open new tab did not list the real target');
-      requireThat(openedUrl.includes('Workspace%20cast%20A') || openedUrl.includes('Workspace cast A'), 'Open new tab did not send the entered address');
-      const target = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].find(option => option.textContent.includes('Workspace cast A')).value`);
+      await waitFor(() => openedUrl !== '', 'Open new tab did not submit its request');
+      try {
+        await cdp.until(`[...document.querySelectorAll('#browser-targets option')].some(option => (${matchesA})(option.textContent))`, 'Open new tab did not list the real target', 30000);
+      } catch (error) {
+        // Keep the failure actionable: a missing target and a label the matcher failed to read are
+        // different bugs, and only the option text distinguishes them later.
+        let options = [];
+        try { options = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].map(option => option.textContent.trim())`); } catch {}
+        throw new Error(`${error.message}; options=${JSON.stringify(options)}`);
+      }
+      requireThat(openedUrl.includes('Workspace%20cast%20A') || openedUrl.includes(markerA), 'Open new tab did not send the entered address');
+      const target = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].find(option => (${matchesA})(option.textContent)).value`);
       await cdp.evaluate(`document.querySelector('#browser-targets').value=${JSON.stringify(target)};document.querySelector('#browser-targets').dispatchEvent(new Event('change',{bubbles:true}))`);
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === ${JSON.stringify(target)} && document.querySelector('#browser-frame')?.src.startsWith('data:image/jpeg;base64,')`, 'real target A cast frame was not rendered');
       const first = await browserObservation(cdp);
