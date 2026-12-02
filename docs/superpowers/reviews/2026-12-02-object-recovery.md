@@ -146,3 +146,25 @@ contradicting the "warning-free" statement inherited from §6. The lost ref byte
 branch was repointed to its readable parent; `git show-ref --heads` now emits zero bytes of stderr
 again (verified), and `git worktree list` has no error or prunable entry. The §6 statement is
 therefore true again as of this addendum, not silently retained.
+
+## 8. Round-32 addendum: the shell-free tip is recovered by hash proof
+
+`feat/shell-free-work-context`'s lost tip `1a4c21b5…` was reconstructed, not guessed. The commit
+object is content-addressed, so a candidate is accepted only when its SHA-1 equals the lost id. The
+exact 308-byte commit was built from the reflog facts and the worktree index that round 31 had already
+materialised:
+
+- tree `839e45d0…` (round-31 fresh-index `write-tree`; verified type `tree`),
+- parent `8582e08e…`,
+- author = committer = `SilasVale <38638768+SilasVale@users.noreply.github.com> 1796126182 +0000`,
+- subject `docs(reviews): cite the delivered work-gate lines`, one trailing newline.
+
+`git hash-object -t commit` and an independent `sha1("commit 308\0" + bytes)` both produce
+`1a4c21b53904ab64dd757614350f55f6e1ff0712`; the five near-miss variants are recorded in
+`.superpowers/sdd/round32-shellfree/reconstruction.md`. The ref was moved back atomically from
+`8582e08e` to the recovered commit; `git cat-file -t` says `commit`, `git log -1` shows the right
+parent/tree/date/message, `ls-tree -r` lists 271 files, the worktree is clean, and `show-ref --heads`
+emits zero stderr. The corrupt originals stay quarantined under round 31's evidence.
+
+This clears the shell-free loss recorded in §7; the remaining known loss is the `3036b2ef…` blob and
+the six missing blobs in §3/§7, none of which has local proof.
