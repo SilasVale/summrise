@@ -26,14 +26,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # THE LAYERING GATE IS NODE, NOT CARGO (I8/S5). This job had no Node setup because every other
       # step is Rust; the gate reads `cargo metadata --no-deps` and needs both tools. Node 22 is the
       # console-web job's version, so the workflow has one Node line rather than two.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1
       # **THE GATE RUNS BEFORE THE CACHE AND ANY BUILD.** `cargo metadata --no-deps` reads manifests
@@ -47,14 +47,14 @@ jobs:
         run: node --test scripts/check-activity-contract.test.mjs
       # The browser gates below and the device UI browser acceptance step need a real Chromium;
       # provision it here so both find it through CHROME (see device-ui-browser.mjs findChrome).
-      - uses: browser-actions/setup-chrome@v2
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0 (third-party)
         id: chrome
       - name: expose the provisioned Chromium to the browser gates
         run: echo "CHROME=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
       - name: the device UI behavior regressions
         timeout-minutes: 5
         run: node --test scripts/device-ui-semantic.test.mjs scripts/device-ui-a11y.test.mjs scripts/device-terminal.test.mjs scripts/device-activity.test.mjs scripts/device-ui-browser.test.mjs
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: device
       # **THE STEPS NAME THE WORKSPACE BY `--manifest-path` RATHER THAN `working-directory: device`.**
@@ -188,7 +188,7 @@ jobs:
         run: cargo test --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device device_ui_browser_acceptance -- --ignored --nocapture
       - name: the device UI browser evidence
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: device-ui-browser-acceptance
           path: ${{ runner.temp }}/device-ui-browser-acceptance
@@ -204,8 +204,8 @@ jobs:
     # produce the first evidence, not to claim it; it does not block a merge while that is true.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1
       - name: build the device for macOS
@@ -218,8 +218,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -275,8 +275,8 @@ jobs:
       SUMMRISE_LAUNCHER_PUBKEY: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
       SUMMRISE_RELEASE_PUBKEY: 3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-12-02
         with:
           toolchain: 1.98.1
       # **NO TARGET CACHE, DELIBERATELY.** The last step below rebuilds the two binaries UNKEYED, so
@@ -355,7 +355,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # NO `setup-node`: the page's gate uses only `node:` builtins, and the runner's own Node is
       # enough. The command below is the same one a person runs locally — a local check that is not
       # CI's check is not the same check.
