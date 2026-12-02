@@ -60,8 +60,16 @@ const RULES = {
 
   // The supervised plugin subsystem. It names core's manifest rules and the bus it publishes
   // lifecycle events to, and nothing above them: the host is a unit so it can be proven without the
-  // app that starts it.
-  "summrise-plugin-host": { mayUse: ["summrise-core", "summrise-bus"] },
+  // app that starts it. On Windows it also uses winsec (the OS boundary, a lower leaf) to protect
+  // SSH profile stores and run directories; that target-only edge was added with plugin-host's
+  // Windows hardening and is legitimate, so the permission is recorded here rather than dropped.
+  "summrise-plugin-host": { mayUse: ["summrise-core", "summrise-bus", "summrise-winsec"] },
+
+  // The plugin SDK is the Rust client for the capability broker: a leaf with no workspace deps.
+  "summrise-plugin-sdk": { mayUse: [] },
+
+  // Kiln orchestrates remote plugin builds through the SDK client; it names no other crate.
+  "summrise-kiln": { mayUse: ["summrise-plugin-sdk"] },
 
   // The lower leaves. They name no workspace crate; an edge out of one is an inversion.
   "summrise-winsec": { mayUse: [] },

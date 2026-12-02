@@ -167,18 +167,18 @@ fn router_with_browser(
     let baselines = baselines_override.unwrap_or_else(|| Arc::new(Baselines::new()));
     let (mcp_service, terminal, browser, txns, runs) =
         crate::mcp::service_with_terminal_and_baselines(
-        config,
-        limits,
-        audit.clone(),
-        console,
-        mesh,
-        restart.clone(),
-        plugins,
-        update_check,
-        bus.clone(),
-        txn_boot,
-        Arc::clone(&baselines),
-    );
+            config,
+            limits,
+            audit.clone(),
+            console,
+            mesh,
+            restart.clone(),
+            plugins,
+            update_check,
+            bus.clone(),
+            txn_boot,
+            Arc::clone(&baselines),
+        );
     let browser = browser_override.unwrap_or(browser);
     #[cfg(all(test, unix))]
     PANEL_TEST_TERMINAL.with(|slot| *slot.borrow_mut() = Some(Arc::downgrade(&terminal)));

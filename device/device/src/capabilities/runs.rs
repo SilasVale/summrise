@@ -567,12 +567,16 @@ impl Runs {
     }
 
     /// A registry with the caller's limits; a test uses a small history and cap.
+    ///
+    /// Production opens the bounded private ledger over `data` here, so a lost-response retry
+    /// after a restart replays the original id instead of spawning a second process. A ledger
+    /// that cannot be opened is remembered by the store and refuses every accept before spawn.
     pub fn with_limits(data: &Path, files_root: &Path, limits: Limits) -> Runs {
         Runs::with_live(
             data,
             files_root,
             limits,
-            std::sync::Arc::new(LiveRuns::new()),
+            std::sync::Arc::new(LiveRuns::load(data)),
         )
     }
 

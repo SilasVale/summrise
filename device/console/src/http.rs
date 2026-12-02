@@ -34,7 +34,7 @@ use crate::audit::{self, Absence, Audit, Caller};
 use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
 };
-use crate::channels::{Answered, ChannelRegistry, Reply, RequestAuth, RequestError};
+use crate::channels::{Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied};
 use crate::codes::{ConsumeError, EnrollmentCodes, IssueError};
 use crate::config::{load_grant_key, load_operator_token, Config, StartupError};
 use crate::connections;
@@ -42,9 +42,12 @@ use crate::denials::Denials;
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
 use crate::hex;
-use crate::mcp::DeviceRef;
+use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
-use crate::workspace::{Workspace, WorkspaceId};
+use crate::workspace::{
+    owns, Principal, Workspace, WorkspaceId, WS_AUDIT_DENIED, WS_CAPTURE_DENIED, WS_DEVICE_DENIED,
+    WS_STREAM_DENIED,
+};
 use summrise_console_page::{Page, PageSource};
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 
@@ -116,6 +119,10 @@ pub struct Console {
 struct Inner {
     operator_token: [u8; 32],
     grant_key: SigningKey,
+    /// The one local workspace every verified credential is minted into. Loaded once at startup
+    /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
+    /// never selects it. This is the principal source for every server edge.
+    workspace: Workspace,
     sessions: Mutex<Vec<Session>>,
     devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
@@ -170,6 +177,8 @@ struct PageReads {
     audit: Audit,
     running: Arc<crate::running::Running>,
     now: Now,
+    /// The workspace the page's event cursor is served for: a request never names it.
+    workspace: WorkspaceId,
 }
 
 impl PageSource for PageReads {
@@ -192,7 +201,11 @@ impl PageSource for PageReads {
     }
 
     fn events_after(&self, device: &str, seq: u64) -> Vec<Value> {
-        self.audit.events_after(device, seq)
+        // The page's cursor is owned by the local workspace, never adopted from the request.
+        // A foreign owner is refused with no event bytes (`WS_AUDIT_DENIED`).
+        self.audit
+            .events_after_for(device, seq, &self.workspace)
+            .unwrap_or_default()
     }
 
     fn sentence(&self, line: &Value) -> String {
@@ -250,6 +263,9 @@ impl Console {
     {
         let operator_token = load_operator_token(&config.operator_token_file)?;
         let grant_key = load_grant_key(&config.grant_key_file)?;
+        // One workspace id, resolved once at load from the persisted file. The registries below
+        // adopt legacy rows into this same id, so every store agrees on what "owned" means.
+        let workspace = Workspace::local(&config.data)?;
         let devices = DeviceRegistry::load(&config.data)?;
         let tokens = Tokens::load(&config.data)?;
         let connections = connections::Connections::load(&config.data)?;
@@ -267,6 +283,7 @@ impl Console {
                 audit: audit.clone(),
                 running: running.clone(),
                 now: now.clone(),
+                workspace: workspace.id,
             }),
             &config.version,
         ));
@@ -274,6 +291,7 @@ impl Console {
             inner: Arc::new(Inner {
                 operator_token,
                 grant_key,
+                workspace,
                 sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),
                 devices: Mutex::new(devices),
                 tokens: Mutex::new(tokens),
@@ -625,10 +643,78 @@ fn consent_detail(allow_destructive: bool) -> &'static str {
 type AppState = Arc<Inner>;
 
 impl Inner {
-    /// Whether this console has a device with `id`: the check every per-device operator route makes
-    /// before it touches a store that would happily key on an unknown id.
-    fn has_device(&self, id: &str) -> bool {
-        lock(&self.devices).contains(id)
+    /// The verified local principal for every server edge.
+    ///
+    /// Sessions, enrollment codes and device tokens are all minted into the one workspace persisted
+    /// in `<data>/workspace.json`; that id is therefore the workspace behind a verified credential.
+    /// It is never read from a request body, a header or a self-reported email.
+    fn principal(&self) -> Principal {
+        Principal {
+            workspace: self.workspace.id,
+        }
+    }
+
+    /// Resolve a caller-named device id against the principal's workspace.
+    ///
+    /// The owner comes from the registry row, never from request data. A missing id keeps the
+    /// existing `unknown_device` answer; an id that exists under another workspace gets only the
+    /// named wire code and no device content.
+    fn device_for(
+        &self,
+        principal: &Principal,
+        device_id: &str,
+        code: &'static str,
+    ) -> Result<Device, ApiError> {
+        if let Some(device) = lock(&self.devices).get_for(device_id, &principal.workspace) {
+            owned(self, principal, &device.owner, code)?;
+            return Ok(device.clone());
+        }
+        if held_elsewhere(&self.data, &self.workspace, device_id) {
+            return Err(ApiError::not_found(code));
+        }
+        Err(unknown_device(device_id))
+    }
+}
+
+/// Whether a device id is persisted under a workspace other than this console's.
+///
+/// The registry already loaded every row, including rows this workspace cannot see; the persisted
+/// owner hex is the only way to tell "guessed id from another workspace" from "no such machine".
+/// Only the id and owner hex are compared — no device content is read, returned or logged.
+fn held_elsewhere(data: &std::path::Path, workspace: &Workspace, device_id: &str) -> bool {
+    let Ok(bytes) = std::fs::read(data.join("devices.json")) else {
+        return false;
+    };
+    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
+        return false;
+    };
+    let local = workspace.id.as_hex();
+    rows.iter().any(|row| {
+        row.get("id").and_then(Value::as_str) == Some(device_id)
+            && row
+                .get("owner")
+                .and_then(Value::as_str)
+                .is_some_and(|owner| owner != local)
+    })
+}
+
+/// The one ownership gate shared by every server edge.
+///
+/// Both the principal and the resource owner must name this console's workspace; a mismatch becomes
+/// a bare wire code with no workspace id, device content or body. The plan abbreviates this as a
+/// three-argument helper; the code is passed explicitly because the seven `WS_*_DENIED` values are
+/// distinct per-edge wire facts (the same necessity that gives `grant_from_headers_for` its registry
+/// argument). Address-shaped routes pick `not_found` at their call site, collections `forbidden`.
+fn owned(
+    app: &Inner,
+    principal: &Principal,
+    owner: &WorkspaceId,
+    code: &'static str,
+) -> Result<(), ApiError> {
+    if principal.workspace == app.workspace.id && owns(principal, owner) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(code))
     }
 }
 
@@ -763,7 +849,7 @@ impl Inner {
         let Some(token) = bearer_secret(headers) else {
             return false;
         };
-        lock(&self.devices).verify_token(device_id, &token)
+        lock(&self.devices).verify_token_for(device_id, &token, &self.workspace.id)
     }
 
     /// Write one audit line for an action that succeeded.
@@ -1595,7 +1681,7 @@ async fn login_link(
         )
             .into_response();
     }
-    let Ok(workspace) = Workspace::local(&app.data) else {
+    let Ok(workspace) = local_workspace(&app) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             "The sign-in could not be completed.",
@@ -1723,7 +1809,7 @@ async fn access_sign_in(
         return next.run(request).await;
     }
 
-    let Ok(workspace) = Workspace::local(&app.data) else {
+    let Ok(workspace) = local_workspace(&app) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             "The sign-in could not be completed.",
@@ -2122,8 +2208,8 @@ async fn operator_from_credentials(
                     .refuse_as(
                         None,
                         ApiError::unauthorized().saying(
-                            "that sign-in code was not accepted; it may have expired or already \
-                             been used. Mint a new one with --login-link",
+                            "that sign-in code was not accepted; it may have expired, been used, \
+                             or belong to another workspace. Mint a new one with --login-link",
                         ),
                         "bad_login_code",
                     )
@@ -2150,6 +2236,12 @@ async fn operator_from_credentials(
 ///
 /// The file is written here rather than on a timer: a session the operator can use must survive the
 /// next restart, and a session that is not on disk is one a deploy forgets.
+/// The console's local workspace for a sign-in. Task 8 adds `workspace` to `AppState`; until then
+/// the callers below resolve it from `workspace.json` at mint time, never from a cached id.
+fn local_workspace(app: &AppState) -> Result<Workspace, StartupError> {
+    Workspace::local(&app.data)
+}
+
 /// Mint a session, persist it, and write the audit line that says how it was bought.
 ///
 /// `via` is one of `access`, `token`, `login-link`. The line is written here rather than at each
@@ -2200,7 +2292,7 @@ async fn authenticate(
     operator_from_credentials(&app, request.code.as_deref(), request.token.as_deref()).await?;
     // A session is a thing that happened. It has no device, so it goes in as `auth` with the
     // detail a reader needs and nothing about the credential itself.
-    let Ok(workspace) = Workspace::local(&app.data) else {
+    let Ok(workspace) = local_workspace(&app) else {
         return Err(ApiError::internal());
     };
     let (session, token) = new_session(&app, "token", &workspace.id).await;
@@ -2471,7 +2563,7 @@ async fn terminal_stream(
         )
             .into_response();
     };
-    if let Err(error) = ensure_registered(&app, &device_id) {
+    if let Err(error) = owned_address(&app, &device_id, WS_STREAM_DENIED) {
         return app
             .deny_from(
                 Some(Caller::Console),
@@ -2511,25 +2603,34 @@ async fn terminal_stream(
         // cannot be had falls through to the parked-read pump, which surfaces the same sentence.
         if tag_request(&app, &device_id, &mut read, true).await.is_ok() {
             let trace = app.channels.mint_trace();
-            if let Ok((sub, stream, ack)) = app
+            match app
                 .channels
-                .subscribe(
+                .subscribe_for(
                     &device_id,
                     session_id,
                     query.from,
                     read,
                     &RequestAuth::Token(&scope),
                     &trace,
+                    &app.principal().workspace,
                 )
                 .await
             {
-                // A tool-level refusal (the transaction was refused) is not a stream: stop the
-                // follow and let the pump answer with the device's sentence.
-                if !stream_ack_refused(&ack) {
-                    return subscription_stream(app, device_id, sub, stream, ack, slot);
+                Ok((sub, stream, ack)) => {
+                    // A tool-level refusal (the transaction was refused) is not a stream: stop the
+                    // follow and let the pump answer with the device's sentence.
+                    if !stream_ack_refused(&ack) {
+                        return subscription_stream(app, device_id, sub, stream, ack, slot);
+                    }
+                    app.channels.unsubscribe(&device_id, sub);
+                    drop(stream);
                 }
-                app.channels.unsubscribe(&device_id, sub);
-                drop(stream);
+                // A cross-workspace cursor is refused before any frame is queued: only the wire
+                // code crosses. A transport failure still falls through to the parked-read pump.
+                Err(StreamDenied::WorkspaceDenied(code)) => {
+                    return ApiError::forbidden(code).into_response()
+                }
+                Err(StreamDenied::Request(_)) => {}
             }
         }
     }
@@ -2833,7 +2934,9 @@ async fn enroll(
     State(app): State<AppState>,
     _: OperatorSession,
 ) -> Result<Json<EnrollResponse>, ApiError> {
-    let issued = lock(&app.codes).issue((app.now)());
+    // The code carries the verified principal's issuer workspace, never anything from the request.
+    let principal = app.principal();
+    let issued = lock(&app.codes).issue_for((app.now)(), &principal.workspace);
     let (code, expires_at_ms) = match issued {
         Ok(issued) => issued,
         Err(IssueError::TooMany) => {
@@ -2927,7 +3030,9 @@ async fn register_device(
             .await);
     }
 
-    let consumed = lock(&app.codes).consume(&request.code, now);
+    // Device enrollment is unauthenticated: the one-time code IS the issuer's proof. Spend it in
+    // the verified local workspace only, so a code minted by another workspace stays pending there.
+    let consumed = lock(&app.codes).consume_for(&request.code, now, &app.principal().workspace);
     match consumed {
         Ok(()) => {}
         Err(ConsumeError::Unknown) => {
@@ -2935,17 +3040,25 @@ async fn register_device(
                 .refuse(presented_id.as_deref(), ApiError::forbidden("unknown_code"))
                 .await)
         }
+        // A code from another workspace is refused by wire code alone: no workspace id enters the
+        // answer, the audit or the device, and the code is left pending for its real issuer.
+        Err(ConsumeError::WorkspaceDenied(code)) => {
+            return Err(app
+                .refuse(presented_id.as_deref(), ApiError::forbidden(code))
+                .await)
+        }
         Err(ConsumeError::Storage) => {
             return Err(app
                 .refuse(presented_id.as_deref(), ApiError::internal())
                 .await)
         }
-        Err(ConsumeError::WorkspaceDenied(code)) => {
-            return Err(app.refuse(presented_id.as_deref(), ApiError::forbidden(code)).await)
-        }
     }
 
     let token = random_32();
+    // `register` stamps the registry's load-time workspace, which is the same persisted id the
+    // principal carries, and is the only path that stores the channel token hash (Task 3 M3).
+    // The ownership decision already happened at the code spend above; no request data names an
+    // owner here.
     let registered =
         lock(&app.devices).register(&request.id, &request.public_key, request.name, &token, now);
     let device = match registered {
@@ -2989,10 +3102,8 @@ async fn create_grant(
     Json(request): Json<CreateGrant>,
 ) -> Result<Json<GrantEnvelope>, ApiError> {
     let device_id = audit_device_id(&request.device_id);
-    if !lock(&app.devices).contains(&request.device_id) {
-        return Err(app
-            .deny(device_id.as_deref(), ApiError::not_found("unknown_device"))
-            .await);
+    if let Err(error) = app.device_for(&app.principal(), &request.device_id, WS_DEVICE_DENIED) {
+        return Err(app.deny(device_id.as_deref(), error).await);
     }
 
     let signed = grants::sign(
@@ -3061,7 +3172,7 @@ struct CreatedToken {
 
 /// `GET /tokens`: the operator's tokens, newest first, without hashes or secrets.
 async fn list_tokens(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<TokenMeta>> {
-    Json(lock(&app.tokens).list())
+    Json(lock(&app.tokens).list_for(&app.principal().workspace))
 }
 
 /// `POST /tokens`: mint one token for one device and a fixed tool set, permanent unless the
@@ -3099,8 +3210,10 @@ async fn create_token(
         }
     };
     // Resolve the registry before taking the token lock: the closure must not hold a second lock.
+    // Only devices owned by the verified principal may be named in a minted token.
+    let principal = app.principal();
     let known: std::collections::BTreeSet<String> = lock(&app.devices)
-        .list()
+        .list_for(&principal.workspace)
         .into_iter()
         .map(|device| device.id)
         .collect();
@@ -3174,7 +3287,7 @@ async fn create_token(
         }
     }
 
-    let created = lock(&app.tokens).create(
+    let created = lock(&app.tokens).create_for(
         crate::tokens::Draft {
             name: request.name,
             scope,
@@ -3185,6 +3298,7 @@ async fn create_token(
         },
         |id| known.contains(id),
         (app.now)(),
+        &principal.workspace,
     );
 
     let (meta, token) = match created {
@@ -3198,13 +3312,13 @@ async fn create_token(
                     "that tool is not in this build's registry; pick a tool the device advertises",
                 ),
                 TokenError::UnknownDevice => ApiError::not_found("unknown_device"),
+                TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
                 TokenError::EmptyDevices => ApiError::bad_request("empty_devices"),
                 TokenError::DuplicateDevice => ApiError::bad_request("duplicate_device"),
                 TokenError::TooManyTokens => ApiError::too_many("too_many_tokens"),
                 TokenError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
                 TokenError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
                 TokenError::Storage => ApiError::internal(),
-                TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
             };
             return Err(app.deny(audit_id.as_deref(), refusal).await);
         }
@@ -3234,8 +3348,11 @@ async fn rotate_token(
     _: OperatorSession,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
     let rotated = lock(&app.tokens)
-        .rotate(&id, (app.now)())
-        .map_err(|_| ApiError::internal())?;
+        .rotate_for(&id, (app.now)(), &app.principal().workspace)
+        .map_err(|error| match error {
+            TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
+            _ => ApiError::internal(),
+        })?;
     let Some((meta, token)) = rotated else {
         return Err(ApiError::not_found("no_such_token"));
     };
@@ -3268,8 +3385,11 @@ async fn revoke_token(
     _: OperatorSession,
 ) -> Result<StatusCode, ApiError> {
     let removed = lock(&app.tokens)
-        .revoke(&id)
-        .map_err(|_| ApiError::internal())?;
+        .revoke_for_owner(&id, &app.principal().workspace)
+        .map_err(|error| match error {
+            TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
+            _ => ApiError::internal(),
+        })?;
     let Some(token) = removed else {
         return Err(ApiError::not_found("no_such_token"));
     };
@@ -3305,6 +3425,17 @@ async fn device_channel(
             )
             .await
             .into_response();
+    }
+
+    // Record the verified owner at connect, from the registry row only — never from the URL or a
+    // query parameter. Both the stream registry and the journal replay gate use this one fact; a
+    // later cursor or subscribe from another workspace is then refused before any bytes are moved.
+    let owner = lock(&app.devices)
+        .get_for(&device_id, &app.principal().workspace)
+        .map(|device| device.owner);
+    if let Some(owner) = owner {
+        app.channels.admit_for(&device_id, &owner);
+        app.audit.admit_for(&device_id, &owner);
     }
 
     lock(&app.devices).touch(&device_id, (app.now)());
@@ -3349,11 +3480,15 @@ async fn device_channel(
             // digest the operator cannot read. An operator's rename always wins: the announcement
             // only fills a name that is absent.
             let has_name = lock(&app.devices)
-                .get(&device_id)
+                .get_for(&device_id, &app.principal().workspace)
                 .map(|device| device.name.is_some())
                 .unwrap_or(true);
             if !has_name {
-                let _ = lock(&app.devices).rename(&device_id, Some(name.to_owned()));
+                let _ = lock(&app.devices).rename_for(
+                    &device_id,
+                    Some(name.to_owned()),
+                    &app.principal().workspace,
+                );
             }
         }
     }
@@ -3527,11 +3662,27 @@ fn verify_presented(
 /// Whether this console has the device, separate from the signature check so each route can decide
 /// which refusal is a denial and which is an audited action.
 fn ensure_registered(app: &AppState, device_id: &str) -> Result<(), ApiError> {
-    if lock(&app.devices).contains(device_id) {
-        Ok(())
-    } else {
-        Err(unknown_device(device_id))
+    app.device_for(&app.principal(), device_id, WS_DEVICE_DENIED)
+        .map(|_| ())
+}
+
+/// The address-shaped guard for a stream or journal cursor: a missing id keeps the existing 404,
+/// while an id owned by another workspace maps the module's denial enum to `forbidden(code)` — the
+/// same wire shape `subscribe_for`/`events_after_for` use at the store level. No B content crosses.
+fn owned_address(app: &AppState, device_id: &str, code: &'static str) -> Result<(), ApiError> {
+    match app.device_for(&app.principal(), device_id, code) {
+        Ok(_) => Ok(()),
+        Err(error) if error.code == code => Err(ApiError::forbidden(code)),
+        Err(error) => Err(error),
     }
+}
+
+/// Resolve an MCP call target through the registry-backed gate, before a scope is minted or a frame
+/// is forwarded. A foreign device yields only `WS_MCP_DENIED`; no device or workspace content travels.
+fn resolve_device(app: &AppState, device_id: &str) -> Result<DeviceRef, ApiError> {
+    let principal = app.principal();
+    crate::mcp::device_ref_for(&lock(&app.devices), device_id, &principal.workspace)
+        .map_err(|McpWorkspaceDenied::WorkspaceDenied(code)| ApiError::forbidden(code))
 }
 
 /// The 404 for a door that names no machine: a wrong id, not a credential problem.
@@ -4316,7 +4467,7 @@ struct MintedScope {
 /// every exchange, the file at the store's own throttle, and a failed write does not fail this call.
 fn live_token(app: &AppState, token: &str) -> Result<Token, TokenRefusal> {
     let hash = crate::tokens::hash_token(token);
-    let Some(record) = lock(&app.tokens).find_by_hash(&hash) else {
+    let Some(record) = lock(&app.tokens).find_by_hash_for(&hash, &app.principal().workspace) else {
         return Err(TokenRefusal::Unauthenticated("unknown_api_token"));
     };
     // An expired token is a credential failure, checked before the scope: a caller cannot learn
@@ -4335,7 +4486,7 @@ fn live_token(app: &AppState, token: &str) -> Result<Token, TokenRefusal> {
 /// The token record's own scope, as the console forwards it: no signature, because the channel is
 /// the authentication. Marking the token used happens here, after the device check.
 fn token_scope(app: &AppState, record: &Token, device_id: &str) -> MintedScope {
-    lock(&app.tokens).mark_used(&record.hash, (app.now)());
+    lock(&app.tokens).mark_used_for(&record.hash, (app.now)(), &app.principal().workspace);
 
     MintedScope {
         scope: crate::channels::TokenScope {
@@ -4695,7 +4846,9 @@ async fn proxy_reply(
         }
         if let (Some(allowed), true) = (filter, is_tools_list) {
             if let Reply::Result(result) = &mut reply {
-                crate::mcp::filter_tools(result, allowed);
+                // `filter_tools_for` runs the global allow-list filter first and then removes any
+                // tool bound to a foreign workspace; calling both would do the first pass twice.
+                crate::mcp::filter_tools_for(result, allowed, &app.principal().workspace);
             }
         }
         // **THE ROW'S FIELDS THE ANSWER MINTED.** A `txn.begin` learns its id only from its own
@@ -4782,7 +4935,10 @@ async fn proxy_reply(
         if ok && tool.as_deref() == Some("screen.capture") {
             if let (Some(device), Some(encoded)) = (audit_id.as_deref(), screen_png(&reply)) {
                 let captured_at_ms = (app.now)();
-                if let Some(image_id) = app.captures.remember(device, &encoded) {
+                if let Some(image_id) =
+                    app.captures
+                        .remember_for(device, &encoded, &app.principal().workspace)
+                {
                     let evidence = evidence.get_or_insert_with(|| json!({}));
                     if let Some(object) = evidence.as_object_mut() {
                         object.insert(
@@ -4911,6 +5067,12 @@ async fn proxy_mcp(
     let audit_id = audit_device_id(&body.device_id);
 
     if let Err(error) = ensure_registered(&app, &body.device_id) {
+        return app
+            .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
+            .await
+            .into_response();
+    }
+    if let Err(error) = resolve_device(&app, &body.device_id) {
         return app
             .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
             .await
@@ -5136,6 +5298,27 @@ async fn standard_mcp(
             .await
             .into_response();
     }
+    // A presented grant is a bearer for one device: resolve its own device against the principal
+    // before the envelope is trusted. This runs after the registry's "no such machine" answer so a
+    // removed device still gets its unchanged 404, and a foreign one gets only the wire code.
+    if let BearerAuth::Grant(_) = &bearer_auth {
+        let grant_denied = {
+            let devices = lock(&app.devices);
+            crate::mcp::grant_from_headers_for(&devices, &headers, &app.principal().workspace).err()
+        };
+        if let Some(McpWorkspaceDenied::WorkspaceDenied(code)) = grant_denied {
+            return app
+                .refuse(audit_id.as_deref(), ApiError::forbidden(code))
+                .await
+                .into_response();
+        }
+    }
+    if let Err(error) = resolve_device(&app, &device_id) {
+        return app
+            .deny_from(Some(Caller::Client), audit_id.as_deref(), error)
+            .await
+            .into_response();
+    }
 
     // The grant is verified, so this buffer can only be filled by a caller who proved a credential.
     let bytes = match axum::body::to_bytes(body, MAX_STANDARD_MCP_BODY_BYTES).await {
@@ -5310,18 +5493,13 @@ fn take_aggregate_device(request: &mut Value) -> Result<String, ()> {
 
 /// The token's allowed devices that are still registered, as `(id, name)`.
 fn aggregate_devices(app: &AppState, allowed: &[String]) -> Vec<DeviceRef> {
-    let devices = lock(&app.devices).list();
+    // Only owned rows may be named in an aggregate answer: the ownership filter runs before the
+    // token's allow-list is applied, never the other way round.
+    let devices =
+        crate::mcp::aggregate_devices_for(&lock(&app.devices), &app.principal().workspace);
     allowed
         .iter()
-        .filter_map(|id| {
-            devices
-                .iter()
-                .find(|device| &device.id == id)
-                .map(|device| DeviceRef {
-                    id: device.id.clone(),
-                    name: device.name.clone(),
-                })
-        })
+        .filter_map(|id| devices.iter().find(|device| &device.id == id).cloned())
         .collect()
 }
 
@@ -5330,8 +5508,7 @@ fn aggregate_devices(app: &AppState, allowed: &[String]) -> Vec<DeviceRef> {
 /// The scope check uses this only to tell "not in this token's fleet" from "no such machine"; the
 /// resolved id still has to come from the token's own list.
 fn fleet_devices(app: &AppState) -> Vec<DeviceRef> {
-    lock(&app.devices)
-        .list()
+    crate::mcp::aggregate_devices_for(&lock(&app.devices), &app.principal().workspace)
         .into_iter()
         .map(|device| DeviceRef {
             id: device.id,
@@ -5467,6 +5644,12 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                     .retrying(RETRY_AFTER_MS)
                     .into_response();
             };
+            if let Err(error) = resolve_device(&app, &device_id) {
+                return app
+                    .deny_from(Some(Caller::Client), Some(device_id.as_str()), error)
+                    .await
+                    .into_response();
+            }
             let granted = match mint_aggregate_scope_from(&app, &device_id, &record) {
                 Ok(granted) => granted,
                 Err(refusal) => return refuse_token(&app, refusal).await,
@@ -5529,6 +5712,16 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
             match &resolution {
                 DeviceResolution::Resolved(device_id) => {
                     if let Err(error) = ensure_registered(&app, device_id) {
+                        return app
+                            .deny_from(
+                                Some(Caller::Client),
+                                audit_device_id(device_id).as_deref(),
+                                error,
+                            )
+                            .await
+                            .into_response();
+                    }
+                    if let Err(error) = resolve_device(&app, device_id) {
                         return app
                             .deny_from(
                                 Some(Caller::Client),
@@ -5655,8 +5848,11 @@ async fn remove_device(
     let removed = {
         let mut devices = lock(&app.devices);
         devices
-            .remove(&device_id)
-            .map_err(|_| ApiError::bad_request("registry_unwritable"))?
+            .remove_for(&device_id, &app.principal().workspace)
+            .map_err(|error| match error {
+                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
+                _ => ApiError::bad_request("registry_unwritable"),
+            })?
     };
     if !removed {
         return Err(ApiError::not_found("no_such_device"));
@@ -5664,7 +5860,7 @@ async fn remove_device(
     // The device's permanent tokens are scoped to it; a removed machine leaves no token that only a
     // hand-edit could clear. A failed write is logged rather than failing the removal: the tokens can
     // no longer reach a registered device either way.
-    let revoked = lock(&app.tokens).revoke_for_device(&device_id);
+    let revoked = lock(&app.tokens).revoke_for_device_for(&device_id, &app.principal().workspace);
     match revoked {
         Ok(revoked) => {
             for _ in revoked {
@@ -5700,9 +5896,7 @@ async fn list_connections(
     Path(device_id): Path<String>,
     _: OperatorSession,
 ) -> Result<Json<Vec<connections::Connection>>, ApiError> {
-    if !app.has_device(&device_id) {
-        return Err(ApiError::not_found("no_such_device"));
-    }
+    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
     Ok(Json(lock(&app.connections).list(&device_id)))
 }
 
@@ -5713,9 +5907,7 @@ async fn save_connection(
     _: OperatorSession,
     Json(draft): Json<connections::Draft>,
 ) -> Result<(StatusCode, Json<connections::Connection>), ApiError> {
-    if !app.has_device(&device_id) {
-        return Err(ApiError::not_found("no_such_device"));
-    }
+    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
     let saved = lock(&app.connections)
         .add(&device_id, draft)
         .map_err(ApiError::bad_request)?;
@@ -5728,9 +5920,7 @@ async fn remove_connection(
     Path((device_id, connection_id)): Path<(String, String)>,
     _: OperatorSession,
 ) -> Result<StatusCode, ApiError> {
-    if !app.has_device(&device_id) {
-        return Err(ApiError::not_found("no_such_device"));
-    }
+    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
     let removed = lock(&app.connections)
         .remove(&device_id, &connection_id)
         .map_err(ApiError::bad_request)?;
@@ -5764,8 +5954,11 @@ async fn rename_device(
     let renamed = {
         let mut devices = lock(&app.devices);
         devices
-            .rename(&device_id, name)
-            .map_err(|_| ApiError::bad_request("registry_unwritable"))?
+            .rename_for(&device_id, name, &app.principal().workspace)
+            .map_err(|error| match error {
+                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
+                _ => ApiError::bad_request("registry_unwritable"),
+            })?
     };
     let Some(device) = renamed else {
         return Err(ApiError::not_found("no_such_device"));
@@ -5840,8 +6033,8 @@ async fn live_tool_catalogue(
     Path(device_id): Path<String>,
     _: OperatorSession,
 ) -> Response {
-    if !app.has_device(&device_id) {
-        return unknown_device(&device_id).into_response();
+    if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
+        return error.into_response();
     }
     match read_live_tools(&app, &device_id).await {
         Ok(tools) => match catalogue_from_tools(&tools) {
@@ -6051,12 +6244,8 @@ async fn device_mesh_readiness(
     };
     // The registry is the authority on whether this id exists: a broker answer for an id the console
     // never registered is not this console's business to report.
-    if !lock(&app.devices).contains(&device_id) {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "unknown_device" })),
-        )
-            .into_response();
+    if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
+        return error.into_response();
     }
     match summrise_mesh::lookup_candidates(&broker, &device_id, (app.now)(), Duration::from_secs(3))
         .await
@@ -6105,7 +6294,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
     // read and the timeline's window, but a count that shrinks while the day runs is not a day.
     let day = app.audit.day((app.now)()).await;
     lock(&app.devices)
-        .list()
+        .list_for(&app.principal().workspace)
         .into_iter()
         .map(|device| DeviceView {
             online: app.channels.online(&device.id),
@@ -6934,8 +7123,10 @@ async fn audit_join(
     let Some(device_id) = audit_device_id(&presented) else {
         return unknown_device(&presented).into_response();
     };
-    if !app.has_device(&device_id) {
-        return unknown_device(&presented).into_response();
+    // A journal cursor is address-shaped: a foreign id gets `workspace_audit_denied` at 403 and no
+    // rows; a missing id keeps the existing 404.
+    if let Err(error) = owned_address(&app, &device_id, WS_AUDIT_DENIED) {
+        return error.into_response();
     }
     let traces = match join_traces(query.traces.as_deref().unwrap_or_default()) {
         Ok(traces) => traces,
@@ -7310,8 +7501,10 @@ async fn journal_read(
     let Some(device_id) = audit_device_id(&presented) else {
         return unknown_device(&presented).into_response();
     };
-    if !app.has_device(&device_id) {
-        return unknown_device(&presented).into_response();
+    // A journal cursor is address-shaped: a foreign id gets `workspace_audit_denied` at 403 and no
+    // rows; a missing id keeps the existing 404.
+    if let Err(error) = owned_address(&app, &device_id, WS_AUDIT_DENIED) {
+        return error.into_response();
     }
     let limit = match journal_limit(query.limit.as_deref()) {
         Ok(limit) => limit,
@@ -7380,8 +7573,10 @@ async fn journal_day(
     let Some(device_id) = audit_device_id(&presented) else {
         return unknown_device(&presented).into_response();
     };
-    if !app.has_device(&device_id) {
-        return unknown_device(&presented).into_response();
+    // A journal cursor is address-shaped: a foreign id gets `workspace_audit_denied` at 403 and no
+    // rows; a missing id keeps the existing 404.
+    if let Err(error) = owned_address(&app, &device_id, WS_AUDIT_DENIED) {
+        return error.into_response();
     }
     let from = match journal_day_moment(
         query.from.as_deref(),
@@ -7832,7 +8027,14 @@ async fn activity_shot(
     _: OperatorSession,
     Path((device_id, image_id)): Path<(String, String)>,
 ) -> Response {
-    match app.captures.get(&device_id, &image_id) {
+    // The id in the path is a guess, not a credential: only the owning workspace may resolve it.
+    if let Err(error) = app.device_for(&app.principal(), &device_id, WS_CAPTURE_DENIED) {
+        return error.into_response();
+    }
+    match app
+        .captures
+        .get_for(&device_id, &image_id, &app.principal().workspace)
+    {
         Some(png) => (
             [
                 (
