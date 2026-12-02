@@ -128,12 +128,21 @@ loose object, rebuild only from a byte-identical worktree file or from a fresh
   `console/page-title`) — no byte-identical copy in any worktree or local clone; it stays corrupt.
 - `feat/shell-free-work-context` — its tip commit `1a4c21b5…` is corrupt (the reflog's previous tip
   `8582e08e…` is readable), and that parent's `device/core/src` tree `108d355a…` cannot be reproduced
-  from any local worktree (the worktree content yields `3337c5ef…`), so the branch remains
-  unresolvable. The corrupt objects were quarantined, not deleted; the ref still points at the lost
-  commit so the loss stays visible.
+  from any local worktree (the worktree content yields `3337c5ef…`). The corrupt tip and tree were
+  quarantined, not deleted, and the branch ref now points at the readable parent `8582e08e` (the lost
+  tip bytes are archived at `.superpowers/sdd/round31-out-of-scope/branch-ref.lost-tip`). Its worktree
+  keeps the lost commit's staged delta (`docs/superpowers/reviews/2026-12-10-shell-free-work-context.md`),
+  so nothing of that commit is discarded from the working tree.
 
 **fsck after this round:** exits 128 with 1919 `error:` lines and 1 `fatal:`, 186 distinct corrupt or
 missing ids (was 195) — the nine reduced ids are the eight rebuilt trees plus the quarantined
 `108d355a`.
 
 Nothing was pushed, merged or deployed; no pack rewrite and no commit reconstruction was attempted.
+
+**Review correction (same round):** accepting task-4, the independent reviewer found that
+quarantining the corrupt tip had made `git show-ref --heads` emit a bad-ref warning (111 bytes),
+contradicting the "warning-free" statement inherited from §6. The lost ref bytes were archived and the
+branch was repointed to its readable parent; `git show-ref --heads` now emits zero bytes of stderr
+again (verified), and `git worktree list` has no error or prunable entry. The §6 statement is
+therefore true again as of this addendum, not silently retained.
