@@ -113,3 +113,31 @@ downstream authority guard red because main CI is red, not an independent produc
 `fc35232c31c5dada8cea354b0385bb8f7dc4998b1e4cb4479bbbdde4c007567d`); public console page and both
 devices remain at `2.0.24`. Tags stay pushed/untouched — forward-only, never rewritten. Evidence:
 `.superpowers/sdd/round36-release/notes-failed-2.0.27-29.md` and the execute/gate/finalize records.
+
+## 9. Official channel promotion BLOCKED — stop condition reached (2026-12-02)
+
+Official-channel promotion is **BLOCKED**: three consecutive cycles (v2.0.27 → v2.0.28 →
+v2.0.29) failed on the same device UI browser gate (`panel-workspace-browser` on modern CI
+Chromium), with different per-attempt signatures (global CfT 158 `CHROME` override → cast-frame /
+target mismatch → E0382 borrow error). The loop's stop condition (same concrete blocker three
+rounds running) is met; no fourth cycle was spun: no v2.0.30 tag, zero `rerun-failed-jobs` POSTs,
+no draft in any of the three attempts.
+
+- **Tags retained forward-only:** annotated `v2.0.27` `23c62fea…`→`5b69ba3f…`, `v2.0.28`
+  `7cae5209…`→`65c84909…`, `v2.0.29` `dbdac530…`→`c7253c4e…` stay pushed, never deleted or
+  rewritten — failed records, not releases; `v2.0.30` was never created.
+- **No finalize / pointer promotion:** no config built, no HOLD smoke, no `--execute` phase, no
+  GitHub PATCH/publish or pointer CAS. Public installer pointer remains **2.0.20** (605 B, sha256
+  `fc35232c31c5dada8cea354b0385bb8f7dc4998b1e4cb4479bbbdde4c007567d`); public 2.0.20 setup exe
+  repaired to `f1cfc9d94d159bb86f23be7d9ee8e2ee6dff00b6897d7c2d4f6fc92b96c85dbd`,
+  `sha256sum -c SHA256SUMS` 14/14 OK, no re-sign or pointer move.
+- **Fleet stays 2.0.24:** console + device on DESKTOP-9VH92BJ, device on DESKTOP-84T3LIN
+  (canary); private canary pointer 2.0.24; no device mutation.
+- **Official 2.0.26 prerelease remains published:** release id `466470181`, `draft=false`,
+  `prerelease=true`, 16/16 assets public; no 2.0.27/28/29 draft or publish.
+- **Unblock:** locally-passing target-selection fix in `scripts/device-ui-browser.mjs`
+  (`panel-workspace-browser` green on Chromium 159 / modern CI Chromium), then green `ci.yml`
+  and `installer.yml` authority, then a NEW cycle (e.g. `v2.0.31`) with a new tag, ids, inventory
+  and `pointer_previous`; never reuse/rerun/rewrite the retained v2.0.27/28/29 tags.
+- Evidence: `.superpowers/sdd/round36-release/blocked-2.0.30.md:17-78`, `ledger-round7-blocked.md`,
+  `ROUND7-INDEX.md`, `execute-2.0.27/28/29.md`, `finalize-2.0.29.md`, `notes-failed-2.0.27-29.md`.
