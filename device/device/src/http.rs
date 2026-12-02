@@ -41,6 +41,9 @@ use crate::restart;
 use crate::store::{Store, EVENT_TAIL};
 use crate::watchdog;
 
+/// The upper bound on the shutdown drain of accepted `wait: false` workers.
+const DRAIN_DEADLINE_MS: u64 = 2_000;
+
 /// Build the API's router. Test-only: production always has a console and a mesh slot to fill.
 #[cfg(test)]
 pub(crate) fn router(config: &Config, store: Store) -> Router {
@@ -68,7 +71,7 @@ pub(crate) fn router_with_limits(
     store: Store,
     limits: terminal::Limits,
 ) -> (Router, Arc<browser::BrowserRegistry>) {
-    let (app, browser, _txns) = router_with(
+    let (app, browser, _txns, _runs) = router_with(
         config,
         store,
         limits,
@@ -108,6 +111,7 @@ fn router_with(
     Router,
     Arc<browser::BrowserRegistry>,
     Arc<crate::txns::TxnRegistry>,
+    Arc<capabilities::runs::Runs>,
 ) {
     router_with_browser(
         config,
@@ -147,6 +151,7 @@ fn router_with_browser(
     Router,
     Arc<browser::BrowserRegistry>,
     Arc<crate::txns::TxnRegistry>,
+    Arc<capabilities::runs::Runs>,
 ) {
     // The MCP service and the panel share one terminal registry, so a session an MCP client opened
     // is the session the panel lists. `/mcp` is the same secret as `/api/state`: the gate runs before
@@ -160,7 +165,8 @@ fn router_with_browser(
     // always builds it here; a test may inject its own so it can capture into the exact store the
     // router reads without standing up an MCP transaction.
     let baselines = baselines_override.unwrap_or_else(|| Arc::new(Baselines::new()));
-    let (mcp_service, terminal, browser, txns) = crate::mcp::service_with_terminal_and_baselines(
+    let (mcp_service, terminal, browser, txns, runs) =
+        crate::mcp::service_with_terminal_and_baselines(
         config,
         limits,
         audit.clone(),
@@ -350,7 +356,7 @@ fn router_with_browser(
         .merge(mcp)
         .with_state(state);
 
-    (app, browser, txns)
+    (app, browser, txns, runs)
 }
 
 /// The `/mcp` token gate: the same bearer check as the JSON routes, before any MCP handling.
@@ -364,6 +370,18 @@ async fn require_install_token(
     }
 
     next.run(request).await
+}
+
+/// The run loop's last act: a bounded join of accepted `wait: false` workers after the browser is
+/// gone and before the served result is returned. Counts only — no id, pid or path — so the one
+/// stderr line carries nothing that identifies a run. `serve` is the production caller.
+fn shutdown_drain(runs: &Arc<capabilities::runs::Runs>) -> capabilities::runs::DrainSummary {
+    let summary = runs.drain_workers(DRAIN_DEADLINE_MS);
+    eprintln!(
+        "summrise-device: shutdown drain joined={} interrupted={}",
+        summary.joined, summary.interrupted
+    );
+    summary
 }
 
 /// Serve the API on `127.0.0.1:<port>` — the loopback interface only, never every interface.
@@ -386,7 +404,7 @@ pub async fn serve(
     // client; a standalone process has no supervisor to bring it back, so its handlers never call
     // this hook. One closure serves both the enrollment and `host.restart`.
     let restart = restart::exit_soon();
-    let (app, browser, _txns) = router_with(
+    let (app, browser, _txns, runs) = router_with(
         &config,
         store,
         terminal::Limits::default(),
@@ -426,6 +444,10 @@ pub async fn serve(
     // paths this call never runs, and the process-group / job-object ownership is what still ends
     // the browser.
     browser.shutdown().await;
+
+    // Accepted workers are the last thing this process owns. The bounded drain closes any still-live
+    // pending row `interrupted` before the listener's result is returned; no shutdown waits forever.
+    let _summary = shutdown_drain(&runs);
 
     served
 }
@@ -3910,7 +3932,7 @@ mod tests {
         /// The router and the transaction registry it shares with its MCP service, for the test
         /// that reads a panel transaction's record after the page's calls.
         fn app_and_txns(&self) -> (Router, Arc<crate::txns::TxnRegistry>) {
-            let (app, _browser, txns) = router_with(
+            let (app, _browser, txns, _runs) = router_with(
                 &self.config,
                 self.store.clone(),
                 terminal::Limits::default(),

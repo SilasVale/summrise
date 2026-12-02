@@ -16,6 +16,9 @@ summrise-ui = { path = "../ui" }
 # The panel's Timeline cuts at this machine's local midnight, the same cut the console's Activity
 # timeline draws. `clock` is only the local-timezone lookup; the panel keeps no calendar of its own.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The panel's file-diff read side opens the caller's root through `cap-std`'s ambient authority so
+# a sandbox escape cannot be smuggled in as an ordinary path string.
+cap-std = "4.0.3"
 # The helper's per-boot token is OS randomness, like the console's session tokens. `rand_core` with
 # the `getrandom` feature is the same choice the console made, for the same reason.
 rand_core = { version = "0.6", features = ["getrandom"] }

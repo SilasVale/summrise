@@ -44,6 +44,7 @@ use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
 use crate::hex;
 use crate::mcp::DeviceRef;
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
+use crate::workspace::{Workspace, WorkspaceId};
 use summrise_console_page::{Page, PageSource};
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 
@@ -1594,7 +1595,14 @@ async fn login_link(
         )
             .into_response();
     }
-    let (_session, token) = new_session(&app, "login-link").await;
+    let Ok(workspace) = Workspace::local(&app.data) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The sign-in could not be completed.",
+        )
+            .into_response();
+    };
+    let (_session, token) = new_session(&app, "login-link", &workspace.id).await;
     let mut response = Redirect::to("/").into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -1715,7 +1723,14 @@ async fn access_sign_in(
         return next.run(request).await;
     }
 
-    let (_session, token) = new_session(&app, "access").await;
+    let Ok(workspace) = Workspace::local(&app.data) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The sign-in could not be completed.",
+        )
+            .into_response();
+    };
+    let (_session, token) = new_session(&app, "access", &workspace.id).await;
     let cookie = format!("{SESSION_COOKIE}={}", hex::encode(&token));
     let combined = match request
         .headers()
@@ -2140,13 +2155,18 @@ async fn operator_from_credentials(
 /// `via` is one of `access`, `token`, `login-link`. The line is written here rather than at each
 /// caller so no future way in can forget it: the audit is where "did the edge deliver the header?"
 /// gets answered, and an answer with holes is not an answer.
-async fn new_session(app: &AppState, via: &'static str) -> (Session, [u8; 32]) {
+async fn new_session(
+    app: &AppState,
+    via: &'static str,
+    workspace: &WorkspaceId,
+) -> (Session, [u8; 32]) {
     let now = (app.now)();
     let token = new_session_token();
     let session = Session {
         token_hash: hash_of(&token),
         expires_at_ms: now.saturating_add(SESSION_LIFETIME_MS),
         csrf: random_32(),
+        workspace: *workspace,
     };
     {
         let mut sessions = lock(&app.sessions);
@@ -2180,7 +2200,10 @@ async fn authenticate(
     operator_from_credentials(&app, request.code.as_deref(), request.token.as_deref()).await?;
     // A session is a thing that happened. It has no device, so it goes in as `auth` with the
     // detail a reader needs and nothing about the credential itself.
-    let (session, token) = new_session(&app, "token").await;
+    let Ok(workspace) = Workspace::local(&app.data) else {
+        return Err(ApiError::internal());
+    };
+    let (session, token) = new_session(&app, "token", &workspace.id).await;
     // THE COOKIE IS THE SESSION, and the token in the body is for clients that already speak the
     // header. Keeping a bearer in the page's JavaScript was the half-step the React port shipped
     // with: it costs a re-typed operator token on every reload, and the design's target is an
@@ -2917,6 +2940,9 @@ async fn register_device(
                 .refuse(presented_id.as_deref(), ApiError::internal())
                 .await)
         }
+        Err(ConsumeError::WorkspaceDenied(code)) => {
+            return Err(app.refuse(presented_id.as_deref(), ApiError::forbidden(code)).await)
+        }
     }
 
     let token = random_32();
@@ -2930,6 +2956,7 @@ async fn register_device(
                 RegisterError::IdMismatch => ApiError::bad_request("id_mismatch"),
                 RegisterError::Conflict => ApiError::bad_request("device_conflict"),
                 RegisterError::Storage => ApiError::internal(),
+                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
             };
             return Err(app.refuse(presented_id.as_deref(), refusal).await);
         }
@@ -3177,6 +3204,7 @@ async fn create_token(
                 TokenError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
                 TokenError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
                 TokenError::Storage => ApiError::internal(),
+                TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
             };
             return Err(app.deny(audit_id.as_deref(), refusal).await);
         }

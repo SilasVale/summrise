@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+mod activity_contract;
 mod capabilities;
 mod config;
 mod console;

@@ -301,9 +301,20 @@ fn row_kind_name(kind: RowKind) -> &'static str {
 /// [`terminal::Limits::default`], and an in-process test shortens the write bound. `restart` is the
 /// router's one hook: the same closure the panel's enrollment asks, so both supervised paths exit by
 /// the same code.
-/// The MCP service plus the terminal and browser registries behind it, so the device's own panel
-/// can list the live sessions without a second registry, and the run loop can shut the browser down
-/// before the process ends: one machine, one set of terminals, one browser.
+/// The service and the registries the device owns behind it. Named so the run loop can take the
+/// runs handle without another long tuple in every caller's signature.
+pub(crate) type ServiceWithRegistries = (
+    StreamableHttpService<DeviceServer, LocalSessionManager>,
+    Arc<terminal::PtyRegistry>,
+    Arc<browser::BrowserRegistry>,
+    Arc<TxnRegistry>,
+    Arc<runs::Runs>,
+);
+
+/// The MCP service plus the terminal, browser, transaction and run registries behind it, so the
+/// device's own panel can list the live sessions without a second registry, and the run loop can
+/// shut the browser down and drain accepted workers before the process ends: one machine, one set
+/// of terminals, one browser.
 #[cfg(test)] // only the terminal wiring test calls the 10-argument form; the router shares a store
 #[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
 pub(crate) fn service_with_terminal(
@@ -317,12 +328,7 @@ pub(crate) fn service_with_terminal(
     update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     bus: Option<Arc<summrise_bus::Bus>>,
     boot: &str,
-) -> (
-    StreamableHttpService<DeviceServer, LocalSessionManager>,
-    Arc<terminal::PtyRegistry>,
-    Arc<browser::BrowserRegistry>,
-    Arc<TxnRegistry>,
-) {
+) -> ServiceWithRegistries {
     // A caller with no panel (an in-process test) gets its own fresh store; it never has to share
     // captures with anything. The router uses the `_and_baselines` form below so one store is shared
     // by the MCP capture seam and the panel's read side.
@@ -355,12 +361,7 @@ pub(crate) fn service_with_terminal_and_baselines(
     bus: Option<Arc<summrise_bus::Bus>>,
     boot: &str,
     baselines: Arc<Baselines>,
-) -> (
-    StreamableHttpService<DeviceServer, LocalSessionManager>,
-    Arc<terminal::PtyRegistry>,
-    Arc<browser::BrowserRegistry>,
-    Arc<TxnRegistry>,
-) {
+) -> ServiceWithRegistries {
     let server = DeviceServer::new_with_plugins(config, limits, plugins)
         .with_txn_boot(boot)
         .with_restart(restart)
@@ -371,6 +372,9 @@ pub(crate) fn service_with_terminal_and_baselines(
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
+    // The run loop owns the last act too: the same registry the MCP service serves is the one
+    // whose still-live workers must be bounded at shutdown.
+    let runs = Arc::clone(&server.runs);
     terminal.attach_txn_cleanup(Arc::clone(&txns), Arc::clone(&server.audit));
     spawn_txn_reaper(Arc::clone(&txns), Arc::clone(&server.audit));
     if let Some(bus) = &bus {
@@ -405,6 +409,7 @@ pub(crate) fn service_with_terminal_and_baselines(
         terminal,
         browser,
         txns,
+        runs,
     )
 }
 
@@ -1255,8 +1260,7 @@ impl DeviceServer {
             .await
         {
             Ok(text) => {
-                let outcome = summarize_outcome(name, &text);
-                let run_id = run_id_of(name, &text);
+                let facts = end_line_facts(name, &text);
                 // A `txn.begin` mints its id during dispatch: its end line is the first row that
                 // can carry it. Every other call already knows its transaction.
                 let ended_txn = if name == "txn.begin" {
@@ -1270,23 +1274,38 @@ impl DeviceServer {
                 };
                 self.audit_end(
                     id,
-                    true,
-                    None,
+                    facts.ok,
+                    facts.error_kind,
                     arrival,
                     peer,
                     token_id,
-                    outcome.as_deref(),
-                    run_id.as_deref(),
+                    facts.outcome.as_deref(),
+                    facts.run_id.as_deref(),
                     ended_txn.as_ref(),
                 )
                 .await;
                 let mut payload = json!({
                     "tool": name,
                     "door": arrival.as_str(),
-                    "ok": true,
+                    "ok": facts.ok,
                     "txn": ended_txn.as_ref().map(TxnId::as_str),
                     "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.finished")),
                 });
+                // The same verdict the audit end line just wrote, from the same `end_line_facts`.
+                // A closed-set name only: never an answer, argument, path or secret.
+                if let Some(kind) = facts.error_kind {
+                    payload["error_kind"] = json!(kind);
+                }
+                // The bounded outcome and run id come from the same facts the audit end line just
+                // used, so a journal-only reader cannot invent either. `summarize_outcome` and
+                // `run_id_of` are `runs.exec`-gated (the transaction state words are the one
+                // exception already sourced there); no answer text is copied onto this row.
+                if let Some(outcome) = facts.outcome {
+                    payload["outcome"] = json!(outcome);
+                }
+                if let Some(run_id) = facts.run_id {
+                    payload["run_id"] = json!(run_id);
+                }
                 if let Some(purpose) = purpose {
                     payload["purpose"] = json!(purpose);
                 }
@@ -2487,6 +2506,53 @@ fn scrub_command(command: &str) -> String {
         out.push(word.to_owned());
     }
     out.join(" ")
+}
+
+/// A replay of an unknown or failed run observed no exit code of its own: its end line is a
+/// non-success, and the verdict reads only the answer's own `state`. It invents nothing.
+///
+/// `runs.status` is deliberately excluded: its answer names the run the client asked about, and
+/// claiming that id on the status call's end line would be a second, false run-id claim.
+fn end_line_verdict(tool: &str, text: &str) -> (bool, Option<&'static str>) {
+    if tool != "runs.exec" {
+        return (true, None);
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        // An answer we cannot read cannot confirm a run's result. Never call it a success.
+        return (false, Some("unknown_result"));
+    };
+    match value.get("state").and_then(Value::as_str) {
+        Some("unknown") => (false, Some("unknown_result")),
+        Some("failed" | "timed_out" | "signalled" | "cancelled") => (false, Some("run_failed")),
+        _ => (true, None),
+    }
+}
+
+/// The one set of end-line facts the audit `end` line and the `call.finished` journal row both
+/// derive from. Because there is a single extraction, a journal-only reader cannot disagree with
+/// the audit about whether a call actually succeeded. `error_kind` is a closed-set name, never a
+/// message; `outcome` and `run_id` are only ever produced by their `runs.exec`-gated helpers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EndLineFacts {
+    pub ok: bool,
+    pub error_kind: Option<&'static str>,
+    pub outcome: Option<String>,
+    pub run_id: Option<String>,
+}
+
+/// Derive every end-line field from one successful tool answer: each helper is called exactly once.
+/// A non-success verdict (a replay of an unknown or failed run, or an unreadable answer) observed no
+/// exit code of its own, so its state word is suppressed rather than written as an outcome.
+pub(crate) fn end_line_facts(tool: &str, text: &str) -> EndLineFacts {
+    let (ok, error_kind) = end_line_verdict(tool, text);
+    let outcome = summarize_outcome(tool, text).filter(|_| ok);
+    let run_id = run_id_of(tool, text);
+    EndLineFacts {
+        ok,
+        error_kind,
+        outcome,
+        run_id,
+    }
 }
 
 /// One line of what the call returned: the exit code when the answer carries one, the state when it

@@ -371,6 +371,12 @@ pub enum RunsError {
     PendingUnavailable,
     /// No worker could be reserved for the run. Retry the call; no run was started.
     WorkerUnavailable,
+    /// The private idempotency ledger could not be opened or written. Nothing was started.
+    ///
+    /// Named apart from [`RunsError::Io`] so a caller can tell a ledger failure from a history
+    /// failure without parsing a sentence; the variant carries no data, so no path leaks. Kept
+    /// beside the exit-durable refusals so every typed "not started" outcome is visible here.
+    DedupeUnavailable,
 }
 
 impl fmt::Display for RunsError {
@@ -416,6 +422,10 @@ impl fmt::Display for RunsError {
             RunsError::WorkerUnavailable => write!(
                 f,
                 "the run was not started: no worker is available; retry the call — no run was started"
+            ),
+            RunsError::DedupeUnavailable => write!(
+                f,
+                "the run idempotency ledger is unavailable; the command was not started"
             ),
         }
     }
@@ -700,6 +710,9 @@ impl Runs {
             }
             AcceptOutcome::Conflict => return Err(RunsError::IdempotencyConflict),
             AcceptOutcome::InvalidKey => return Err(RunsError::InvalidIdempotencyKey),
+            // An unavailable ledger refuses before any spawn, with a typed error so a caller
+            // never has to parse the sentence to tell a ledger failure from a history failure.
+            AcceptOutcome::StoreUnavailable => return Err(RunsError::DedupeUnavailable),
         };
 
         let mut command = if request.shell {
@@ -4624,6 +4637,13 @@ pub async fn call(
                     },
                     RunsError::InvalidIdempotencyKey => ToolError::Declined {
                         kind: "invalid_idempotency_key",
+                        message: format!("{tool}: {error}"),
+                        data: None,
+                    },
+                    // A private-ledger failure is its own closed refusal kind: it happened before
+                    // any spawn, so there is no id to read back and retrying is unambiguous.
+                    RunsError::DedupeUnavailable => ToolError::Declined {
+                        kind: "dedupe_unavailable",
                         message: format!("{tool}: {error}"),
                         data: None,
                     },
