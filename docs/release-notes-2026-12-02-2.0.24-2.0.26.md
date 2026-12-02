@@ -69,3 +69,47 @@ dsh state.get                                        # 设备 live 版本 / heal
 - **设备**：仍为 2.0.24/canary，forward-only（旧签名被拒、不 stage、不降级）；官方 tag 不改变机器版本。证据：`device-selfcheck.md`、本文 §4。
 - **公共 2.0.20 安装包修复**：块级损坏的 `SummriseSetup-2.0.20-canary.exe` 已由候选副本恢复为声明哈希 `f1cfc9d94d159bb86f23be7d9ee8e2ee6dff00b6897d7c2d4f6fc92b96c85dbd`，`sha256sum -c SHA256SUMS` 14/14 OK、公共 URL 全量下载哈希一致；未 re-sign、未改指针。证据：`public-2.0.20-setup-fix.md`。
 - 结论：**2.0.28 不是已发布版本**；指针 2.0.28 与 16 leaves 均未发生，勿据此升级。
+
+## 8. Failed attempts (retained records) — 2.0.27 / 2.0.28 / 2.0.29
+
+All three tags are pushed annotated objects **retained as failed release records**: forward-only,
+never deleted, rewritten or re-tagged. No draft, 16-asset inventory, publish, finalize or pointer
+write for any attempt. No CI job was rerun (real failure ⇒ STOP). In all three the installer failed
+at step 20 `verify the complete draft authority and stop for Root same-host delivery` — a
+downstream authority guard red because main CI is red, not an independent product failure.
+
+- **2.0.27** — tag object `23c62fea226a91034ab69e4f42ccd282ccb8ee65`, peeled
+  `5b69ba3f642ee190b393b05a2b6e53af7a73ab07`. CI run `46921607942` (push/main) failed step 27
+  `the device UI passes browser acceptance`: `device UI browser gate failed (Some(1))`
+  (`device/src/http.rs:8865:9`); artifact 66/66 cases / 36/37 interactions, sole failure
+  `panel-workspace-browser` "Open new tab did not list the real target". Root cause: the global
+  `CHROME` export from `browser-actions/setup-chrome` (Chrome for Testing 158) forced the Rust gate
+  off its green self-resolved headless-shell path. Fix applied: scope `CHROME` to the Node
+  regressions step (patch `f97ca132` → main `65c84909`, only `.github/workflows/ci.yml`).
+  Installer run `46921787024` failed step 20; no draft.
+- **2.0.28** — tag object `7cae52098db4e3785273a14168fe89b94665e568`, peeled
+  `65c84909664153607e4b46f4804b99e62eeec9db`. CI run `46927624865` failed step 26
+  `the device UI passes browser acceptance`; artifact `15632541672` 66/66 / 36/37, sole failure
+  `panel-workspace-browser` "real browser page change did not produce a distinct cast frame".
+  Root cause: scoping the env var left `setup-chrome`'s `addPath` prepending CfT 158 to PATH for
+  later steps; Rust gate and Node driver resolved browsers independently and the 10 s cast-frame
+  wait could expire. Fix applied (deterministic gate fix) `b65f3088` → main `c7253c4e`: remove
+  `setup-chrome`/step-level `CHROME`, pass the Rust-resolved browser to the Node child via
+  `.env("CHROME", &chrome)`, raise the cast-frame wait 10 s → 30 s. Installer run `46928903319`
+  failed step 20; no draft.
+- **2.0.29** — tag object `dbdac530e21e4b052450cfa22d5e2cdfe4d30592`, peeled
+  `c7253c4e62fd74cd7202828705593906d1fafaa0`. CI run `46932758607` failed on real, non-transient
+  errors: `error[E0382]: borrow of moved value: chrome` at `device/src/http.rs:8852:32` —
+  `.env("CHROME", &chrome)` borrowed `chrome` after `with_chrome(..., chrome, ...)` moved it — in
+  the device-core and Windows-lifecycle jobs; browser-evidence artifact was never uploaded.
+  The console-web failure (`RunsPage` Escape-focus, 1906/1907 tests) is a focus-timing flake:
+  identical source passed at `65c84909`, no console code changed. Fix applied (E0382 borrow fix)
+  main `105f9248` "test: keep the browser gate CHROME env alive after registry handoff": clone
+  `chrome` to `chrome_env` before the move and use `.env("CHROME", &chrome_env)` in
+  `device/device/src/http.rs` (3 lines); `cargo check`/`cargo fmt` pass. Installer run
+  `46932916991` failed step 20; no draft.
+
+**Unchanged truth:** public installer pointer still version `2.0.20` (605 B, sha256
+`fc35232c31c5dada8cea354b0385bb8f7dc4998b1e4cb4479bbbdde4c007567d`); public console page and both
+devices remain at `2.0.24`. Tags stay pushed/untouched — forward-only, never rewritten. Evidence:
+`.superpowers/sdd/round36-release/notes-failed-2.0.27-29.md` and the execute/gate/finalize records.
