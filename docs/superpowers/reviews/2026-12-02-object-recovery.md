@@ -108,3 +108,32 @@ hold older contents than the missing ids (`mcp.rs e96a80db…` vs `388717b3…`,
 `e837e432…`, `authCard.ts c161a61f…` vs `ab6e909a…`), so "not present anywhere" was reworded to "no
 readable local copy" and the approved-branch scope was made explicit. The document above is the
 corrected version.
+
+## 7. Round-31 addendum: the out-of-scope set (2026-12-02)
+
+The round-31 repair applied the same rules to the damage recorded in §3a: quarantine the corrupt
+loose object, rebuild only from a byte-identical worktree file or from a fresh
+`GIT_INDEX_FILE` `write-tree` whose root equals `git rev-parse <branch>^{tree}`, verify
+`git cat-file -t`, then re-read the branch.
+
+**Repaired (8 tree objects):** `fix/kiln-docs-cites` (`1a0a0d6b`, `d15cb4e2`, `453bfc14`,
+`b0d667ae`, `66b27e9a`), `fix/kiln-harden-logs` (`8fd74c12`, `d4b10f5b`, `8f9fa66a`). Repaired tree
+`b0d667ae` also cleared `fix/kiln-integration-summary` — three of the four branches now pass
+`ls-tree -r` (745 / 745 / 742 files). Evidence:
+`.superpowers/sdd/round31-out-of-scope/`.
+
+**Still damaged, no local proof available:**
+
+- blob `3036b2ef…` (`device/console/web/dist/index.html`, on `console/files-upload` and
+  `console/page-title`) — no byte-identical copy in any worktree or local clone; it stays corrupt.
+- `feat/shell-free-work-context` — its tip commit `1a4c21b5…` is corrupt (the reflog's previous tip
+  `8582e08e…` is readable), and that parent's `device/core/src` tree `108d355a…` cannot be reproduced
+  from any local worktree (the worktree content yields `3337c5ef…`), so the branch remains
+  unresolvable. The corrupt objects were quarantined, not deleted; the ref still points at the lost
+  commit so the loss stays visible.
+
+**fsck after this round:** exits 128 with 1919 `error:` lines and 1 `fatal:`, 186 distinct corrupt or
+missing ids (was 195) — the nine reduced ids are the eight rebuilt trees plus the quarantined
+`108d355a`.
+
+Nothing was pushed, merged or deployed; no pack rewrite and no commit reconstruction was attempted.
