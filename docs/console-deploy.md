@@ -5,6 +5,18 @@
 > the served page was the committed `dist/index.html` byte for byte, and the real terminal, plugin and
 > live-catalogue checks passed. `0.3.246` is kept below as the previous baseline.
 
+## Current console fleet (measured 2026-12-02)
+
+| machine | console | note |
+|---|---|---|
+| DESKTOP-9VH92BJ | **2.0.31** | moved 2.0.24 → 2.0.31 in one authorized run from `https://console.saisi.online/installers/releases/v2.0.31/canary/summrise-console-2.0.31-canary.exe` (8,591,872 B, sha256 `727c98085b1103e6945fad9711eb39eaee557c1425b186903a945c1eaab160ac`); local + public `/health` and the public page meta all report 2.0.31; backup `summrise-console.exe.bak-2.0.24` kept |
+| DESKTOP-84T3LIN | none | console not deployed here — unchanged; its device was upgraded to 2.0.31/canary, but no console binary was touched |
+| DESKTOP-CPH4KB2 | offline | offline at its pre-existing `2.0.0` console — unchanged, untouched |
+
+The device half on both online machines is 2.0.31/canary from the official HTTPS pointer
+`https://console.saisi.online/installers/release-canary.json`. Evidence:
+`.superpowers/sdd/round36-release/console-2.0.31.md` and `devices-2.0.31.md`.
+
 ## The interim path (measured 2026-11-04)
 
 **The procedure below cannot run on this box as written.** Measured today: `cargo-xwin` is not
@@ -68,8 +80,9 @@ Verified live:
 
 **The device-side push was not active on the fleet measured here (2026-11-04).** Those devices ran
 `0.3.271`, whose host frame carries no capabilities, so the console served the same stream with the
-parked-read pump. That is a dated reading, not a current one: the live canary pointer was **2.0.24**
-on 2026-12-02, and DESKTOP-9VH92BJ and DESKTOP-84T3LIN were verified on that build; re-check the
+parked-read pump. That is a dated reading, not a current one: by 2026-12-02 the public canary pointer
+had advanced to **2.0.31**, DESKTOP-9VH92BJ and DESKTOP-84T3LIN were both verified on that build
+against the official HTTPS pointer, and the 9VH92BJ console was upgraded to **2.0.31**; re-check the
 pointer and each device before relying on this paragraph. The push begins when a device build that
 advertises `terminal.stream` is released and the devices update — that release also carries the
 in-flight port work (device default `7737`, console `7736`, the `device.port` file), so it is a

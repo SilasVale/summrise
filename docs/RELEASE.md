@@ -82,13 +82,17 @@ GitHub release at load and links to it; it never hardcodes a version. Readings m
 
 | what | reading |
 |---|---|
-| live canary mirror | `http://100.85.163.159:18100/release-canary.json` names **2.0.24**; the signed pointer, the artifact digest and the installer `SummriseSetup-2.0.24-canary.exe` were all verified served on 2026-12-02 |
-| newest published GitHub release | **v2.0.26**, an official prerelease with **16 assets**, published 2026-12-02T15:13:00Z — CI-built from the same source as the 2.0.24 canary, but not byte-identical to it |
+| public canary installer pointer | `https://console.saisi.online/installers/release-canary.json` → HTTP 200, 605 B, `version 2.0.31`, channel `canary`; pointer bytes sha256 `1b40fd320cbfd947866e98d9ca351b50ef90976790094b1fc7c627dfd718e33c` (`1b40fd32…`), device exe sha256 `659c04ef3e855783f39f5fd3603fdb946414f34af1084f7858e6cfba6b3a07c0` |
+| public canary installer leaves | base `https://console.saisi.online/installers/releases/v2.0.31/canary/`; **16/16** leaves HEAD 200 with exact declared sizes, incl. `SummriseSetup-2.0.31-canary.exe` (93,378,003 B) and 7 sidecars; READY → SHA256SUMS → artifact and pointer → device-exe hash chains intact |
+| devices | DESKTOP-9VH92BJ and DESKTOP-84T3LIN both on **2.0.31/canary** from the official HTTPS pointer `https://console.saisi.online/installers/release-canary.json` (verified 2026-12-02T19:52–19:56Z) |
+| private canary mirror (historical) | `http://100.85.163.159:18100/release-canary.json` still names **2.0.24**; both devices were re-pointed off it to the official public pointer, so no device polls it any more |
+| published GitHub release | **v2.0.31** (tag object `509b3a4c…`, peeled `af0bcc70…`), **16 assets**; draft `466773326` published by finalize on 2026-12-02 (state `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`) |
+| failed attempts (retained) | tags **v2.0.27 / v2.0.28 / v2.0.29** kept forward-only, never rewritten; there is no `v2.0.30` tag |
 
 The 2026-10-28 table that used to sit here is history only: it named `v0.3.12` as the published
 release, `0.3.152` on the canary mirror and `0.3.153` on the console, and noted this branch was 226
-commits ahead of `origin/main`. None of those 0.3.x numbers describes what is live today. Device and
-console rollout state is measured separately; this section makes no claim about fleet versions.
+commits ahead of `origin/main`. None of those 0.3.x numbers describes what is live today. Current
+device and console rollout detail is tracked separately in `docs/console-deploy.md`.
 
 ## The console's stderr is a file now
 
@@ -481,9 +485,18 @@ restoring a pointer does not roll back a device already on the newer version (2.
 **The seeds are the product's signing identity.** Losing the archive means no future release can be
 signed for the devices already in the field; it should live somewhere backed up, not only in `/home`.
 
-### The mirror this fleet follows (2026-11-04)
+### The private canary mirror (historical, 2026-11-04)
 
-The three canary devices poll one pointer:
+**Superseded 2026-12-02.** The private mirror still serves **2.0.24**, but both devices were
+re-pointed to the official public pointer and no longer poll it:
+
+```
+C:\ProgramData\Summrise\update.json    (DESKTOP-9VH92BJ + DESKTOP-84T3LIN, 2026-12-02)
+{"url":"https://console.saisi.online/installers/release-canary.json","channel":"canary",
+ "interval_s":3600,"allow_plaintext":true}
+```
+
+The historical 2026-11-04 setting — three canary devices polling one private pointer — was:
 
 ```
 C:\ProgramData\Summrise\update.json
@@ -491,8 +504,9 @@ C:\ProgramData\Summrise\update.json
  "interval_s":900,"allow_plaintext":true}
 ```
 
-So `100.85.163.159:18100` — this box, over the tailnet — is the channel, and it has to be served by
-something that survives a reboot. It is a pm2 app:
+The runbook below is kept for the record (and for any future private rehearsal); it no longer
+describes the fleet's update source. Back then `100.85.163.159:18100` — this box, over the tailnet —
+was the channel, and it had to be served by something that survives a reboot. It is a pm2 app:
 
 ```bash
 pm2 start /usr/bin/python3 --name canary-mirror -- \

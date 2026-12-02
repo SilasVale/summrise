@@ -15,7 +15,8 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
 
 Since 2.0.0 the setup file is channel-qualified; the live canary asset measured 2026-12-02 is
-`SummriseSetup-2.0.24-canary.exe` (older releases used the unqualified name).
+`SummriseSetup-2.0.31-canary.exe` (older releases used the unqualified name). The public canary
+pointer `https://console.saisi.online/installers/release-canary.json` names 2.0.31/canary.
 
 The device's own panel is loopback only and has no login — if you can read it, you are on the box.
 The compiled default port is **7737**, but the installer passes the port the publish baked in (the

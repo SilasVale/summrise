@@ -204,7 +204,7 @@ A release carries the installer, the app binary and the signed release document:
 | `release-<version>.json` | the signed document the updater verifies |
 | `SHA256SUMS` | checking what you downloaded |
 
-Since 2.0.0 the installer name includes the channel (e.g. `SummriseSetup-2.0.24-canary.exe`); older
+Since 2.0.0 the installer name includes the channel (e.g. `SummriseSetup-2.0.31-canary.exe`); older
 releases used the unqualified `SummriseSetup-<version>.exe`.
 
 ```bat
