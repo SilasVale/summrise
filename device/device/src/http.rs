@@ -7717,9 +7717,22 @@ mod tests {
                 .await;
             assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
             assert_eq!(value["error"], "browser_unavailable");
-            assert!(value["detail"].as_str().is_some_and(
-                |detail| detail.contains("the browser did not start: chrome exited with")
-            ));
+            // Windows' invalid-PE fixture fails at spawn as BrowserError::Spawn ("cannot start ..."),
+            // while Unix's script exits as BrowserError::Launch ("the browser did not start: ...").
+            #[cfg(unix)]
+            assert!(
+                value["detail"].as_str().is_some_and(
+                    |detail| detail.contains("the browser did not start: chrome exited with")
+                ),
+                "the launch failure names the browser start: {value}"
+            );
+            #[cfg(not(unix))]
+            assert!(
+                value["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.starts_with("cannot start ")),
+                "the launch failure names the spawn error: {value}"
+            );
 
             for (method, path, body) in [
                 (
