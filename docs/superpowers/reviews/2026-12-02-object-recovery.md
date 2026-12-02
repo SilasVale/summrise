@@ -46,7 +46,8 @@ object type before the branch is re-tested.
   every blob resolves): kiln-compile-plugin, kiln-v11, panel-stage3, panel-stage4, helper-integration,
   console-trust, recoverable-runs, verifiable-receipts, console-run-recovery, exit-durable-runs,
   honest-journal-rows, restart-safe-runs.
-- **Still damaged — 6 blobs not present anywhere locally:**
+- **Still damaged — within these 14 approved branches, 6 blobs are unreadable** (each is present
+  as a corrupt loose object; no readable copy exists locally):
   - `feat/client-run-limits` (`fa69f7f9`): `RunForm.tsx 5eafddec…`, `runHonesty.ts 9f36547e…`,
     `RunForm.integration.test.tsx efcbe6bb…`, `device/src/mcp.rs 388717b3…`
   - `feat/authorization-card` (`f23a967d`): `device/console/web/src/api.ts e837e432…`,
@@ -60,7 +61,24 @@ object type before the branch is re-tested.
   merely mis-headered.
 - **Copy search:** every worktree and every local clone was searched for byte-identical copies of the
   8 then-missing blobs; two were found (`runs.rs`, `ConnectSheet.tsx`) and rebuilt. The remaining six
-  have no local copy.
+  have no readable local copy (their corrupt loose files are still on disk; `git cat-file -t` fails
+  on them).
+
+### 3a. Outside the approved-branch set (found by the independent review)
+
+The audit above is scoped to the 14 approved-but-unmerged branches. A read-only scan of all 226 heads
+during the independent review found damage the round did not cover, which is recorded here rather than
+silently omitted:
+
+- A 7th unreadable blob, `3036b2efb763e611e95fe31626c6605d6b71e18f`
+  (`device/console/web/dist/index.html`), fails `git cat-file -t` with an inflate error and is
+  referenced by `console/files-upload` and `console/page-title`.
+- Four further branches fail a recursive tree read with corrupt tree objects:
+  `feat/shell-free-work-context` (`1a4c21b5…`), `fix/kiln-docs-cites` (`1a0a0d6b…`),
+  `fix/kiln-harden-logs` (`8fd74c12…`), `fix/kiln-integration-summary` (`b0d667ae…`).
+
+None of these is among the 14 branches this round repaired, so the repaired-branch table stands; a
+follow-up round must map and repair this out-of-scope set the same way.
 
 ## 4. Consequence and next step
 
@@ -75,3 +93,18 @@ Merge/push/deploy remain operator-only actions and were not performed.
 
 - No object-level reconstruction of the remaining 195 corrupt ids (no content source found).
 - No pack rewrite, `git gc`, prune, fsck repair, fetch, push or merge.
+- No repair of the out-of-scope damage in §3a (that is the next round's task).
+
+## 6. Independent review
+
+An independent read-only reviewer (`opencode-go-vps` / `hy4-flash` / `reasoning_effort=max`) verified
+eight claims against the repository at `cf39d196`. Claims 1–3 and 5–8 PASS: the 6 blob ids and 7 tree
+ids are readable and correctly typed; the 12 branches tree-read cleanly; `fsck-final.log` is 590 lines
+with 195 distinct ids and ends in `fatal`; the quarantine holds 13 files; the salvage dry-run reports
+`healthy=1740 salvageable=0 dead=197`; `show-ref` and `worktree list` are warning-free. Claim 4 (the
+still-damaged set) FAILED as written because it was not scoped: the reviewer's scan of all 226 heads
+found the 7th blob and the four tree-broken branches now recorded in §3a, and found that the worktrees
+hold older contents than the missing ids (`mcp.rs e96a80db…` vs `388717b3…`, `api.ts b87a3a91…` vs
+`e837e432…`, `authCard.ts c161a61f…` vs `ab6e909a…`), so "not present anywhere" was reworded to "no
+readable local copy" and the approved-branch scope was made explicit. The document above is the
+corrected version.
