@@ -46,6 +46,14 @@ pub struct Ctx<'a> {
     pub txns: &'a crate::txns::TxnRegistry,
     /// The one headless browser this machine starts lazily.
     pub browser: &'a browser::BrowserRegistry,
+    /// The carried transaction's work Session, when the call has one.
+    pub session: Option<String>,
+    /// The carried transaction's **work** session, when the call has one. This is deliberately a
+    /// different value from `session` (the terminal session): it is the attribution key a baseline
+    /// is stored under, so a write on one work session can never lend its before-bytes to another.
+    pub work_session: Option<String>,
+    /// The one boot-scoped baseline store, shared by the MCP service and the panel.
+    pub baselines: &'a crate::files_baseline::Baselines,
     /// The reachability watches.
     pub monitor: &'a std::sync::Arc<monitor::MonitorRegistry>,
     /// The run history.
@@ -123,7 +131,7 @@ pub async fn call(
         return txn::call(tool, arguments, ctx);
     }
     if browser::owns(tool) {
-        return browser::call(ctx.browser, tool, arguments).await;
+        return browser::call(ctx.browser, ctx.session.as_deref(), tool, arguments).await;
     }
     if monitor::owns(tool) {
         return monitor::call(ctx.monitor, tool, arguments).await;

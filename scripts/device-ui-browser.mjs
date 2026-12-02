@@ -7,15 +7,149 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const USAGE = 'usage: node scripts/device-ui-browser.mjs --base-url <loopback-url> --out <owned-dir>';
 const REQUIRED_CASES = [
   'panel-normal', 'panel-first', 'panel-empty', 'panel-unreadable', 'panel-bounded-long',
+  'panel-workspace-working', 'panel-workspace-machine', 'panel-workspace-empty',
+  'panel-workspace-browser', 'panel-workspace-files', 'panel-workspace-bounded-long',
   'activity-working', 'activity-refused', 'activity-closed-failure', 'activity-aborted',
   'activity-orphan', 'activity-no-goal', 'activity-no-session-empty',
-  'activity-no-session-recorded', 'activity-unreadable', 'activity-multi-long'
+  'activity-no-session-recorded', 'activity-unreadable', 'activity-multi-long',
+  'activity-missing-session'
 ];
+const ACTIVITY_SEMANTIC_HEADINGS = Object.freeze({
+  'activity-working': { role: 'heading', name: "Make the machine's work understandable 让设备工作清楚可见", level: 1, count: 1, hidden: false },
+  'activity-refused': { role: 'heading', name: "Make the machine's work understandable 让设备工作清楚可见", level: 1, count: 1, hidden: false },
+  'activity-closed-failure': { role: 'heading', name: 'The goal for this session is not retained.', level: 1, count: 1, hidden: false },
+  'activity-aborted': { role: 'heading', name: "Make the machine's work understandable 让设备工作清楚可见", level: 1, count: 1, hidden: false },
+  'activity-orphan': { role: 'heading', name: 'No session on this machine — the work in this record names no session.', level: 1, count: 1, hidden: false },
+  'activity-no-goal': { role: 'heading', name: 'No goal set for this session.', level: 1, count: 1, hidden: false },
+  'activity-no-session-empty': { role: 'heading', name: 'No session on this machine — nothing has been run yet.', level: 1, count: 1, hidden: false },
+  'activity-no-session-recorded': { role: 'heading', name: 'No session on this machine — the work in this record names no session.', level: 1, count: 1, hidden: false },
+  'activity-unreadable': { role: 'heading', name: 'The record is unreadable.', level: 1, count: 1, hidden: false },
+  'activity-multi-long': { role: 'heading', namePrefix: 'InspectLongWorkspaceAndExplainObservedResults检查超长工作目录与实际结果', level: 1, count: 1, hidden: false },
+  'activity-missing-session': { role: 'heading', name: 'Session session-fixture-missing is not in this record.', level: 1, count: 1, hidden: false },
+});
+const PANEL_BROWSER_CASES = new Set(['panel-workspace-working', 'panel-workspace-browser']);
+const PANEL_MACHINE_CASES = new Set([
+  'panel-first', 'panel-empty', 'panel-unreadable', 'panel-workspace-machine',
+  'panel-workspace-empty', 'panel-workspace-browser', 'panel-workspace-files',
+]);
+const PANEL_EMPTY_CASES = new Set(['panel-first', 'panel-empty', 'panel-workspace-empty', 'panel-workspace-files']);
+// The Activity page renders its session spine under one heading when a session is known, and the
+// device-wide session list under another when it is not. Both are real `h2` regions; the fixtures
+// below are the cases where each one is the page's second heading.
+const ACTIVITY_SPINE_HEADING = Object.freeze({
+  role: 'heading', name: 'Inspect the isolated workspace and report observed results', level: 2, count: 1, hidden: false,
+});
+const ACTIVITY_DEVICE_SESSIONS_HEADING = Object.freeze({
+  role: 'heading', name: 'Device sessions', level: 2, count: 1, hidden: false,
+});
+const ACTIVITY_DEVICE_SESSIONS_CASES = new Set([
+  'activity-orphan', 'activity-no-session-empty', 'activity-no-session-recorded', 'activity-unreadable',
+  // A goal longer than the 160-character semantic cap produces two long headings (the goal, twice
+  // named) and the device-session list below them; there is no separate spine heading to assert.
+  'activity-multi-long',
+  // An unknown explicit `?session` selects no session, so there is no ledger and no spine heading:
+  // the page's second heading is the rail's "Device sessions".
+  'activity-missing-session',
+]);
+const machineSelectedFact = Object.freeze({ role: 'option', name: 'Machine work', selected: true, hidden: false });
+const followOnFact = Object.freeze({ role: 'button', name: 'Follow current', pressed: true, hidden: false });
+const followOffFact = Object.freeze({ role: 'button', name: 'Follow off', pressed: false, hidden: false });
+const isMachineSelectedFact = fact => fact?.role === 'option' && fact.name === 'Machine work'
+  && fact.selected === true && fact.hidden === false;
+const isFollowOnFact = fact => fact?.role === 'button' && fact.name === 'Follow current'
+  && fact.pressed === true && fact.hidden === false;
+
+// A live panel's data decides which audit note is truthful, so a live expectation cannot require one.
+// It can and must still forbid the note of the wrong scope: a selected Session may never claim the
+// device recorded nothing, and Machine work may never claim a Session recorded nothing.
+const auditNoteScope = (fact, names) => {
+  if (fact?.role !== 'status') return null;
+  if (fact.name === names.deviceEmpty) return 'device';
+  if (fact.name === names.sessionEmpty) return 'session';
+  if (fact.name === names.unreadable) return 'unreadable';
+  return null;
+};
+
+export function adaptPanelSemanticExpectation(expectation, { selection = 'current', follow = true, settledBrowser = false, audit = 'normal', auditNotes = null } = {}) {
+  let required = expectation.required.filter(fact => !isMachineSelectedFact(fact));
+  let forbidden = expectation.forbidden.filter(fact => !isMachineSelectedFact(fact));
+  if (audit === 'live' && auditNotes) {
+    // The physical state is unknown; the scope rule is not. Keep exactly the notes this selection
+    // may never show, and drop the ones its own data legitimately produced.
+    const allowed = selection === 'current' ? ['session', 'unreadable']
+      : selection === 'machine' ? ['device', 'unreadable'] : ['unreadable'];
+    required = required.filter(fact => !auditNoteScope(fact, auditNotes));
+    forbidden = forbidden.filter(fact => {
+      const scope = auditNoteScope(fact, auditNotes);
+      return scope === null || !allowed.includes(scope);
+    });
+  }
+  if (selection === 'machine') required.push(machineSelectedFact);
+  else forbidden.push(machineSelectedFact);
+  if (!follow) {
+    required = required.filter(fact => !isFollowOnFact(fact));
+    forbidden = forbidden.filter(fact => !isFollowOnFact(fact));
+    required.push(followOffFact);
+    forbidden.push(followOnFact);
+  }
+  if (settledBrowser) {
+    required = required.filter(fact => !(fact.role === 'status'
+      && ['Browser idle', 'No browser action yet.'].includes(fact.name)));
+    required.push({ role: 'status', parentRole: 'tabpanel', parentName: 'Browser', live: 'polite', hidden: false, count: 2 });
+    const targetOption = { role: 'option', parentRole: 'combobox', parentName: 'Browser tab', hidden: false };
+    forbidden.push({ ...targetOption, namePrefix: 'Target ' }, { ...targetOption, namePrefix: 'https://' },
+      { ...targetOption, namePrefix: 'http://' });
+  }
+  return { ...expectation, required, forbidden };
+}
+
+function panelSemanticExpectation(presets, { view = 'terminal', selection = 'current', audit = 'normal', follow = true, settledBrowser = false, auditNotes = null } = {}) {
+  const expectation = selection === 'missing' ? presets.panelMissingSession
+    : view === 'operations' ? presets.panelOperations
+      : view === 'files' ? presets.panelFiles
+        : view === 'browser' ? presets.panelBrowser
+        : audit === 'unreadable' ? presets.panelUnreadableAudit
+          : audit === 'empty' ? presets.panelEmptyAudit : presets.panelNormal;
+  const adapted = adaptPanelSemanticExpectation(expectation, { selection, follow, settledBrowser, audit, auditNotes });
+  if (view === 'files' && audit !== 'normal' && auditNotes) {
+    const note = audit === 'empty' ? auditNotes.deviceEmpty : auditNotes.unreadable;
+    adapted.required.push({ role: 'status', name: note, live: 'polite', hidden: false });
+    adapted.forbidden = adapted.forbidden.filter(fact => fact.name !== note);
+  }
+  return adapted;
+}
+
+function activitySemanticExpectation(name) {
+  const heading = ACTIVITY_SEMANTIC_HEADINGS[name];
+  requireThat(heading, 'activity semantic heading expectation missing');
+  return {
+    required: [
+      { role: 'main', count: 1, hidden: false }, heading,
+      { role: 'article', name: 'Session work', count: 1, hidden: false },
+      ACTIVITY_DEVICE_SESSIONS_CASES.has(name) ? ACTIVITY_DEVICE_SESSIONS_HEADING : ACTIVITY_SPINE_HEADING,
+      { role: 'status', name: name === 'activity-unreadable' ? 'stale · record unreadable' : 'live', live: 'polite', count: 1, hidden: false },
+    ],
+    forbidden: [],
+  };
+}
+
+function semanticExpectationForCase(item, presets, auditNotes = null) {
+  if (item.kind === 'activity') return activitySemanticExpectation(item.name);
+  return panelSemanticExpectation(presets, {
+    view: item.view === 'files' ? 'files' : PANEL_BROWSER_CASES.has(item.name) ? 'browser' : 'terminal',
+    selection: PANEL_MACHINE_CASES.has(item.name) ? 'machine' : 'current',
+    audit: PANEL_EMPTY_CASES.has(item.name) ? 'empty' : item.name === 'panel-unreadable' ? 'unreadable' : 'normal',
+    follow: item.view !== 'files',
+    settledBrowser: PANEL_BROWSER_CASES.has(item.name),
+    auditNotes,
+  });
+}
+
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const requireThat = (value, detail) => { if (!value) throw new Error(detail); };
 class MissingBrowser extends Error {}
@@ -60,6 +194,248 @@ export function validateManifest(manifest, baseUrl) {
   requireThat(manifest.live && typeof manifest.live === 'object', 'missing live page manifest');
   for (const name of ['panel', 'activity', 'root']) localUrl(manifest.live[name], baseUrl);
   return manifest; // Preserve opaque metadata added by the Rust owner.
+}
+
+export async function workspaceObservation(cdp) {
+  return cdp.evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#workspace-events [data-event-id]')].map(row => {
+      const evidence = {};
+      for (const term of row.querySelectorAll('.workspace-event-evidence dt')) {
+        evidence[term.textContent.trim()] = term.nextElementSibling?.textContent.trim() || '';
+      }
+      return { id: row.dataset.eventId || '', group: row.dataset.group || '', status: row.dataset.status || '',
+        label: row.querySelector('.chip')?.textContent.trim() || '', time: row.querySelector('.workspace-event-time')?.textContent.trim() || '',
+        summary: row.querySelector('.workspace-event-summary p')?.textContent.trim() || '', tool: evidence.Tool || '',
+        args: evidence.Arguments || '', outcome: evidence.Outcome || '', session: row.dataset.session || '', txn: row.dataset.txn || '',
+        disclosureCount: row.querySelectorAll('.workspace-event-evidence').length };
+    });
+    return { rows, disclosureCount: rows.reduce((total, row) => total + row.disclosureCount, 0),
+      duplicateIds: rows.length - new Set(rows.map(row => row.id)).size,
+      follow: document.querySelector('#follow-current')?.getAttribute('aria-pressed') === 'true',
+      view: document.querySelector('#live-tabs [aria-selected="true"]')?.dataset.view || '',
+      terminalHidden: !!document.querySelector('#terminal-pane')?.hidden, browserHidden: !!document.querySelector('#browser-pane')?.hidden,
+      filesHidden: !!document.querySelector('#files-pane')?.hidden,
+      status: document.querySelector('#workspace-status')?.textContent.trim() || '' };
+  })()`);
+}
+
+export async function browserObservation(cdp) {
+  return cdp.evaluate(`(() => {
+    const select = document.querySelector('#browser-targets');
+    const frame = document.querySelector('#browser-frame');
+    return { targets: [...(select?.options || [])].map(option => ({ value: option.value, label: option.textContent.trim() })),
+      selectedTarget: select?.value || '', address: document.querySelector('#browser-address')?.value || '',
+      paneHidden: !!document.querySelector('#browser-pane')?.hidden, frameTarget: frame?.dataset.target || '',
+      frameSource: frame?.getAttribute('src') || '', stream: frame?.dataset.stream || '',
+      operation: document.querySelector('#browser-operation')?.textContent.trim() || '',
+      status: document.querySelector('#browser-status')?.textContent.trim() || '',
+      lastFrame: document.querySelector('#browser-frame-time')?.textContent.trim() || '' };
+  })()`);
+}
+
+export async function filesObservation(cdp) {
+  return cdp.evaluate(`(() => {
+    const pane = document.querySelector('#files-pane');
+    const list = document.querySelector('#files-list');
+    const status = document.querySelector('#files-status');
+    const retry = document.querySelector('#files-retry');
+    const text = pane?.textContent || '';
+    const active = document.activeElement;
+    return { paneHidden: !!pane?.hidden, path: pane?.dataset.path || '', focusId: active?.id || '',
+      breadcrumbs: [...(pane?.querySelectorAll('#files-breadcrumbs button') || [])].map(button => ({
+        label: button.textContent.trim(), path: button.dataset.path || '',
+        current: button.getAttribute('aria-current'), disabled: button.disabled })),
+      rows: [...(list?.querySelectorAll('.files-row') || [])].map(row => ({
+        name: row.querySelector('.files-name')?.textContent.trim() || '',
+        kind: row.querySelector('.files-kind')?.textContent.trim() || '',
+        len: row.querySelector('.files-length')?.textContent.trim() || '' })),
+      // Preview buttons also carry data-path, but they are not directory navigation.
+      directoryPaths: [...(list?.querySelectorAll('.files-directory[data-path]') || [])].map(button => button.dataset.path || ''),
+      status: status?.textContent.trim() || '', state: status?.dataset.state || '',
+      retryHidden: !!retry?.hidden, listHidden: !!list?.hidden,
+      listTabIndex: list?.getAttribute('tabindex') ?? null,
+      listScrollHeight: Number(list?.scrollHeight || 0), listClientHeight: Number(list?.clientHeight || 0),
+      listScrollTop: Number(list?.scrollTop || 0),
+      privacy: !text.includes('private-file-contents') && !text.includes('private-symlink-target') && !text.includes('/tmp/') };
+  })()`);
+}
+
+// Preview facts stay deliberately content-free: the pane's text is a bounded window, not an
+// accessibility label, and no byte of it is copied into an acceptance observation.
+export async function filesPreviewObservation(cdp) {
+  return cdp.evaluate(`(() => {
+    const pane = document.querySelector('#files-pane');
+    const list = document.querySelector('#files-list');
+    const preview = document.querySelector('#files-preview-pane');
+    const status = document.querySelector('#files-preview-status');
+    const text = document.querySelector('#files-preview-text');
+    const close = document.querySelector('#files-preview-close');
+    const active = document.activeElement;
+    return { previewPaths: [...(list?.querySelectorAll('[id="files-preview"][data-path]') || [])].map(button => button.dataset.path || ''),
+      directoryPaths: [...(list?.querySelectorAll('.files-directory[data-path]') || [])].map(button => button.dataset.path || ''),
+      previewHidden: !!preview?.hidden, previewStatus: status?.textContent.trim() || '',
+      previewState: status?.dataset.state || '', previewCloseHidden: !!close?.hidden,
+      previewTextLength: Number(text?.textContent?.length || 0),
+      focusId: active?.id || '', paneHidden: !!pane?.hidden };
+  })()`);
+}
+
+// Diff facts stay content-free: the <pre> holds a bounded window assigned with textContent, so only
+// its length is observed. No baseline, diff line or host path enters an acceptance observation.
+export async function filesDiffObservation(cdp) {
+  return cdp.evaluate(`(() => {
+    const pane = document.querySelector('#file-diff-pane');
+    const status = document.querySelector('#file-diff-status');
+    const text = document.querySelector('#file-diff-text');
+    const close = document.querySelector('#file-diff-close');
+    const active = document.activeElement;
+    const rows = [...document.querySelectorAll('#workspace-events .workspace-event')].map(row => {
+      const tool = row.querySelector('[data-evidence="tool"]')?.textContent.trim() || '';
+      const args = row.querySelector('[data-evidence="arguments"]')?.textContent || '';
+      return { tool, hasPath: args.includes('path='), buttons: row.querySelectorAll('.files-diff-button').length };
+    });
+    return { rows, paneHidden: !!pane?.hidden, diffStatus: status?.textContent.trim() || '',
+      diffState: status?.dataset.state || '', diffCloseHidden: !!close?.hidden,
+      diffTextLength: Number(text?.textContent?.length || 0), focusId: active?.id || '' };
+  })()`);
+}
+
+export async function operationsObservation(cdp) {
+  return cdp.evaluate(`(() => {
+    const pane = document.querySelector('#ops-pane');
+    const list = document.querySelector('#ops-list');
+    const status = document.querySelector('#ops-status');
+    const text = pane?.textContent || '';
+    return { paneHidden: !!pane?.hidden,
+      rows: [...(list?.querySelectorAll('.ops-row') || [])].map(row => ({
+        id: row.dataset.opId || '', tool: row.dataset.tool || '', status: row.dataset.status || '',
+        label: row.querySelector('.chip')?.textContent.trim() || '',
+        group: row.querySelector('.ops-group')?.textContent.trim() || '',
+        summary: row.querySelector('.ops-summary p')?.textContent.trim() || '',
+        time: row.querySelector('.ops-time')?.textContent.trim() || '' })),
+      status: status?.textContent.trim() || '',
+      privacy: !text.includes('https://') && !text.includes('url=') && !text.includes('command=')
+        && !text.includes('panel-token') && !text.includes('/tmp/') };
+  })()`);
+}
+
+export function filesRootExpectation(platform = process.platform) {
+  const rows = [
+    Object.freeze({ name: 'README.md', kind: 'File', len: '14 bytes' }),
+    Object.freeze({ name: 'docs', kind: 'Directory', len: '—' }),
+    Object.freeze({ name: 'empty', kind: 'Directory', len: '—' }),
+  ];
+  if (platform !== 'win32') rows.push(Object.freeze({ name: 'workspace-link', kind: 'Other', len: '—' }));
+  return Object.freeze({ rows: Object.freeze(rows), status: `${rows.length} entries in this directory.` });
+}
+const FILES_ROOT = filesRootExpectation();
+const FILES_DOCS_ROWS = Object.freeze([
+  Object.freeze({ name: 'guide.md', kind: 'File', len: '13 bytes' }),
+  Object.freeze({ name: 'nested', kind: 'Directory', len: '—' }),
+]);
+const FILES_NESTED_ROWS = Object.freeze(Array.from({ length: 40 }, (_, index) => Object.freeze({
+  name: `note-${String(index).padStart(2, '0')}.txt`, kind: 'File', len: '15 bytes',
+})));
+
+function filesSemanticExpectation(presets, status, state, auditNotes, preview = false) {
+  // An open preview uses the preset that expects both live statuses and the named controls; the
+  // ordinary Files preset still expects exactly one, so neither state can pass as the other.
+  const expectation = preview
+    ? adaptPanelSemanticExpectation(presets.panelFilesPreview, { selection: 'machine', follow: false, audit: 'empty', auditNotes })
+    : panelSemanticExpectation(presets, { view: 'files', selection: 'machine',
+      follow: false, audit: 'empty', auditNotes });
+  if (preview) {
+    expectation.required.push({ role: 'status', name: auditNotes.deviceEmpty, live: 'polite', hidden: false });
+    expectation.forbidden = expectation.forbidden.filter(fact => fact.name !== auditNotes.deviceEmpty);
+  }
+  const listFact = state === 'success'
+    ? { role: 'list', name: 'Workspace files', hidden: false }
+    : { role: 'list', parentRole: 'tabpanel', parentName: 'Files', hidden: true, count: 1 };
+  return { ...expectation, required: [...expectation.required.filter(fact => !(fact.role === 'list' && fact.name === 'Workspace files')),
+    listFact,
+    { role: 'status', name: status, parentRole: 'tabpanel', parentName: 'Files', live: 'polite', hidden: false }],
+  forbidden: expectation.forbidden };
+}
+
+function filesDiffSemanticExpectation(presets, status, state) {
+  // A diff open keeps the Files list alive, so the tabpanel carries two statuses and the per-row
+  // button. The <pre> is excluded from the semantic tree; no diff body can become a semantic name.
+  const expectation = adaptPanelSemanticExpectation(presets.panelFileDiff, { selection: 'machine', follow: false });
+  const listFact = state === 'success'
+    ? { role: 'list', name: 'Workspace files', hidden: false }
+    : { role: 'list', parentRole: 'tabpanel', parentName: 'Files', hidden: true, count: 1 };
+  return { ...expectation, required: [...expectation.required.filter(fact => !(fact.role === 'list' && fact.name === 'Workspace files')),
+    listFact,
+    { role: 'status', name: status, parentRole: 'tabpanel', parentName: 'Files', live: 'polite', hidden: false }],
+  forbidden: expectation.forbidden };
+}
+
+async function waitForFilesState(cdp, state) {
+  await cdp.until(`document.querySelector('#files-status')?.dataset.state === ${JSON.stringify(state)}`, `Files state ${state} did not settle`);
+}
+
+function requireFilesListing(observed, { path, rows, status, state }) {
+  requireThat(!observed.paneHidden && observed.privacy, 'Files pane must be visible and exclude content, targets, and host paths');
+  requireThat(observed.path === path && observed.state === state && observed.status === status,
+    `unexpected Files state: ${JSON.stringify({ path: observed.path, state: observed.state, status: observed.status })}`);
+  requireThat(JSON.stringify(observed.rows) === JSON.stringify(rows), 'Files rows changed names, kinds, lengths, or order');
+}
+
+async function assertFilesLayout(cdp, helper, width, label, checkFocus = false) {
+  const checked = await snapshot(cdp, helper, { caseName: label, viewportWidth: width,
+    expectedH1Count: 1, expectedRoute: '/panel', checkFocus });
+  requireAudit(checked, `${label} accessibility/layout check failed: ${(checked.failures || []).map(failure => failure.check).join(',')}`);
+  return checked;
+}
+
+async function exerciseFilesFixtureKeyboard({ cdp, item, width, runDir, helper, semanticHelper }) {
+  const presets = semanticHelper.deviceUiSemanticExpectations;
+  await keyboardStart(cdp);
+  await tabTo(cdp, '#files-list button[data-path="docs"]');
+  const focused = await assertFilesLayout(cdp, helper, width, `${item.name}-directory-focus-${width}`, true);
+  await key(cdp, 'Enter', 'Enter', 13);
+  await waitForFilesState(cdp, 'success');
+  const docs = await filesObservation(cdp);
+  requireFilesListing(docs, { path: 'docs', rows: FILES_DOCS_ROWS, status: '2 entries in this directory.', state: 'success' });
+  requireThat(docs.focusId === 'files-status', 'directory navigation must leave focus on the stable Files status');
+  const docsSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+    expectation: filesSemanticExpectation(presets, '2 entries in this directory.', 'success', semanticHelper.auditNoteNames),
+    detail: 'Files subdirectory semantic acceptance failed' });
+  const docsLayout = await assertFilesLayout(cdp, helper, width, `${item.name}-docs-${width}`);
+  await screenshot(cdp, join(runDir, `${item.name}-${width}-docs.png`));
+
+  await tabTo(cdp, '#files-list button[data-path="docs/nested"]');
+  await key(cdp, 'Enter', 'Enter', 13);
+  await waitForFilesState(cdp, 'success');
+  const nested = await filesObservation(cdp);
+  requireFilesListing(nested, { path: 'docs/nested', rows: FILES_NESTED_ROWS,
+    status: '40 entries in this directory.', state: 'success' });
+  requireThat(nested.focusId === 'files-status', 'long-list navigation must retain stable status focus');
+  requireThat(nested.listTabIndex === '0' && nested.listScrollHeight > nested.listClientHeight,
+    'a clipped Files list must be an explicit keyboard scroll stop');
+  const nestedLayout = await assertFilesLayout(cdp, helper, width, `${item.name}-nested-${width}`);
+  await screenshot(cdp, join(runDir, `${item.name}-${width}-nested.png`));
+  await key(cdp, 'Tab', 'Tab', 9);
+  requireThat(await cdp.evaluate(`document.activeElement?.id === 'files-list'`),
+    'Tab from Files status must reach the clipped list before its rows');
+  const nestedFocus = await assertFilesLayout(cdp, helper, width, `${item.name}-nested-focus-${width}`, true);
+  await key(cdp, 'PageDown', 'PageDown', 34);
+  await cdp.until(`document.querySelector('#files-list').scrollTop > 0`, 'Files list did not scroll from native PageDown');
+  requireThat((await filesObservation(cdp)).listScrollTop > 0, 'Files list keyboard scroll must move the real scroller');
+
+  await shiftTabTo(cdp, '#files-breadcrumbs button[data-path="docs"]');
+  await key(cdp, 'Enter', 'Enter', 13);
+  await waitForFilesState(cdp, 'success');
+  requireThat((await filesObservation(cdp)).focusId === 'files-status', 'returning from the long list must restore status focus');
+  await shiftTabTo(cdp, '#files-breadcrumbs button[data-path=""]');
+  await key(cdp, 'Enter', 'Enter', 13);
+  await waitForFilesState(cdp, 'success');
+  const root = await filesObservation(cdp);
+  requireFilesListing(root, { path: '', rows: FILES_ROOT.rows, status: FILES_ROOT.status, state: 'success' });
+  requireThat(root.focusId === 'files-status', 'breadcrumb navigation must leave focus on the stable Files status');
+  return { directoryKeyboardOpened: true, longListKeyboardScroll: true, breadcrumbKeyboardReturned: true,
+    focusContrast: focused.metrics.focusContrast, nestedFocusContrast: nestedFocus.metrics.focusContrast,
+    semantic: docsSemantic, layout: docsLayout.metrics, nestedLayout: nestedLayout.metrics };
 }
 
 function findChrome() {
@@ -374,10 +750,22 @@ async function tabTo(cdp, selector) {
   }
   throw new Error('required control unreachable in keyboard order');
 }
+async function shiftTabTo(cdp, selector) {
+  for (let i = 0; i < 120; i += 1) {
+    for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+      type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9, modifiers: 8 });
+    if (await cdp.evaluate(`document.activeElement?.matches(${JSON.stringify(selector)})`)) return;
+  }
+  throw new Error('required control unreachable in reverse keyboard order');
+}
+
 async function keyboardStart(cdp) {
   await cdp.evaluate(`(() => {document.body.setAttribute('tabindex','-1'); document.body.focus(); document.body.removeAttribute('tabindex');window.scrollTo(0,0)})()`);
 }
 async function click(cdp, selector) {
+  if (selector === '#browser-close' || selector === '#browser-stop' || selector === '#session-end') {
+    await cdp.evaluate('window.confirm = () => true');
+  }
   const point = await cdp.evaluate(`(() => {
     const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null;
     const ownDisclosure = e.tagName === 'SUMMARY' ? e.parentElement : null;
@@ -473,6 +861,14 @@ async function installNetworkBoundary(cdp, baseUrl) {
     if (state.visualFixture && url.pathname === '/api/terminal') {
       await fulfill(cdp, event, { sessions: [] }); return;
     }
+    if (state.visualFixture && url.pathname === '/api/panel/workspace') {
+      const view = await cdp.evaluate(`(${workspaceFixtureView.toString()})()`);
+      if (!current()) return;
+      await fulfill(cdp, event, view); return;
+    }
+    if (state.visualFixture && url.pathname === '/api/panel/browser') {
+      await fulfill(cdp, event, { targets: [] }); return;
+    }
     if (state.handler && await state.handler(event)) return;
     if (!current()) return;
     await cdp.send('Fetch.continueRequest', { requestId: event.requestId });
@@ -509,6 +905,13 @@ async function installNetworkBoundary(cdp, baseUrl) {
   return state;
 }
 async function fulfill(cdp, event, body, status = 200, headers = []) {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/api/panel/browser')) {
+    const payload = event.request.postData ? JSON.parse(event.request.postData) : {};
+    const session = url.searchParams.get('session') || payload.session;
+    requireThat(session === 'machine' || /^session-[A-Za-z0-9_-]+$/.test(session || ''),
+      `Browser request omitted its selected Session: ${url.pathname}`);
+  }
   await cdp.send('Fetch.fulfillRequest', { requestId: event.requestId, responseCode: status,
     responseHeaders: [{ name: 'content-type', value: 'application/json' }, ...headers],
     body: Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)).toString('base64') });
@@ -523,6 +926,40 @@ async function snapshot(cdp, helper, options) {
 
 function requireAudit(checked, detail) {
   if (checked.failures.length) throw Object.assign(new Error(detail), { audit: checked });
+}
+
+const closedSemanticTree = () => ({ schemaVersion: 1, captureError: 'semantic-capture-failed' });
+
+async function evaluateSemanticTree(cdp, helper) {
+  requireThat(typeof helper?.captureDeviceUiSemanticTree === 'function'
+    && typeof helper?.checkDeviceUiSemanticTree === 'function'
+    && typeof helper?.assertDeviceUiSemanticTree === 'function', 'semantic helper unavailable');
+  try { return await cdp.evaluate(`(${helper.captureDeviceUiSemanticTree.toString()})()`); }
+  catch { return closedSemanticTree(); }
+}
+
+export async function captureCaseSemantic({ cdp, helper, expectation, runDir, caseName, width, entry }) {
+  const tree = await evaluateSemanticTree(cdp, helper);
+  const validated = helper.checkDeviceUiSemanticTree(tree);
+  requireThat(Array.isArray(validated?.failures), 'semantic helper contract failed');
+  const failures = validated.failures.length ? validated.failures : helper.assertDeviceUiSemanticTree(tree, expectation).failures;
+  // An invalid tree may itself carry the sensitive field the validator rejected. Never persist it.
+  const artifact = validated.failures.length ? closedSemanticTree() : tree;
+  const file = `${caseName}-${width}.semantic.json`;
+  writeFileSync(join(runDir, file), JSON.stringify(artifact, null, 2) + '\n');
+  entry.semanticTree = file;
+  entry.semanticFailures = failures;
+  (entry.failures ||= []).push(...failures);
+  if (failures.length) entry.status = 'fail';
+  return { file, failures };
+}
+
+export async function assertSettledSemantic({ cdp, helper, expectation, detail }) {
+  const tree = await evaluateSemanticTree(cdp, helper);
+  const result = helper.assertDeviceUiSemanticTree(tree, expectation);
+  requireThat(Array.isArray(result?.failures), 'semantic helper contract failed');
+  if (result.failures.length) throw Object.assign(new Error(detail), { audit: { failures: result.failures } });
+  return { semanticFailures: 0 };
 }
 
 // This is the existing per-boot form nonce contract. Device pages currently emit a bare inline
@@ -594,6 +1031,11 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
   const manifest = validateManifest(await response.json(), baseUrl);
   const helper = await import('./device-ui-a11y.mjs');
   requireThat(typeof helper.captureDeviceUiSnapshot === 'function' && typeof helper.checkDeviceUiSnapshot === 'function', 'accessibility helper unavailable');
+  const semanticHelper = await import('./device-ui-semantic.mjs');
+  requireThat(typeof semanticHelper.captureDeviceUiSemanticTree === 'function'
+    && typeof semanticHelper.checkDeviceUiSemanticTree === 'function'
+    && typeof semanticHelper.assertDeviceUiSemanticTree === 'function'
+    && semanticHelper.deviceUiSemanticExpectations, 'semantic helper unavailable');
   mkdirSync(out, { recursive: true });
   const runDir = mkdtempSync(join(realpathSync(out), 'device-ui-'));
   const report = { schemaVersion: 1, status: 'running', widths: [390, 1280, 1440],
@@ -612,16 +1054,50 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
     for (const width of report.widths) {
       for (const item of manifest.cases) {
         cdp.interaction = 'visual-' + item.name;
-        const entry = { name: item.name, kind: item.kind, width, visualTransportFixture: true, status: 'running' };
+        const entry = { name: item.name, kind: item.kind, width, visualTransportFixture: true, status: 'running', failures: [] };
         report.cases.push(entry);
         try {
           await viewport(cdp, width); await navigate(cdp, localUrl(item.url, baseUrl));
           requireThat(await cdp.evaluate(`[...document.querySelectorAll('details.local-mobile-menu')].every(menu => !menu.open)`), 'visual fixture mobile menu must retain its default closed state');
+          if (item.view === 'files') {
+            await keyboardStart(cdp);
+            await tabTo(cdp, '#files-tab');
+            await key(cdp, 'Enter', 'Enter', 13);
+            await waitForFilesState(cdp, 'success');
+            requireFilesListing(await filesObservation(cdp), {
+              path: '', rows: FILES_ROOT.rows, status: FILES_ROOT.status, state: 'success',
+            });
+          }
+          await captureCaseSemantic({ cdp, helper: semanticHelper, runDir, caseName: item.name, width, entry,
+            expectation: semanticExpectationForCase(item, semanticHelper.deviceUiSemanticExpectations,
+              semanticHelper.auditNoteNames) });
           const checked = await snapshot(cdp, helper, { caseName: item.name, viewportWidth: width, expectedH1Count: item.expectedH1Count,
             expectedRoute: item.kind === 'panel' ? '/panel' : '/activity' });
-          entry.metrics = checked.metrics; entry.failures = checked.failures;
+          entry.metrics = checked.metrics; entry.failures.push(...checked.failures);
+          if (item.kind === 'activity') {
+            // A selector list does not pool specificity, so the activity sheet scopes every h1
+            // variant under `.goal`. This asserts the rendered title equals the product's own token
+            // and catches a change to the token value from either side; it cannot prove which rule
+            // supplied the value (the shared `.local-workspace h1` declares the same token), so
+            // selector ownership is pinned separately by the stylesheet rule test.
+            const heading = await cdp.evaluate(`(() => {
+              const h1 = document.querySelector('h1');
+              if (!h1) return null;
+              return { size: getComputedStyle(h1).fontSize,
+                token: getComputedStyle(document.documentElement).getPropertyValue('--fs-xl').trim() };
+            })()`);
+            entry.metrics.h1FontSize = heading?.size ?? null;
+            entry.metrics.h1FontSizeToken = heading?.token ?? null;
+            if (!heading || !heading.token || heading.size !== heading.token) {
+              entry.failures.push({ check: 'h1-font-size',
+                detail: `the Activity h1 must render at --fs-xl (${JSON.stringify(heading)})` });
+            }
+          }
           const file = `${item.name}-${width}.png`;
           await screenshot(cdp, join(runDir, file)); entry.screenshot = file;
+          if (item.view === 'files') {
+            entry.filesKeyboard = await exerciseFilesFixtureKeyboard({ cdp, item, width, runDir, helper, semanticHelper });
+          }
           if (checked.metrics.navigationMode === 'closed-native-menu') {
             // Preserve the default-closed image above, then qualify THIS fixture's actual
             // opened content. The live route exercise alone cannot qualify all fixture states.
@@ -640,7 +1116,16 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
             await screenshot(cdp, join(runDir, entry.navigationOpenScreenshot));
           }
           entry.status = entry.failures.length ? 'fail' : 'pass';
-        } catch (error) { entry.status = 'fail'; (entry.failures ||= []).push({ check: 'browser', detail: error.message }); }
+        } catch (error) {
+          entry.status = 'fail'; (entry.failures ||= []).push({ check: 'browser', detail: error.message });
+          if (!entry.semanticTree) {
+            const file = `${item.name}-${width}.semantic.json`;
+            writeFileSync(join(runDir, file), JSON.stringify(closedSemanticTree(), null, 2) + '\n');
+            entry.semanticTree = file;
+            entry.semanticFailures = [{ check: 'semantic-capture', detail: 'Semantic capture did not complete' }];
+            entry.failures.push(...entry.semanticFailures);
+          }
+        }
         writeFileSync(join(runDir, `${item.name}-${width}.json`), JSON.stringify(entry, null, 2) + '\n');
         console.log(JSON.stringify({ case: item.name, width, status: entry.status, failures: entry.failures?.length || 0 }));
       }
@@ -704,7 +1189,7 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
       });
     }
     network.visualFixture = false;
-    await liveInteractions({ cdp, baseUrl, manifest, record, network, runDir, helper });
+    await liveInteractions({ cdp, baseUrl, manifest, record, network, runDir, helper, semanticHelper });
     if (network.blocked) report.interactions.push({ name: 'same-origin-network-boundary', status: 'fail', controlledFixture: false, count: network.blocked });
     if (network.errors || cdp.eventFailure || cdp.commandFailures.length) report.interactions.push({ name: 'browser-script-errors', status: 'fail', controlledFixture: false, count: network.errors, infrastructure: { events: cdp.eventErrors, commands: cdp.commandFailures } });
     report.status = report.cases.every(c => c.status === 'pass') && report.interactions.every(c => c.status === 'pass') ? 'pass' : 'fail';
@@ -721,6 +1206,49 @@ async function responseJson(cdp, event) {
   const result = await cdp.send('Fetch.getResponseBody', { requestId: event.requestId }, 'response-body');
   return JSON.parse(result.base64Encoded ? Buffer.from(result.body, 'base64').toString() : result.body);
 }
+// Visual fixtures carry a fixed SSR clock and synthetic token. Freeze their live projection at the
+// facts already in the document instead of replacing them with the acceptance server's real audit.
+function workspaceFixtureView() {
+  const select = document.querySelector('#session-select');
+  const selected = select?.value || 'machine';
+  const rows = [...document.querySelectorAll('#workspace-events [data-event-id]')].map(row => {
+    const evidence = {};
+    for (const term of row.querySelectorAll('.workspace-event-evidence dt')) {
+      evidence[term.textContent.trim()] = term.nextElementSibling?.textContent.trim() || '';
+    }
+    const instant = row.querySelector('time')?.getAttribute('datetime');
+    const key = row.dataset.eventKey;
+    if (!key) throw new Error('SSR workspace row is missing data-event-key');
+    const separator = key.lastIndexOf(':');
+    if (separator <= 0) throw new Error('SSR workspace row has an invalid data-event-key');
+    return {
+      id: Number(row.dataset.eventId), source_boot: key.slice(0, separator), key,
+      at_ms: instant ? Date.parse(instant) : 0,
+      time: row.querySelector('.workspace-event-time')?.textContent.trim() || '',
+      tool: evidence.Tool || '', group: row.dataset.group || '',
+      summary: row.querySelector('.workspace-event-summary p')?.textContent.trim() || '',
+      status: row.dataset.status || '', session: row.dataset.session || null, txn: row.dataset.txn || null,
+      args: evidence.Arguments === '(none recorded)' ? '' : evidence.Arguments || '',
+      outcome: evidence.Outcome === 'not recorded' ? '' : evidence.Outcome || '',
+    };
+  });
+  const counts = [...document.querySelectorAll('.workspace-counts span')].map(node => node.textContent.trim());
+  return {
+    schema_version: 1,
+    selected_session: selected === 'machine' ? null : selected,
+    machine_work: selected === 'machine',
+    missing_session: [...(select?.options || [])].some(option => option.selected && option.textContent.startsWith('Missing session')),
+    audit_unreadable: !!document.querySelector('#workspace-unreadable'),
+    sessions: [...(select?.options || [])].filter(option => option.value !== 'machine' && !option.textContent.startsWith('Missing session')).map(option => ({
+      id: option.value, kind: '', shell: '', holder: '', goal: null, goal_by: null, state: 'closed',
+      open_txn: null, open_purpose: null, last_call: null, last_call_at_ms: null, alive: false, started_at_ms: 0,
+    })),
+    events: rows,
+    counts: { calls: Number(counts[0]?.match(/\d+/)?.[0] || 0), failures: Number(counts[1]?.match(/\d+/)?.[0] || 0), refusals: Number(counts[2]?.match(/\d+/)?.[0] || 0) },
+    truncated: !!document.querySelector('#workspace-bounded'),
+  };
+}
+
 async function newPty(cdp, network) {
   let id = null;
   const observer = async event => {
@@ -792,7 +1320,7 @@ async function mobileNavigation({ cdp, baseUrl, helper, runDir }) {
     destinationCurrentRoutesVerified: true, defaultClosedDocumentsVerified: true };
 }
 
-async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDir, helper }) {
+async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDir, helper, semanticHelper }) {
   const live = manifest.live;
   await viewport(cdp, 1280);
   await record('root-panel-and-navigation', false, async () => {
@@ -806,7 +1334,45 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     await click(cdp, 'aside.local-sidebar > nav.local-nav > a[href="/panel"]');
     await cdp.until(`location.pathname === '/panel' && document.readyState === 'complete'`, 'Panel navigation failed');
     requireAudit(await snapshot(cdp, helper, { viewportWidth: 1280, expectedRoute: '/panel' }), 'desktop Panel navigation accessibility check failed');
-    return { mobileNavigation: await mobileNavigation({ cdp, baseUrl, helper, runDir }) };
+    const presets = semanticHelper.deviceUiSemanticExpectations;
+    const sessionLink = '.workspace-session-link[data-session]:not([data-session="machine"])';
+    const requestedSession = await cdp.evaluate(`document.querySelector(${JSON.stringify(sessionLink)})?.dataset.session || ''`);
+    requireThat(requestedSession && requestedSession !== 'machine', 'live Session selection is missing');
+    await click(cdp, sessionLink);
+    // Retaining the requested Session is a fact about the settled document: the URL names it, the
+    // selector selects it, and the Session link marks itself current. The DOM rows are not consulted
+    // here — the 1s workspace poll may legitimately re-render them.
+    await cdp.until(`new URLSearchParams(location.search).get('session') === ${JSON.stringify(requestedSession)}
+      && document.querySelector('#session-select')?.value === ${JSON.stringify(requestedSession)}
+      && document.readyState === 'complete'`, 'live Session selection did not settle');
+    const retained = await cdp.evaluate(`(() => {
+      const select = document.querySelector('#session-select');
+      return {
+        value: select?.value || '',
+        current: [...document.querySelectorAll('.workspace-session-link[aria-current="page"]')].map(link => link.dataset.session),
+        missing: [...(select?.options || [])].some(option => option.selected && option.textContent.startsWith('Missing session')),
+      };
+    })()`);
+    requireThat(!retained.missing && retained.value === requestedSession && retained.current.includes(requestedSession),
+      'live Session selection did not retain the requested Session');
+    // Scope invariant at the DOM level as well as in the semantic tree: a selected Session may show
+    // its own absence, never the device-wide sentence, whenever the seeded data produces a note.
+    const emptyNote = await cdp.evaluate(`document.querySelector('#workspace-empty')?.textContent.trim() || ''`);
+    requireThat(!emptyNote || emptyNote === semanticHelper.auditNoteNames.sessionEmpty,
+      'a selected Session claimed a device-wide absence');
+    const sessionSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+      expectation: panelSemanticExpectation(presets, { selection: 'current', audit: 'live', auditNotes: semanticHelper.auditNoteNames }), detail: 'selected Session semantic acceptance failed' });
+    await click(cdp, '.workspace-session-link[data-session="machine"]');
+    await cdp.until(`document.querySelector('#session-select')?.value === 'machine' && document.readyState === 'complete'`, 'Machine work selection did not settle');
+    const machineSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+      expectation: panelSemanticExpectation(presets, { selection: 'machine', audit: 'live', auditNotes: semanticHelper.auditNoteNames }), detail: 'Machine work semantic acceptance failed' });
+    await navigate(cdp, baseUrl + '/panel?session=browser-fixture-missing');
+    await cdp.until(`document.querySelector('#session-select')?.value === 'browser-fixture-missing' && document.querySelector('[role="alert"]')?.textContent.includes('No other Session was substituted.')`, 'missing Session state did not settle');
+    const missingSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+      expectation: panelSemanticExpectation(presets, { selection: 'missing' }), detail: 'missing Session semantic acceptance failed' });
+    await navigate(cdp, localUrl(live.panel, baseUrl));
+    return { mobileNavigation: await mobileNavigation({ cdp, baseUrl, helper, runDir }),
+      sessionSelection: sessionSemantic, machineSelection: machineSemantic, missingSession: missingSemantic };
   });
   for (const denied of [false, true]) {
     await record('clipboard-' + (denied ? 'denied' : 'accepted'), true, async () => {
@@ -886,6 +1452,11 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
   });
   // Read seeded live session/receipt history before New pty closes an auto-attached session.
   await activityInteractions({ cdp, baseUrl, live, record, network, runDir });
+  await workspaceInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper });
+  await filesInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper });
+  await record('panel-workspace-files-preview', true, () => filesPreviewInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }));
+  await record('panel-workspace-files-diff', true, () => filesDiffInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }));
+  await browserInteractions({ cdp, baseUrl, record, network, semanticHelper });
   await record('real-local-pty-marker-input-read-close', false, async () => {
     await navigate(cdp, localUrl(live.panel, baseUrl));
     const id = await newPty(cdp, network);
@@ -1238,6 +1809,1271 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
   });
 }
 
+async function workspaceInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }) {
+  const presets = semanticHelper.deviceUiSemanticExpectations;
+  const event = (id, tool, status, time, outcome, summary) => ({
+    id, source_boot: 'acceptance-boot', key: `acceptance-boot:${id}`,
+    at_ms: Date.parse('2026-11-28T10:00:00Z'), time, tool,
+    group: tool.startsWith('terminal.') ? 'terminal' : 'browser', summary, status,
+    session: null, txn: null, args: 'command=echo workspace', outcome,
+  });
+  const view = events => ({
+    schema_version: 1,
+    selected_session: null, machine_work: true, missing_session: false, sessions: [], events,
+    counts: { calls: events.length, failures: events.filter(item => item.status === 'failed').length,
+      refusals: events.filter(item => item.status === 'refused').length },
+    truncated: false, audit_unreadable: false,
+  });
+  await record('panel-workspace-live-update-follow-and-disconnect', true, async () => {
+    const terminal = event(3, 'terminal.exec', 'ok', '10:00:00', 'exit status 0', 'Ran cargo test');
+    const browser = event(4, 'browser.open', 'running', '10:00:02', '', 'Opened the workspace');
+    const newerBrowser = { ...browser, at_ms: Date.parse('2026-11-28T10:00:03Z'), time: '10:00:03' };
+    const newestTerminal = { ...terminal, id: 5, key: 'acceptance-boot:5', at_ms: Date.parse('2026-11-28T10:00:04Z'), time: '10:00:04' };
+    let events = [{ ...terminal, id: 3, status: 'running', time: '10:00:01', outcome: '',
+      summary: 'Ran <img src=x onerror=window.__workspaceXss=1>' }];
+    let disconnected = false;
+    let polls = 0;
+    let tokenSeen = false;
+    let boundedQuerySeen = false;
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') {
+        await fulfill(cdp, request, { sessions: [] }); return true;
+      }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [] }); return true; }
+      if (url.pathname !== '/api/panel/workspace') return false;
+      polls += 1;
+      const pageToken = await cdp.evaluate(`document.querySelector('meta[name="summrise-panel"]').content`);
+      tokenSeen ||= request.request.headers?.['x-summrise-panel'] === pageToken;
+      boundedQuerySeen ||= url.searchParams.get('session') === 'machine' && url.searchParams.get('limit') === '50';
+      if (disconnected) {
+        await fulfill(cdp, request, { error: 'controlled_workspace_disconnect' }, 503); return true;
+      }
+      await fulfill(cdp, request, view(events)); return true;
+    };
+    const waitForPoll = async count => {
+      const end = Date.now() + 5000;
+      while (polls < count && Date.now() < end) await delay(50);
+      requireThat(polls >= count, 'workspace poll did not arrive');
+    };
+    try {
+      await navigate(cdp, baseUrl + '/__ui-fixtures/panel-workspace-machine?session=machine');
+      await cdp.until(`document.querySelector('[data-event-id="3"] .chip')?.textContent === 'Working'`, 'begin-only event was not rendered as Working');
+      let observed = await workspaceObservation(cdp);
+      requireThat(observed.rows.length === 1 && observed.duplicateIds === 0 && observed.rows[0].status === 'running'
+        && observed.disclosureCount === 1 && observed.rows[0].disclosureCount === 1, 'initial SSR workspace row was duplicated or gained Evidence disclosures');
+      requireThat(!await cdp.evaluate(`!!document.querySelector('#workspace-events img') || !!window.__workspaceXss`), 'untrusted workspace summary executed as markup');
+      await cdp.evaluate(`window.__workspaceEventNode=document.querySelector('[data-event-id="3"]');window.__workspaceEvidence=document.querySelector('[data-event-id="3"] .workspace-event-evidence');window.__workspaceOutcome=document.querySelector('[data-event-id="3"] [data-evidence="outcome"]')`);
+      events = [{ ...terminal, id: 3, status: 'failed', time: '10:00:02', outcome: 'exit status 1' }];
+      await waitForPoll(2);
+      await cdp.until(`document.querySelector('[data-event-id="3"] .chip')?.textContent === 'Failed'`, 'completed failure did not update the existing row');
+      observed = await workspaceObservation(cdp);
+      requireThat(observed.rows.length === 1 && observed.duplicateIds === 0 && observed.rows[0].status === 'failed'
+        && observed.rows[0].time === '10:00:02' && observed.rows[0].outcome === 'exit status 1'
+        && observed.disclosureCount === 1 && observed.rows[0].disclosureCount === 1, 'failed update duplicated Evidence or did not replace status/time/outcome');
+      requireThat(await cdp.evaluate(`document.querySelector('[data-event-id="3"]')===window.__workspaceEventNode && document.querySelector('[data-event-id="3"] .workspace-event-evidence')===window.__workspaceEvidence && document.querySelector('[data-event-id="3"] [data-evidence="outcome"]')===window.__workspaceOutcome`), 'update replaced the event/Evidence/Outcome nodes instead of updating them in place');
+
+      events = [browser, terminal];
+      await waitForPoll(3);
+      await cdp.until(`document.querySelector('#browser-tab')?.getAttribute('aria-selected') === 'true'`, 'latest browser event did not open Browser under Follow');
+      const browserFollowSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+        expectation: panelSemanticExpectation(presets, { view: 'browser', selection: 'machine', settledBrowser: true }),
+        detail: 'Browser tab semantic acceptance failed' });
+      await click(cdp, '#terminal-tab');
+      observed = await workspaceObservation(cdp);
+      requireThat(!observed.follow && observed.view === 'terminal', 'manual Terminal selection did not disable Follow');
+      const terminalFollowOffSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+        expectation: panelSemanticExpectation(presets, { selection: 'machine', follow: false }),
+        detail: 'Follow off semantic acceptance failed' });
+      const beforeOverride = polls;
+      events = [newerBrowser, terminal];
+      await waitForPoll(beforeOverride + 2);
+      observed = await workspaceObservation(cdp);
+      requireThat(!observed.follow && observed.view === 'terminal', 'disabled Follow was overridden by a later browser event');
+      await click(cdp, '#follow-current');
+      await cdp.until(`document.querySelector('#browser-tab')?.getAttribute('aria-selected') === 'true'`, 're-enabled Follow did not choose the latest browser event');
+      const browserFollowRestoredSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+        expectation: panelSemanticExpectation(presets, { view: 'browser', selection: 'machine', settledBrowser: true }),
+        detail: 'restored Follow current Browser semantic acceptance failed' });
+      events = [newestTerminal, newerBrowser];
+      await waitForPoll(polls + 1);
+      await cdp.until(`document.querySelector('#terminal-tab')?.getAttribute('aria-selected') === 'true'`, 'latest terminal event did not open Terminal under Follow');
+      const terminalFollowSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+        expectation: panelSemanticExpectation(presets, { selection: 'machine' }),
+        detail: 'Follow current Terminal semantic acceptance failed' });
+
+      const retained = await workspaceObservation(cdp);
+      disconnected = true;
+      await cdp.until(`document.querySelector('#workspace-status')?.textContent.includes('Live updates disconnected')`, 'workspace transport failure was not labelled');
+      observed = await workspaceObservation(cdp);
+      requireThat(JSON.stringify(observed.rows) === JSON.stringify(retained.rows), 'workspace failure discarded the last event facts');
+      disconnected = false;
+      await cdp.until(`document.querySelector('#workspace-status')?.textContent === 'Live'`, 'workspace recovery did not restore the live label');
+      requireThat(tokenSeen && boundedQuerySeen, 'workspace poll omitted the panel token or bounded selected-session query');
+      return { deduplicatedInPlace: true, rawStatusPreserved: true, untrustedTextEscaped: true,
+        manualOverrideHeld: true, followRestored: true, disconnectedRowsRetained: true, recoveryLabelled: true,
+        authenticatedBoundedPoll: tokenSeen && boundedQuerySeen, semantic: {
+          browserFollow: browserFollowSemantic, terminalFollowOff: terminalFollowOffSemantic,
+          browserFollowRestored: browserFollowRestoredSemantic, terminalFollow: terminalFollowSemantic,
+        } };
+    } finally { network.handler = null; }
+  });
+  await record('panel-workspace-keyboard-scroll', true, async () => {
+    // The clipped window at >900px: a short list first (it fits, so it must not be a Tab stop), then
+    // a bounded 40-event window that clips inside 36rem and must become a named, described,
+    // keyboard-scrollable region. The live poll produces both measurement states through the real
+    // production path instead of a fixed server attribute.
+    const workspaceRows = count => Array.from({ length: count }, (_, index) => {
+      const id = 700 - index;
+      return event(id, index % 2 ? 'terminal.write' : 'files.write', 'ok',
+        `09:${String(59 - index).padStart(2, '0')}:00`, 'exit status 0',
+        `Opened workspace row ${id} for the keyboard gate`);
+    });
+    let boundedWindow = false;
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [] }); return true; }
+      if (url.pathname !== '/api/panel/workspace') return false;
+      await fulfill(cdp, request, boundedWindow
+        ? { ...view(workspaceRows(40)), truncated: true }
+        : view(workspaceRows(2)));
+      return true;
+    };
+    try {
+      await viewport(cdp, 1280);
+      await navigate(cdp, baseUrl + '/__ui-fixtures/panel-workspace-machine?session=machine');
+      await cdp.until(`document.querySelectorAll('#workspace-event-list [data-event-key]').length === 2`, 'the short workspace snapshot did not render');
+      requireThat(await cdp.evaluate(`(() => { const list = document.querySelector('#workspace-event-list'); return !!list && !list.hasAttribute('tabindex') && list.tabIndex === -1; })()`),
+        'a list that shows every row must stay out of the natural keyboard order');
+      requireThat(await cdp.evaluate(`!document.querySelector('#workspace-bounded')`), 'an unbounded window must not show a bounds note');
+
+      // The next poll makes the audit window bounded; 40 rows clip inside the 36rem region.
+      boundedWindow = true;
+      await cdp.until(`document.querySelectorAll('#workspace-event-list [data-event-key]').length === 40`, 'the bounded workspace snapshot did not render');
+      await cdp.until(`document.querySelector('#workspace-event-list')?.getAttribute('tabindex') === '0'`, 'the clipped list did not become keyboard-focusable');
+      requireThat(await cdp.evaluate(`(() => {
+        const list = document.querySelector('#workspace-event-list');
+        const note = document.querySelector('#workspace-bounded');
+        return list.scrollHeight > list.clientHeight + 1
+          && list.getAttribute('aria-label') === 'AI activity events'
+          && list.getAttribute('aria-describedby') === 'workspace-bounded'
+          && !!note && !note.hidden && /Showing the newest/.test(note.textContent);
+      })()`), 'the clipped region must be named, actually clipped, and described by its readable bounds note');
+
+      // Tab itself must land on the region: no script focus, the natural keyboard order decides.
+      await keyboardStart(cdp);
+      await tabTo(cdp, '#workspace-event-list');
+      requireThat(await cdp.evaluate(`document.activeElement === document.querySelector('#workspace-event-list') && document.activeElement.matches(':focus-visible')`),
+        'Tab did not land on the clipped region with a keyboard focus indicator');
+      const focused = await snapshot(cdp, helper, { viewportWidth: 1280, checkFocus: true, expectedRoute: '/panel' });
+      requireAudit(focused, 'focused clipped region accessibility check failed');
+      await screenshot(cdp, join(runDir, 'panel-workspace-keyboard-scroll-focus-1280.png'));
+      // PageDown scrolls the focused region; End reaches the oldest row; ArrowUp/Home come back.
+      // Chrome animates keyboard scrolling, and a scroll key sent inside an open scroll sequence is
+      // coalesced into it and lost: an ArrowUp dispatched a frame or two before the previous End
+      // scroll closed produced no scroll at all (observed: no scroll and no scrollend attributable
+      // to ArrowUp). A settled position is therefore not enough - the region can already sit at its
+      // target while the browser's scroll sequence is still open. Each step waits for the browser's
+      // own end-of-scroll DOM event (scrollend on the region) before the next key, so every key is
+      // evaluated against a settled region instead of racing the animation.
+      requireThat(await cdp.evaluate(`document.querySelector('#workspace-event-list').scrollTop === 0`),
+        'the keyboard-focused region did not start at its first row');
+      const scrollStep = async (label, keyName, code, virtualKey) => {
+        await cdp.evaluate(`(() => {
+          window.__workspaceScrollEnded = false;
+          document.querySelector('#workspace-event-list').addEventListener('scrollend', () => {
+            window.__workspaceScrollEnded = true;
+          }, { once: true });
+        })()`);
+        await key(cdp, keyName, code, virtualKey);
+        await cdp.until('window.__workspaceScrollEnded === true', `${label} did not settle its scroll sequence`);
+      };
+      await scrollStep('PageDown', 'PageDown', 'PageDown', 34);
+      await cdp.until(`document.querySelector('#workspace-event-list').scrollTop > 0`, 'PageDown did not scroll the focused region');
+      const paged = await cdp.evaluate(`document.querySelector('#workspace-event-list').scrollTop`);
+      await scrollStep('End', 'End', 'End', 35);
+      await cdp.until(`(() => { const list = document.querySelector('#workspace-event-list'); return list.scrollTop + list.clientHeight >= list.scrollHeight - 2; })()`, 'End did not reach the bottom of the focused region');
+      const atEnd = await cdp.evaluate(`(() => {
+        const list = document.querySelector('#workspace-event-list');
+        const rows = list.querySelectorAll('[data-event-key]');
+        const last = rows[rows.length - 1];
+        const row = last.getBoundingClientRect();
+        const box = list.getBoundingClientRect();
+        return { rows: rows.length, lastVisible: row.top >= box.top - 1 && row.bottom <= box.bottom + 1, scrollTop: list.scrollTop };
+      })()`);
+      requireThat(atEnd.rows === 40 && atEnd.lastVisible, 'the oldest clipped row must become reachable at the end of the region');
+      await scrollStep('ArrowUp', 'ArrowUp', 'ArrowUp', 38);
+      await cdp.until(`document.querySelector('#workspace-event-list').scrollTop < ${atEnd.scrollTop}`, 'ArrowUp did not move the focused region');
+      const arrowed = await cdp.evaluate(`document.querySelector('#workspace-event-list').scrollTop`);
+      await scrollStep('Home', 'Home', 'Home', 36);
+      await cdp.until(`document.querySelector('#workspace-event-list').scrollTop === 0`, 'Home did not return the focused region to its first row');
+      const homed = await cdp.evaluate(`document.querySelector('#workspace-event-list').scrollTop`);
+
+      // The rule follows the layout: below 900px the list is unbounded, so the dead Tab stop goes away.
+      await viewport(cdp, 390);
+      await cdp.until(`(() => { const list = document.querySelector('#workspace-event-list'); return !!list && list.scrollHeight <= list.clientHeight + 1; })()`, 'the narrow layout did not unbound the event list');
+      // The resize measurement runs from the layout's resize event, one task after the geometry
+      // changes; wait for the rule to be applied rather than read it mid-frame.
+      await cdp.until(`document.querySelector('#workspace-event-list') && !document.querySelector('#workspace-event-list').hasAttribute('tabindex')`,
+        'the narrow unclipped list must leave the natural keyboard order');
+      requireThat(await cdp.evaluate(`(() => { const list = document.querySelector('#workspace-event-list'); return list.scrollHeight <= list.clientHeight + 1; })()`),
+        'the narrow list must actually show every row, not hide them');
+      await viewport(cdp, 1280);
+      await cdp.until(`document.querySelector('#workspace-event-list')?.getAttribute('tabindex') === '0'`, 'the wide clipped list did not rejoin the keyboard order after resize');
+      return { namedRegion: true, describedByNote: true, tabReached: true, focusContrast: focused.metrics.focusContrast,
+        paged: paged > 0, oldestRowReachable: atEnd.lastVisible, arrowKeysScroll: arrowed < atEnd.scrollTop,
+        homeRestored: homed === 0, narrowUnclippedHasNoStop: true, resizeRestoresStop: true };
+    } finally { network.handler = null; }
+  });
+}
+
+async function filesInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }) {
+  const presets = semanticHelper.deviceUiSemanticExpectations;
+  const workspace = { schema_version: 1, selected_session: null, machine_work: true,
+    missing_session: false, sessions: [], events: [], counts: { calls: 0, failures: 0, refusals: 0 },
+    truncated: false, audit_unreadable: false };
+  let mode = 'actual';
+  let tokenSeen = false;
+  let boundedQueries = true;
+  const semantics = [];
+  const assertState = async (label, { path, rows, status, state, width = 390, retryHidden, focusId = 'files-status' }) => {
+    await viewport(cdp, width);
+    const observed = await filesObservation(cdp);
+    requireFilesListing(observed, { path, rows, status, state });
+    requireThat(observed.focusId === focusId, `${label}: unexpected Files keyboard focus`);
+    requireThat(observed.retryHidden === retryHidden, `${label}: Retry visibility does not match the Files state`);
+    requireThat(observed.listHidden === (state !== 'success'), `${label}: only a successful listing may show rows`);
+    const semantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+      expectation: filesSemanticExpectation(presets, status, state, semanticHelper.auditNoteNames),
+      detail: `${label} semantic acceptance failed` });
+    const layout = await assertFilesLayout(cdp, helper, width, label);
+    await screenshot(cdp, join(runDir, `${label}-${width}.png`));
+    semantics.push({ label, semantic, layout: layout.metrics });
+    return observed;
+  };
+
+  await record('panel-workspace-files-empty-refusal-failure-keyboard-retry', true, async () => {
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [] }); return true; }
+      if (url.pathname !== '/api/panel/files') return false;
+      const pageToken = await cdp.evaluate(`document.querySelector('meta[name="summrise-panel"]').content`);
+      tokenSeen ||= request.request.headers?.['x-summrise-panel'] === pageToken;
+      const keys = [...url.searchParams.keys()].sort();
+      boundedQueries &&= keys.length === 0 || (keys.length === 1 && keys[0] === 'path');
+      if (mode === 'refused' && url.searchParams.get('path') === 'docs') {
+        await fulfill(cdp, request, { error: 'bad_path', detail: '/tmp/private-workspace/docs' }, 400); return true;
+      }
+      if (mode === 'failed' && url.searchParams.get('path') === 'docs') {
+        await fulfill(cdp, request, { error: 'controlled_failure', detail: '/tmp/private-workspace/docs' }, 503); return true;
+      }
+      return false;
+    };
+    try {
+      await viewport(cdp, 390);
+      await navigate(cdp, baseUrl + '/__ui-fixtures/panel-workspace-files?session=machine');
+      await cdp.until(`!!document.querySelector('#workspace-empty') && !document.querySelector('#workspace-empty').hidden`,
+        'controlled empty workspace audit did not settle before Files semantics');
+      await keyboardStart(cdp);
+      await tabTo(cdp, '#files-tab');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'success');
+      const root = await assertState('panel-files-root', { path: '', rows: FILES_ROOT.rows,
+        status: FILES_ROOT.status, state: 'success', retryHidden: true, focusId: 'files-tab' });
+      requireThat(JSON.stringify(root.directoryPaths) === JSON.stringify(['docs', 'empty']), 'Files must expose only directories as navigable rows');
+
+      await tabTo(cdp, '#files-list button[data-path="empty"]');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'empty');
+      const empty = await assertState('panel-files-empty', { path: 'empty', rows: [],
+        status: 'This directory is empty.', state: 'empty', retryHidden: true });
+      requireThat(empty.listHidden, 'an empty listing must not look like a loading or failed list');
+
+      await shiftTabTo(cdp, '#files-breadcrumbs button[data-path=""]');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'success');
+      await assertState('panel-files-root-before-refusal', { path: '', rows: FILES_ROOT.rows,
+        status: FILES_ROOT.status, state: 'success', width: 1280, retryHidden: true });
+
+      mode = 'refused';
+      await tabTo(cdp, '#files-list button[data-path="docs"]');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'refused');
+      const refused = await assertState('panel-files-refused', { path: '', rows: [],
+        status: 'Files refused: the path must stay inside the workspace.', state: 'refused', width: 1280, retryHidden: false });
+      requireThat(refused.breadcrumbs.length === 1 && refused.breadcrumbs[0].path === '', 'refused navigation fabricated a successful breadcrumb');
+
+      mode = 'actual';
+      await tabTo(cdp, '#files-retry');
+      const retryFocus = await assertFilesLayout(cdp, helper, 1280, 'panel-files-refused-retry-focus', true);
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'success');
+      await assertState('panel-files-refusal-retried', { path: 'docs', rows: FILES_DOCS_ROWS,
+        status: '2 entries in this directory.', state: 'success', width: 1280, retryHidden: true });
+
+      await shiftTabTo(cdp, '#files-breadcrumbs button[data-path=""]');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'success');
+      mode = 'failed';
+      await tabTo(cdp, '#files-list button[data-path="docs"]');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'failed');
+      await assertState('panel-files-failed', { path: '', rows: [],
+        status: 'Files could not be loaded. Check the device connection, then retry.', state: 'failed', retryHidden: false });
+
+      mode = 'actual';
+      await tabTo(cdp, '#files-retry');
+      await key(cdp, 'Enter', 'Enter', 13);
+      await waitForFilesState(cdp, 'success');
+      await assertState('panel-files-failure-retried', { path: 'docs', rows: FILES_DOCS_ROWS,
+        status: '2 entries in this directory.', state: 'success', width: 1280, retryHidden: true });
+      requireThat(tokenSeen && boundedQueries, 'Files requests omitted the panel token or invented a root selector');
+      return { emptyDistinct: true, refusedDistinct: true, failedDistinct: true,
+        refusalDidNotFabricatePath: true, keyboardRetryRecovered: true, authenticatedBoundedRequests: tokenSeen && boundedQueries,
+        retryFocusContrast: retryFocus.metrics.focusContrast, semantic: semantics };
+    } finally { network.handler = null; }
+  });
+}
+
+async function filesPreviewInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }) {
+  const presets = semanticHelper.deviceUiSemanticExpectations;
+  const workspace = { schema_version: 1, selected_session: null, machine_work: true,
+    missing_session: false, sessions: [], events: [], counts: { calls: 0, failures: 0, refusals: 0 },
+    truncated: false, audit_unreadable: false };
+  let mode = 'plain';
+  let tokenSeen = false;
+  let boundedQueries = true;
+  network.handler = async request => {
+    const url = new URL(request.request.url);
+    if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+    if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+    if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [] }); return true; }
+    if (url.pathname === '/api/panel/files') return false; // the fixture's real bounded listing
+    if (url.pathname !== '/api/panel/files/preview') return false;
+    const pageToken = await cdp.evaluate(`document.querySelector('meta[name="summrise-panel"]').content`);
+    tokenSeen ||= request.request.headers?.['x-summrise-panel'] === pageToken;
+    const keys = [...url.searchParams.keys()].sort();
+    boundedQueries &&= keys.length === 1 && keys[0] === 'path';
+    if (mode === 'refused') {
+      await fulfill(cdp, request, { error: 'not_text', detail: '/tmp/private-workspace/README.md is not UTF-8' }, 400);
+      return true;
+    }
+    if (mode === 'truncated') {
+      await fulfill(cdp, request, { root: 'workspace', path: 'README.md', encoding: 'utf8',
+        bytes: 65536, truncated: true, text: 'bounded preview body' }, 200);
+      return true;
+    }
+    await fulfill(cdp, request, { root: 'workspace', path: 'README.md', encoding: 'utf8',
+      bytes: 14, truncated: false, text: 'bounded preview body' }, 200);
+    return true;
+  };
+  try {
+    await viewport(cdp, 390);
+    await navigate(cdp, baseUrl + '/__ui-fixtures/panel-workspace-files?session=machine');
+    await cdp.until(`!!document.querySelector('#workspace-empty') && !document.querySelector('#workspace-empty').hidden`,
+      'controlled empty workspace did not settle before preview acceptance');
+    await keyboardStart(cdp);
+    await tabTo(cdp, '#files-tab');
+    await key(cdp, 'Enter', 'Enter', 13);
+    await waitForFilesState(cdp, 'success');
+    const before = await filesPreviewObservation(cdp);
+    requireThat(before.previewHidden && before.previewStatus === 'Loading workspace preview…',
+      'the preview pane must stay closed with its first-paint message until a success');
+    requireThat(JSON.stringify(before.previewPaths) === JSON.stringify(['README.md']),
+      'only the file row may expose the Preview action');
+
+    await tabTo(cdp, '#files-preview');
+    const buttonFocus = await assertFilesLayout(cdp, helper, 390, 'panel-files-preview-button-focus-390', true);
+    await key(cdp, 'Enter', 'Enter', 13);
+    await cdp.until(`document.querySelector('#files-preview-status')?.dataset.state === 'success'`,
+      'Files preview did not settle');
+    const opened = await filesPreviewObservation(cdp);
+    requireThat(!opened.previewHidden && opened.previewState === 'success' && opened.previewTextLength > 0,
+      'a successful bounded answer must open the preview');
+    requireThat(opened.previewStatus === 'Workspace preview ready.', 'the preview status must be explicit and path-free');
+    requireThat(!opened.previewCloseHidden, 'Close preview must be reachable after a success');
+    for (const width of [390, 1280, 1440]) {
+      await viewport(cdp, width);
+      await assertFilesLayout(cdp, helper, width, `panel-files-preview-${width}`);
+    }
+    const semantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+      expectation: filesSemanticExpectation(presets, filesRootExpectation().status, 'success', semanticHelper.auditNoteNames, true),
+      detail: 'Files preview semantic acceptance failed' });
+    await screenshot(cdp, join(runDir, 'panel-files-preview-390.png'));
+
+    mode = 'truncated';
+    await key(cdp, 'Enter', 'Enter', 13);
+    await cdp.until(`document.querySelector('#files-preview-status')?.textContent.includes('first 64 KiB only')`,
+      'truncation was not stated as first 64 KiB only');
+    const truncated = await filesPreviewObservation(cdp);
+    requireThat(truncated.previewTextLength > 0, 'a truncated preview still shows its bounded window');
+
+    mode = 'refused';
+    await key(cdp, 'Enter', 'Enter', 13);
+    await cdp.until(`document.querySelector('#files-preview-status')?.dataset.state === 'refused'`,
+      'a not_text refusal must be its own state');
+    const refused = await filesPreviewObservation(cdp);
+    requireThat(refused.previewTextLength === truncated.previewTextLength,
+      'a refusal must keep the last good preview window');
+    requireThat(refused.previewStatus.includes('not UTF-8 text'), 'not_text must have its own message');
+    requireThat(!JSON.stringify(refused).includes('/tmp/') && !JSON.stringify(refused).includes('private-workspace'),
+      'a refusal must not echo the device detail into the observation');
+
+    await tabTo(cdp, '#files-preview-close');
+    await key(cdp, 'Enter', 'Enter', 13);
+    await cdp.until(`document.querySelector('#files-preview-pane')?.hidden === true`,
+      'Close preview must hide the pane');
+    const closed = await filesPreviewObservation(cdp);
+    requireThat(closed.focusId === 'files-preview', 'focus must return to the Preview button on close');
+    requireThat(closed.previewTextLength === 0 && closed.previewStatus === 'Loading workspace preview…',
+      'closing must clear the local preview state');
+    requireThat(tokenSeen && boundedQueries, 'preview requests omitted the token or invented a query');
+    return { closedUntilSuccess: true, boundedWindowHonest: true, refusalKeptPreview: true,
+      focusRestored: true, authenticatedBoundedRequests: tokenSeen && boundedQueries,
+      buttonFocusContrast: buttonFocus.metrics.focusContrast, semantic };
+  } finally { network.handler = null; }
+}
+
+// The bounded file diff is driven through the production page and its own production JS. The
+// controlled surface is a fixture that already SSR-renders one files.write row with a path; every
+// answer is held or fulfilled at the CDP boundary so a session/tab/pagehide change really happens
+// while the request is still in flight. No diff line or baseline is read into these observations.
+async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }) {
+  const presets = semanticHelper.deviceUiSemanticExpectations;
+  let mode = 'success';
+  let held = null;
+  let hold = false;
+  let tokenSeen = false;
+  let boundedQueries = true;
+  const requests = [];
+  const diffAnswer = (path, session) => ({ schema_version: 1, path, session,
+    baseline: 'available', new_file: false, truncated: false,
+    lines: [{ kind: 'context', text: 'bounded diff line' }] });
+  const waitForHeld = async () => {
+    const end = Date.now() + 5000;
+    while (!held && Date.now() < end) await delay(50);
+    requireThat(!!held, 'the diff request was not held in flight');
+  };
+  network.handler = async request => {
+    const url = new URL(request.request.url);
+    if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+    if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [] }); return true; }
+    if (url.pathname === '/api/panel/workspace') {
+      // Freeze the live projection at the SSR rows so the recorded write row (and its button) is
+      // never replaced by the acceptance server's own audit before the diff can be exercised.
+      const view = await cdp.evaluate(`(${workspaceFixtureView.toString()})()`);
+      await fulfill(cdp, request, view); return true;
+    }
+    if (url.pathname === '/api/panel/files') {
+      const requested = url.searchParams.get('path') || '';
+      await fulfill(cdp, request, { root: 'workspace', path: requested, truncated: false,
+        entries: requested ? [] : [{ name: 'README.md', kind: 'file', len: 14 }] });
+      return true;
+    }
+    if (url.pathname !== '/api/panel/files/diff') return false;
+    const path = url.searchParams.get('path') || '';
+    const session = url.searchParams.get('session') || '';
+    requests.push({ path, session });
+    const pageToken = await cdp.evaluate(`document.querySelector('meta[name="summrise-panel"]').content`);
+    tokenSeen ||= request.request.headers?.['x-summrise-panel'] === pageToken;
+    const keys = [...url.searchParams.keys()].sort();
+    boundedQueries &&= keys.length === 2 && keys[0] === 'path' && keys[1] === 'session';
+    if (hold) { held = request; return true; }
+    if (mode === 'no_baseline') {
+      await fulfill(cdp, request, { error: 'no_baseline', detail: '/tmp/private-workspace/guide.md has no baseline' }, 400);
+      return true;
+    }
+    await fulfill(cdp, request, diffAnswer(path, session));
+    return true;
+  };
+  try {
+    await viewport(cdp, 1280);
+    // No ?session= here: the fixture's own Session must be selected on boot so changing it to
+    // Machine work mid-flight really fires the wiring (a query-pinned machine would return early).
+    await navigate(cdp, baseUrl + '/__ui-fixtures/panel-workspace-bounded-long');
+    await cdp.until(`!!document.querySelector('#file-diff') && !!document.querySelector('#files-tab')`,
+      'controlled diff fixture did not render its write row');
+    await keyboardStart(cdp);
+    await tabTo(cdp, '#files-tab');
+    await key(cdp, 'Enter', 'Enter', 13);
+    await waitForFilesState(cdp, 'success');
+    const before = await filesDiffObservation(cdp);
+    requireThat(before.rows.some(row => row.tool === 'files.write' && row.hasPath),
+      'the fixture has no recorded write row with a path');
+    requireThat(before.rows.filter(row => row.tool === 'files.write' && row.hasPath).every(row => row.buttons === 1),
+      'a write row must carry exactly one diff button');
+    requireThat(before.rows.filter(row => row.tool !== 'files.write' || !row.hasPath).every(row => row.buttons === 0),
+      'a diff button appeared on a row that did not record a write with a path');
+    requireThat(before.paneHidden && before.diffTextLength === 0 && before.diffCloseHidden,
+      'the diff pane must start hidden and empty');
+
+    // The first real button click is held: the generation guard is exercised only if the switch
+    // below happens BEFORE this answer is delivered.
+    await tabTo(cdp, '#file-diff');
+    await key(cdp, 'Enter', 'Enter', 13);
+    hold = true;
+    await waitForHeld();
+    requireThat((await filesDiffObservation(cdp)).paneHidden, 'a loading diff must not open the pane');
+
+    // Case 1: change #session-select mid-flight, then fulfil the old session's answer.
+    await cdp.evaluate(`(() => { const select = document.querySelector('#session-select'); select.value='machine'; select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    requireThat(await cdp.evaluate(`document.querySelector('#session-select').value === 'machine'`), 'session switch did not apply');
+    const switched = await filesDiffObservation(cdp);
+    requireThat(switched.paneHidden && switched.diffTextLength === 0 && switched.diffState === 'loading',
+      'the session change did not invalidate the diff pane');
+    const staleSession = held; held = null; hold = false;
+    await fulfill(cdp, staleSession, diffAnswer('docs/guide.md', 'session-fixture-current'));
+    await delay(150);
+    const afterStaleSession = await filesDiffObservation(cdp);
+    requireThat(afterStaleSession.paneHidden && afterStaleSession.diffTextLength === 0
+      && afterStaleSession.diffState === 'loading', 'a stale session diff repainted the pane');
+
+    // The new session's own bounded result settles and is the only visible answer.
+    await cdp.evaluate(`(() => { document.querySelector('#file-diff').dataset.session='machine'; })()`);
+    await click(cdp, '#file-diff');
+    await cdp.until(`document.querySelector('#file-diff-status')?.dataset.state === 'success'`,
+      'the new session diff did not settle');
+    const opened = await filesDiffObservation(cdp);
+    requireThat(!opened.paneHidden && !opened.diffCloseHidden && opened.diffTextLength > 0,
+      'a successful bounded answer must open the diff pane');
+    requireThat(opened.diffStatus === 'Workspace diff ready.', 'the diff status must be honest and path-free');
+    requireThat(requests.some(item => item.session === 'machine'), 'the new session made no bounded diff request');
+    const semantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+      expectation: filesDiffSemanticExpectation(presets, 'Workspace diff ready.', 'success'),
+      detail: 'Files diff semantic acceptance failed' });
+    for (const width of [390, 1280, 1440]) {
+      await viewport(cdp, width);
+      await assertFilesLayout(cdp, helper, width, `panel-file-diff-${width}`);
+      await screenshot(cdp, join(runDir, `panel-file-diff-${width}.png`));
+    }
+    await viewport(cdp, 1280);
+
+    // A typed no_baseline refusal has its own honest sentence and keeps the last good window.
+    mode = 'no_baseline';
+    await click(cdp, '#file-diff');
+    await cdp.until(`document.querySelector('#file-diff-status')?.dataset.state === 'refused'`,
+      'no_baseline was not a typed refusal');
+    const noBaseline = await filesDiffObservation(cdp);
+    requireThat(noBaseline.diffStatus === 'Diff refused: no baseline exists for this session in this boot.',
+      'the no_baseline message is not an honest sentence');
+    requireThat(noBaseline.diffTextLength === opened.diffTextLength, 'a typed refusal must keep the last good diff');
+    requireThat(!JSON.stringify(noBaseline).includes('/tmp/') && !JSON.stringify(noBaseline).includes('private-workspace'),
+      'a refusal leaked the device detail into an observation');
+    mode = 'success';
+
+    // Close diff returns focus to the originating write-row button and clears local state.
+    await tabTo(cdp, '#file-diff-close');
+    await key(cdp, 'Enter', 'Enter', 13);
+    await cdp.until(`document.querySelector('#file-diff-pane')?.hidden === true`, 'Close diff did not hide the pane');
+    const closed = await filesDiffObservation(cdp);
+    requireThat(closed.focusId === 'file-diff', 'focus must return to the diff button on close');
+    requireThat(closed.diffTextLength === 0 && closed.diffState === 'loading',
+      'closing must clear the local diff state');
+
+    // Case 2: Files -> non-Files tab switch mid-flight, then fulfil the stale answer.
+    hold = true;
+    await click(cdp, '#file-diff');
+    await waitForHeld();
+    await click(cdp, '#terminal-tab');
+    const tabSwitched = await filesDiffObservation(cdp);
+    requireThat(tabSwitched.paneHidden && tabSwitched.diffTextLength === 0,
+      'the tab switch did not invalidate the diff pane');
+    const staleTab = held; held = null; hold = false;
+    await fulfill(cdp, staleTab, diffAnswer('README.md', 'machine'));
+    await delay(150);
+    const afterStaleTab = await filesDiffObservation(cdp);
+    requireThat(afterStaleTab.paneHidden && afterStaleTab.diffTextLength === 0,
+      'a stale diff repainted after a tab switch');
+    await click(cdp, '#files-tab');
+    await waitForFilesState(cdp, 'success');
+
+    // Case 3: pagehide mid-flight; pagehide retires the page, so this is the last interaction.
+    hold = true;
+    await click(cdp, '#file-diff');
+    await waitForHeld();
+    await cdp.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide'))`);
+    const pagehidden = await filesDiffObservation(cdp);
+    requireThat(pagehidden.paneHidden && pagehidden.diffTextLength === 0, 'pagehide did not invalidate the diff pane');
+    const staleHide = held; held = null; hold = false;
+    await fulfill(cdp, staleHide, diffAnswer('README.md', 'machine'));
+    await delay(150);
+    const afterStaleHide = await filesDiffObservation(cdp);
+    requireThat(afterStaleHide.paneHidden && afterStaleHide.diffTextLength === 0,
+      'a stale diff repainted after pagehide');
+
+    requireThat(tokenSeen && boundedQueries, 'diff requests omitted the panel token or invented a query');
+    return { diffButtonOnWriteRowOnly: true, staleDiffIgnored: true, noBaselineHonest: true,
+      focusRestored: true, authenticatedBoundedRequests: tokenSeen && boundedQueries,
+      sessionSwitchRetiredStale: true, tabSwitchRetiredStale: true, pagehideRetiredStale: true,
+      semantic, diffRequests: requests.length };
+  } finally {
+    if (held) await cdp.send('Fetch.failRequest', { requestId: held.requestId, errorReason: 'Aborted' });
+    network.handler = null;
+  }
+}
+
+async function browserInteractions({ cdp, baseUrl, record, network, semanticHelper }) {
+  const presets = semanticHelper.deviceUiSemanticExpectations;
+  const targets = [
+    { id: 'target-a', title: 'Target A', url: 'https://a.test', type: 'page' },
+    { id: 'target-b', title: 'Target B', url: 'https://b.test', type: 'page' },
+  ];
+  const workspace = {
+    schema_version: 1,
+    selected_session: null, machine_work: true, missing_session: false, sessions: [],
+    events: [{ id: 910001, source_boot: 'acceptance-boot', key: 'acceptance-boot:910001', at_ms: Date.parse('2026-11-28T10:00:00Z'), time: '10:00:00', tool: 'browser.open',
+      group: 'browser', summary: 'Opened the controlled browser', status: 'running', session: null, txn: null,
+      args: 'url=https://a.test', outcome: '' }],
+    counts: { calls: 1, failures: 0, refusals: 0 }, truncated: false, audit_unreadable: false,
+  };
+  const frame = (target, data, stream = true) => ({ target, data, bytes: data.length, at_ms: Date.now(), stream });
+  const stopBody = request => JSON.parse(request.request.postData || '{}').target;
+  const waitFor = async (predicate, detail, timeout = 5000) => {
+    const end = Date.now() + timeout;
+    while (!(await predicate()) && Date.now() < end) await delay(50);
+    requireThat(await predicate(), detail);
+  };
+  // Deliver the real native response headers to call(), then replace only its body with a stalled
+  // stream. This reproduces response.json() abort/parse failures without aborting fetch() itself.
+  const stallNextResponseBody = path => cdp.evaluate(`(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, init = {}) => {
+      const pathname = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+      if (pathname !== ${JSON.stringify(path)} || !window.__stallNextBody) return nativeFetch(input, init);
+      window.__stallNextBody = false;
+      const response = await nativeFetch(input, init);
+      await response.body?.cancel();
+      let controller;
+      const body = new ReadableStream({ start(value) { controller = value; } });
+      const abort = () => controller.error(new DOMException('controlled response body abort', 'AbortError'));
+      if (init.signal?.aborted) abort();
+      else init.signal?.addEventListener('abort', abort, { once: true });
+      window.__stalledBodyController = controller;
+      window.__stalledBody = { path: pathname, status: response.status };
+      return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    };
+    window.__stallNextBody = true;
+  })()`);
+  const stalledBodyReady = path => cdp.evaluate(`window.__stalledBody?.path === ${JSON.stringify(path)} && window.__stalledBody.status === 200`);
+  const abortStalledBody = () => cdp.evaluate(`window.__stalledBodyController.error(new DOMException('controlled response body abort', 'AbortError'))`);
+
+  await record('panel-workspace-target-switch-stale-frame-and-cast-cleanup', true, async () => {
+    let held = null;
+    let holdA = false;
+    let wrongTarget = false;
+    let aRequests = 0;
+    let bRequests = 0;
+    const stopped = [];
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets }); return true; }
+      if (url.pathname === '/api/panel/browser/cast/stop') {
+        stopped.push(stopBody(request)); await fulfill(cdp, request, { stopped: true }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/screenshot') {
+        await fulfill(cdp, request, frame('target-b', 'c2NyZWVuc2hvdA==', false)); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') {
+        const target = url.searchParams.get('target');
+        if (target === 'target-a') {
+          aRequests += 1;
+          if (holdA) { held = request; return true; }
+          await fulfill(cdp, request, frame(target, 'Zmlyc3QtYS0=')); return true;
+        }
+        if (target === 'target-b') {
+          bRequests += 1;
+          await fulfill(cdp, request, frame(wrongTarget ? 'target-a' : target, wrongTarget ? 'd3JvbmctZnJhbWU=' : 'Zmlyc3QtYg==')); return true;
+        }
+      }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-tab')?.getAttribute('aria-selected') === 'true'`, 'Follow did not open Browser for target-switch fixture');
+      await cdp.until(`document.querySelectorAll('#browser-targets option').length === 2`, 'controlled browser targets were not listed');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'initial target A cast was not rendered');
+      holdA = true;
+      await waitFor(() => !!held, 'old target cast was not held for stale-response check');
+      await cdp.evaluate(`document.querySelector('#browser-targets').value='target-b';document.querySelector('#browser-targets').dispatchEvent(new Event('change',{bubbles:true}))`);
+      await waitFor(() => stopped.includes('target-a'), 'target change did not stop old-target cast');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-b'`, 'new target B cast was not rendered');
+      const browserSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
+        expectation: panelSemanticExpectation(presets, { view: 'browser', selection: 'machine', settledBrowser: true }),
+        detail: 'populated Browser semantic acceptance failed' });
+      const retired = held; held = null; holdA = false;
+      await fulfill(cdp, retired, frame('target-a', 'c3RhbGUtZnJhbWU='));
+      await delay(150);
+      requireThat((await browserObservation(cdp)).frameTarget === 'target-b', 'late target A frame replaced target B');
+      const aAtSwitch = aRequests;
+      wrongTarget = true;
+      const bBeforeWrong = bRequests;
+      await waitFor(() => bRequests > bBeforeWrong, 'wrong-target cast probe was not requested');
+      requireThat((await browserObservation(cdp)).frameTarget === 'target-b', 'mismatched cast target was rendered');
+      wrongTarget = false;
+      await delay(500);
+      requireThat(aRequests === aAtSwitch, 'old target A kept polling after target change');
+      await click(cdp, '#terminal-tab');
+      await waitFor(() => stopped.filter(target => target === 'target-b').length >= 1, 'pane hide did not stop target B cast');
+      const bAtHide = bRequests;
+      await delay(500);
+      requireThat(bRequests === bAtHide, 'hidden Browser pane kept polling cast');
+      await click(cdp, '#browser-tab');
+      await waitFor(() => bRequests > bAtHide, 'Browser did not resume selected-target cast when shown');
+      await cdp.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide'))`);
+      await waitFor(() => stopped.filter(target => target === 'target-b').length >= 2, 'pagehide did not stop selected-target cast');
+      return { oldTargetStoppedOnSwitch: true, staleFrameRejected: true, mismatchedTargetRejected: true,
+        oldTargetPollingStopped: true, paneHideStoppedCast: true, pagehideStoppedCast: true, semantic: browserSemantic };
+    } finally {
+      if (held) await cdp.send('Fetch.failRequest', { requestId: held.requestId, errorReason: 'Aborted' });
+      network.handler = null;
+    }
+  });
+
+  await record('panel-workspace-cast-error-screenshot-fallback', true, async () => {
+    let castRequests = 0;
+    let failCast = false;
+    const screenshotTimes = [];
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [targets[0]] }); return true; }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      if (url.pathname === '/api/panel/browser/cast') {
+        castRequests += 1;
+        if (failCast) { await fulfill(cdp, request, { error: 'controlled_cast_unavailable' }, 502); return true; }
+        await fulfill(cdp, request, frame('target-a', 'Zmlyc3QtYg==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/screenshot') {
+        screenshotTimes.push(Date.now());
+        await fulfill(cdp, request, frame('target-a', 'c2NyZWVuc2hvdA==', false)); return true;
+      }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'cast fixture did not render before failure');
+      failCast = true;
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Screenshot fallback')`, 'cast error did not label screenshot fallback');
+      await waitFor(() => screenshotTimes.length >= 1, 'cast error did not request a screenshot');
+      const firstCount = screenshotTimes.length;
+      await delay(700);
+      requireThat(screenshotTimes.length === firstCount, 'screenshot fallback polled faster than the 1500 ms bound');
+      await waitFor(() => screenshotTimes.length >= 2, 'screenshot fallback did not continue polling', 4000);
+      requireThat(screenshotTimes[1] - screenshotTimes[0] >= 1400, 'screenshot fallback interval was below its bounded rate');
+      const observed = await browserObservation(cdp);
+      requireThat(observed.frameTarget === 'target-a' && observed.stream === 'false', 'screenshot fallback lost target provenance or stream label');
+      return { castErrorLabelled: true, screenshotFallbackRendered: true, minimumIntervalMs: screenshotTimes[1] - screenshotTimes[0], castRequests };
+    } finally { network.handler = null; }
+  });
+
+  await record('panel-workspace-browser-close-failure-retains-target', true, async () => {
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [targets[0]] }); return true; }
+      if (url.pathname === '/api/panel/browser/close') {
+        await fulfill(cdp, request, { error: 'controlled_close_failed' }, 503); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') {
+        await fulfill(cdp, request, frame('target-a', 'Zmlyc3QtYQ==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'close-failure fixture did not render target A');
+      const before = await browserObservation(cdp);
+      await click(cdp, '#browser-close');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('controlled_close_failed')`, 'failed Close did not show its refusal');
+      const after = await browserObservation(cdp);
+      requireThat(after.selectedTarget === 'target-a' && after.targets.length === 1
+        && after.frameTarget === 'target-a' && after.frameSource === before.frameSource, 'failed Close discarded the selected target or frame');
+      return { failedCloseVisible: true, targetRetained: true, frameRetained: true };
+    } finally { network.handler = null; }
+  });
+
+  await record('panel-workspace-browser-stop-failure-retains-target', true, async () => {
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [targets[0]] }); return true; }
+      if (url.pathname === '/api/panel/browser/stop') {
+        await fulfill(cdp, request, { error: 'controlled_stop_failed' }, 503); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') {
+        await fulfill(cdp, request, frame('target-a', 'Zmlyc3QtYQ==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'stop-failure fixture did not render target A');
+      const before = await browserObservation(cdp);
+      await click(cdp, '#browser-stop');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('controlled_stop_failed')`, 'failed Stop did not show its refusal');
+      const after = await browserObservation(cdp);
+      requireThat(after.selectedTarget === 'target-a' && after.targets.length === 1
+        && after.frameTarget === 'target-a' && after.frameSource === before.frameSource, 'failed Stop discarded the selected target or frame');
+      return { failedStopVisible: true, targetRetained: true, frameRetained: true };
+    } finally { network.handler = null; }
+  });
+
+  await record('panel-workspace-browser-held-stop-serializes-open', true, async () => {
+    let heldStop = null;
+    let openRequests = 0;
+    let listRequests = 0;
+    let openBody = null;
+    let listed = [targets[0]];
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { listRequests += 1; await fulfill(cdp, request, { targets: listed }); return true; }
+      if (url.pathname === '/api/panel/browser/open') {
+        openRequests += 1;
+        const body = JSON.parse(request.request.postData || '{}');
+        openBody = body;
+        listed = [targets[0], { id: 'target-b', title: 'Target B', url: body.url, type: 'page' }];
+        await fulfill(cdp, request, { target: 'target-b', url: body.url }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/stop') { heldStop = request; return true; }
+      if (url.pathname === '/api/panel/browser/cast') {
+        const target = url.searchParams.get('target');
+        await fulfill(cdp, request, frame(target, target === 'target-a' ? 'Zmlyc3QtYQ==' : 'Zmlyc3QtYg==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'late-Stop fixture did not render target A');
+      await cdp.until(`document.querySelector('#browser-address')?.value === 'https://a.test'`, 'the untouched Address did not prefill the selected tab');
+      requireThat(await cdp.evaluate(`document.querySelector('#browser-address-hint')?.textContent === ''`), 'an untouched Address must not announce a pending edit');
+      await click(cdp, '#browser-stop');
+      await waitFor(() => !!heldStop, 'Stop response was not held');
+      // Real operator input, not a value assignment: CDP inserts the text so the panel's input
+      // listener runs the production guard (a programmatic .value assignment fires no input event).
+      const typedUrl = 'https://b.test/open';
+      await cdp.evaluate(`(() => { const input = document.querySelector('#browser-address'); input.focus(); input.select(); })()`);
+      await cdp.send('Input.insertText', { text: typedUrl });
+      await cdp.until(`document.querySelector('#browser-address')?.value === ${JSON.stringify(typedUrl)}`, 'real CDP input did not reach the Address field');
+      await cdp.until(`document.querySelector('#browser-address-hint')?.textContent.includes('edited')`, 'a real operator edit did not fill the described cue');
+      // A live target-list render (leaving and re-entering the Browser pane lists targets) must not
+      // overwrite the edit, and the pending-edit cue must survive it.
+      const beforeList = listRequests;
+      await click(cdp, '#terminal-tab');
+      await click(cdp, '#browser-tab');
+      await waitFor(() => listRequests > beforeList, 'Browser pane re-entry did not request a live target list');
+      await cdp.until(`document.querySelector('#browser-address')?.value === ${JSON.stringify(typedUrl)}`, 'a live target-list render overwrote the edited Address', 3000);
+      requireThat(await cdp.evaluate(`document.querySelector('#browser-address-hint')?.textContent.includes('edited')`), 'a live render cleared the pending-edit cue');
+      await click(cdp, '#browser-open');
+      await delay(350);
+      requireThat(openRequests === 0, 'Open request was sent before the held Stop settled');
+      await fulfill(cdp, heldStop, { stopped: true }); heldStop = null;
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-b'`, 'queued Open did not proceed after Stop settled');
+      requireThat(openBody?.url === typedUrl, 'the queued Open did not submit the typed Address');
+      requireThat(await cdp.evaluate(`document.querySelector('#browser-address-hint')?.textContent === ''`), 'a successful Open did not release the pending-edit cue');
+      const opened = await browserObservation(cdp);
+      await delay(250);
+      const after = await browserObservation(cdp);
+      requireThat(after.selectedTarget === 'target-b' && after.targets.length === 2
+        && after.frameTarget === 'target-b' && after.frameSource === opened.frameSource, 'late Stop completion cleared Open\'s newly selected target or frame');
+      requireThat(after.address === typedUrl, 'the released Address must keep the submitted text when the selected tab carries it');
+      return { realKeyboardInput: true, liveRenderKeptEdit: true, cueFilled: true, submitReleased: true,
+        openDeferredUntilStopSettled: true, queuedOpenProceeded: true, newTargetAndFrameRetained: true };
+    } finally {
+      if (heldStop) await cdp.send('Fetch.failRequest', { requestId: heldStop.requestId, errorReason: 'Aborted' });
+      network.handler = null;
+    }
+  });
+
+  await record('panel-workspace-cast-generation-owned-inflight', true, async () => {
+    let heldA = null;
+    let heldB = null;
+    let holdA = false;
+    let holdB = false;
+    let aRequests = 0;
+    let bRequests = 0;
+    let listRefreshes = 0;
+    let navigateListComplete = false;
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') {
+        listRefreshes += 1;
+        await fulfill(cdp, request, { targets });
+        if (listRefreshes >= 2) navigateListComplete = true;
+        return true;
+      }
+      if (url.pathname === '/api/panel/browser/navigate') { await fulfill(cdp, request, { navigated: true }); return true; }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      if (url.pathname === '/api/panel/browser/cast') {
+        const target = url.searchParams.get('target');
+        if (target === 'target-a') {
+          aRequests += 1;
+          if (holdA) { heldA = request; return true; }
+          await fulfill(cdp, request, frame(target, 'Zmlyc3QtYS0=')); return true;
+        }
+        if (target === 'target-b') {
+          bRequests += 1;
+          if (holdB) { heldB = request; return true; }
+          await fulfill(cdp, request, frame(target, 'Zmlyc3QtYg==')); return true;
+        }
+      }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'generation fixture did not render target A');
+      holdA = true;
+      await waitFor(() => !!heldA, 'target A cast was not held');
+      await cdp.evaluate(`document.querySelector('#browser-targets').value='target-b';document.querySelector('#browser-targets').dispatchEvent(new Event('change',{bubbles:true}))`);
+      holdB = true;
+      await waitFor(() => !!heldB, 'target B cast was not held');
+      await click(cdp, '#browser-navigate');
+      await waitFor(() => navigateListComplete, 'Navigate did not refresh the target list');
+      await fulfill(cdp, heldA, frame('target-a', 'c3RhbGUtYQ==')); heldA = null; holdA = false;
+      await delay(650);
+      requireThat(bRequests === 1, 'retired target A completion allowed an overlapping target B cast request');
+      await fulfill(cdp, heldB, frame('target-b', 'aGVsZC1i')); heldB = null; holdB = false;
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-b'`, 'held target B frame was not rendered after release');
+      await waitFor(() => bRequests >= 2, 'target B cast loop did not resume after its owned request completed');
+      return { retiredRequestIsolated: true, noOverlappingTargetBPolls: true, targetBLoopResumed: true,
+        targetARequests: aRequests, targetBRequests: bRequests };
+    } finally {
+      if (heldA) await cdp.send('Fetch.failRequest', { requestId: heldA.requestId, errorReason: 'Aborted' });
+      if (heldB) await cdp.send('Fetch.failRequest', { requestId: heldB.requestId, errorReason: 'Aborted' });
+      network.handler = null;
+    }
+  });
+
+  await record('panel-workspace-browser-held-refresh-does-not-block-stop', true, async () => {
+    let heldList = null;
+    let holdList = false;
+    let stopRequests = 0;
+    let listed = [targets[0]];
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') {
+        if (holdList) { heldList = request; return true; }
+        await fulfill(cdp, request, { targets: listed }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/open') {
+        listed = [targets[0], { id: 'target-b', title: 'Target B', url: 'https://b.test/open', type: 'page' }];
+        await fulfill(cdp, request, { target: 'target-b', url: 'https://b.test/open' }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/stop') {
+        stopRequests += 1;
+        await fulfill(cdp, request, { stopped: true }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') {
+        const target = url.searchParams.get('target');
+        await fulfill(cdp, request, frame(target, target === 'target-a' ? 'Zmlyc3QtYQ==' : 'Zmlyc3QtYg==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'held-refresh fixture did not render target A');
+      holdList = true;
+      await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/open'`);
+      await click(cdp, '#browser-open');
+      await waitFor(() => !!heldList, 'Open target-list refresh was not held');
+      await click(cdp, '#browser-stop');
+      await delay(400);
+      requireThat(stopRequests === 1, 'Stop was blocked behind the held target-list refresh');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Browser stopped')`, 'Stop did not complete while target-list refresh was held');
+      const stale = heldList; heldList = null;
+      await fulfill(cdp, stale, { targets: listed });
+      await delay(250);
+      const after = await browserObservation(cdp);
+      requireThat(after.targets.length === 0 && after.selectedTarget === '' && after.frameSource === ''
+        && after.status.includes('Browser stopped'), 'late target-list refresh restored old targets or frame after Stop');
+      return { stopBypassedHeldRefresh: true, staleListIgnoredAfterStop: true };
+    } finally {
+      if (heldList && cdp.paused.has(heldList.requestId)) {
+        await cdp.send('Fetch.failRequest', { requestId: heldList.requestId, errorReason: 'Aborted' });
+      }
+      network.handler = null;
+    }
+  });
+
+  await record('panel-workspace-browser-list-body-timeout-is-failure', true, async () => {
+    let listed = [targets[0]];
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: listed }); return true; }
+      if (url.pathname === '/api/panel/browser/open') {
+        listed = [targets[0], { id: 'target-b', title: 'Target B', url: 'https://b.test/open', type: 'page' }];
+        await fulfill(cdp, request, { target: 'target-b', url: 'https://b.test/open' }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') {
+        const target = url.searchParams.get('target');
+        await fulfill(cdp, request, frame(target, target === 'target-a' ? 'Zmlyc3QtYQ==' : 'Zmlyc3QtYg==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'list-body-timeout fixture did not render target A');
+      const before = await browserObservation(cdp);
+      await stallNextResponseBody('/api/panel/browser');
+      await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/open'`);
+      await click(cdp, '#browser-open');
+      await waitFor(() => stalledBodyReady('/api/panel/browser'), 'target-list response headers were not received before the body stall');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Browser unavailable')`, 'timed-out target-list body did not show failure', 7000);
+      const after = await browserObservation(cdp);
+      requireThat(after.status.includes('request timed out'), 'timed-out target-list body lost its timeout diagnosis');
+      requireThat(after.selectedTarget === 'target-a' && after.targets.length === 1
+        && after.frameTarget === 'target-a' && after.frameSource === before.frameSource,
+        'timed-out target-list body ran successful rendering and discarded the last target or frame');
+      return { headersReceivedBeforeBodyStall: true, listBodyTimeoutVisible: true, lastTargetAndFrameRetained: true };
+    } finally { network.handler = null; }
+  });
+
+  await record('panel-workspace-browser-action-body-abort-is-failure', true, async () => {
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [targets[0]] }); return true; }
+      if (url.pathname === '/api/panel/browser/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      if (url.pathname === '/api/panel/browser/cast') { await fulfill(cdp, request, frame('target-a', 'Zmlyc3QtYQ==')); return true; }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'action-body-abort fixture did not render target A');
+      const before = await browserObservation(cdp);
+      await stallNextResponseBody('/api/panel/browser/stop');
+      await click(cdp, '#browser-stop');
+      await waitFor(() => stalledBodyReady('/api/panel/browser/stop'), 'Stop response headers were not received before the body stall');
+      await delay(200);
+      requireThat((await browserObservation(cdp)).status === 'Working…', 'Stop success ran before its response body settled');
+      await abortStalledBody();
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.startsWith('Browser action failed:')`, 'aborted Stop response body was reported as success', 3000);
+      const after = await browserObservation(cdp);
+      requireThat(after.selectedTarget === 'target-a' && after.targets.length === 1
+        && after.frameTarget === 'target-a' && after.frameSource === before.frameSource,
+        'aborted Stop response body ran success cleanup and discarded the target or frame');
+      return { headersReceivedBeforeBodyStall: true, actionBodyAbortVisible: true, successCleanupSkipped: true };
+    } finally { network.handler = null; }
+  });
+
+  await record('panel-workspace-browser-held-open-delays-stop-until-settled', true, async () => {
+    let heldOpen = null;
+    let stopRequests = 0;
+    let stopRequestAt = null;
+    let listed = [targets[0]];
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: listed }); return true; }
+      if (url.pathname === '/api/panel/browser/open') { heldOpen = request; return true; }
+      if (url.pathname === '/api/panel/browser/stop') {
+        stopRequests += 1;
+        stopRequestAt = Date.now();
+        await fulfill(cdp, request, { stopped: true }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') { await fulfill(cdp, request, frame('target-a', 'Zmlyc3QtYQ==')); return true; }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'held-Open fixture did not render target A');
+      await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/held-open'`);
+      await click(cdp, '#browser-open');
+      await waitFor(() => !!heldOpen, 'Open action was not held');
+      await click(cdp, '#browser-stop');
+      const heldSince = Date.now();
+      await delay(10_500);
+      requireThat(stopRequests === 0, 'Stop was sent before the held Open actually settled');
+      requireThat((await browserObservation(cdp)).status === 'Working…', 'held Open stopped waiting for its real response after the former action timeout');
+      listed = [targets[0], { id: 'target-b', title: 'Target B', url: 'https://b.test/held-open', type: 'page' }];
+      const openSettledAt = Date.now();
+      await fulfill(cdp, heldOpen, { target: 'target-b', url: 'https://b.test/held-open' });
+      heldOpen = null;
+      await waitFor(() => stopRequests === 1, 'queued Stop did not proceed after Open actually settled');
+      requireThat(stopRequestAt >= openSettledAt, 'Stop reached the router before the held Open response was released');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Browser stopped')`, 'queued Stop did not finish after Open settled');
+      return { stopDeferredUntilOpenSettled: true, openHeldMs: openSettledAt - heldSince,
+        stopSentAfterOpenSettled: true, queueResumedAfterRealResponse: true };
+    } finally {
+      if (heldOpen && cdp.paused.has(heldOpen.requestId)) {
+        await cdp.send('Fetch.failRequest', { requestId: heldOpen.requestId, errorReason: 'Aborted' });
+      }
+      network.handler = null;
+    }
+  });
+
+  await record('panel-workspace-browser-list-timeout-is-visible', true, async () => {
+    let heldList = null;
+    let holdList = false;
+    let stopRequests = 0;
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/workspace') { await fulfill(cdp, request, workspace); return true; }
+      if (url.pathname === '/api/panel/browser') {
+        if (holdList) { heldList = request; return true; }
+        await fulfill(cdp, request, { targets: [targets[0]] }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/open') { await fulfill(cdp, request, { target: 'target-b', url: 'https://b.test/open' }); return true; }
+      if (url.pathname === '/api/panel/browser/stop') {
+        stopRequests += 1;
+        await fulfill(cdp, request, { stopped: true }); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast') {
+        const target = url.searchParams.get('target');
+        await fulfill(cdp, request, frame(target, target === 'target-a' ? 'Zmlyc3QtYQ==' : 'Zmlyc3QtYg==')); return true;
+      }
+      if (url.pathname === '/api/panel/browser/cast/stop') { await fulfill(cdp, request, { stopped: true }); return true; }
+      return false;
+    };
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'list-timeout fixture did not render target A');
+      holdList = true;
+      await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/open'`);
+      await click(cdp, '#browser-open');
+      await waitFor(() => !!heldList, 'target-list timeout request was not held');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Browser unavailable')`, 'held target-list request did not fail within its explicit bound', 7000);
+      await click(cdp, '#browser-stop');
+      await waitFor(() => stopRequests === 1, 'target-list timeout left the Browser action queue blocked');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Browser stopped')`, 'Stop did not complete after target-list timeout');
+      return { listTimeoutVisible: true, queueUsableAfterListTimeout: true };
+    } finally {
+      if (heldList && cdp.paused.has(heldList.requestId)) {
+        await cdp.send('Fetch.failRequest', { requestId: heldList.requestId, errorReason: 'Aborted' });
+      }
+      network.handler = null;
+    }
+  });
+
+  await record('panel-workspace-browser', false, async () => {
+    let openedUrl = '';
+    let navigated = null;
+    let stopped = false;
+    network.handler = async request => {
+      const url = new URL(request.request.url);
+      if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
+      if (url.pathname === '/api/panel/browser/open') openedUrl = JSON.parse(request.request.postData || '{}').url;
+      if (url.pathname === '/api/panel/browser/navigate') navigated = JSON.parse(request.request.postData || '{}');
+      return false;
+    };
+    const html = (label, color) => `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>${label}</title><body style="margin:0;background:${color};color:white;font:48px sans-serif"><h1>${label}</h1><p>real device browser cast</p></body>`)}`;
+    const actionEvents = [];
+    const actionRequestIds = new Map();
+    const actionName = path => path === '/api/panel/browser/stop' ? 'stop'
+      : path === '/api/panel/browser/open' ? 'open' : null;
+    const removeActionRequest = cdp.on('Network.requestWillBeSent', event => {
+      const action = actionName(new URL(event.request.url).pathname);
+      if (!action) return;
+      actionRequestIds.set(event.requestId, action);
+      actionEvents.push(`request:${action}`);
+    });
+    const removeActionResponse = cdp.on('Network.responseReceived', event => {
+      const action = actionRequestIds.get(event.requestId);
+      if (action) actionEvents.push(`response:${action}`);
+    });
+    try {
+      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await click(cdp, '#browser-tab');
+      // A fresh registry may expose only Chrome's filtered new-tab page. Open the real fixture
+      // target first instead of requiring an internal page to survive the panel's target filter.
+      await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(html('Workspace cast A', '#b91c1c'))}`);
+      await click(cdp, '#browser-open');
+      await cdp.until(`[...document.querySelectorAll('#browser-targets option')].some(option => option.textContent.includes('Workspace cast A'))`, 'Open new tab did not list the real target');
+      requireThat(openedUrl.includes('Workspace%20cast%20A') || openedUrl.includes('Workspace cast A'), 'Open new tab did not send the entered address');
+      const target = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].find(option => option.textContent.includes('Workspace cast A')).value`);
+      await cdp.evaluate(`document.querySelector('#browser-targets').value=${JSON.stringify(target)};document.querySelector('#browser-targets').dispatchEvent(new Event('change',{bubbles:true}))`);
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === ${JSON.stringify(target)} && document.querySelector('#browser-frame')?.src.startsWith('data:image/jpeg;base64,')`, 'real target A cast frame was not rendered');
+      const first = await browserObservation(cdp);
+      await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(html('Workspace cast B', '#1d4ed8'))}`);
+      await click(cdp, '#browser-navigate');
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === ${JSON.stringify(target)} && document.querySelector('#browser-frame')?.src.startsWith('data:image/jpeg;base64,') && document.querySelector('#browser-frame')?.src !== ${JSON.stringify(first.frameSource)}`, 'real browser page change did not produce a distinct cast frame');
+      const second = await browserObservation(cdp);
+      requireThat(navigated?.target === target && navigated?.url.includes('Workspace%20cast%20B'), 'Navigate did not send the selected target and entered address');
+      await click(cdp, '#browser-close');
+      // A DOM invariant, not a delay: the closed tab is gone from the target chooser only after the
+      // Close settle's own target-list render applied. Proceeding while a pre-Close list request is
+      // still in flight would let that render prefill the Address field again after the test types
+      // the marker address below, and the rapid Open would submit the old URL.
+      await cdp.until(`![...document.querySelectorAll('#browser-targets option')].some(option => option.value === ${JSON.stringify(target)})`, 'Close tab did not remove the real target');
+      const markerUrl = html('Workspace action order marker', '#065f46');
+      openedUrl = '';
+      actionEvents.length = 0;
+      actionRequestIds.clear();
+      await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(markerUrl)}`);
+      await click(cdp, '#browser-stop');
+      await click(cdp, '#browser-open');
+      // The interaction's premise is that Open submits the address it just typed. The panel is a
+      // live view: every target-list render prefills Address from the selected tab, so a render that
+      // still carries the pre-Stop tab can replace this URL before Open reads it, and then the marker
+      // tab is never opened. Pin the premise on the wire instead of inferring it from the list.
+      await waitFor(() => openedUrl !== '', 'rapid Stop→Open did not submit its Open request');
+      requireThat(openedUrl === markerUrl, 'rapid Stop→Open submitted an address other than the entered marker address');
+      await cdp.until(`[...document.querySelectorAll('#browser-targets option')].some(option => option.textContent.includes('Workspace action order marker'))`, 'rapid Stop→Open did not list the real marker target');
+      const markerTarget = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].find(option => option.textContent.includes('Workspace action order marker')).value`);
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === ${JSON.stringify(markerTarget)}`, 'rapid Stop→Open did not cast the real marker target');
+      const auditEnd = Date.now() + 10000;
+      let browserAudit = [];
+      while (Date.now() < auditEnd) {
+        browserAudit = await cdp.evaluate(`(async () => {
+          const response = await fetch('/api/activity?limit=200', { headers: { 'x-summrise-panel': document.querySelector('meta[name="summrise-panel"]').content } });
+          if (!response.ok) return [];
+          const answer = await response.json();
+          return (answer.rows || []).filter(row => row.tool === 'browser.shutdown' || row.tool === 'browser.open')
+            .map(row => ({ tool: row.tool, seq: row.seq, end_seq: row.end_seq, status: row.status })).slice(-6);
+        })()`);
+        const stopIndex = browserAudit.map(row => row.tool).lastIndexOf('browser.shutdown');
+        if (stopIndex >= 0 && browserAudit.slice(stopIndex + 1).some(row => row.tool === 'browser.open' && row.status === 'ok')) break;
+        await delay(100);
+      }
+      const stopIndex = browserAudit.map(row => row.tool).lastIndexOf('browser.shutdown');
+      const stopAudit = stopIndex >= 0 ? browserAudit[stopIndex] : null;
+      const openAudit = stopIndex >= 0 ? browserAudit.slice(stopIndex + 1).find(row => row.tool === 'browser.open' && row.status === 'ok') : null;
+      requireThat(stopAudit?.status === 'ok' && openAudit && Number.isFinite(stopAudit.end_seq)
+        && stopAudit.end_seq < openAudit.seq, 'real router audit did not serialize Stop end before the subsequent Open begin');
+      requireThat(JSON.stringify(actionEvents) === JSON.stringify(['request:stop', 'response:stop', 'request:open', 'response:open']),
+        'real router network actions were not serialized in click order');
+      await click(cdp, '#browser-stop');
+      await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Browser stopped')`, 'final real Browser shutdown did not complete');
+      stopped = true;
+      return { realBrowser: true, target, distinctCastFrames: 2,
+        firstFrameSha256: createHash('sha256').update(first.frameSource).digest('hex'),
+        secondFrameSha256: createHash('sha256').update(second.frameSource).digest('hex'),
+        pageChangedBetweenFrames: true, openNavigateCloseStopExercised: true,
+        rapidStopOpenSerialized: true, networkActionOrder: actionEvents,
+        auditStopEndSeq: stopAudit.end_seq, auditOpenBeginSeq: openAudit.seq, markerTarget };
+    } finally {
+      removeActionRequest(); removeActionResponse();
+      if (!stopped) await cdp.evaluate(`fetch('/api/panel/browser/stop',{method:'POST',headers:{'x-summrise-panel':document.querySelector('meta[name="summrise-panel"]').content,'content-type':'application/json'},body:JSON.stringify({session:'machine'})}).catch(()=>{})`);
+      network.handler = null;
+    }
+  });
+}
+
 async function activityInteractions({ cdp, baseUrl, live, record, network, runDir }) {
   await record('session-goal-current-history-and-deep-links', false, async () => {
     requireThat(Array.isArray(live.sessionIds) && live.sessionIds.length >= 2, 'live session metadata missing');
@@ -1341,6 +3177,119 @@ async function activityInteractions({ cdp, baseUrl, live, record, network, runDi
       network.handler = null;
     }
   });
+  await record('activity-abort-native-post-and-closed-record', true, async () => {
+    // The save-disabled recovery action is the only destructive control on the page: the test
+    // exercises the real native form (no JavaScript), the panel token it carries, the refusal the
+    // device answers, and the closed record it leaves on the next render.
+    const waitForDocument = async (pathname, predicate, detail) => {
+      const end = Date.now() + 10000;
+      while (Date.now() < end) {
+        try {
+          if (await cdp.evaluate(`location.pathname === ${JSON.stringify(pathname)} && (${predicate})`)) return;
+        } catch {
+          // The execution context is replaced while the form POST's response becomes a document.
+        }
+        await delay(60);
+      }
+      throw new Error(detail);
+    };
+    // The seed leaves the second session's transaction working; its own URL keeps the entry
+    // expanded, so the capture does not depend on which session the fallback rule selects.
+    const workingSession = live.sessionIds[1];
+    const workingTxn = live.txnIds[1];
+    requireThat(workingSession && workingTxn, 'the live seed does not expose its working transaction');
+    const workingUrl = new URL('/activity', baseUrl);
+    workingUrl.searchParams.set('session', workingSession);
+    workingUrl.searchParams.set('txn', workingTxn);
+    await navigate(cdp, workingUrl.href);
+    await cdp.until(`!!document.querySelector('#ledger form.txn-abort button[type="submit"]')`, 'the working transaction does not offer its native abort control');
+    const contract = await cdp.evaluate(`(() => {
+      const form = document.querySelector('#ledger form.txn-abort');
+      const token = form?.querySelector('input[name="panel_token"]')?.value || '';
+      const action = form ? new URL(form.action) : null;
+      const entry = document.querySelector('#ledger .ledger-entry[data-expanded="true"]');
+      return {
+        method: form?.method?.toUpperCase() || '',
+        path: action?.pathname || '',
+        token,
+        meta: document.querySelector('meta[name="summrise-panel"]')?.content || '',
+        txn: entry?.dataset.txn || '',
+        session: document.querySelector('#ledger')?.dataset.session || '',
+        state: entry?.dataset.state || '',
+      };
+    })()`);
+    requireThat(contract.method === 'POST' && contract.state === 'working', 'the working transaction does not offer its native abort POST');
+    requireThat(contract.txn === workingTxn && contract.session === workingSession,
+      'the abort form is not the seeded working transaction');
+    requireThat(contract.txn && contract.path === '/api/panel/txns/' + contract.txn + '/abort', 'the abort form does not post its own transaction endpoint');
+    requireThat(contract.session && contract.token === contract.meta && /^[0-9a-f]{64}$/.test(contract.token),
+      'the abort form does not carry the page panel token');
+    const reviewUrl = new URL('/activity', baseUrl);
+    reviewUrl.searchParams.set('session', contract.session);
+    reviewUrl.searchParams.set('txn', contract.txn);
+
+    // A controlled refusal answers the real POST: the refusal is surfaced as its JSON document and
+    // the transaction is still working when the page returns, because nothing was closed.
+    let refused = null;
+    network.handler = async event => {
+      if (event.request.method !== 'POST' || new URL(event.request.url).pathname !== contract.path) return false;
+      const headers = event.request.headers || {};
+      refused = { method: event.request.method, path: new URL(event.request.url).pathname,
+        contentType: Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1] || '',
+        postData: event.request.postData || '' };
+      await fulfill(cdp, event, { error: 'unauthorized' }, 403); return true;
+    };
+    try {
+      await click(cdp, '#ledger form.txn-abort button[type="submit"]');
+      await waitForDocument(contract.path, "document.body && document.body.textContent.includes('unauthorized')",
+        'the controlled abort refusal was not surfaced');
+    } finally { network.handler = null; }
+    requireThat(refused && refused.method === 'POST' && refused.path === contract.path,
+      'the abort control did not submit the native form POST');
+    // The native form body is the contract: exactly one urlencoded `panel_token` field. (CDP does
+    // not always expose the request content-type header, so the shape of the body is asserted
+    // rather than that header; the recorded `contentType` is diagnostics only.)
+    const refusedFields = [...new URLSearchParams(refused.postData).entries()];
+    requireThat(refusedFields.length === 1 && refusedFields[0][0] === 'panel_token'
+      && refusedFields[0][1] === contract.token,
+    'the abort form POST did not carry exactly its panel token field');
+    await navigate(cdp, reviewUrl.href);
+    await cdp.until(`(() => {
+      const entry = document.querySelector('#ledger .ledger-entry[data-txn="' + ${JSON.stringify(contract.txn)} + '"]');
+      return !!entry && entry.getAttribute('data-state') === 'working' && !!document.querySelector('form.txn-abort');
+    })()`, 'a refused abort closed the working record');
+
+    // The accepted POST is observed on the wire and answered by the device: the record closes, and
+    // the page it returns to shows the aborted receipt and no abort control.
+    let accepted = null;
+    network.handler = async event => {
+      if (event.request.method !== 'POST' || new URL(event.request.url).pathname !== contract.path) return false;
+      accepted = { method: event.request.method, postData: event.request.postData || '' };
+      return false; // observe only; the device's own handler answers this one
+    };
+    try {
+      await click(cdp, '#ledger form.txn-abort button[type="submit"]');
+      await waitForDocument(contract.path, `document.body && document.body.textContent.includes('"state":"aborted"') && document.body.textContent.includes('"txn":"' + ${JSON.stringify(contract.txn)} + '"')`,
+        'the accepted abort did not answer its aborted receipt');
+    } finally { network.handler = null; }
+    requireThat(accepted && accepted.method === 'POST' && accepted.postData === 'panel_token=' + contract.token,
+      'the accepted abort did not post the same native contract');
+    await navigate(cdp, reviewUrl.href);
+    await cdp.until(`(() => {
+      const entry = document.querySelector('#ledger .ledger-entry[data-txn="' + ${JSON.stringify(contract.txn)} + '"]');
+      return !!entry && entry.getAttribute('data-state') === 'aborted' && !document.querySelector('form.txn-abort');
+    })()`, 'the aborted transaction is not shown closed on the page');
+    const closed = await cdp.evaluate(`(() => {
+      const entry = document.querySelector('#ledger .ledger-entry[data-txn="' + ${JSON.stringify(contract.txn)} + '"]');
+      return { state: entry.getAttribute('data-state'), text: entry.textContent,
+        receipt: !!entry.querySelector('.ledger-receipt-link'), abortForm: !!document.querySelector('form.txn-abort') };
+    })()`);
+    requireThat(/Aborted\./.test(closed.text) && closed.text.includes('Reason: ended from the device panel')
+      && /Observed/.test(closed.text) && closed.receipt,
+      'the closed entry does not show its aborted receipt');
+    return { nativePost: true, tokenField: true, refusalSurfaced: true, refusalKeptWorking: true,
+      acceptedState: closed.state, closedOnPage: true, receiptUpdated: true };
+  });
 }
 
 export async function main(args = process.argv.slice(2)) {
@@ -1353,7 +3302,14 @@ export async function main(args = process.argv.slice(2)) {
     // All thrown messages are our bounded diagnostics, never raw CDP/fetch/private server payloads.
     const known = error instanceof MissingBrowser || error.message === USAGE
       || /^(base URL|manifest |invalid |incomplete |missing live|Rust fixture|accessibility helper|Chromium|Node with)/.test(error.message);
-    console.error(known ? error.message : 'device UI browser acceptance failed; no full acceptance result');
+    if (known) console.error(error.message);
+    else {
+      const diagnostic = commandDiagnostic(error);
+      const cleanup = Array.isArray(error.cleanupFailures) ? error.cleanupFailures.slice(0, 4)
+        .map(item => ({ step: item.step, error: commandDiagnostic(item.error || {}) })) : [];
+      console.error('device UI browser acceptance failed; no full acceptance result',
+        JSON.stringify({ diagnostic, cleanup }));
+    }
     return error instanceof MissingBrowser ? 2 : 1;
   }
 }

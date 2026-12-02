@@ -23,13 +23,41 @@
 //! looks like an alias (`backup~1.txt`) is refused for the same reason: the sandbox will not guess
 //! whether the OS would map it to another file.
 
+use cap_std::fs::Dir as CapDir;
+#[cfg(test)]
+use std::cell::RefCell;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// The most entries [`list`] returns; a larger directory is [`FilesError::TooManyEntries`].
 pub const MAX_LIST_ENTRIES: usize = 1000;
+
+// A test-only action run after `list`'s preflight and before it opens the directory for reading.
+// The hook is thread-local so concurrent tests cannot swap one another's fixtures. It exists only
+// to make the pathname-replacement race deterministic; production builds do not contain it.
+#[cfg(test)]
+thread_local! {
+    static BEFORE_LIST_ENUMERATION: RefCell<Option<Box<dyn FnOnce()>>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn set_before_list_enumeration(hook: impl FnOnce() + 'static) {
+    BEFORE_LIST_ENUMERATION.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(hook));
+    });
+}
+
+#[cfg(test)]
+fn before_list_enumeration() {
+    BEFORE_LIST_ENUMERATION.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
 
 /// What a directory entry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +80,17 @@ pub struct Entry {
     pub kind: Kind,
     /// Its length in bytes; `0` for anything but a file.
     pub len: u64,
+}
+
+/// A bounded, UTF-8-only view of one file, for the panel's read-only preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The number of bytes in `text` — the size of the window, never larger than the cap.
+    pub bytes: usize,
+    /// Whether the file is longer than the window, decided from metadata before the read.
+    pub truncated: bool,
+    /// The UTF-8 text, at most the caller's cap.
+    pub text: String,
 }
 
 /// Why a filesystem call was refused or failed.
@@ -98,6 +137,8 @@ pub enum FilesError {
         /// The cap the caller gave.
         max: usize,
     },
+    /// A preview's bytes are not UTF-8 text. The sentence names the rule without dumping bytes.
+    NotText,
     /// The operating system refused the call for another reason.
     Io(io::Error),
 }
@@ -133,6 +174,7 @@ impl fmt::Display for FilesError {
             FilesError::TooLarge { len, max } => {
                 write!(f, "the file is {len} bytes; the cap is {max}")
             }
+            FilesError::NotText => write!(f, "the file is not UTF-8 text"),
             FilesError::Io(error) => write!(f, "{error}"),
         }
     }
@@ -152,10 +194,27 @@ impl std::error::Error for FilesError {
 /// A directory with more entries is [`FilesError::TooManyEntries`], not a truncated list: a client
 /// cannot tell a capped prefix from the whole directory, so the cap is an error it can act on.
 pub fn list(root: &Path, rel: &Path) -> Result<Vec<Entry>, FilesError> {
-    let directory = resolve_dir(root, rel)?;
+    // Keep the typed preflight and its established refusal vocabulary. The actual enumeration then
+    // opens the root once as a capability and walks the preflight's canonical root-relative directory
+    // through directory handles. Internal absolute symlinks keep working, while replacing a checked
+    // pathname with an escaping symlink cannot redirect enumeration after the containment check.
+    let directory_path = resolve_dir(root, rel)?;
+    #[cfg(test)]
+    before_list_enumeration();
+    let root_path = canonical_root(root)?;
+    let relative = directory_path
+        .strip_prefix(&root_path)
+        .map_err(|_| FilesError::OutsideRoot)?;
+    let root_dir = CapDir::open_ambient_dir(&root_path, cap_std::ambient_authority())
+        .map_err(FilesError::Io)?;
+    let directory = if relative.as_os_str().is_empty() {
+        root_dir
+    } else {
+        root_dir.open_dir(relative).map_err(FilesError::Io)?
+    };
 
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(FilesError::Io)? {
+    for entry in directory.entries().map_err(FilesError::Io)? {
         if entries.len() >= MAX_LIST_ENTRIES {
             return Err(FilesError::TooManyEntries {
                 max: MAX_LIST_ENTRIES,
@@ -200,8 +259,13 @@ pub fn resolve_dir(root: &Path, rel: &Path) -> Result<PathBuf, FilesError> {
     Ok(directory)
 }
 
-/// Read `rel` (a file relative to `root`) into memory, refusing anything over `max_bytes`.
-pub fn read(root: &Path, rel: &Path, max_bytes: usize) -> Result<Vec<u8>, FilesError> {
+/// Resolve `rel` (a file relative to `root`) to the canonical file it names, with its metadata.
+///
+/// This is the containment check shared by [`read`] and [`read_preview`]: an absolute path, a `..`
+/// component, a non-UTF-8 name, an escaping symlink, a missing file and a non-file are refused the
+/// same way whichever reader asks. One resolver is what keeps the MCP read and the panel preview
+/// from drifting apart. The metadata is returned so a caller can decide a cap from one stat.
+fn resolve_file(root: &Path, rel: &Path) -> Result<(PathBuf, fs::Metadata), FilesError> {
     validate(rel)?;
     let root = canonical_root(root)?;
     #[cfg(windows)]
@@ -213,6 +277,12 @@ pub fn read(root: &Path, rel: &Path, max_bytes: usize) -> Result<Vec<u8>, FilesE
     if !metadata.is_file() {
         return Err(FilesError::NotAFile);
     }
+    Ok((path, metadata))
+}
+
+/// Read `rel` (a file relative to `root`) into memory, refusing anything over `max_bytes`.
+pub fn read(root: &Path, rel: &Path, max_bytes: usize) -> Result<Vec<u8>, FilesError> {
+    let (path, metadata) = resolve_file(root, rel)?;
     if metadata.len() > max_bytes as u64 {
         // The cap is enforced from metadata, before the file is opened for reading.
         return Err(FilesError::TooLarge {
@@ -230,6 +300,73 @@ pub fn read(root: &Path, rel: &Path, max_bytes: usize) -> Result<Vec<u8>, FilesE
         });
     }
     Ok(bytes)
+}
+
+/// Preview the first `max_bytes` of `rel` (a file relative to `root`) as UTF-8 text.
+///
+/// Unlike [`read`], an oversized file is not refused: the first bytes are returned with
+/// `truncated: true`, so a caller can never mistake the window for the whole file. Truncation is
+/// decided from metadata before the handle is opened. The bytes must be text — a binary file is a
+/// typed [`FilesError::NotText`], whose display carries no byte dump. A cap that splits a multi-byte
+/// character keeps the valid prefix rather than inventing replacement bytes.
+pub fn read_preview(root: &Path, rel: &Path, max_bytes: usize) -> Result<Preview, FilesError> {
+    let (path, metadata) = resolve_file(root, rel)?;
+    let truncated = metadata.len() > max_bytes as u64;
+
+    let handle = fs::File::open(&path).map_err(FilesError::Io)?;
+    let mut window = Vec::with_capacity(max_bytes.min(metadata.len() as usize));
+    handle
+        .take(max_bytes as u64)
+        .read_to_end(&mut window)
+        .map_err(FilesError::Io)?;
+
+    let text = match String::from_utf8(window) {
+        Ok(text) => text,
+        Err(error) => {
+            let invalid = error.utf8_error();
+            let incomplete_tail = invalid.error_len().is_none();
+            let valid_up_to = invalid.valid_up_to();
+            if truncated && incomplete_tail {
+                // The cap cut a character in half. Keep what is complete; `truncated` says the
+                // rest was not shown. Genuine invalid bytes are still refused below.
+                let mut valid = error.into_bytes();
+                valid.truncate(valid_up_to);
+                String::from_utf8(valid).expect("the prefix before the cut is valid UTF-8")
+            } else {
+                return Err(FilesError::NotText);
+            }
+        }
+    };
+    Ok(Preview {
+        bytes: text.len(),
+        truncated,
+        text,
+    })
+}
+
+/// Read at most `max_bytes` *raw* prefix bytes of `rel` for a pre-write baseline.
+///
+/// Unlike [`read`], an over-cap file is not refused: the bounded window comes back with
+/// `truncated: true`, so a later diff can never present a pre-existing large file as a new file.
+/// Unlike [`read_preview`], the bytes stay raw — whether they are UTF-8 text is the diff engine's
+/// decision, and a binary file must not silently lose its baseline at the capture seam. The shared
+/// [`resolve_file`] containment check is still applied to every read.
+fn read_baseline_prefix(
+    root: &Path,
+    rel: &Path,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), FilesError> {
+    let (path, metadata) = resolve_file(root, rel)?;
+    // Decide the flag from metadata before opening, the same way `read_preview` does, so the window
+    // and its honesty flag always describe one bounded view of the file.
+    let truncated = metadata.len() > max_bytes as u64;
+    let handle = fs::File::open(&path).map_err(FilesError::Io)?;
+    let mut bytes = Vec::with_capacity(max_bytes.min(metadata.len() as usize));
+    handle
+        .take(max_bytes as u64)
+        .read_to_end(&mut bytes)
+        .map_err(FilesError::Io)?;
+    Ok((bytes, truncated))
 }
 
 /// Write `bytes` to `rel` (a file relative to `root`), refusing anything over `max_bytes`.
@@ -454,6 +591,129 @@ mod tests {
         let root = dir.join("root");
         fs::create_dir_all(&root).expect("the root is creatable");
         (dir, root)
+    }
+
+    /// A preview of a small text file is the whole file, uncapped, with no truncation claim.
+    #[test]
+    fn preview_reads_a_small_utf8_file() {
+        let (_dir, root) = rooted("files-preview-small");
+        fs::create_dir(root.join("notes")).expect("the subdirectory is creatable");
+        fs::write(root.join("notes/todo.txt"), "buy milk\n").expect("the text fixture");
+
+        let preview = read_preview(&root, Path::new("notes/todo.txt"), 1024)
+            .expect("a small UTF-8 file previews");
+
+        assert_eq!(preview.bytes, 9);
+        assert!(!preview.truncated);
+        assert_eq!(preview.text, "buy milk\n");
+    }
+
+    /// A file over the cap yields the first `max_bytes` bytes and an honest truncation flag.
+    #[test]
+    fn preview_truncates_a_file_over_the_cap() {
+        let (_dir, root) = rooted("files-preview-cap");
+        let content = "0123456789".repeat(10);
+        fs::write(root.join("numbers.txt"), &content).expect("the oversized fixture");
+
+        let preview = read_preview(&root, Path::new("numbers.txt"), 8)
+            .expect("the first bytes are a valid UTF-8 window");
+
+        assert_eq!(preview.bytes, 8);
+        assert!(preview.truncated, "the window is not the whole file");
+        assert_eq!(preview.text, "01234567");
+        assert_eq!(preview.text.len(), preview.bytes);
+    }
+
+    /// Invalid UTF-8 content is a typed refusal whose display never dumps the bytes.
+    #[test]
+    fn preview_refuses_content_that_is_not_utf8() {
+        let (_dir, root) = rooted("files-preview-not-text");
+        fs::write(root.join("binary.bin"), b"ok\xff\xfe").expect("the binary fixture");
+
+        let error = read_preview(&root, Path::new("binary.bin"), 1024)
+            .expect_err("a non-UTF-8 file is not previewable text");
+
+        assert!(matches!(error, FilesError::NotText), "{error:?}");
+        let shown = error.to_string();
+        assert!(
+            shown.contains("UTF-8"),
+            "the refusal says what is wrong: {shown}"
+        );
+        assert!(
+            !shown.contains('\u{FFFD}') && !shown.contains("ff"),
+            "the refusal carries no byte dump: {shown}"
+        );
+    }
+
+    /// A cap that splits a multibyte character keeps the valid prefix instead of inventing bytes.
+    #[test]
+    fn preview_keeps_a_valid_utf8_prefix_at_the_cap_boundary() {
+        let (_dir, root) = rooted("files-preview-boundary");
+        fs::write(root.join("accent.txt"), "héllo").expect("the UTF-8 fixture");
+
+        let clean = read_preview(&root, Path::new("accent.txt"), 3)
+            .expect("three bytes end on a character boundary");
+        assert_eq!(clean.text, "hé");
+        assert_eq!(clean.bytes, 3);
+        assert!(clean.truncated);
+
+        let split = read_preview(&root, Path::new("accent.txt"), 2)
+            .expect("an incomplete trailing character is dropped, not shown as replacement bytes");
+        assert_eq!(split.text, "h");
+        assert_eq!(split.bytes, 1);
+        assert!(split.truncated);
+    }
+
+    /// Preview uses exactly the containment rules `read` uses; no host path reaches a refusal.
+    #[cfg(unix)]
+    #[test]
+    fn preview_shares_the_read_containment_rules_without_host_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let (dir, root) = rooted("files-preview-containment");
+        let outside = dir.join("outside.txt");
+        fs::write(&outside, b"secret").expect("the outside fixture");
+        symlink(&outside, root.join("escape")).expect("the escaping symlink");
+        fs::create_dir(root.join("directory")).expect("the directory fixture");
+        let non_utf8 = OsStr::from_bytes(b"caf\xe9.txt");
+        fs::write(root.join(non_utf8), b"x").expect("the non-UTF-8 name fixture");
+
+        let absolute = read_preview(&root, &outside, 1024).expect_err("absolute is refused");
+        let parent = read_preview(&root, Path::new("../outside.txt"), 1024)
+            .expect_err("a parent component is refused");
+        let name = read_preview(&root, Path::new(non_utf8), 1024)
+            .expect_err("a non-UTF-8 name is refused");
+        let escape = read_preview(&root, Path::new("escape"), 1024)
+            .expect_err("an escaping symlink is refused");
+        let directory = read_preview(&root, Path::new("directory"), 1024)
+            .expect_err("a directory is not a file");
+        let missing = read_preview(&root, Path::new("absent.txt"), 1024)
+            .expect_err("a missing file is refused");
+
+        assert!(matches!(absolute, FilesError::Absolute), "{absolute:?}");
+        assert!(matches!(parent, FilesError::Parent), "{parent:?}");
+        assert!(matches!(name, FilesError::NonUtf8Name), "{name:?}");
+        assert!(matches!(escape, FilesError::OutsideRoot), "{escape:?}");
+        assert!(matches!(directory, FilesError::NotAFile), "{directory:?}");
+        assert!(matches!(missing, FilesError::NotFound), "{missing:?}");
+
+        let outside_text = outside.to_str().expect("the fixture path is UTF-8");
+        for (label, error) in [
+            ("absolute", absolute),
+            ("parent", parent),
+            ("name", name),
+            ("escape", escape),
+            ("directory", directory),
+            ("missing", missing),
+        ] {
+            let shown = format!("{error:?} {error}");
+            assert!(
+                !shown.contains(outside_text) && !shown.contains("secret"),
+                "{label}: a refusal must not disclose a host path or target: {shown}"
+            );
+        }
     }
 
     /// **A WRITE REPLACES A LINK, IT DOES NOT FOLLOW ONE.** The destination is checked and then
@@ -764,6 +1024,78 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn list_follows_internal_relative_and_absolute_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let (_dir, root) = rooted("files-list-internal-links");
+        fs::create_dir(root.join("actual")).expect("the actual directory is creatable");
+        fs::write(root.join("actual/inside.txt"), b"inside").expect("the inside fixture");
+        symlink(root.join("actual"), root.join("absolute-link")).expect("the absolute inside link");
+        symlink(Path::new("actual"), root.join("relative-link")).expect("the relative inside link");
+
+        for name in ["absolute-link", "relative-link"] {
+            assert_eq!(
+                list(&root, Path::new(name)).expect("an internal directory link lists"),
+                [Entry {
+                    name: "inside.txt".to_owned(),
+                    kind: Kind::File,
+                    len: 6,
+                }],
+                "{name} keeps the preflight's internal-link compatibility"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_swapped_to_an_escaping_symlink_after_preflight_cannot_leak() {
+        use std::os::unix::fs::symlink;
+
+        let (_dir, root) = rooted("files-list-symlink-race");
+        let checked = root.join("checked");
+        fs::create_dir(&checked).expect("the checked directory is creatable");
+        fs::write(checked.join("inside.txt"), b"inside").expect("the inside fixture");
+        let outside = _dir.join("outside");
+        fs::create_dir(&outside).expect("the outside directory is creatable");
+        fs::write(outside.join("outside-secret.txt"), b"do not disclose")
+            .expect("the outside secret fixture");
+        fs::create_dir(outside.join("outside-directory")).expect("the outside directory entry");
+
+        let checked_for_hook = checked.clone();
+        let outside_for_hook = outside.clone();
+        set_before_list_enumeration(move || {
+            fs::rename(
+                &checked_for_hook,
+                checked_for_hook.with_file_name("checked-original"),
+            )
+            .expect("the checked directory can be renamed");
+            symlink(&outside_for_hook, &checked_for_hook)
+                .expect("the checked name can be replaced by an escaping symlink");
+        });
+
+        match list(&root, Path::new("checked")) {
+            Ok(entries) => assert_eq!(
+                entries,
+                [Entry {
+                    name: "inside.txt".to_owned(),
+                    kind: Kind::File,
+                    len: 6,
+                }],
+                "a post-preflight symlink swap must not enumerate outside-root names, kinds, or lengths"
+            ),
+            Err(error) => {
+                let detail = format!("{error:?}");
+                assert!(
+                    !detail.contains(outside.to_str().expect("the outside path is UTF-8"))
+                        && !detail.contains("outside-secret.txt"),
+                    "a refused listing must not disclose the escaping target: {detail}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_write_cannot_reach_through_a_parent_symlink() {
         use std::os::unix::fs::symlink;
 
@@ -945,6 +1277,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use summrise_core::capabilities::files::CAPABILITY;
 
+use crate::files_baseline::BASELINE_MAX_BYTES;
 use crate::mcp::{parse, ToolError, BASE64, MAX_FILE_BYTES};
 
 /// Whether `tool` is one this capability declares.
@@ -996,8 +1329,34 @@ pub fn call(
                 })?,
             };
             let root = root_for(arguments.root.as_deref(), workspace, shared)?;
+
+            // Capture the bounded pre-write bytes BEFORE the replace. `read_baseline_prefix` keeps a
+            // flagged raw window for a file over the cap instead of refusing it: without that a
+            // pre-existing (64 KiB, 1 MiB] file would get no baseline and a diff would present it
+            // as newly created (T4-G1). Any failure other than NotFound is ignored: a baseline is
+            // an aid, never a new reason to refuse a write. The capture is committed only after the
+            // write succeeds, so a refused write leaves no baseline claiming a change that never
+            // happened.
+            let before =
+                match read_baseline_prefix(root, Path::new(&arguments.path), BASELINE_MAX_BYTES) {
+                    Ok((bytes, truncated)) => Some((bytes, true, truncated)),
+                    Err(FilesError::NotFound) => Some((Vec::new(), false, false)),
+                    Err(_) => None,
+                };
+
             write(root, Path::new(&arguments.path), &bytes, MAX_FILE_BYTES)
                 .map_err(|error| refused(tool, error))?;
+
+            if let Some((before, existed, truncated)) = before {
+                ctx.baselines.capture(
+                    ctx.work_session.as_deref().unwrap_or("machine"),
+                    &arguments.path,
+                    &before,
+                    existed,
+                    truncated,
+                );
+            }
+
             Ok(json!({
                 "path": arguments.path,
                 "bytes": bytes.len(),
@@ -1106,4 +1465,264 @@ struct ReadArgs {
     /// How to return the bytes: text (the default) or base64.
     #[serde(default)]
     encoding: Encoding,
+}
+
+#[cfg(test)]
+mod write_baseline_tests {
+    //! The `files.write` seam captures the pre-write bytes under the carried transaction's *work*
+    //! session, never the terminal session, and a refused write captures nothing.
+
+    use std::fs;
+    use std::sync::Arc;
+
+    use serde_json::{json, Map, Value};
+
+    use super::*;
+    use crate::capabilities::Ctx;
+    use crate::files_baseline::Baselines;
+    use crate::test_support::TempDir;
+
+    /// Owns every dependency a [`Ctx`] borrows, so a test can call the real `files.write` arm while
+    /// keeping the one store it later asserts against.
+    struct CtxFixture {
+        _dir: TempDir,
+        root: PathBuf,
+        data: PathBuf,
+        release: crate::config::Release,
+        store: crate::store::Store,
+        memory: crate::capabilities::memory::Memory,
+        terminal: crate::capabilities::terminal::PtyRegistry,
+        txns: crate::txns::TxnRegistry,
+        browser: crate::capabilities::browser::BrowserRegistry,
+        monitor: Arc<crate::capabilities::monitor::MonitorRegistry>,
+        runs: Arc<crate::capabilities::runs::Runs>,
+        forwards: Arc<crate::capabilities::forward::ForwardRegistry>,
+        plugins: Arc<crate::plugins::host::PluginHost>,
+        restart: crate::restart::Hook,
+        baselines: Baselines,
+    }
+
+    impl CtxFixture {
+        fn new(label: &str) -> Self {
+            let dir = TempDir::new(label);
+            let root = dir.join("root");
+            let data = dir.join("data");
+            let install = dir.join("install");
+            fs::create_dir_all(&root).expect("the workspace is creatable");
+            fs::create_dir_all(&data).expect("the data dir is creatable");
+            fs::create_dir_all(&install).expect("the install dir is creatable");
+            let release = crate::config::Release::standalone();
+            let store = crate::store::Store::new(&install, &data, release.clone());
+            let memory = crate::capabilities::memory::Memory::new(&data);
+            let terminal = crate::capabilities::terminal::PtyRegistry::new(
+                store.clone(),
+                Arc::new(tokio::sync::Mutex::new(())),
+                crate::capabilities::terminal::Limits::default(),
+            );
+            let browser = crate::capabilities::browser::BrowserRegistry::new(&data, &install);
+            let monitor = Arc::new(crate::capabilities::monitor::MonitorRegistry::new(&data));
+            let runs = Arc::new(crate::capabilities::runs::Runs::new(&data, &root));
+            let forwards = Arc::new(crate::capabilities::forward::ForwardRegistry::new(&data));
+            let plugins = Arc::new(crate::plugins::host::PluginHost::load(&data));
+            Self {
+                _dir: dir,
+                root,
+                data,
+                release,
+                store,
+                memory,
+                terminal,
+                txns: crate::txns::TxnRegistry::new("test"),
+                browser,
+                monitor,
+                runs,
+                forwards,
+                plugins,
+                restart: crate::restart::none(),
+                baselines: Baselines::new(),
+            }
+        }
+
+        /// `session` is the terminal session; `work_session` is the carried transaction's work
+        /// session. They are deliberately different so a test can prove which one keys a baseline.
+        fn ctx(&self, session: Option<&str>, work_session: Option<&str>) -> Ctx<'_> {
+            Ctx {
+                holder: summrise_core::Holder::install(),
+                files_root: &self.root,
+                files_shared_root: None,
+                memory: &self.memory,
+                terminal: &self.terminal,
+                txns: &self.txns,
+                browser: &self.browser,
+                session: session.map(str::to_owned),
+                work_session: work_session.map(str::to_owned),
+                monitor: &self.monitor,
+                runs: &self.runs,
+                forwards: &self.forwards,
+                data_dir: &self.data,
+                supervised: false,
+                restart: &self.restart,
+                bus: None,
+                plugins: &self.plugins,
+                store: &self.store,
+                release_version: &self.release.version,
+                baselines: &self.baselines,
+            }
+        }
+    }
+
+    fn write_args(path: &str, content: &str) -> Map<String, Value> {
+        json!({ "path": path, "content": content })
+            .as_object()
+            .expect("a JSON object")
+            .clone()
+    }
+
+    fn read_args(path: &str) -> Map<String, Value> {
+        json!({ "path": path })
+            .as_object()
+            .expect("a JSON object")
+            .clone()
+    }
+
+    /// `ToolError` deliberately has no `Debug` (its variants can carry an argument value), so a
+    /// test asserts success with a fixed sentence instead of `Result::expect`.
+    fn ok(result: Result<String, crate::mcp::ToolError>, label: &str) -> String {
+        result.unwrap_or_else(|_| panic!("{label}"))
+    }
+
+    #[test]
+    fn a_successful_write_records_the_pre_write_bytes_under_its_work_session() {
+        let fixture = CtxFixture::new("files-baseline-work-session");
+        let path = "notes/todo.txt";
+        fs::create_dir(fixture.root.join("notes")).expect("the parent is creatable");
+        ok(
+            super::call(
+                "files.write",
+                write_args(path, "old"),
+                &fixture.ctx(None, None),
+            ),
+            "the seed write succeeds",
+        );
+
+        let answer = ok(
+            super::call(
+                "files.write",
+                write_args(path, "new"),
+                &fixture.ctx(Some("terminal-1"), Some("work-boot-1")),
+            ),
+            "the write succeeds",
+        );
+        assert_eq!(answer, json!({ "path": path, "bytes": 3 }).to_string());
+
+        let baseline = fixture
+            .baselines
+            .get("work-boot-1", path)
+            .expect("a baseline under the work session");
+        assert_eq!(baseline.bytes, b"old");
+        assert!(baseline.existed);
+        assert!(!baseline.truncated);
+        assert!(
+            fixture.baselines.get("terminal-1", path).is_none(),
+            "the terminal session is never the attribution key"
+        );
+
+        let read = ok(
+            super::call("files.read", read_args(path), &fixture.ctx(None, None)),
+            "the file still reads",
+        );
+        assert_eq!(
+            read, "new",
+            "capturing a baseline never changes the write's bytes"
+        );
+    }
+
+    #[test]
+    fn an_unattributed_write_is_keyed_to_machine() {
+        let fixture = CtxFixture::new("files-baseline-machine");
+        let path = "notes/todo.txt";
+        fs::create_dir(fixture.root.join("notes")).expect("the parent is creatable");
+        ok(
+            super::call(
+                "files.write",
+                write_args(path, "old"),
+                &fixture.ctx(None, None),
+            ),
+            "the seed write succeeds",
+        );
+
+        ok(
+            super::call(
+                "files.write",
+                write_args(path, "new"),
+                &fixture.ctx(Some("terminal-1"), None),
+            ),
+            "the write succeeds",
+        );
+
+        let baseline = fixture
+            .baselines
+            .get("machine", path)
+            .expect("an unattributed write is keyed to the machine");
+        assert_eq!(baseline.bytes, b"old");
+        assert!(baseline.existed);
+        assert!(
+            fixture.baselines.get("terminal-1", path).is_none(),
+            "a terminal session is not an attribution key"
+        );
+        assert!(fixture.baselines.get("work-boot-1", path).is_none());
+    }
+
+    #[test]
+    fn a_refused_write_records_no_baseline() {
+        let fixture = CtxFixture::new("files-baseline-refused");
+        let path = "missing/todo.txt";
+        let error = super::call(
+            "files.write",
+            write_args(path, "new"),
+            &fixture.ctx(Some("terminal-1"), Some("work-boot-1")),
+        )
+        .expect_err("a write whose parent is absent is refused");
+        assert!(matches!(error, crate::mcp::ToolError::Refused(_)));
+
+        assert!(fixture.baselines.get("work-boot-1", path).is_none());
+        assert!(fixture.baselines.get("machine", path).is_none());
+        assert!(fixture.baselines.get("terminal-1", path).is_none());
+    }
+
+    #[test]
+    fn an_over_cap_pre_existing_file_gets_a_truncated_baseline() {
+        let fixture = CtxFixture::new("files-baseline-over-cap");
+        let path = "notes/large.txt";
+        fs::create_dir(fixture.root.join("notes")).expect("the parent is creatable");
+        // A write in (64 KiB, 1 MiB] is accepted, so this pre-existing file is a reachable case.
+        // The baseline must keep a bounded raw prefix of it, never vanish and let a later diff
+        // present the file as newly created (T4-G1, review-panel-s4-t2.md:82-94).
+        let seed = "A".repeat(BASELINE_MAX_BYTES + 64);
+        fs::write(fixture.root.join(path), seed.as_bytes()).expect("the large pre-existing file");
+
+        ok(
+            super::call(
+                "files.write",
+                write_args(path, "new"),
+                &fixture.ctx(Some("terminal-1"), Some("work-boot-1")),
+            ),
+            "the write succeeds",
+        );
+
+        let baseline = fixture
+            .baselines
+            .get("work-boot-1", path)
+            .expect("an over-cap pre-existing file still has a baseline");
+        assert!(baseline.existed, "the file pre-existed the write");
+        assert_eq!(baseline.bytes.len(), BASELINE_MAX_BYTES);
+        assert!(
+            baseline.truncated,
+            "the pre-write prefix is honestly flagged"
+        );
+        assert_eq!(
+            baseline.bytes.as_slice(),
+            &seed.as_bytes()[..BASELINE_MAX_BYTES]
+        );
+    }
 }

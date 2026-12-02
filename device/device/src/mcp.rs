@@ -46,6 +46,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::capabilities::{browser, forward, memory, monitor, runs, terminal};
 use crate::config::{Config, Release};
+use crate::files_baseline::Baselines;
 use crate::plugins::host::PluginHost;
 use crate::restart;
 use crate::store::Store;
@@ -103,6 +104,9 @@ pub(crate) struct DeviceServer {
     update_check: Option<Arc<crate::update_check::UpdateChecker>>,
     plugins: Arc<PluginHost>,
     bus: Option<Arc<summrise_bus::Bus>>,
+    /// The one boot-scoped pre-write baseline store, shared with the panel. Captures at the
+    /// `files.write` seam reach this instance; a restart builds a fresh one.
+    baselines: Arc<Baselines>,
 }
 
 /// One tool call, after a door has parsed whatever carried it.
@@ -300,6 +304,7 @@ fn row_kind_name(kind: RowKind) -> &'static str {
 /// The MCP service plus the terminal and browser registries behind it, so the device's own panel
 /// can list the live sessions without a second registry, and the run loop can shut the browser down
 /// before the process ends: one machine, one set of terminals, one browser.
+#[cfg(test)] // only the terminal wiring test calls the 10-argument form; the router shares a store
 #[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
 pub(crate) fn service_with_terminal(
     config: &Config,
@@ -318,12 +323,51 @@ pub(crate) fn service_with_terminal(
     Arc<browser::BrowserRegistry>,
     Arc<TxnRegistry>,
 ) {
+    // A caller with no panel (an in-process test) gets its own fresh store; it never has to share
+    // captures with anything. The router uses the `_and_baselines` form below so one store is shared
+    // by the MCP capture seam and the panel's read side.
+    service_with_terminal_and_baselines(
+        config,
+        limits,
+        audit,
+        console,
+        mesh,
+        restart,
+        plugins,
+        update_check,
+        bus,
+        boot,
+        Arc::new(Baselines::new()),
+    )
+}
+
+/// The same service, with the caller's one boot-scoped baseline store shared into it.
+#[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
+pub(crate) fn service_with_terminal_and_baselines(
+    config: &Config,
+    limits: terminal::Limits,
+    audit: Arc<Audit>,
+    console: Option<crate::console::ConsoleEndpoint>,
+    mesh: Option<crate::mesh::MeshLink>,
+    restart: restart::Hook,
+    plugins: Arc<PluginHost>,
+    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
+    bus: Option<Arc<summrise_bus::Bus>>,
+    boot: &str,
+    baselines: Arc<Baselines>,
+) -> (
+    StreamableHttpService<DeviceServer, LocalSessionManager>,
+    Arc<terminal::PtyRegistry>,
+    Arc<browser::BrowserRegistry>,
+    Arc<TxnRegistry>,
+) {
     let server = DeviceServer::new_with_plugins(config, limits, plugins)
         .with_txn_boot(boot)
         .with_restart(restart)
         .with_audit(audit)
         .with_update_check(update_check)
-        .with_bus(bus.clone());
+        .with_bus(bus.clone())
+        .with_baselines(baselines);
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
@@ -548,6 +592,7 @@ impl DeviceServer {
             update_check: None,
             plugins,
             bus: None,
+            baselines: Arc::new(Baselines::new()),
         }
     }
 
@@ -614,6 +659,13 @@ impl DeviceServer {
 
     pub(crate) fn with_audit(mut self, audit: Arc<Audit>) -> DeviceServer {
         self.audit = audit;
+        self
+    }
+
+    /// Share the router's one boot-scoped baseline store with this server, so a `files.write`
+    /// capture and the panel's later read address the same in-memory record.
+    pub(crate) fn with_baselines(mut self, baselines: Arc<Baselines>) -> DeviceServer {
+        self.baselines = baselines;
         self
     }
 
@@ -1191,7 +1243,17 @@ impl DeviceServer {
             .as_ref()
             .and_then(|id| self.txns.get(id))
             .and_then(|txn| txn.session().map(|session| session.as_str().to_owned()));
-        match self.invoke(name, arguments, &holder, session).await {
+        // The baseline key is the carried transaction's WORK session, never `session` above (the
+        // terminal session). Keying by the terminal session would let one work session read another
+        // work session's pre-write bytes; `work_session()` is the only identity that cannot cross.
+        let work_session = admitted
+            .as_ref()
+            .and_then(|id| self.txns.get(id))
+            .and_then(|txn| txn.work_session().map(|id| id.as_str().to_owned()));
+        match self
+            .invoke(name, arguments, &holder, session, work_session)
+            .await
+        {
             Ok(text) => {
                 let outcome = summarize_outcome(name, &text);
                 let run_id = run_id_of(name, &text);
@@ -1552,6 +1614,7 @@ impl DeviceServer {
         arguments: Map<String, Value>,
         holder: &Holder,
         session: Option<String>,
+        work_session: Option<String>,
     ) -> Result<String, ToolError> {
         // **A CAPABILITY THAT DECLARES ITSELF IS ROUTED BY ITS MODULE (round 15).** The
         // declaration in `summrise_core::capabilities` is the one list; a capability that migrated
@@ -1567,6 +1630,8 @@ impl DeviceServer {
                 txns: self.txns.as_ref(),
                 browser: self.browser.as_ref(),
                 session,
+                work_session,
+                baselines: self.baselines.as_ref(),
                 monitor: &self.monitor,
                 runs: &self.runs,
                 forwards: &self.forwards,
@@ -2298,6 +2363,19 @@ pub(crate) fn summarize_args(
         let reason = args.get("reason").and_then(|value| value.as_str())?;
         return Some(cap_chars(&format!("reason={reason}"), ARGS_SUMMARY_MAX));
     }
+    // A WRITE'S PATH IS THE OPERATION FACT, NOT ITS PAYLOAD. A row that only says "wrote a file"
+    // cannot answer "what changed" — the one question that makes the row worth keeping, and the
+    // same fact the panel's diff control needs. The path is already visible in the panel Files
+    // list, so naming it here reveals no new fact; the raw bytes never enter the audit, and the
+    // optional host `root` is never echoed. The audit-no-values rule is unchanged for every payload
+    // argument and for every other File tool (`files.read`, `files.list`, `files.mkdir` stay mute).
+    // Only a bounded, normalized relative path survives: host paths, `..` climbs, control bytes,
+    // whitespace and over-cap names are refused rather than echoed or truncated into a false name.
+    if tool == "files.write" {
+        let raw = args.get("path").and_then(|value| value.as_str())?;
+        let path = scrub_write_path(raw)?;
+        return Some(cap_chars(&format!("path={path}"), ARGS_SUMMARY_MAX));
+    }
     if tool.starts_with("terminal.") {
         let session = args
             .get("session_id")
@@ -2325,6 +2403,37 @@ fn scrub_browser_url(raw: &str) -> Option<String> {
     let _ = url.set_username("");
     let _ = url.set_password(None);
     Some(url.to_string())
+}
+
+/// A `files.write` path safe to keep in the audit: normalized, relative, printable and bounded.
+///
+/// The panel lifts `path=` out of whitespace-split args, so whitespace would cut the summary in two
+/// there; control bytes must not reach a JSONL line at all. Traversal and host spellings are refused
+/// on every host — a Windows drive or UNC path is a host path even when this build is Unix. An
+/// over-cap name is refused, not capped: a prefix that names no file is worse than no summary.
+fn scrub_write_path(raw: &str) -> Option<String> {
+    const MAX_PATH_CHARS: usize = ARGS_SUMMARY_MAX - "path=".len();
+    if raw.is_empty()
+        || raw.chars().count() > MAX_PATH_CHARS
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if raw.starts_with('/')
+        || raw.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let parts = raw
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>();
+    if parts.is_empty() || parts.contains(&"..") {
+        return None;
+    }
+    Some(parts.join("/"))
 }
 
 /// Remove the shapes a credential takes inside a command line. Key-name scrubbing does not reach
@@ -6636,6 +6745,79 @@ mod tests {
                 super::summarize_args("browser.navigate", args.as_object().expect("object")),
                 None,
                 "an invalid or hostless URL is never echoed raw: {url}"
+            );
+        }
+    }
+
+    /// A write's path is the operation fact ("what changed") the panel's diff control needs; the
+    /// bytes and the optional root are payload and must never enter the audit.
+    #[test]
+    fn files_write_summary_carries_the_relative_path() {
+        let args = serde_json::json!({
+            "path": "src/app.rs",
+            "content": "a secret payload that is never an audit fact",
+            "encoding": "utf8",
+            "root": "C:\\Users\\alice\\workspace",
+        });
+        let summary = super::summarize_args("files.write", args.as_object().expect("object"))
+            .expect("a write's relative path is summarized");
+        assert_eq!(summary, "path=src/app.rs");
+        for payload in ["secret payload", "utf8", "alice", "workspace"] {
+            assert!(
+                !summary.contains(payload),
+                "only the path is kept: {summary}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_path_or_absolute_path_is_not_echoed() {
+        let oversized = format!("{}.rs", "a".repeat(4_096));
+        for raw in [
+            "../../etc/passwd",
+            "src/../../etc/passwd",
+            "/home/x/y",
+            "C:\\Users\\alice\\secret.txt",
+            "\\\\server\\share\\secret.txt",
+            "src/app\n.rs",
+            "src\0app.rs",
+            "src\tapp.rs",
+            "src app.rs",
+            oversized.as_str(),
+        ] {
+            let args = serde_json::json!({ "path": raw, "content": "payload" });
+            let summary = super::summarize_args("files.write", args.as_object().expect("object"));
+            assert_eq!(
+                summary, None,
+                "traversal, host paths, control bytes and oversized names are refused: {raw:?}"
+            );
+        }
+        // A missing or wrongly typed path is not a fact either; nor does the summary invent one.
+        for args in [
+            serde_json::json!({ "content": "payload" }),
+            serde_json::json!({ "path": 7, "content": "payload" }),
+        ] {
+            assert_eq!(
+                super::summarize_args("files.write", args.as_object().expect("object")),
+                None
+            );
+        }
+        // `.` is normalized away, matching the Files API's echo and the panel's parser.
+        let args = serde_json::json!({ "path": "./src/app.rs" });
+        assert_eq!(
+            super::summarize_args("files.write", args.as_object().expect("object")),
+            Some("path=src/app.rs".to_owned())
+        );
+    }
+
+    #[test]
+    fn other_file_tools_keep_their_arguments_out_of_the_audit() {
+        let args = serde_json::json!({ "path": "src/app.rs", "content": "payload" });
+        for tool in ["files.read", "files.list", "files.mkdir"] {
+            assert_eq!(
+                super::summarize_args(tool, args.as_object().expect("object")),
+                None,
+                "{tool} is not a write and keeps its arguments out of the audit"
             );
         }
     }

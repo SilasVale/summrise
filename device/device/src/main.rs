@@ -22,6 +22,7 @@ mod capabilities;
 mod config;
 mod console;
 mod enroll;
+mod files_baseline;
 mod fsutil;
 mod helper;
 mod host;
@@ -31,6 +32,9 @@ mod lock;
 mod mcp;
 mod mesh;
 mod panel;
+mod panel_file_diff;
+mod panel_ops;
+mod panel_workspace;
 // The supervised plugin subsystem is its own crate; the alias keeps every `crate::plugins::...`
 // path in this binary unchanged.
 pub use summrise_plugin_host as plugins;
@@ -38,6 +42,7 @@ mod remote;
 mod repair_task;
 mod restart;
 mod restarts;
+mod runs_dedupe;
 mod runs_exit;
 mod runs_live;
 mod runs_pending;

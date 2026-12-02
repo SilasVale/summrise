@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Cdp, openBrowser, validateManifest } from './device-ui-browser.mjs';
+import * as driver from './device-ui-browser.mjs';
+import * as semantic from './device-ui-semantic.mjs';
+import { adaptPanelSemanticExpectation } from './device-ui-browser.mjs';
+import { auditNoteNames, panelMissingSessionExpectation, panelNormalExpectation, panelOperationsExpectation } from './device-ui-semantic.mjs';
 
 const driverUrl = new URL('./device-ui-browser.mjs', import.meta.url);
 const driverSource = readFileSync(driverUrl, 'utf8');
+const workspaceSource = readFileSync(new URL('../device/device/assets/panel-workspace.js', import.meta.url), 'utf8');
 const cliOutput = mkdtempSync(join(tmpdir(), 'device-ui-browser-cli-tests-'));
 
 // Test boundary: expose existing private helpers in memory by adding exports only.
@@ -18,6 +23,7 @@ const cliOutput = mkdtempSync(join(tmpdir(), 'device-ui-browser-cli-tests-'));
 const privateSource = driverSource
   .replace(/(?<!export )async function (click|executeInteraction|key|keyboardStart|tabTo|installNetworkBoundary|resetInteraction|navigate)\(/g, 'export async function $1(')
   .replace('function inspectEnrollmentContract(', 'export function inspectEnrollmentContract(')
+  .replace('function workspaceFixtureView(', 'export function workspaceFixtureView(')
   .replace('const requireThat =', 'export const requireThat =');
 const actions = await import('data:text/javascript;base64,' + Buffer.from(privateSource).toString('base64'));
 
@@ -56,6 +62,61 @@ async function documentFixture(cdp, html) {
   await cdp.send('Page.setDocumentContent', { frameId: tree.frameTree.frame.id, html });
 }
 
+async function startWorkspace(cdp, { browserVisible = false, endDisabled = true, fetchSetup = '' } = {}) {
+  await documentFixture(cdp, `<!doctype html><title>workspace behavior</title>
+    <meta name="summrise-panel" content="test-panel-auth">
+    <select id="session-select"><option value="machine">Machine work</option><option value="session-a" selected>session-a</option></select>
+    <section id="workspace-events">
+      <p class="workspace-counts"><span>1 call</span><span>0 failures</span><span>0 refused</span></p>
+      <ol class="workspace-event-list"><li class="workspace-event" data-event-id="1" data-event-key="boot-a:1" data-group="terminal" data-status="ok">
+        <time class="workspace-event-time">10:00:00</time>
+        <div class="workspace-event-summary"><span class="workspace-event-group">Terminal</span><p>Ran the fixture</p></div>
+        <span class="chip ok">Done</span>
+        <details class="workspace-event-evidence"><dl>
+          <dt>Tool</dt><dd data-evidence="tool">terminal.write</dd>
+          <dt>Arguments</dt><dd data-evidence="arguments">command=fixture</dd>
+          <dt>Outcome</dt><dd data-evidence="outcome">exit 0</dd>
+          <dt hidden>Transaction</dt><dd data-evidence="transaction" hidden>not recorded</dd>
+        </dl></details>
+      </li></ol>
+    </section>
+    <span id="workspace-status" class="chip ok">Live</span>
+    <button id="follow-current" aria-pressed="true">Follow current</button>
+    <div id="live-tabs">
+      <button id="terminal-tab" data-view="terminal" aria-selected="${browserVisible ? 'false' : 'true'}">Terminal</button>
+      <button id="browser-tab" data-view="browser" aria-selected="${browserVisible ? 'true' : 'false'}">Browser</button>
+      <button id="files-tab" data-view="files" aria-selected="false">Files</button>
+      <button id="ops-tab" data-view="operations" aria-selected="false">Operations</button>
+    </div>
+    <section id="terminal-pane" ${browserVisible ? 'hidden' : ''} data-session="session-a"></section>
+    <section id="browser-pane" ${browserVisible ? '' : 'hidden'}>
+      <select id="browser-targets"></select>
+      <input id="browser-address" value="https://old.test">
+      <button id="browser-open">Open new tab</button>
+      <button id="browser-navigate">Navigate</button>
+      <button id="browser-close">Close tab</button>
+      <button id="browser-stop">Stop browser</button>
+      <p id="browser-operation">Browser idle</p>
+      <img id="browser-frame" hidden alt="frame">
+      <p id="browser-placeholder">Choose a tab</p>
+      <p id="browser-status">No browser action yet.</p>
+      <p id="browser-frame-time">No frame received.</p>
+    </section>
+    <section id="files-pane" hidden><nav id="files-breadcrumbs"></nav><p id="files-status">Loading workspace files…</p><button id="files-retry" hidden>Retry files</button><ul id="files-list" hidden></ul></section>
+    <section id="ops-pane" hidden><p id="ops-status">Loading operations…</p><ul id="ops-list" aria-label="Operations" hidden></ul></section>
+    <button id="session-end" data-session="session-a" ${endDisabled ? 'disabled' : ''}>End work session</button>`);
+  await cdp.until("!!document.querySelector('#session-end')", 'workspace fixture did not finish parsing');
+  await cdp.evaluate(`(() => {
+    window.__workspaceErrors = [];
+    window.addEventListener('error', event => window.__workspaceErrors.push(event.message));
+    window.__confirmMessages = [];
+    window.__confirmAnswer = false;
+    window.confirm = message => { window.__confirmMessages.push(message); return window.__confirmAnswer; };
+    ${fetchSetup}
+    ${workspaceSource}
+  })()`);
+}
+
 function withDeadline(promise, detail) {
   let timer;
   const deadline = new Promise((resolve, reject) => {
@@ -63,6 +124,127 @@ function withDeadline(promise, detail) {
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
+
+function semanticNode(id, role, name, state = {}, parentId = 'main') {
+  return {
+    id, ...(parentId === null ? {} : { parentId }), role, name,
+    selected: null, pressed: null, expanded: null, disabled: false, hidden: false, focusable: false,
+    live: null, level: null, ...state,
+  };
+}
+
+function activitySemanticTree() {
+  return {
+    schemaVersion: 1,
+    route: { path: '/__ui-fixtures/activity-working' },
+    viewport: { width: 390, height: 844 },
+    focus: null,
+    nodes: [
+      semanticNode('main', 'main', '', {}, null),
+      semanticNode('goal', 'heading', 'Make the machine work visible', { level: 1 }),
+    ],
+  };
+}
+
+test('visual semantic capture writes and attaches a validated case artifact without bypassing existing gates', async t => {
+  const runDir = mkdtempSync(join(tmpdir(), 'device-ui-semantic-driver-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const tree = activitySemanticTree();
+  const entry = { status: 'running', failures: [{ check: 'existing-layout', detail: 'retained' }] };
+  const result = await driver.captureCaseSemantic({
+    cdp: { evaluate: async () => tree }, helper: semantic, runDir,
+    caseName: 'activity-working', width: 390, entry,
+    expectation: {
+      required: [{ role: 'main', count: 1 }, { role: 'heading', name: 'Make the machine work visible', level: 1 }],
+      forbidden: [],
+    },
+  });
+  const file = 'activity-working-390.semantic.json';
+  assert.deepEqual(result, { file, failures: [] });
+  assert.equal(entry.semanticTree, file);
+  assert.deepEqual(entry.semanticFailures, []);
+  assert.equal(entry.status, 'running', 'semantic success must not erase an existing gate failure');
+  assert.deepEqual(entry.failures, [{ check: 'existing-layout', detail: 'retained' }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, file), 'utf8')), tree);
+});
+
+test('invalid visual semantic trees fail the case and replace unsafe artifacts with the closed shape', async t => {
+  const runDir = mkdtempSync(join(tmpdir(), 'device-ui-semantic-driver-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const payload = 'token=never-write-this';
+  const tree = activitySemanticTree();
+  tree.nodes[1].name = payload;
+  const entry = { status: 'running', failures: [] };
+  const result = await driver.captureCaseSemantic({
+    cdp: { evaluate: async () => tree }, helper: semantic, runDir,
+    caseName: 'activity-working', width: 390, entry,
+    expectation: { required: [{ role: 'main', count: 1 }], forbidden: [] },
+  });
+  assert.equal(entry.status, 'fail');
+  assert.ok(result.failures.some(failure => failure.check === 'sensitive-text'));
+  assert.equal(JSON.stringify(result.failures).includes(payload), false);
+  const artifact = readFileSync(join(runDir, result.file), 'utf8');
+  assert.deepEqual(JSON.parse(artifact), { schemaVersion: 1, captureError: 'semantic-capture-failed' });
+  assert.equal(artifact.includes(payload), false);
+  assert.deepEqual(entry.failures, result.failures);
+});
+
+test('settled semantic assertions accept a valid tree and report only private failures', async () => {
+  const expectation = { required: [{ role: 'main', count: 1 }], forbidden: [] };
+  assert.deepEqual(await driver.assertSettledSemantic({
+    cdp: { evaluate: async () => activitySemanticTree() }, helper: semantic, expectation,
+    detail: 'settled semantic acceptance failed',
+  }), { semanticFailures: 0 });
+
+  const payload = 'token=never-report-this';
+  const tree = activitySemanticTree();
+  tree.nodes[1].name = payload;
+  await assert.rejects(driver.assertSettledSemantic({
+    cdp: { evaluate: async () => tree }, helper: semantic, expectation,
+    detail: 'settled semantic acceptance failed',
+  }), error => {
+    assert.equal(error.message, 'settled semantic acceptance failed');
+    assert.ok(error.audit.failures.some(failure => failure.check === 'sensitive-text'));
+    assert.equal(JSON.stringify(error.audit).includes(payload), false);
+    return true;
+  });
+});
+
+test('panel semantic adaptation asserts Machine selection and Follow off without weakening the opposite states', () => {
+  const followOn = { role: 'button', name: 'Follow current', pressed: true, hidden: false };
+  const machine = { role: 'option', name: 'Machine work', selected: true, hidden: false };
+  const expectation = driver.adaptPanelSemanticExpectation({ required: [followOn], forbidden: [machine] }, {
+    selection: 'machine', follow: false,
+  });
+  const tree = {
+    schemaVersion: 1, route: { path: '/panel' }, viewport: { width: 1280, height: 900 }, focus: null,
+    nodes: [
+      semanticNode('session', 'combobox', 'Session', {}, null),
+      semanticNode('machine-option', 'option', 'Machine work', { selected: true }, 'session'),
+      semanticNode('follow', 'button', 'Follow off', { pressed: false }, 'session'),
+    ],
+  };
+  assert.deepEqual(semantic.assertDeviceUiSemanticTree(tree, expectation), { failures: [] });
+});
+
+test('settled Browser semantic adaptation requires both live status regions without freezing transient copy', () => {
+  const expectation = driver.adaptPanelSemanticExpectation({
+    required: [
+      { role: 'status', name: 'Browser idle', live: 'polite', hidden: false },
+      { role: 'status', name: 'No browser action yet.', live: 'polite', hidden: false },
+    ],
+    forbidden: [],
+  }, { settledBrowser: true });
+  const tree = {
+    schemaVersion: 1, route: { path: '/panel' }, viewport: { width: 1280, height: 900 }, focus: null,
+    nodes: [
+      semanticNode('browser-pane', 'tabpanel', 'Browser', {}, null),
+      semanticNode('browser-operation', 'status', 'Opening the controlled page', { live: 'polite' }, 'browser-pane'),
+      semanticNode('browser-status', 'status', 'Browser targets listed.', { live: 'polite' }, 'browser-pane'),
+    ],
+  };
+  assert.deepEqual(semantic.assertDeviceUiSemanticTree(tree, expectation), { failures: [] });
+});
 
 async function withNetworkFixture(action) {
   const server = createServer((request, response) => {
@@ -159,18 +341,507 @@ test('an explicit unavailable browser exits 2 and cannot become a green skip', (
   assert.equal(existsSync(out), false);
 });
 
+test('Files root fixture expectations include the Unix-only other row only where seeded', () => {
+  assert.equal(typeof driver.filesRootExpectation, 'function', 'platform-aware Files root expectations must exist');
+  const unix = driver.filesRootExpectation('linux');
+  const windows = driver.filesRootExpectation('win32');
+  assert.deepEqual(unix.rows.map(row => row.name), ['README.md', 'docs', 'empty', 'workspace-link']);
+  assert.equal(unix.status, '4 entries in this directory.');
+  assert.deepEqual(windows.rows.map(row => row.name), ['README.md', 'docs', 'empty']);
+  assert.equal(windows.status, '3 entries in this directory.');
+});
+
 test('manifest validation preserves opaque metadata and rejects escaped origins or incomplete matrices', () => {
   const cases = [
     'panel-normal', 'panel-first', 'panel-empty', 'panel-unreadable', 'panel-bounded-long',
+    'panel-workspace-working', 'panel-workspace-machine', 'panel-workspace-empty',
+    'panel-workspace-browser', 'panel-workspace-files', 'panel-workspace-bounded-long',
     'activity-working', 'activity-refused', 'activity-closed-failure', 'activity-aborted',
     'activity-orphan', 'activity-no-goal', 'activity-no-session-empty',
     'activity-no-session-recorded', 'activity-unreadable', 'activity-multi-long',
+    'activity-missing-session',
   ].map(name => ({ name, url: '/__ui-fixtures/' + name, kind: name.startsWith('panel') ? 'panel' : 'activity' }));
   const manifest = { cases, live: { panel: '/panel', root: '/', activity: '/activity' }, future: { opaque: true } };
   assert.equal(validateManifest(manifest, 'http://127.0.0.1:1').future.opaque, true);
   assert.throws(() => validateManifest({ ...manifest, cases: cases.slice(1) }, 'http://127.0.0.1:1'), /matrix/);
   assert.throws(() => validateManifest({ ...manifest, cases: [{ ...cases[0], url: '//example.com/' }, ...cases.slice(1)] }, 'http://127.0.0.1:1'), /relative/);
   assert.throws(() => validateManifest({ ...manifest, live: { ...manifest.live, panel: '/\\example.com/' } }, 'http://127.0.0.1:1'), /relative/);
+});
+
+test('workspace fixture view carries the SSR v1 event identity', async () => {
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>workspace fixture identity</title>
+      <select id="session-select"><option value="machine" selected>Machine work</option></select>
+      <section id="workspace-events">
+        <p class="workspace-counts"><span>1 call</span><span>0 failures</span><span>0 refused</span></p>
+        <ol><li data-event-id="7" data-event-key="boot-a:7" data-group="terminal" data-status="ok">
+          <time class="workspace-event-time" datetime="2026-11-28T10:00:00.000Z">10:00:00</time>
+          <div class="workspace-event-summary"><p>Ran the fixture</p></div>
+          <details class="workspace-event-evidence"><dl><dt>Tool</dt><dd>terminal.write</dd></dl></details>
+        </li></ol>
+      </section>`);
+    const view = await cdp.evaluate(`(${actions.workspaceFixtureView.toString()})()`);
+    assert.equal(view.schema_version, 1);
+    assert.equal(view.events[0].source_boot, 'boot-a');
+    assert.equal(view.events[0].key, 'boot-a:7');
+    assert.equal(view.events[0].id, 7);
+  });
+});
+
+test('workspace acceptance observation reads real rows, raw status, Follow and visible pane state', async () => {
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>workspace observation</title>
+      <span id="workspace-status" class="chip">Live</span>
+      <button id="follow-current" aria-pressed="true">Follow current</button>
+      <div id="live-tabs"><button data-view="terminal" aria-selected="true">Terminal</button><button data-view="browser" aria-selected="false">Browser</button><button data-view="files" aria-selected="false">Files</button></div>
+      <section id="terminal-pane"></section><section id="browser-pane" hidden></section><section id="files-pane" hidden></section>
+      <section id="workspace-events"><ol><li data-event-id="42" data-group="terminal" data-status="running" data-session="session-a" data-txn="txn-a">
+        <time class="workspace-event-time">10:00:01</time>
+        <div class="workspace-event-summary"><span class="workspace-event-group">Terminal</span><p>Ran cargo test</p></div>
+        <span class="chip">Working</span>
+        <details class="workspace-event-evidence"><dl><dt>Tool</dt><dd>terminal.exec</dd><dt>Arguments</dt><dd>command=cargo test</dd><dt>Outcome</dt><dd>still running</dd><dt>Transaction</dt><dd>txn-a</dd></dl></details>
+      </li></ol></section>`);
+    assert.equal(typeof actions.workspaceObservation, 'function', 'workspace acceptance observer must exist');
+    assert.deepEqual(await actions.workspaceObservation(cdp), {
+      rows: [{ id: '42', group: 'terminal', status: 'running', label: 'Working', time: '10:00:01',
+        summary: 'Ran cargo test', tool: 'terminal.exec', args: 'command=cargo test', outcome: 'still running',
+        session: 'session-a', txn: 'txn-a', disclosureCount: 1 }],
+      disclosureCount: 1, duplicateIds: 0, follow: true, view: 'terminal', terminalHidden: false, browserHidden: true, filesHidden: true, status: 'Live',
+    });
+  });
+});
+
+test('browser acceptance observation reads selected target, frame provenance and fallback label', async () => {
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>browser observation</title>
+      <select id="browser-targets"><option value="target-a">A — https://a.test</option><option value="target-b" selected>B — https://b.test</option></select>
+      <input id="browser-address" value="https://b.test">
+      <section id="browser-pane"><img id="browser-frame" data-target="target-b" data-stream="false" src="data:image/jpeg;base64,ZnJhbWU=">
+      <p id="browser-operation">Navigated the AI page</p><p id="browser-status">Screenshot fallback</p><p id="browser-frame-time">Last frame 10:00:02</p></section>`);
+    assert.equal(typeof actions.browserObservation, 'function', 'browser acceptance observer must exist');
+    assert.deepEqual(await actions.browserObservation(cdp), {
+      targets: [{ value: 'target-a', label: 'A — https://a.test' }, { value: 'target-b', label: 'B — https://b.test' }],
+      selectedTarget: 'target-b', address: 'https://b.test', paneHidden: false,
+      frameTarget: 'target-b', frameSource: 'data:image/jpeg;base64,ZnJhbWU=', stream: 'false',
+      operation: 'Navigated the AI page', status: 'Screenshot fallback', lastFrame: 'Last frame 10:00:02',
+    });
+  });
+});
+
+test('Files acceptance observation reads verified breadcrumbs, bounded rows, state, retry, and privacy', async () => {
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>Files observation</title>
+      <section id="files-pane" data-path="docs">
+        <nav id="files-breadcrumbs" aria-label="Workspace breadcrumbs">
+          <button data-path="">workspace</button><button data-path="docs" aria-current="page" disabled>docs</button>
+        </nav>
+        <p id="files-status" role="status" data-state="refused">Files refused: the path must stay inside the workspace.</p>
+        <button id="files-retry">Retry files</button>
+        <ul id="files-list" aria-label="Workspace files" hidden></ul>
+      </section>`);
+    assert.equal(typeof actions.filesObservation, 'function', 'Files acceptance observer must exist');
+    assert.deepEqual(await actions.filesObservation(cdp), {
+      paneHidden: false, path: 'docs', focusId: '',
+      breadcrumbs: [
+        { label: 'workspace', path: '', current: null, disabled: false },
+        { label: 'docs', path: 'docs', current: 'page', disabled: true },
+      ],
+      rows: [], directoryPaths: [], status: 'Files refused: the path must stay inside the workspace.',
+      state: 'refused', retryHidden: false, listHidden: true, listTabIndex: null,
+      listScrollHeight: 0, listClientHeight: 0, listScrollTop: 0, privacy: true,
+    });
+  });
+});
+
+test('Files diff acceptance observation reads pane state without any diff content', async () => {
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>diff observation</title>
+      <section id="workspace-events">
+        <div class="workspace-event">
+          <div class="workspace-event-summary"><button id="file-diff" class="files-diff-button" data-path="note.md" data-session="work-a">Show what changed</button></div>
+          <details class="workspace-event-evidence"><dl><dt>Tool</dt><dd data-evidence="tool">files.write</dd><dt>Arguments</dt><dd data-evidence="arguments">path=note.md</dd></dl></details>
+        </div>
+        <div class="workspace-event">
+          <details class="workspace-event-evidence"><dl><dt>Tool</dt><dd data-evidence="tool">runs.exec</dd><dt>Arguments</dt><dd data-evidence="arguments">command=inspect</dd></dl></details>
+        </div>
+      </section>
+      <section id="files-pane">
+        <section id="file-diff-pane">
+          <p id="file-diff-status" role="status" data-state="success">Workspace diff ready.</p>
+          <button id="file-diff-close">Close diff</button>
+          <pre id="file-diff-text">+ secret diff body line</pre>
+        </section>
+      </section>`);
+    const observed = await driver.filesDiffObservation(cdp);
+    assert.deepEqual(observed.rows, [
+      { tool: 'files.write', hasPath: true, buttons: 1 },
+      { tool: 'runs.exec', hasPath: false, buttons: 0 },
+    ]);
+    assert.equal(observed.paneHidden, false);
+    assert.equal(observed.diffStatus, 'Workspace diff ready.');
+    assert.equal(observed.diffState, 'success');
+    assert.equal(observed.diffCloseHidden, false);
+    assert.equal(observed.diffTextLength, '+ secret diff body line'.length);
+    assert.equal(JSON.stringify(observed).includes('secret diff body'), false, 'no diff content may enter an observation');
+  });
+});
+
+test('workspace polling times out a stalled body, retains rows, reschedules, and reveals transaction evidence', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__mode = 'stall'; window.__polls = 0;
+      window.__events = [{ id: 1, source_boot: 'boot-a', key: 'boot-a:1', at_ms: 1, time: '10:00:00', tool: 'terminal.write', group: 'terminal',
+        summary: 'Ran the fixture', status: 'ok', session: 'session-a', txn: null, args: 'command=fixture', outcome: 'exit 0' }];
+      const view = () => ({ selected_session: 'session-a', machine_work: false, missing_session: false,
+        sessions: [], events: window.__events, counts: { calls: window.__events.length, failures: 0, refusals: 0 },
+        truncated: false, audit_unreadable: false });
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        if (url.pathname !== '/api/panel/workspace') return new Response('{}', { status: 200 });
+        window.__polls += 1;
+        if (window.__mode === 'stall') {
+          const body = new ReadableStream({ start(controller) {
+            window.__stalledBody = controller;
+            const abort = () => controller.error(new DOMException('controlled body timeout', 'AbortError'));
+            if (init.signal?.aborted) abort(); else init.signal?.addEventListener('abort', abort, { once: true });
+          } });
+          window.__stalled = true;
+          return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify(view()), { status: 200, headers: { 'content-type': 'application/json' } });
+      };`;
+    await startWorkspace(cdp, { fetchSetup });
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'workspace script has no runtime errors');
+    assert.equal(await cdp.evaluate('window.__polls > 0'), true, 'workspace poll started');
+    await cdp.until('window.__stalled === true', 'workspace body did not stall');
+    await cdp.until("document.querySelector('#workspace-status')?.textContent === 'Live updates disconnected'", 'stalled workspace body did not time out', 7000);
+    assert.equal(await cdp.evaluate("document.querySelectorAll('#workspace-events [data-event-id]').length"), 1, 'timeout retained the last row');
+    const pausedPolls = await cdp.evaluate('window.__polls');
+    await cdp.evaluate("window.__mode='live';window.__events[0].txn='txn-a'");
+    await cdp.until("document.querySelector('#workspace-status')?.textContent === 'Live'", 'workspace recovery did not restore Live', 4000);
+    assert.ok(await cdp.evaluate('window.__polls') > pausedPolls, 'finally scheduled another poll');
+    assert.equal(await cdp.evaluate("[...document.querySelectorAll('[data-event-id=\"1\"] dt')].find(node => node.textContent === 'Transaction').hidden"), false, 'SSR row Transaction dt became visible');
+    assert.equal(await cdp.evaluate("document.querySelector('[data-event-id=\"1\"] [data-evidence=\"transaction\"]').hidden"), false, 'SSR row Transaction dd became visible');
+    await cdp.evaluate("window.__events.unshift({ id: 2, source_boot: 'boot-a', key: 'boot-a:2', at_ms: 2, time: '10:00:01', tool: 'browser.open', group: 'browser', summary: 'Opened another page', status: 'ok', session: 'session-a', txn: 'txn-b', args: 'url=https://b.test', outcome: 'opened' })");
+    await cdp.until("!!document.querySelector('[data-event-id=\"2\"]')", 'client-created transaction row did not arrive');
+    assert.equal(await cdp.evaluate("[...document.querySelectorAll('[data-event-id=\"2\"] dt')].find(node => node.textContent === 'Transaction').hidden"), false, 'client row Transaction dt became visible');
+    assert.equal(await cdp.evaluate("document.querySelector('[data-event-id=\"2\"] [data-evidence=\"transaction\"]').hidden"), false, 'client row Transaction dd became visible');
+  });
+});
+
+test('same-id Browser completion relists targets without re-entering the pane', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__completed = false; window.__lists = 0;
+      const opening = { id: 42, source_boot: 'boot-a', key: 'boot-a:42', at_ms: 42, time: '10:00:00', tool: 'browser.open', group: 'browser',
+        summary: 'Opening the AI page', status: 'running', session: 'session-a', txn: null,
+        args: 'url=https://ai.test', outcome: '' };
+      const view = () => ({ selected_session: 'session-a', machine_work: false, missing_session: false,
+        sessions: [], events: [window.__completed ? { ...opening, status: 'ok', outcome: 'opened', summary: 'Opened the AI page' } : opening],
+        counts: { calls: 1, failures: 0, refusals: 0 }, truncated: false, audit_unreadable: false });
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (url.pathname === '/api/panel/workspace') return json(view());
+        if (url.pathname === '/api/panel/browser') {
+          window.__lists += 1;
+          return json({ targets: window.__completed ? [{ id: 'target-ai', title: 'AI', url: 'https://ai.test', type: 'page' }] : [] });
+        }
+        if (url.pathname === '/api/panel/browser/cast' || url.pathname === '/api/panel/browser/screenshot') {
+          const target = url.searchParams.get('target');
+          return json({ target, data: 'ZnJhbWU=', bytes: 5, at_ms: Date.now(), stream: url.pathname.endsWith('/cast') });
+        }
+        return json({});
+      };`;
+    await startWorkspace(cdp, { browserVisible: true, fetchSetup });
+    await cdp.until("document.querySelector('#browser-operation')?.textContent === 'Opening the AI page' && window.__lists >= 1", 'begin-only Browser operation was not shown');
+    assert.equal(await cdp.evaluate("document.querySelectorAll('#browser-targets option').length"), 0, 'begin-only operation unexpectedly listed a target');
+    const before = await cdp.evaluate('window.__lists');
+    await cdp.evaluate('window.__completed=true');
+    await cdp.until("document.querySelector('#browser-operation')?.textContent === 'Opened the AI page' && document.querySelector('#browser-address')?.value === 'https://ai.test' && document.querySelector('#browser-frame')?.dataset.target === 'target-ai'", 'same-id completion did not update operation, targets, address and frame');
+    assert.equal(await cdp.evaluate("document.querySelector('[data-event-id=\"42\"]')?.dataset.status"), 'ok', 'completion did not update the existing event row');
+    assert.ok(await cdp.evaluate(`window.__lists > ${before}`), 'same-id completion did not relist Browser targets');
+    assert.equal(await cdp.evaluate("document.querySelector('#browser-pane').hidden"), false, 'target update required pane re-entry');
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'same-id completion caused a runtime error');
+  });
+});
+
+test('workspace reconciliation uses boot-scoped event keys and retains event id metadata', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__phase = 0;
+      const event = (boot, status) => ({ id: 42, source_boot: boot, key: boot + ':42', at_ms: 42,
+        time: '10:00:00', tool: 'terminal.write', group: 'terminal',
+        summary: status === 'running' ? 'Ran the fixture' : 'Finished the fixture', status,
+        session: 'session-a', txn: null, args: 'command=fixture',
+        outcome: status === 'running' ? '' : 'exit 0' });
+      const events = () => window.__phase === 0 ? [event('boot-a', 'running')]
+        : window.__phase === 1 ? [event('boot-a', 'failed'), event('boot-b', 'running')]
+          : [event('boot-b', 'failed')];
+      const view = () => ({ selected_session: 'session-a', machine_work: false, missing_session: false,
+        sessions: [], events: events(), counts: { calls: events().length, failures: 0, refusals: 0 },
+        truncated: false, audit_unreadable: false });
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+        return json(url.pathname === '/api/panel/workspace' ? view() : {});
+      };`;
+    await startWorkspace(cdp, { fetchSetup });
+    await cdp.until("!!document.querySelector('[data-event-id=\"42\"]')", 'keyed workspace row did not arrive');
+    assert.deepEqual(await cdp.evaluate(`(() => {
+      const row = document.querySelector('[data-event-id="42"]');
+      return { id: row.dataset.eventId, key: row.dataset.eventKey, status: row.dataset.status };
+    })()`), { id: '42', key: 'boot-a:42', status: 'running' }, 'new rows retain id metadata and carry their v1 key');
+
+    await cdp.evaluate('window.__phase=1');
+    await cdp.until("document.querySelectorAll('#workspace-events [data-event-key]').length === 2", 'equal call ids from different boots did not retain two rows');
+    assert.deepEqual(await cdp.evaluate(`[...document.querySelectorAll('#workspace-events [data-event-key]')].map(row => ({
+      id: row.dataset.eventId, key: row.dataset.eventKey, status: row.dataset.status,
+    }))`), [
+      { id: '42', key: 'boot-a:42', status: 'failed' },
+      { id: '42', key: 'boot-b:42', status: 'running' },
+    ]);
+
+    await cdp.evaluate("window.__phase=2;window.__bootBRow=document.querySelector('[data-event-key=\"boot-b:42\"]')");
+    await cdp.until("document.querySelectorAll('#workspace-events [data-event-key]').length === 1 && document.querySelector('[data-event-key=\"boot-b:42\"]')?.dataset.status === 'failed'", 'same-key completion did not update the retained row');
+    assert.equal(await cdp.evaluate("document.querySelector('[data-event-key=\"boot-b:42\"]') === window.__bootBRow"), true, 'same-key update replaced the row instead of reconciling it');
+    assert.equal(await cdp.evaluate("document.querySelector('[data-event-key=\"boot-b:42\"]').dataset.eventId"), '42', 'reconciled row retained data-event-id');
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'keyed reconciliation caused a runtime error');
+  });
+});
+
+test('visible Browser follows AI target changes, preserves fallback mode, retires hung casts, and confirms destructive actions', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__state = { events: [{ id: 10, source_boot: 'boot-a', key: 'boot-a:10', at_ms: 10, time: '10:00:00', tool: 'browser.open', group: 'browser',
+        summary: 'Opened the AI page', status: 'ok', session: 'session-a', txn: null, args: 'url=https://old.test', outcome: 'opened' }],
+        targets: [{ id: 'target-a', title: 'A', url: 'https://old.test', type: 'page' }], failCast: false, holdCast: false };
+      window.__posts = []; window.__listSessions = []; window.__castSignals = [];
+      const view = () => ({ selected_session: 'session-a', machine_work: false, missing_session: false,
+        sessions: [], events: window.__state.events, counts: { calls: window.__state.events.length, failures: 0, refusals: 0 },
+        truncated: false, audit_unreadable: false });
+      const frame = (target, stream = true) => ({ target, data: 'ZnJhbWU=', bytes: 5, at_ms: Date.now(), stream });
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (url.pathname === '/api/panel/workspace') return json(view());
+        if (url.pathname === '/api/panel/browser') {
+          window.__listSessions.push(url.searchParams.get('session'));
+          if (window.__state.stopped) return new Response(JSON.stringify({ error: 'browser_stopped' }), { status: 409 });
+          return json({ targets: window.__state.targets });
+        }
+        if (url.pathname === '/api/panel/browser/cast') {
+          const signal = init.signal || null; window.__castSignals.push(signal);
+          if (window.__state.holdCast) {
+            const body = new ReadableStream({ start(controller) {
+              window.__heldCastSignal = signal;
+              window.__heldCastBodyController = controller;
+              if (signal?.aborted) controller.error(new DOMException('aborted', 'AbortError'));
+              else signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')), { once: true });
+            } });
+            window.__heldCast = true;
+            return new Response(body, { status: 200 });
+          }
+          if (window.__state.failCast) return new Response(JSON.stringify({ error: 'cast_unavailable' }), { status: 502 });
+          return json(frame(url.searchParams.get('target')));
+        }
+        if (url.pathname === '/api/panel/browser/screenshot') return json(frame(url.searchParams.get('target'), false));
+        if (url.pathname === '/api/panel/browser/cast/stop') { window.__posts.push({ path: url.pathname, body: JSON.parse(init.body || '{}') }); return json({ stopped: true }); }
+        if (url.pathname === '/api/panel/browser/close' || url.pathname === '/api/panel/browser/stop') {
+          window.__posts.push({ path: url.pathname, body: JSON.parse(init.body || '{}') });
+          if (url.pathname.endsWith('/stop')) window.__state.stopped = true;
+          return json(url.pathname.endsWith('/close') ? { closed: true } : { stopped: true });
+        }
+        return json({});
+      };`;
+    await startWorkspace(cdp, { browserVisible: true, fetchSetup });
+    await cdp.until("document.querySelector('#browser-frame')?.dataset.target === 'target-a'", 'initial Browser target did not render');
+    await cdp.until("document.querySelector('#browser-operation')?.textContent === 'Opened the AI page'", 'initial AI operation was not shown');
+    const listSessions = await cdp.evaluate('window.__listSessions');
+    assert.ok(listSessions.length > 0 && listSessions.every(session => session === 'session-a'), 'Browser resources omitted selected Session');
+    await cdp.evaluate('window.__state.failCast=true');
+    await cdp.until("document.querySelector('#browser-status')?.textContent.includes('Screenshot fallback')", 'cast failure did not label fallback mode');
+    assert.equal(await cdp.evaluate("document.querySelector('#browser-operation').textContent"), 'Opened the AI page', 'fallback text replaced the AI operation');
+    await cdp.evaluate("window.__state.events[0]={ id: 11, source_boot: 'boot-a', key: 'boot-a:11', at_ms: 11, time: '10:00:01', tool: 'browser.navigate', group: 'browser', summary: 'Navigated the AI page', status: 'ok', session: 'session-a', txn: null, args: 'url=https://new.test', outcome: 'loaded' };window.__state.targets[0].url='https://new.test'");
+    await cdp.until("document.querySelector('#browser-operation')?.textContent === 'Navigated the AI page' && document.querySelector('#browser-address')?.value === 'https://new.test'", 'visible Browser did not follow AI navigation');
+    assert.ok((await cdp.evaluate("document.querySelector('#browser-status').textContent")).includes('Screenshot fallback'), 'same-target relist lost fallback mode');
+    await cdp.evaluate("window.__state.events.unshift({ id: 12, source_boot: 'boot-a', key: 'boot-a:12', at_ms: 12, time: '10:00:02', tool: 'browser.close', group: 'browser', summary: 'Closed the AI tab', status: 'ok', session: 'session-a', txn: null, args: 'target=target-a', outcome: 'closed' });window.__state.targets=[]");
+    await cdp.until("document.querySelectorAll('#browser-targets option').length === 0 && !document.querySelector('#browser-frame')?.dataset.target", 'removed AI target was not cleared');
+    await cdp.evaluate("window.__state.failCast=false;window.__state.events.unshift({ id: 13, source_boot: 'boot-a', key: 'boot-a:13', at_ms: 13, time: '10:00:03', tool: 'browser.open', group: 'browser', summary: 'Opened a replacement tab', status: 'ok', session: 'session-a', txn: null, args: 'url=https://old.test', outcome: 'opened' });window.__state.targets=[{ id: 'target-a', title: 'A', url: 'https://old.test', type: 'page' }]");
+    await cdp.until("document.querySelector('#browser-frame')?.dataset.target === 'target-a'", 'replacement target did not render');
+    await cdp.evaluate('window.__state.holdCast=true');
+    await cdp.until('window.__heldCast === true', 'old cast was not held');
+    await actions.click(cdp, '#terminal-tab');
+    await cdp.evaluate(`(() => {
+      if (!window.__heldCastSignal?.aborted) {
+        window.__heldCastBodyController.enqueue(new TextEncoder().encode(JSON.stringify({ target: 'target-a', data: 'ZnJhbWU=', bytes: 5, at_ms: Date.now(), stream: true })));
+        window.__heldCastBodyController.close();
+      }
+    })()`);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(await cdp.evaluate("document.querySelector('#browser-pane').hidden"), true, 'retired cast response reopened the hidden pane');
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'retired cast response became an unhandled error');
+    await cdp.evaluate('window.__state.holdCast=false');
+    await actions.click(cdp, '#browser-tab');
+    await cdp.until("document.querySelector('#browser-frame')?.dataset.target === 'target-a'", 'Browser did not resume after retiring the old cast');
+
+    await cdp.evaluate('window.__confirmAnswer=false');
+    await cdp.evaluate("document.querySelector('#browser-close').click()");
+    assert.ok((await cdp.evaluate('window.__confirmMessages')).some(message => /close.*browser tab/i.test(message)), 'Close tab did not confirm');
+    assert.equal(await cdp.evaluate("window.__posts.some(post => post.path === '/api/panel/browser/close')"), false, 'cancelled Close tab sent an action');
+    await cdp.evaluate('window.__confirmAnswer=true');
+    await cdp.evaluate("document.querySelector('#browser-close').click()");
+    await cdp.until("window.__posts.some(post => post.path === '/api/panel/browser/close')", 'confirmed Close tab was not sent');
+    assert.equal(await cdp.evaluate("window.__posts.find(post => post.path === '/api/panel/browser/close').body.session"), 'session-a');
+
+    await cdp.evaluate('window.__confirmAnswer=false');
+    await cdp.evaluate("document.querySelector('#browser-stop').click()");
+    assert.ok((await cdp.evaluate('window.__confirmMessages')).some(message => /stop.*browser/i.test(message)), 'Stop browser did not confirm');
+    assert.equal(await cdp.evaluate("window.__posts.some(post => post.path === '/api/panel/browser/stop')"), false, 'cancelled Stop browser sent an action');
+    await cdp.evaluate('window.__confirmAnswer=true');
+    await cdp.evaluate("document.querySelector('#browser-stop').click()");
+    await cdp.until("window.__posts.some(post => post.path === '/api/panel/browser/stop')", 'confirmed Stop browser was not sent');
+    assert.equal(await cdp.evaluate("window.__posts.find(post => post.path === '/api/panel/browser/stop').body.session"), 'session-a');
+    await cdp.until("document.querySelector('#browser-status')?.textContent.includes('Browser stopped')", 'confirmed Stop did not retain its status');
+    await cdp.evaluate("window.__state.events.unshift({ id: 14, source_boot: 'boot-a', key: 'boot-a:14', at_ms: 14, time: '10:00:04', tool: 'browser.shutdown', group: 'browser', summary: 'Stopped the browser', status: 'ok', session: 'session-a', txn: null, args: '', outcome: 'stopped' })");
+    await cdp.until("document.querySelector('#browser-operation')?.textContent === 'Stopped the browser'", 'shutdown event did not update the AI operation');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.ok((await cdp.evaluate("document.querySelector('#browser-status').textContent")).includes('Browser stopped'), 'expected stopped read overwrote the explicit Stop status');
+  });
+});
+
+test('End work session cancellation and non-JSON action errors retain the current page', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__posts = []; window.__polls = 0; window.__ended = false; window.__nonJson = false;
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (url.pathname === '/api/panel/workspace') {
+          window.__polls += 1;
+          return json({ selected_session: 'session-a', machine_work: false, missing_session: false, sessions: [],
+            events: window.__ended ? [{ id: 99, source_boot: 'boot-a', key: 'boot-a:99', at_ms: 99, time: '10:00:09', tool: 'txn.commit', group: 'other', summary: 'txn.commit', status: 'ok', session: null, txn: 'txn-a', args: '', outcome: 'committed' }] : [{ id: 1, source_boot: 'boot-a', key: 'boot-a:1', at_ms: 1, time: '10:00:00', tool: 'terminal.write', group: 'terminal', summary: 'Ran the fixture', status: 'ok', session: 'session-a', txn: null, args: 'command=fixture', outcome: 'exit 0' }],
+            counts: { calls: 1, failures: 0, refusals: 0 }, truncated: false, audit_unreadable: false });
+        }
+        if (url.pathname === '/api/panel/browser') return json({ targets: [] });
+        if (url.pathname === '/api/panel/session/session-a/end') {
+          window.__posts.push({ path: url.pathname, body: JSON.parse(init.body || '{}') }); window.__ended = true;
+          return json({ txn: 'txn-a', state: 'committed' });
+        }
+        if (url.pathname === '/api/panel/browser/open' && window.__nonJson) return new Response('', { status: 503 });
+        return json({});
+      };`;
+    await startWorkspace(cdp, { browserVisible: true, endDisabled: false, fetchSetup });
+    const endState = await cdp.evaluate("({ disabled: document.querySelector('#session-end').disabled, session: document.querySelector('#session-end').dataset.session, errors: window.__workspaceErrors })");
+    assert.deepEqual(endState, { disabled: false, session: 'session-a', errors: [] }, 'End control is ready');
+    await cdp.evaluate('window.__confirmAnswer=false');
+    await cdp.evaluate("document.querySelector('#session-end').click()");
+    assert.ok((await cdp.evaluate('window.__confirmMessages')).some(message => /end.*work session/i.test(message)), 'End work session did not confirm');
+    assert.equal(await cdp.evaluate("window.__posts.some(post => post.path === '/api/panel/session/session-a/end')"), false, 'cancelled End work session sent a commit');
+    assert.equal(await cdp.evaluate("document.querySelector('#session-end').disabled"), false, 'cancelled End work session disabled its control');
+    await cdp.evaluate("window.__nonJson=true;document.querySelector('#browser-address').value='https://example.test'");
+    await cdp.evaluate("document.querySelector('#browser-open').click()");
+    await cdp.until("document.querySelector('#browser-status')?.textContent.includes('HTTP 503')", 'non-JSON error lost its HTTP status');
+  });
+});
+
+test('successful End work session reloads committed SSR state while cancel and failure stay unchanged', async () => {
+  let ended = false;
+  let failEnd = false;
+  let endPosts = 0;
+  let pageLoads = 0;
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const json = value => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(value));
+    };
+    if (url.pathname === '/panel' && request.method === 'GET') {
+      pageLoads += 1;
+      response.setHeader('content-type', 'text/html');
+      response.end(`<!doctype html><title>End session fixture</title>
+        <meta name="summrise-panel" content="test-panel-auth">
+        <select id="session-select"><option value="machine">Machine work</option><option value="session-a" selected>session-a</option></select>
+        <section id="fixture-session-summary">${ended ? 'Committed' : 'Working'} · fixture author</section>
+        ${ended ? '' : '<p id="fixture-open-txn">Open transaction <span class="mono">txn-a</span> — fixture purpose</p>'}
+        <section id="workspace-events"><p class="workspace-counts"><span>1 call</span><span>0 failures</span><span>0 refused</span></p><ol class="workspace-event-list"></ol></section>
+        <span id="workspace-status" class="chip ok">Live</span>
+        <button id="follow-current" aria-pressed="false">Follow off</button>
+        <div id="live-tabs"><button id="terminal-tab" data-view="terminal" aria-selected="true">Terminal</button><button id="browser-tab" data-view="browser" aria-selected="false">Browser</button></div>
+        <section id="terminal-pane"></section>
+        <section id="browser-pane" hidden>
+          <select id="browser-targets"></select><input id="browser-address" value="https://old.test">
+          <button id="browser-open">Open new tab</button><button id="browser-navigate">Navigate</button>
+          <button id="browser-close">Close tab</button><button id="browser-stop">Stop browser</button>
+          <p id="browser-operation">Browser idle</p><img id="browser-frame" hidden alt="frame">
+          <p id="browser-placeholder">Choose a tab</p><p id="browser-status">No browser action yet.</p><p id="browser-frame-time">No frame received.</p>
+        </section>
+        <button id="session-end" data-session="session-a" ${ended ? 'disabled' : ''}>End work session</button>
+        <script>
+          window.__confirmMessages = []; window.__confirmAnswer = true;
+          window.confirm = message => { window.__confirmMessages.push(message); return window.__confirmAnswer; };
+          ${workspaceSource}
+        </script>`);
+      return;
+    }
+    if (url.pathname === '/api/panel/workspace') {
+      json({ selected_session: 'session-a', machine_work: false, missing_session: false, sessions: [],
+        events: ended ? [{ id: 2, source_boot: 'boot-a', key: 'boot-a:2', at_ms: 2, time: '10:00:01', tool: 'txn.commit', group: 'other', summary: 'Committed the work session', status: 'ok', session: null, txn: 'txn-a', args: '', outcome: 'committed' }]
+          : [{ id: 1, source_boot: 'boot-a', key: 'boot-a:1', at_ms: 1, time: '10:00:00', tool: 'terminal.write', group: 'terminal', summary: 'Ran the fixture', status: 'ok', session: 'session-a', txn: 'txn-a', args: 'command=fixture', outcome: 'exit 0' }],
+        counts: { calls: 1, failures: 0, refusals: 0 }, truncated: false, audit_unreadable: false });
+      return;
+    }
+    if (url.pathname === '/api/panel/browser') { json({ targets: [] }); return; }
+    if (url.pathname === '/api/panel/session/session-a/end' && request.method === 'POST') {
+      endPosts += 1;
+      request.resume();
+      if (failEnd) {
+        response.statusCode = 409;
+        json({ error: 'controlled_end_failure' });
+      } else {
+        ended = true;
+        json({ txn: 'txn-a', state: 'committed' });
+      }
+      return;
+    }
+    json({});
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  try {
+    await withBrowser(async cdp => {
+      await cdp.send('Page.navigate', { url: base + '/panel?session=session-a' });
+      await cdp.until("document.readyState === 'complete' && document.querySelector('#fixture-session-summary')?.textContent.includes('Working')", 'working SSR session fixture did not load');
+      assert.equal(await cdp.evaluate("document.querySelector('#session-end').disabled"), false, 'working session End control is disabled');
+      assert.equal(await cdp.evaluate("document.querySelector('#fixture-open-txn')?.textContent.includes('txn-a')"), true, 'working session open transaction is missing');
+
+      await cdp.evaluate("window.__confirmAnswer=false;document.querySelector('#session-end').click()");
+      assert.equal(endPosts, 0, 'cancelled End work session sent a commit');
+      assert.equal(await cdp.evaluate("document.querySelector('#session-end').disabled"), false, 'cancelled End work session changed its control');
+
+      failEnd = true;
+      await cdp.evaluate("window.__confirmAnswer=true;document.querySelector('#session-end').click()");
+      await cdp.until("document.querySelector('#workspace-status')?.textContent.includes('Could not end work session: controlled_end_failure')", 'failed End work session lost its error handling');
+      assert.equal(endPosts, 1, 'failed End work session was not posted exactly once');
+      assert.equal(await cdp.evaluate("document.querySelector('#session-end').disabled"), false, 'failed End work session left its control disabled');
+      assert.equal(await cdp.evaluate("document.querySelector('#fixture-session-summary')?.textContent.includes('Working')"), true, 'failed End work session changed SSR session state');
+
+      failEnd = false;
+      const loadsBefore = pageLoads;
+      await cdp.evaluate("document.querySelector('#session-end').click()");
+      await cdp.until("document.readyState === 'complete' && document.querySelector('#fixture-session-summary')?.textContent.includes('Committed') && document.querySelector('#session-end')?.disabled && !document.querySelector('#fixture-open-txn')", 'successful End work session did not reload committed SSR state');
+      assert.equal(endPosts, 2, 'successful End work session was not posted exactly once');
+      assert.ok(pageLoads > loadsBefore, 'successful End work session did not reload the current URL');
+      assert.equal(await cdp.evaluate("document.querySelector('#fixture-session-summary')?.textContent.includes('Working')"), false, 'reloaded summary still says Working');
+      assert.equal(await cdp.evaluate("new URL(location.href).searchParams.get('session')"), 'session-a', 'End success did not retain the selected Session URL');
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });
 
 test('real CDP rejects protocol and evaluation errors privately and captures a native document', async () => {
@@ -863,3 +1534,277 @@ for (const failed of ['url-deny', 'offline-deny', 'url-clear', 'online-clear']) 
     });
   });
 }
+
+const auditFact = (expectation, predicate) => expectation.required.some(predicate) || expectation.forbidden.some(predicate);
+const requiresNote = (expectation, name) => expectation.required.some(fact => fact.role === 'status' && fact.name === name);
+const forbidsNote = (expectation, name) => expectation.forbidden.some(fact => fact.role === 'status' && fact.name === name);
+
+test('live audit expectations require no note but keep the wrong scope forbidden', () => {
+  const live = (preset, selection) => adaptPanelSemanticExpectation(preset, {
+    selection, audit: 'live', auditNotes: auditNoteNames,
+  });
+
+  const current = live(panelNormalExpectation, 'current');
+  for (const name of Object.values(auditNoteNames)) assert.equal(requiresNote(current, name), false, name);
+  assert.equal(forbidsNote(current, auditNoteNames.deviceEmpty), true, 'a Session may not claim a device-wide absence');
+  assert.equal(forbidsNote(current, auditNoteNames.sessionEmpty), false);
+  assert.equal(forbidsNote(current, auditNoteNames.unreadable), false);
+
+  const machine = live(panelNormalExpectation, 'machine');
+  assert.equal(forbidsNote(machine, auditNoteNames.sessionEmpty), true, 'Machine work may not claim a Session-wide absence');
+  assert.equal(forbidsNote(machine, auditNoteNames.deviceEmpty), false);
+  assert.equal(forbidsNote(machine, auditNoteNames.unreadable), false);
+
+  const missing = live(panelMissingSessionExpectation, 'missing');
+  assert.equal(forbidsNote(missing, auditNoteNames.deviceEmpty), true);
+  assert.equal(forbidsNote(missing, auditNoteNames.sessionEmpty), true);
+  assert.equal(forbidsNote(missing, auditNoteNames.unreadable), false);
+
+  // Deterministic mode must not lose the preset's own audit facts.
+  const normal = adaptPanelSemanticExpectation(panelNormalExpectation, { selection: 'current' });
+  assert.equal(forbidsNote(normal, auditNoteNames.deviceEmpty), true);
+  assert.equal(auditFact(normal, fact => fact.role === 'status' && fact.name === auditNoteNames.sessionEmpty), true);
+});
+
+test('Files semantic adaptation keeps the enabled tab selected and other live panes forbidden', () => {
+  const expectation = adaptPanelSemanticExpectation(semantic.panelFilesExpectation, { selection: 'machine' });
+  assert.ok(expectation.required.some(fact => fact.role === 'tab' && fact.name === 'Files'
+    && fact.selected === true && fact.disabled === false));
+  assert.ok(expectation.required.some(fact => fact.role === 'tabpanel' && fact.name === 'Files' && fact.hidden === false));
+  assert.ok(expectation.forbidden.some(fact => fact.role === 'tabpanel' && fact.name === 'Terminal'));
+  assert.ok(expectation.forbidden.some(fact => fact.role === 'tabpanel' && fact.name === 'Browser'));
+});
+
+test('Operations semantic fixture names the fourth tab and its tabpanel without weakening the other views', () => {
+  const operations = adaptPanelSemanticExpectation(panelOperationsExpectation, { selection: 'machine' });
+  assert.ok(operations.required.some(fact => fact.role === 'tab' && fact.name === 'Operations'
+    && fact.selected === true && fact.disabled === false && fact.hidden === false), 'the fourth tab is named');
+  assert.ok(operations.required.some(fact => fact.role === 'tabpanel' && fact.name === 'Operations' && fact.hidden === false));
+  assert.ok(operations.forbidden.some(fact => fact.role === 'tabpanel' && fact.name === 'Files'));
+
+  const normal = adaptPanelSemanticExpectation(panelNormalExpectation, { selection: 'current' });
+  assert.ok(normal.required.some(fact => fact.role === 'tab' && fact.name === 'Operations' && fact.selected === false));
+});
+
+test('Operations tab polls only while visible and stops when the pane is left', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__opsPolls = 0; window.__opsQueries = [];
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (url.pathname === '/api/panel/ops') {
+          window.__opsPolls += 1;
+          window.__opsQueries.push(url.search);
+          return json({ schema_version: 1, session: 'session-a', machine_work: false, missing_session: false, truncated: false,
+            operations: [{ id: 7, at_ms: 7, time: '10:00:07', tool: 'runs.exec', group: 'runs', summary: 'Ran a command',
+              status: 'ok', session: 'session-a', txn: 'txn-a', outcome: 'exit 0', key: 'boot-a:7' }] });
+        }
+        if (url.pathname === '/api/panel/workspace') return json({ schema_version: 1, selected_session: 'session-a',
+          machine_work: false, missing_session: false, audit_unreadable: false, sessions: [], events: [],
+          counts: { calls: 0, failures: 0, refusals: 0 }, truncated: false });
+        return json({});
+      };`;
+    await startWorkspace(cdp, { fetchSetup });
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'workspace script has no runtime errors');
+    assert.equal(await cdp.evaluate('window.__opsPolls'), 0, 'a hidden Operations tab must not poll');
+
+    await actions.click(cdp, '#ops-tab');
+    await cdp.until("document.querySelector('#ops-pane')?.hidden === false", 'Operations pane did not open');
+    assert.equal(await cdp.evaluate("document.querySelector('#terminal-pane')?.hidden"), true);
+    assert.equal(await cdp.evaluate("document.querySelector('#ops-tab')?.getAttribute('aria-selected')"), 'true');
+    await cdp.until("document.querySelectorAll('#ops-list .ops-row').length > 0", 'Operations rows did not arrive');
+    const observed = await driver.operationsObservation(cdp);
+    assert.equal(observed.paneHidden, false);
+    assert.deepEqual(observed.rows.map(row => [row.id, row.tool, row.status, row.label, row.summary]),
+      [['7', 'runs.exec', 'ok', 'Done', 'Ran a command']]);
+    assert.equal(observed.privacy, true, 'Operations must not render URLs, arguments or tokens');
+    assert.ok((await cdp.evaluate('window.__opsQueries'))[0].includes('session=session-a'), 'the ops query carries the selected Session');
+
+    const before = await cdp.evaluate('window.__opsPolls');
+    await cdp.until(`window.__opsPolls > ${before}`, 'a visible Operations tab keeps polling', 5000);
+    await actions.click(cdp, '#terminal-tab');
+    await cdp.until("document.querySelector('#ops-pane')?.hidden === true", 'Operations pane did not close');
+    const atLeave = await cdp.evaluate('window.__opsPolls');
+    await new Promise(resolve => setTimeout(resolve, 1400));
+    assert.equal(await cdp.evaluate('window.__opsPolls'), atLeave, 'leaving the tab stops Operations polling');
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'no runtime error while switching tabs');
+  });
+});
+
+test('a stale Operations response after a Session change is never rendered', async () => {
+  await withBrowser(async cdp => {
+    const fetchSetup = `
+      window.__opsGate = null; window.__opsQueries = [];
+      const opsView = session => ({ schema_version: 1, session, machine_work: session === 'machine',
+        missing_session: false, truncated: false,
+        operations: [{ id: session === 'session-a' ? 1 : 2, at_ms: 1, time: '10:00:01', tool: 'state.get',
+          group: 'state', summary: 'Read device state', status: 'ok', session, txn: null, outcome: '',
+          key: 'boot-a:' + (session === 'session-a' ? 1 : 2) }] });
+      const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+      window.fetch = async (input, init = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, 'http://127.0.0.1');
+        if (url.pathname === '/api/panel/ops') {
+          const session = url.searchParams.get('session') || 'machine';
+          window.__opsQueries.push(session);
+          if (session === 'session-a' && !window.__opsGate) {
+            return new Promise(resolve => { window.__opsGate = resolve; });
+          }
+          return json(opsView(session));
+        }
+        if (url.pathname === '/api/panel/workspace') return json({ schema_version: 1, selected_session: 'session-a',
+          machine_work: false, missing_session: false, audit_unreadable: false, sessions: [], events: [],
+          counts: { calls: 0, failures: 0, refusals: 0 }, truncated: false });
+        return json({});
+      };`;
+    await startWorkspace(cdp, { fetchSetup });
+    await actions.click(cdp, '#ops-tab');
+    await cdp.until('!!window.__opsGate', 'the first Operations request did not stall');
+    await cdp.evaluate(`(() => { const select = document.querySelector('#session-select');
+      select.value = 'session-b'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await cdp.evaluate('window.__opsGate(window.__opsGate.__unused || new Response(JSON.stringify({ schema_version: 1, session: "session-a", machine_work: false, missing_session: false, truncated: false, operations: [{ id: 1, at_ms: 1, time: "10:00:01", tool: "state.get", group: "state", summary: "STALE SESSION ROW", status: "ok", session: "session-a", txn: null, outcome: "", key: "boot-a:1" }] }), { status: 200, headers: { "content-type": "application/json" } }))');
+    await cdp.until("document.querySelector('#ops-list')?.textContent.includes('Read device state')", 'the newer Session response did not settle');
+    const observed = await driver.operationsObservation(cdp);
+    assert.equal(observed.rows.length, 1);
+    assert.equal(observed.rows[0].id, '2', 'the stale Session row must not survive a Session change');
+    assert.equal(await cdp.evaluate("document.querySelector('#ops-list')?.textContent.includes('STALE')"), false);
+    assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), []);
+  });
+});
+
+test('Files preview observation reads bounded controls without exposing file content', async () => {
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>Files preview observation</title>
+      <section id="files-pane" data-path="README.md">
+        <ul id="files-list" aria-label="Workspace files">
+          <li class="files-row"><span class="files-name">README.md</span><span class="files-kind">File</span>
+            <span class="files-length">14 bytes</span><button id="files-preview" data-path="README.md" aria-label="Preview README.md">Preview</button></li>
+          <li class="files-row"><button class="files-directory" data-path="docs" aria-label="Open directory docs">docs</button></li>
+        </ul>
+        <section id="files-preview-pane">
+          <p id="files-preview-status" role="status" data-state="success">Workspace preview ready.</p>
+          <button id="files-preview-close">Close preview</button>
+          <pre id="files-preview-text">secret preview body</pre>
+        </section>
+      </section>`);
+    assert.equal(typeof driver.filesPreviewObservation, 'function', 'a preview observation must exist');
+    assert.deepEqual(await driver.filesPreviewObservation(cdp), {
+      previewPaths: ['README.md'], directoryPaths: ['docs'], previewHidden: false,
+      previewStatus: 'Workspace preview ready.', previewState: 'success',
+      previewCloseHidden: false, previewTextLength: 19, focusId: '', paneHidden: false,
+    });
+  });
+});
+
+test('Files preview semantic fixture names its controls but never the file content', () => {
+  assert.ok(semantic.panelFilesPreviewExpectation, 'a preview semantic expectation must exist');
+  const expectation = adaptPanelSemanticExpectation(semantic.panelFilesPreviewExpectation, { selection: 'machine' });
+  const statusFacts = expectation.required.filter(fact => fact.role === 'status'
+    && fact.parentRole === 'tabpanel' && fact.parentName === 'Files');
+  assert.equal(statusFacts.length, 1);
+  assert.equal(statusFacts[0].count, 2, 'the Files pane and the preview pane each carry a status');
+  assert.ok(expectation.required.some(fact => fact.role === 'button' && fact.name === 'Close preview' && fact.hidden === false));
+  assert.ok(expectation.required.some(fact => fact.role === 'button' && fact.namePrefix === 'Preview ' && fact.hidden === false));
+  assert.equal(JSON.stringify(expectation).includes('secret preview body'), false);
+});
+
+test('Files preview semantic capture sees named controls but not the <pre> content', async () => {
+  const html = `<!doctype html><title>preview semantic</title>
+      <section id="files-pane" role="tabpanel" aria-label="Files" data-path="README.md">
+        <ul id="files-list" aria-label="Workspace files">
+          <li><button id="files-preview" data-path="README.md" aria-label="Preview README.md">Preview</button></li>
+        </ul>
+        <p id="files-status" role="status" aria-live="polite">1 entry in this directory.</p>
+        <section id="files-preview-pane">
+          <p id="files-preview-status" role="status" aria-live="polite">Workspace preview ready.</p>
+          <button id="files-preview-close" type="button">Close preview</button>
+          <pre id="files-preview-text">secret preview body</pre>
+        </section>
+      </section>`;
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(html);
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  try {
+    await withBrowser(async cdp => {
+      await cdp.send('Page.navigate', { url: base + '/panel' });
+      await cdp.until("document.readyState === 'complete'", 'preview semantic fixture did not load');
+      const expectation = { required: [
+        { role: 'button', name: 'Preview README.md', hidden: false },
+        { role: 'button', name: 'Close preview', hidden: false },
+        { role: 'status', name: 'Workspace preview ready.', live: 'polite', hidden: false },
+      ], forbidden: [] };
+      await driver.assertSettledSemantic({ cdp, helper: semantic, expectation, detail: 'preview semantic acceptance failed' });
+      const tree = await cdp.evaluate(`(${semantic.captureDeviceUiSemanticTree.toString()})()`);
+      assert.equal(JSON.stringify(tree).includes('secret preview body'), false, 'file content must not enter the semantic tree');
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('the real browser inserts diff line text as textContent, never as HTML', async () => {
+  const payload = '<img src=x onerror="window.__diffXss=1">';
+  await withBrowser(async cdp => {
+    await documentFixture(cdp, `<!doctype html><title>diff text safety</title>
+      <meta name="summrise-panel" content="test-panel-auth">
+      <select id="session-select"><option value="machine" selected>machine</option></select>
+      <section id="workspace-events">
+        <div class="workspace-event-summary">
+          <button id="file-diff" class="files-diff-button" type="button" data-path="note.md" data-session="work-a">Show what changed</button>
+        </div>
+      </section>
+      <span id="workspace-status"></span>
+      <button id="follow-current" aria-pressed="true"></button>
+      <div id="live-tabs"><button data-view="files" aria-selected="true">Files</button></div>
+      <section id="files-pane">
+        <nav id="files-breadcrumbs"></nav><p id="files-status"></p><button id="files-retry" hidden></button>
+        <ul id="files-list"></ul>
+        <section id="file-diff-pane" hidden>
+          <p id="file-diff-status" role="status" aria-live="polite" data-state="loading"></p>
+          <button id="file-diff-close" hidden>Close diff</button>
+          <pre id="file-diff-text"></pre>
+        </section>
+      </section>`);
+    await cdp.until("!!document.querySelector('#file-diff-text')", 'diff fixture did not parse');
+    await cdp.evaluate(`(() => {
+      window.__diffRequests = [];
+      window.fetch = (path, options = {}) => {
+        window.__diffRequests.push({ path: String(path), token: (options.headers || {})['x-summrise-panel'] || '' });
+        if (String(path).startsWith('/api/panel/files?')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ root: 'workspace', path: '', truncated: false, entries: [] }) });
+        }
+        if (String(path).startsWith('/api/panel/files/diff?')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ schema_version: 1, path: 'note.md', session: 'work-a', baseline: 'available', new_file: false, truncated: false, lines: [{ kind: 'added', text: ${JSON.stringify(payload)} }] }) });
+        }
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ error: 'not_found' }) });
+      };
+      ${workspaceSource}
+    })()`);
+    await cdp.until("document.querySelector('#files-list').dataset.path !== undefined || document.querySelector('#files-status').textContent.length > 0", 'files listing did not settle');
+    await cdp.evaluate(`document.querySelector('.files-diff-button').click()`);
+    await cdp.until("document.querySelector('#file-diff-status').dataset.state === 'success'", 'diff did not paint');
+    const observed = await cdp.evaluate(`(() => {
+      const pre = document.querySelector('#file-diff-text');
+      return {
+        text: pre.textContent,
+        children: pre.children.length,
+        html: pre.innerHTML,
+        xss: window.__diffXss === 1,
+        token: (window.__diffRequests.find(r => r.path.includes('/files/diff')) || {}).token || '',
+        diffRequests: window.__diffRequests.filter(r => r.path.includes('/files/diff')).length,
+        paneHidden: document.querySelector('#file-diff-pane').hidden,
+      };
+    })()`);
+    assert.equal(observed.xss, false, 'injected markup must not execute');
+    assert.equal(observed.children, 0, 'no child element means no HTML parsing occurred');
+    assert.equal(observed.text, '+ ' + payload);
+    assert.equal(observed.html.includes('<img'), false, 'the pre must hold escaped text only');
+    assert.equal(observed.token, 'test-panel-auth', 'the boot token header must be sent');
+    assert.equal(observed.diffRequests, 1, 'no automatic retry');
+    assert.equal(observed.paneHidden, false, 'a successful paint unhides the pane');
+  });
+});
