@@ -3957,6 +3957,7 @@ mod tests {
             Router,
             Arc<browser::BrowserRegistry>,
             Arc<crate::txns::TxnRegistry>,
+            Arc<capabilities::runs::Runs>,
         ) {
             router_with_browser(
                 &self.config,
@@ -7113,7 +7114,7 @@ mod tests {
                     &fixture.config.data,
                     chrome,
                 ));
-                let (app, routed_browser, txns) =
+                let (app, routed_browser, txns, _runs) =
                     fixture.app_and_txns_with_browser(Arc::clone(&browser));
                 assert!(
                     Arc::ptr_eq(&browser, &routed_browser),
@@ -8762,7 +8763,8 @@ mod tests {
             &fixture.config.data,
             chrome,
         ));
-        let (app, routed_browser, _txns) = fixture.app_and_txns_with_browser(Arc::clone(&browser));
+        let (app, routed_browser, _txns, _runs) =
+            fixture.app_and_txns_with_browser(Arc::clone(&browser));
         assert!(
             Arc::ptr_eq(&browser, &routed_browser),
             "the acceptance router must retain the exact headless-only fixture registry"
