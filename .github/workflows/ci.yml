@@ -45,17 +45,17 @@ jobs:
         run: node scripts/check-activity-contract.mjs
       - name: the activity contract checker regressions
         run: node --test scripts/check-activity-contract.test.mjs
-      # Only the Node behavior regressions need the provisioned browser; they resolve it through
-      # CHROME (see device-ui-browser.mjs findChrome). Scope CHROME to that step: a global
-      # GITHUB_ENV export also redirects the Rust device UI acceptance to the full Chrome binary,
-      # whose real-browser target listing breaks `panel-workspace-browser`. The Rust gate resolves
-      # its own headless Chromium and passed in 2.0.26 with no CHROME in the environment.
-      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0 (third-party)
-        id: chrome
+      # NO setup-chrome HERE. The 2.0.26 green browser acceptance (artifact 15617332518) ran with
+      # no setup-chrome step and no CHROME in any step env: both the Rust registry and the Node
+      # driver resolved the runner's preinstalled browser through findChrome's PATH candidates.
+      # 7fa50c84 added setup-chrome; its `addPath` injects CfT 158.0.8127.91 ahead of the runner
+      # image, and 65c84909 only scoped the CHROME env to this step - the PATH change stayed. The
+      # 2.0.28 acceptance (artifact 15632541672) then failed in the real-browser cast interaction.
+      # Restore the known-green environment: no extra browser installation, no CHROME override.
+      # The Rust gate now hands its resolved browser to the Node child (see http.rs), so both
+      # halves of the gate use one binary even if a future step changes PATH again.
       - name: the device UI behavior regressions
         timeout-minutes: 5
-        env:
-          CHROME: ${{ steps.chrome.outputs.chrome-path }}
         run: node --test scripts/device-ui-semantic.test.mjs scripts/device-ui-a11y.test.mjs scripts/device-terminal.test.mjs scripts/device-activity.test.mjs scripts/device-ui-browser.test.mjs
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

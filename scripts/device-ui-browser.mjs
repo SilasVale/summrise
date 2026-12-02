@@ -3011,7 +3011,10 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       const first = await browserObservation(cdp);
       await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(html('Workspace cast B', '#1d4ed8'))}`);
       await click(cdp, '#browser-navigate');
-      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === ${JSON.stringify(target)} && document.querySelector('#browser-frame')?.src.startsWith('data:image/jpeg;base64,') && document.querySelector('#browser-frame')?.src !== ${JSON.stringify(first.frameSource)}`, 'real browser page change did not produce a distinct cast frame');
+      // A real cast cycle is bounded by the product's minimum cast interval plus a page load.
+      // Ten seconds can expire between two frames on a loaded runner, which reports a page
+      // change that never happened. Give the DOM invariant a full cast window plus load margin.
+      await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === ${JSON.stringify(target)} && document.querySelector('#browser-frame')?.src.startsWith('data:image/jpeg;base64,') && document.querySelector('#browser-frame')?.src !== ${JSON.stringify(first.frameSource)}`, 'real browser page change did not produce a distinct cast frame', 30000);
       const second = await browserObservation(cdp);
       requireThat(navigated?.target === target && navigated?.url.includes('Workspace%20cast%20B'), 'Navigate did not send the selected target and entered address');
       await click(cdp, '#browser-close');

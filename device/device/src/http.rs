@@ -8845,6 +8845,11 @@ mod tests {
                 .arg(&server.0.base_url)
                 .arg("--out")
                 .arg(&out)
+                // ONE browser for both halves of the gate. The registry above and the Node
+                // driver each used to resolve their own Chromium from CHROME/PATH; a step that
+                // changes PATH can give them different binaries, and the cast interaction then
+                // compares frames from one browser while driving another.
+                .env("CHROME", &chrome)
                 .kill_on_drop(true)
                 .output(),
         )
