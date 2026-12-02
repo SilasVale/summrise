@@ -957,8 +957,10 @@ fn mcp_conpty_round_trip(fixture: &Fixture) {
             "the closed session is gone from state.sessions: {remaining:?}"
         );
 
-        // The id is not reused: the same operation on it is the capability's typed unknown-session
-        // refusal, which the MCP surface reports as a tool error, not a successful empty read.
+        // The id is not reused. Closing the session aborts its session-bound transaction, so the
+        // machine-call gate refuses this read with `txn_required` before the capability's typed
+        // unknown-session check can run. Either refusal is the tool error that proves the closed,
+        // unusable session cannot be read — never a successful empty read.
         let refused = client
             .call_tool(
                 CallToolRequestParams::new("terminal.read")
@@ -973,8 +975,9 @@ fn mcp_conpty_round_trip(fixture: &Fixture) {
         );
         let refusal = tool_text(&refused);
         assert!(
-            refusal.contains(&id) && refusal.contains("closed"),
-            "the refusal names the session and the reason: {refusal:?}"
+            refusal.contains("txn_required")
+                || (refusal.contains(&id) && refusal.contains("closed")),
+            "the closed session's read is refused by the gate or the capability: {refusal:?}"
         );
 
         client
@@ -1003,8 +1006,8 @@ fn mcp_conpty_round_trip(fixture: &Fixture) {
     assert!(
         added.iter().any(|line| line["event"] == "end"
             && line["ok"] == false
-            && line["error_kind"] == "refused"),
-        "the refused read is audited as a refusal: {added:?}"
+            && (line["error_kind"] == "txn_required" || line["error_kind"] == "refused")),
+        "the refused read is audited as a gate or capability refusal: {added:?}"
     );
 }
 
