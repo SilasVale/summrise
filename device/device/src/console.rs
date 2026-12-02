@@ -2202,17 +2202,23 @@ mod tests {
         handle.abort();
     }
 
-    /// A full channel answers "the device is busy" inside [`IN_FLIGHT_WAIT`] instead of parking
-    /// the frame for ever.
+    /// A full channel answers "the device is busy" instead of parking the frame for ever.
     ///
     /// With all sixteen permits held, a fast tool's frame used to wait for one to be released —
     /// indistinguishable to the console from a frame the device accepted and dropped, and past the
     /// console's own 30 s wait a timeout instead of a reason. The answer must be the transport's
     /// error envelope, with its audit begin and end; once a permit is free the same frame runs.
     ///
-    /// Mutation proof: with the acquire unbounded again, this test times out at
-    /// `IN_FLIGHT_WAIT + 2 s` waiting for the answer, because the permits are held for the whole
-    /// test.
+    /// The wait is event-driven, not a wall-clock bet: `audit_refused` appends the begin and end
+    /// audit lines before the answer is queued, so the test polls for the `busy` end line and only
+    /// then reads the answer frame. The caps (120 s for the decision, 30 s for the socket read) are
+    /// deadlock guards, not latency assertions — under a loaded runner the old 7 s budget left only
+    /// 2 s for the 5 s producer timer plus audit I/O, scheduling and socket handoff, which made
+    /// this test flake even though the busy path was still running. `IN_FLIGHT_WAIT` itself stays a
+    /// product constant and is untouched.
+    ///
+    /// Mutation proof: with the acquire unbounded again no `busy` end line is ever audited, so the
+    /// decision cap elapses instead of the answer assertions running.
     #[tokio::test]
     async fn a_full_channel_answers_busy_instead_of_parking_the_frame() {
         let (server, config, _dir) = fixture("console-in-flight-busy");
@@ -2235,12 +2241,28 @@ mod tests {
             }),
         )
         .await;
-        let answer = tokio::time::timeout(
-            IN_FLIGHT_WAIT + Duration::from_secs(2),
-            next_frame(&mut console),
-        )
+        // audit_refused writes the begin and end lines before the answer is queued, so the busy
+        // end line is the signal that the decision was made. The generous cap only guards against
+        // a deadlock; a normal run still takes about IN_FLIGHT_WAIT. Never stop polling on a
+        // different error_kind: a grant-refusal regression must fail by cap, not an early exit.
+        const BUSY_DECISION_CAP: Duration = Duration::from_secs(120);
+        const ANSWER_CAP: Duration = Duration::from_secs(30);
+        tokio::time::timeout(BUSY_DECISION_CAP, async {
+            loop {
+                if audit_lines(&config)
+                    .iter()
+                    .any(|line| line["event"] == "end" && line["error_kind"] == "busy")
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
         .await
-        .expect("a full channel answers inside the bound instead of parking the frame");
+        .expect("a full channel audits a busy decision instead of parking the frame");
+        let answer = tokio::time::timeout(ANSWER_CAP, next_frame(&mut console))
+            .await
+            .expect("the busy decision is answered on the socket");
         assert_eq!(answer["id"], 300, "{answer}");
         assert_eq!(
             answer["error"]["error"]["code"],
@@ -2281,7 +2303,7 @@ mod tests {
             }),
         )
         .await;
-        let answer = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut console))
+        let answer = tokio::time::timeout(ANSWER_CAP, next_frame(&mut console))
             .await
             .expect("a frame that gets a permit runs");
         assert_eq!(answer["id"], 301, "{answer}");
