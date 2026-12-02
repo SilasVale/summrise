@@ -127,6 +127,11 @@ on the host; no bytes pass through an AI context.
 - **Stage checks provenance first.** It refuses a dirty worktree, a `HEAD` that does not contain the
   fetched `origin/main`, and a page that does not match its source (`scripts/build-web.sh --check`).
   Build from a clean tree that contains current `main`.
+- **Stage the setup with the console.** The 2.0.31 deploy replaced the console binary but `/installer`
+  kept serving `0.3.291` because nothing refreshed `<data>\installer\`. Installer staging is opt-in
+  (`--installer-base`/`--installer-url`) so an existing console deploy is unchanged; once requested,
+  a missing expected digest, a download or digest failure, or an insecure installer URL is fatal
+  rather than silently shipping a stale or unverified setup.
 - **The console may ship before the device half.** The page degrades on an older device: no
   `plugins.*` in the live catalogue means Plugins states that the machine needs a newer Summrise and
   the Add button is not shown. The endpoint and built-ins are unchanged. Acceptance 12 in
@@ -144,16 +149,33 @@ accepts digits and dots only.
 
    ```bash
    SUMMRISE_BUILD_VERSION=<version> \
-     scripts/stage-console-deploy.bash <version> --mirror-dir /tmp/canary-mirror
+     scripts/stage-console-deploy.bash <version> --mirror-dir /tmp/canary-mirror \
+     --console-origin http://127.0.0.1:7736 \
+     --installer-base https://console.saisi.online/installers/releases
    ```
+
+   Installer staging is **opt-in**: without `--installer-base` or `--installer-url` the script warns
+   and skips the setup, and the console-only deploy is unchanged. With `--installer-base` it fetches
+   `<base>/v<version>/canary/SummriseSetup-<version>-canary.exe`; `--installer-url` takes the full URL
+   instead (the two are mutually exclusive). Installer URLs must be **https**; plain http is accepted
+   only for a loopback test server, or with the explicit `--allow-insecure-installer-url` flag (an
+   insecure transport lets a MITM supply both the file and its digest). The expected digest must come
+   from `--installer-sha256` **or** that channel's `SHA256SUMS` (downloaded over the same https URL and
+   deleted after parsing); the hash of the staging-time download is **never** promoted to be its own
+   expected value. A missing expected digest, a download or digest mismatch is **fatal here (exit 2,
+   no `.cmd` is published)**, so an unverified or stale setup is never shipped silently. For a known
+   release (2.0.31: 93,378,003 B) a size drift of over 1% warns; the digest stays authoritative.
+   `--console-data DIR` must be an absolute Windows path such as `C:\SummriseConsole` — it is rejected
+   if it contains `.` or `..` components; pass it when the console's `--data` is not the default.
 
    Before the Rust build it runs `scripts/build-web.sh --check`; a dirty or stale page aborts here
    instead of shipping. It then builds with `cargo xwin`, refuses a binary whose bytes do not contain
    the version string, copies it and `deploy-console-<version>.cmd` to the mirror directory, publishes
    `real-device-check.ps1` beside them, and prints the binary's size and sha256. The `.cmd` bakes in
-   that digest.
+   that digest. When installer staging is requested it also publishes
+   `SummriseSetup-<version>-canary.exe` and `stage-installer-<version>.cmd` on the mirror.
 
-2. **Run it on the host**:
+2. **Swap the console binary on the host**:
 
    ```bat
    curl.exe -f -sS -o C:\Windows\Temp\deploy-<version>.cmd http://100.85.163.159:18100/deploy-console-<version>.cmd
@@ -165,7 +187,21 @@ accepts digits and dots only.
    the task, waits, and prints `/health`. It aborts on a hash mismatch before touching the live
    binary.
 
-3. **Verify**:
+3. **Stage the setup package on the host** (skip only if step 1 did not request an installer):
+
+   ```bat
+   curl.exe -f -sS -o C:\Windows\Temp\stage-installer.cmd http://100.85.163.159:18100/stage-installer-<version>.cmd
+   cmd /c C:\Windows\Temp\stage-installer.cmd
+   ```
+
+   Run this **after** the binary swap; it needs **no console restart** because `GET /installer`
+   re-reads `<data>\installer\` on every request. The cmd downloads the setup from the mirror, checks
+   the staged digest, copies it to `<data>\installer\SummriseSetup-<version>-canary.exe` without
+   deleting any older setup file, and then checks the endpoint. A bad digest aborts before the copy
+   (exit 2); an endpoint that does not name the new file reports a distinct error (exit 4). The
+   console's `installer_version` strips `-canary`, so `/installer` reports `version=<version>`.
+
+4. **Verify**:
 
    ```bash
    curl -sS http://100.74.250.98:19000/health
@@ -177,12 +213,20 @@ accepts digits and dots only.
 
    curl -s -D - -o /dev/null 'http://100.74.250.98:19000/?v=<version digits>' | head -1
    # HTTP/1.1 200 OK — only a `code` query goes to /next
+
+   # installer endpoint: the generated stage cmd checks filename and version (exit 4 otherwise);
+   # compare size_bytes/sha256 by hand against the staged artifact from step 1
+   curl -sS https://console.saisi.online/installer
+   # {"available":true,"filename":"SummriseSetup-<version>-canary.exe",
+   #  "version":"<version>","size_bytes":...,"sha256":"..."}
    ```
 
    `console.log` has the `listening on http://0.0.0.0:19000` line. The page is the committed
    `dist/index.html`, not a stale embedded copy: a mismatch means the binary and the built page came
    from different trees. Record the version, the served page's byte count and the binary's sha256 in
-   the Measured table; do not copy the previous version's numbers.
+   the Measured table; do not copy the previous version's numbers. If `/installer` still names an
+   older setup, step 3 either did not run or its endpoint check did not pass — fix that before closing
+   the deploy; never edit the installer directory by hand to make the number match.
 
 ## Real-device checks after a deploy
 
@@ -270,12 +314,29 @@ rollback only: a device already running the new plugin host keeps it, and the co
 still speak to it. If the page and the device disagree, roll the console back first, then decide the
 device half separately (it has its own backup and update document).
 
+**Installer rollback.** Never delete the old setup files while staging — they are the fallback. If
+`/installer` names the new file but the setup itself is wrong, delete only the newly staged file on
+the host; no console restart is needed and the newest-mtime selection falls back to the previous
+setup:
+
+```bat
+del <data>\installer\SummriseSetup-<version>-canary.exe
+curl.exe -f -sS https://console.saisi.online/installer
+```
+
+Here `<data>` is the console's data directory — the value passed to `--console-data` at step 1
+(default `C:\SummriseConsole`), not a hardcoded path. Confirm the answer names the previous filename
+and version before closing the incident. Archive the old `0.3.x` setups only after `/installer` has
+served the new release through a full deploy cycle.
+
 ## What the script deliberately does not do
 
 - It does not leave the task stopped: a stopped task is a dead console.
 - It does not deploy a binary whose version string is not in the bytes — a build that ignored
   `SUMMRISE_BUILD_VERSION` would report yesterday's release.
 - It does not copy the binary through an MCP message.
+- It does not delete older setups from `<data>\installer\`: `/installer` selects by newest mtime, so
+  the previous setup stays the fallback and rollback is a single file delete.
 - It does not deploy the device runtime. The plugin host is a device build; the console half degrades
   when the device does not have it.
 
