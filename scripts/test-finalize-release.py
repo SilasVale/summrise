@@ -94,11 +94,14 @@ class ReleaseFixture:
         self.published = True
         return {'id': config['release_id'], 'draft': False}
 
-    def public_asset(self, url, size):
+    def public_asset(self, url, size, name=None, assets=None, expected_sha=None, sources=None):
         if not self.published:
             raise AssertionError('anonymous download attempted before publication')
         name = url.removeprefix(self.config['proof_base'] + '/')
         raw = self.files[name]
+        if sources is not None:
+            sources[name] = {'endpoint': 'web', 'asset_id': None,
+                             'redirects': 0, 'redirect_hosts': []}
         return b'x' * len(raw) if self.public_mismatch else raw
 
     def verify(self, bundle, label):
@@ -236,6 +239,176 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(list(f.artifact_root.iterdir()), [])
         self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
         self.assertFalse(f.receipt('draft-verified')['published'])
+
+
+class RecordingTransport:
+    """Fake transport with http_transport's signature; records every call."""
+
+    def __init__(self, responder):
+        self.responder = responder
+        self.calls = []
+
+    def __call__(self, method, url, headers, body, limit):
+        self.calls.append({'method': method, 'url': url,
+                           'headers': dict(headers), 'body': body, 'limit': limit})
+        return self.responder(method, url, headers, body, limit)
+
+
+class PublicAssetFallbackTests(unittest.TestCase):
+    TOKEN = 'SENTINEL_TOKEN_DO_NOT_LOG'
+    REPO = 'fixture/release'
+    NAME = 'READY'
+    ASSET_ID = 42
+    WEB_URL = 'https://github.com/fixture/release/releases/download/v2.0.999/READY'
+    API_URL = 'https://api.github.com/repos/fixture/release/releases/assets/42'
+    SIGNED = 'https://release-assets.githubusercontent.com/signed/READY'
+
+    def setUp(self):
+        self.raw = b'exact READY bytes\n'
+        self.assets = [{'id': self.ASSET_ID, 'name': self.NAME,
+                        'size': len(self.raw), 'state': 'uploaded'}]
+        self.sources = {}
+        self.transport = None
+
+    def make_api(self, responder):
+        self.transport = RecordingTransport(responder)
+        return finalizer.GitHubAPI(self.REPO, self.TOKEN, transport=self.transport)
+
+    def fetch(self, api):
+        return api.public_asset(self.WEB_URL, len(self.raw), self.NAME,
+                                self.assets, finalizer.sha(self.raw), self.sources)
+
+    def web_refusal(self, url):
+        raise finalizer.TransportRefusal('HTTP transport failed')
+
+    def test_web_transport_refusal_falls_back_to_api_with_exact_bytes_and_evidence(self):
+        def responder(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                self.web_refusal(url)
+            if url == self.API_URL:
+                return 302, {'Location': self.SIGNED}, b''
+            if url == self.SIGNED:
+                return 200, {}, self.raw
+            raise AssertionError('unexpected URL: ' + url)
+
+        api = self.make_api(responder)
+        self.assertEqual(self.fetch(api), self.raw)
+        marker = self.sources[self.NAME]
+        self.assertEqual(marker['endpoint'], 'api')
+        self.assertEqual(marker['asset_id'], self.ASSET_ID)
+        self.assertGreaterEqual(marker['redirects'], 1)
+        self.assertIn('release-assets.githubusercontent.com', marker['redirect_hosts'])
+        api_calls = [c for c in self.transport.calls if c['url'] == self.API_URL]
+        self.assertEqual(len(api_calls), 1)
+        self.assertEqual(api_calls[0]['headers']['Accept'], 'application/octet-stream')
+        self.assertEqual(api_calls[0]['headers']['Authorization'], 'Bearer ' + self.TOKEN)
+        web_calls = [c for c in self.transport.calls if c['url'] == self.WEB_URL]
+        self.assertEqual(len(web_calls), 1)
+        self.assertNotIn('Authorization', web_calls[0]['headers'])
+
+    def test_web_success_stays_web_and_never_calls_api(self):
+        def responder(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                return 200, {}, self.raw
+            raise AssertionError('unexpected URL: ' + url)
+
+        api = self.make_api(responder)
+        self.assertEqual(self.fetch(api), self.raw)
+        marker = self.sources[self.NAME]
+        self.assertEqual(marker['endpoint'], 'web')
+        self.assertIsNone(marker['asset_id'])
+        self.assertEqual(marker['redirects'], 0)
+        self.assertEqual(marker['redirect_hosts'], [])
+        self.assertFalse(any(c['url'].startswith('https://api.github.com/')
+                             for c in self.transport.calls))
+
+    def test_api_host_and_path_allowlist(self):
+        def evil_api(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                self.web_refusal(url)
+            if url == self.API_URL:
+                return 302, {'Location': 'https://evil.example/x'}, b''
+            raise AssertionError('unexpected URL: ' + url)
+
+        with self.assertRaisesRegex(finalizer.Refusal, 'asset redirect host'):
+            self.fetch(self.make_api(evil_api))
+
+        def evil_web(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                return 302, {'Location': 'https://evil.example/x'}, b''
+            raise AssertionError('unexpected URL: ' + url)
+
+        with self.assertRaisesRegex(finalizer.Refusal, 'GitHub download redirect host'):
+            self.fetch(self.make_api(evil_web))
+
+        transport = RecordingTransport(lambda *a: self.web_refusal(a[1]))
+        bad = finalizer.GitHubAPI('bad repo', self.TOKEN, transport=transport)
+        with self.assertRaisesRegex(finalizer.Refusal, 'repository'):
+            bad.public_asset(self.WEB_URL, len(self.raw), self.NAME,
+                             self.assets, finalizer.sha(self.raw), {})
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_size_and_sha_mismatch_are_fatal(self):
+        def bad_size(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                self.web_refusal(url)
+            if url == self.API_URL:
+                return 200, {}, self.raw[:-1]
+            raise AssertionError('unexpected URL: ' + url)
+
+        with self.assertRaisesRegex(finalizer.Refusal, 'asset byte length differs'):
+            self.fetch(self.make_api(bad_size))
+
+        def bad_sha(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                self.web_refusal(url)
+            if url == self.API_URL:
+                return 200, {}, b'x' * len(self.raw)
+            raise AssertionError('unexpected URL: ' + url)
+
+        with self.assertRaisesRegex(finalizer.Refusal, 'public asset sha256 differs'):
+            self.fetch(self.make_api(bad_sha))
+
+        def web_bad_sha(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                return 200, {}, b'x' * len(self.raw)
+            raise AssertionError('unexpected URL: ' + url)
+
+        api = self.make_api(web_bad_sha)
+        with self.assertRaisesRegex(finalizer.Refusal, 'public asset sha256 differs'):
+            self.fetch(api)
+        self.assertFalse(any(c['url'] == self.API_URL for c in self.transport.calls))
+
+    def test_non_transport_web_refusal_does_not_fall_back(self):
+        def web_404(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                return 404, {}, b''
+            raise AssertionError('unexpected URL: ' + url)
+
+        api = self.make_api(web_404)
+        with self.assertRaisesRegex(finalizer.Refusal, 'public download status'):
+            self.fetch(api)
+        self.assertFalse(any(c['url'] == self.API_URL for c in self.transport.calls))
+
+    def test_token_never_leaks(self):
+        def responder(method, url, headers, body, limit):
+            if url == self.WEB_URL:
+                self.web_refusal(url)
+            if url == self.API_URL:
+                return 302, {'Location': self.SIGNED}, b''
+            if url == self.SIGNED:
+                return 200, {}, self.raw
+            raise AssertionError('unexpected URL: ' + url)
+
+        api = self.make_api(responder)
+        self.fetch(api)
+        self.assertNotIn(self.TOKEN, json.dumps(self.sources))
+        self.assertNotIn(self.TOKEN, ' '.join(c['url'] for c in self.transport.calls))
+        self.assertEqual(set(self.sources[self.NAME]),
+                         {'endpoint', 'asset_id', 'redirects', 'redirect_hosts'})
+        authed = [c for c in self.transport.calls if 'Authorization' in c['headers']]
+        self.assertEqual(len(authed), 1)
+        self.assertEqual(authed[0]['url'], self.API_URL)
 
 
 if __name__ == '__main__':

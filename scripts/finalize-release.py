@@ -36,6 +36,7 @@ FROZEN_ADAPTER_SHA='b1e0fa1ac3bafda474cd2712b36eb65d5dea7a1ec1f2270909688da38ba4
 INVENTORY_METADATA_KEYS=('schema','sourceSha','version','channel','mirror','minVersion','tooling')
 INVENTORY_KEYS=set(INVENTORY_METADATA_KEYS)|{'artifacts','files'}
 class Refusal(Exception):pass
+class TransportRefusal(Refusal):pass   # only this triggers the endpoint fallback
 def need(value,message):
  if not value:raise Refusal(message)
 def sha(raw):return hashlib.sha256(raw).hexdigest()
@@ -96,10 +97,19 @@ def http_transport(method,url,headers,body,limit):
  opener=build_opener(ProxyHandler({}),NoRedirect())
  try:response=opener.open(Request(url,data=body,headers=headers,method=method),timeout=30)
  except HTTPError as e:response=e
- except Exception:raise Refusal('HTTP transport failed') from None
+ except Exception:raise TransportRefusal('HTTP transport failed') from None
  with response:
   data=response.read(limit+1);need(len(data)<=limit,'HTTP response exceeds bound')
   return response.status,dict(response.headers),data
+
+def count_redirects(transport,hops):
+ """Append each observed 3xx Location host for the one download; pass responses through."""
+ def wrapped(method,url,headers,body,limit):
+  status,response_headers,data=transport(method,url,headers,body,limit)
+  if status in (301,302,303,307,308):
+   hops.append(urlsplit(response_headers.get('Location',response_headers.get('location',''))).hostname)
+  return status,response_headers,data
+ return wrapped
 
 def fetch_public(url,size,transport=http_transport,native=False):
  origin=url;current=url
@@ -149,15 +159,35 @@ class GitHubAPI:
   base='/repos/'+self.repository
   repo=self._request('GET',base);need(repo.get('full_name')==self.repository and repo.get('permissions',{}).get('push') is True,'normal identity lacks repository push')
   return {'main':self._request('GET',base+'/commits/main'),'tag':self._request('GET',base+'/commits/'+quote(c['tag'],safe='')),'ci':self._request('GET',base+'/actions/runs/'+str(c['ci_run_id'])),'installer':self._request('GET',base+'/actions/runs/'+str(c['installer_run_id'])),'release':self._request('GET',base+'/releases/'+str(c['release_id']))}
- def download_asset(self,asset_id,size):
+ def download_asset(self,asset_id,size,transport=None):
+  need(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',self.repository),'repository')
+  t=transport or self.transport
   url='https://api.github.com/repos/'+self.repository+'/releases/assets/'+str(asset_id)
-  status,headers,data=self.transport('GET',url,{'Authorization':'Bearer '+self._token,'Accept':'application/octet-stream','X-GitHub-Api-Version':'2022-11-28','User-Agent':'SummriseRootFinalizer/1'},None,size)
+  status,headers,data=t('GET',url,{'Authorization':'Bearer '+self._token,'Accept':'application/octet-stream','X-GitHub-Api-Version':'2022-11-28','User-Agent':'SummriseRootFinalizer/1'},None,size)
   if status==200:need(len(data)==size,'asset byte length differs');return data
   need(status in (301,302,303,307,308),'asset download status')
   target=headers.get('Location',headers.get('location',''));need(urlsplit(target).scheme=='https' and urlsplit(target).hostname in ('release-assets.githubusercontent.com','objects.githubusercontent.com','github.com'),'asset redirect host')
-  return fetch_public(target,size,self.transport)
+  return fetch_public(target,size,t)
  def publish(self,c):return self._request('PATCH','/repos/'+self.repository+'/releases/'+str(c['release_id']),{'draft':False,'prerelease':c['channel']=='canary','make_latest':'false' if c['channel']=='canary' else 'true'})
- def public_asset(self,url,size):return fetch_public(url,size,self.transport)
+ def public_asset(self,url,size,name,assets,expected_sha,sources):
+  """Web download first; on *transport refusal only* fall back to the API asset endpoint for
+  the same name in the already-pinned release snapshot. Always enforce size + sha256 and record
+  the transport choice. Same-host (native) proof is untouched."""
+  hops=[]
+  try:
+   raw=fetch_public(url,size,count_redirects(self.transport,hops))
+   sources[name]={'endpoint':'web','asset_id':None,'redirects':len(hops),'redirect_hosts':hops}
+  except TransportRefusal:
+   pinned=asset_map(assets)
+   need(name in pinned,'public asset name absent from pinned release snapshot')
+   ident,api_size,_=pinned[name]
+   need(api_size==size,'public asset snapshot size differs')
+   hops=[]
+   raw=self.download_asset(ident,size,count_redirects(self.transport,hops))
+   sources[name]={'endpoint':'api','asset_id':ident,'redirects':len(hops),'redirect_hosts':hops}
+  need(len(raw)==size,'public asset byte length differs')
+  need(sha(raw)==expected_sha,'public asset sha256 differs')
+  return raw
 
 class PublicationLock:
  """Exclusive local ownership; never remove a stale or foreign lock automatically."""
@@ -306,8 +336,12 @@ def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=
   third=api.snapshot(c);validate_authority(c,third,draft=True);save('authority-before-publish.json',third)
   published=api.publish(c);need(published.get('id')==c['release_id'] and published.get('draft') is False,'publish API result differs');save('publish.json',{'id':published['id'],'draft':False})
   public=root/'public';public.mkdir(mode=0o700)
+  sources={}
   for name,info in sorted(draft_pins.items()):
-   raw=api.public_asset(c['proof_base']+'/'+quote(name),info['bytes']);need(sha(raw)==info['sha256'],'public GitHub bytes differ');(public/name).write_bytes(raw)
+   raw=api.public_asset(c['proof_base']+'/'+quote(name),info['bytes'],name,before['release']['assets'],info['sha256'],sources)
+   need(sha(raw)==info['sha256'],'public GitHub bytes differ')
+   (public/name).write_bytes(raw)
+  save('public-asset-source.json',sources)
   need(verifier.verify(public,'public')==draft_pins,'public signed bundle differs')
   fourth=api.snapshot(c);validate_authority(c,fourth,draft=False);save('authority-public.json',fourth)
   document=public/f'release-{c["version"]}-{c["channel"]}.json'
