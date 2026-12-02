@@ -1,0 +1,64 @@
+# 2.0.31 发布记录（2026-12-03）
+
+## 1. 摘要
+2.0.31 走完 tag → CI → installer → draft → finalize 全链路，官方公共 canary 指针由 2.0.20 提升到
+2.0.31 并完成最终复核：16/16 资产一致、签名链完整；两台设备与 9VH console 升至 2.0.31/canary。
+本版修复仅在 CI 浏览器门禁测试驱动，不改变产品行为。
+
+## 2. 来源与修复内容
+- 源码 `af0bcc70aa4e3f55995f5bc32043cfda1db0456f`：`2cdee1c7` + `d77aac34` 两笔 cherry-pick，
+  净补丁仅改 `scripts/device-ui-browser.mjs`（57+/7-）；CAS `update-ref` 后直推 main，未建 tag。
+- 修复（均在测试驱动，无产品代码改动）：browser-gate target matching（真实 target 选择）、decoded
+  data URL（`openedPageLabelMatches` 有界重复解码，支持双重编码）、CDP timeout（15 s → 45 s，
+  消除 `Emulation.setDeviceMetricsOverride` 超时级联）、cast wait（`Workspace cast A` 交互与失败诊断）。
+- 门禁：最终提交代码 `driver.exit=0`、`test result: ok`，66/66 cases + 37/37 interactions。
+
+## 3. 发布产物
+- GitHub release id `466773326`（finalize 后 `draft=false`/`prerelease=true`）；annotated tag
+  对象 `509b3a4cc4bb8cec241666e30c549e2d824c557d` → peeled `af0bcc70…`。
+- CI `46941570090`（attempt 1 success）；installer `46940953313`（attempt 1 因 CI 仍红在 authority
+  门禁失败，唯一一次重跑后 attempt 2 success）。
+- draft 16 资产全 `state=uploaded`；finalize attempt 5 修正 pubkey/源码根/证据目录后 HOLD smoke →
+  draft → finalize 各一次 exit 0，`PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`，无 Refusal、锁已释放；
+  陈旧 “not published” 文案已清除。
+
+## 4. 公共渠道指针与签名链
+- 指针 `https://console.saisi.online/installers/release-canary.json`：200 / 605 B，`version=2.0.31`、
+  `channel=canary`，字节 sha256 `1b40fd320cbfd947866e98d9ca351b50ef90976790094b1fc7c627dfd718e33c`。
+- 16/16 leaves HEAD 200 且大小匹配、7/7 sidecar；设备 exe 24,267,264 B，sha256 `659c04ef…07c0`。
+- 链：READY → SHA256SUMS → 14 资产；pointer → device exe；pointer bytes → manifest。签名：5 个 exe
+  sidecar 用 launcher key，release/inventory JSON 用 release key；`verify-artifact`/`verify-document` 16/16 PASS。
+
+## 5. 设备与 console 升级
+- 9VH92BJ：device + console 均 2.0.31；84T3LIN：device 2.0.31；CPH4KB2 离线（原 2.0.0）、未触碰。
+- 两机 `update.json` 改为官方 HTTPS 指针（129 B，sha `aefead80…`），启动检查即 applied；
+  `current.txt=2.0.31`、`previous.txt=2.0.24`，旧 exe/`.bak-2.0.24` 保留、`rolledBack: []`。
+- 9VH console 2.0.24 → 2.0.31，落盘 exe sha `727c9808…160ac`；本地/公共 `/health` 与公共页 meta 均 2.0.31。
+
+## 6. 升级机制
+canary 设备每 `interval_s:3600` 拉公共指针 → 校验版本（更旧则 exit 4）→ 下载校验 SHA256/sidecar →
+落 `versions\2.0.31` → 重启 `SummriseLaunch` 后 startup 应用；指针由 finalizer CAS 管理，人工不可改。
+
+## 7. 已知限制与回滚边界
+- Forward-only：无版本降级；故障 fix-forward（如 2.0.32）；隐藏 release 不收回已下载资产/CDN 缓存。
+- `host_facts.update.current=2.0.19` 为陈旧展示字段，仅 cosmetic；以 `/api/health`/`current.txt` 为准。
+- `events.jsonl` 无独立 update 生命周期事件；setup exe（93 MB）仅 HEAD 校验；CPH4KB2 细节来自 `/fleet`。
+- 回滚：device 仅自动 health-fail 回 `previous`；console 可用 `.bak-2.0.24` 换回；指针/GitHub 不手工回退。
+
+## 8. 验证命令
+```sh
+git ls-remote origin refs/tags/v2.0.31        # 509b3a4c… → af0bcc70
+curl -sS .../release-canary.json | sha256sum # 1b40fd32…718e33c
+sha256sum -c SHA256SUMS-2.0.31.txt
+curl -sS https://console.saisi.online/health  # "version":"2.0.31"
+type "C:\Program Files\Summrise\current.txt"  # 2.0.31
+```
+
+## 9. 证据
+`.superpowers/sdd/round36-release/`: `finalize-2.0.31e.md`, `release-final-2.0.31.md`,
+`public-verify-2.0.31.md`, `devices-2.0.31.md`, `console-2.0.31.md`, `signature-chain-2.0.31.md`,
+`release-consistency-2.0.31.md`, `rollback-decision-tree-2.0.31.md`, `docs-2.0.31-sync.md`；
+资产 `assets-2.0.31.json`/`inventory-2.0.31.json`/`SHA256SUMS-2.0.31.txt`；门禁 `panel-interaction-fix.md`。
+
+## 10. 保留的失败 tag
+v2.0.27/28/29 仍为 pushed annotated 失败记录，forward-only、未删未改；v2.0.31 为全新周期。
