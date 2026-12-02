@@ -11,8 +11,8 @@ import { join } from 'node:path';
 // Actual Chromium and a data URL exercise serialized capture, without a server or product fixture.
 // The owned output root is supplied by the caller; temporary profiles are retained for inspection.
 async function captureInChrome(markup, { loopback = false } = {}) {
-  const chrome = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
-    .find(command => spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 5000 }).status === 0);
+  const chrome = [process.env.CHROME, 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
+    .find(command => command && spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 5000 }).status === 0);
   assert.ok(chrome, 'Chromium is required for serialized DOM capture regression');
   const profile = mkdtempSync(join(process.env.DEVICE_UI_A11Y_TEST_OUT || tmpdir(), 'a11y-capture-'));
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;color:#000;background:#fff;font:13px sans-serif} .secondary,footer{font-size:12px} .secondary *{font-size:inherit}</style></head><body>${markup}</body></html>`;

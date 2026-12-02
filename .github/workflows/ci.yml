@@ -45,6 +45,12 @@ jobs:
         run: node scripts/check-activity-contract.mjs
       - name: the activity contract checker regressions
         run: node --test scripts/check-activity-contract.test.mjs
+      # The browser gates below and the device UI browser acceptance step need a real Chromium;
+      # provision it here so both find it through CHROME (see device-ui-browser.mjs findChrome).
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+      - name: expose the provisioned Chromium to the browser gates
+        run: echo "CHROME=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
       - name: the device UI behavior regressions
         timeout-minutes: 5
         run: node --test scripts/device-ui-semantic.test.mjs scripts/device-ui-a11y.test.mjs scripts/device-terminal.test.mjs scripts/device-activity.test.mjs scripts/device-ui-browser.test.mjs
