@@ -1,0 +1,77 @@
+# Object recovery after the 2026-12-01/02 data loss — round 2
+
+**Scope:** local object database of `/home/zss/summrise-product` only. No push, no merge into `main`,
+no deploy, no pack rewrite, no pruning. Evidence under the gitignored
+`.superpowers/sdd/round30-object-recovery/` (fsck logs, quarantine of the corrupt originals, salvage
+dry-run, per-branch state).
+
+Continues `2026-12-02-object-corruption-after-loss.md` (round 29): that round repaired the refs and
+worktrees and mapped the damage; this round rebuilds what the worktrees can prove.
+
+## 1. Recovered objects (13, all verified)
+
+A blob is rebuilt only when a file in a worktree hashes byte-identically to the missing id; a tree is
+rebuilt only when a fresh index for the owning worktree produces that exact tree id. Each corrupt
+original was moved to `objects-quarantine/` first; after writing, `git cat-file -t` must name the
+object type before the branch is re-tested.
+
+| Object | Type | Rebuilt from | Branches it unblocks |
+|---|---|---|---|
+| `bdd4872b…` | blob | `device/kiln/src/scripts.rs` (device-panel-ai-workspace, kiln-v11) | kiln-compile-plugin, kiln-v11 |
+| `c5f964a4…` | blob | `device/shell/tests/fixtures/runtime-stop-fixture.nsi` | helper-integration |
+| `9390a98b…` | blob | `device/console/src/devices.rs` | authorization-card |
+| `78767da7…` | blob | `device/console/tests/workspace.rs` | authorization-card |
+| `6aebc079…` | blob | `device/device/src/capabilities/runs.rs` | exit-durable-runs |
+| `0e082040…` | blob | `device/console/web/src/ConnectSheet.tsx` | authorization-card |
+| `5c17eb1b…` | tree | `git write-tree --prefix=device/` (console-trust index) | console-trust |
+| `d11057f1…` | tree | `… --prefix=device/device/src/` (exit-durable-runs) | exit-durable-runs |
+| `063245dc…` | tree | `… --prefix=device/console/web/scripts/` (authorization-card) | authorization-card |
+| `2629c1e0…`, `042eb201…` | tree | console-trust index, second pass | console-trust |
+| `d9efcfea…`, `f8b2f27d…` | tree | exit-durable-runs index, second pass | exit-durable-runs |
+
+## 2. Two traps this round exposed
+
+- `git cat-file -e <oid>` exits 0 for a **corrupt** loose object (it checks presence, not readability).
+  Only `git cat-file -t`/`-s` prove an object is readable; round 29's "cat-file OK" lines were not
+  proof.
+- `git write-tree` on the *existing* index reuses the index's cached-tree extension and **prints the
+  expected id without writing the missing object**. The rebuild therefore uses a throwaway index
+  (`GIT_INDEX_FILE=/tmp/…`, populated with `git -C <worktree> update-index --index-info` from
+  `git ls-files -s`), which has no cache tree and materialises every tree from the index entries. The
+  printed root tree must equal `git rev-parse <branch>^{tree}`.
+
+## 3. State after recovery
+
+- **12 of the 14 approved-but-unmerged branches are now fully readable** (recursive `ls-tree` exits 0,
+  every blob resolves): kiln-compile-plugin, kiln-v11, panel-stage3, panel-stage4, helper-integration,
+  console-trust, recoverable-runs, verifiable-receipts, console-run-recovery, exit-durable-runs,
+  honest-journal-rows, restart-safe-runs.
+- **Still damaged — 6 blobs not present anywhere locally:**
+  - `feat/client-run-limits` (`fa69f7f9`): `RunForm.tsx 5eafddec…`, `runHonesty.ts 9f36547e…`,
+    `RunForm.integration.test.tsx efcbe6bb…`, `device/src/mcp.rs 388717b3…`
+  - `feat/authorization-card` (`f23a967d`): `device/console/web/src/api.ts e837e432…`,
+    `authCard.ts ab6e909a…`
+- **`git fsck --full` still exits 128**: 195 unique corrupt/missing ids in 589 errors (was 208; the 13
+  rebuilt are gone). They are the residue of the lost branches/history, not of the approved branch
+  tips above.
+- **Salvage attempt:** all 197 then-corrupt loose objects were run through zlib inflate in several
+  modes (whole stream, raw deflate, header-offset scan) with a SHA-1 check on the result
+  (`salvage.py`, `salvage-dryrun.txt`): **0 recoverable** — their byte streams are zeroed/garbled, not
+  merely mis-headered.
+- **Copy search:** every worktree and every local clone was searched for byte-identical copies of the
+  8 then-missing blobs; two were found (`runs.rs`, `ConnectSheet.tsx`) and rebuilt. The remaining six
+  have no local copy.
+
+## 4. Consequence and next step
+
+Round 29's warning that `console-trust` and `exit-durable-runs` could not be tree-read is now
+**cleared**: both branches are intact and can be re-assessed for integration. `client-run-limits` and
+`authorization-card` must **not** be merged or pushed until their six blobs are restored from a
+backup/another machine; their worktrees still contain older file contents, not the missing versions.
+
+Merge/push/deploy remain operator-only actions and were not performed.
+
+## 5. Unexecuted
+
+- No object-level reconstruction of the remaining 195 corrupt ids (no content source found).
+- No pack rewrite, `git gc`, prune, fsck repair, fetch, push or merge.
