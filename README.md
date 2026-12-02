@@ -199,14 +199,17 @@ A release carries the installer, the app binary and the signed release document:
 
 | Asset | For |
 |---|---|
-| `SummriseSetup-<version>.exe` | installing on a Windows machine |
+| `SummriseSetup-<version>-<channel>.exe` | installing on a Windows machine |
 | `summrise-device-<version>.exe` | the updater's artifact (a device fetches it, not a human) |
 | `release-<version>.json` | the signed document the updater verifies |
 | `SHA256SUMS` | checking what you downloaded |
 
+Since 2.0.0 the installer name includes the channel (e.g. `SummriseSetup-2.0.24-canary.exe`); older
+releases used the unqualified `SummriseSetup-<version>.exe`.
+
 ```bat
 :: interactive, or silent into a chosen directory (/D= must be last and unquoted)
-SummriseSetup-<version>.exe /S /D=C:\SummriseInstall
+SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 :: verify
 curl http://127.0.0.1:18080/api/health

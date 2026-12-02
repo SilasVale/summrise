@@ -66,11 +66,14 @@ Verified live:
 - Three devices registered, two online; `DESKTOP-14RJCR8` was offline before the deploy and stayed
   offline.
 
-**The device-side push is not active on this fleet yet.** The devices run `0.3.271`, whose host frame
-carries no capabilities, so the console serves the same stream with the parked-read pump. The push
-begins when a device build that advertises `terminal.stream` is released and the devices update —
-that release also carries the in-flight port work (device default `7737`, console `7736`, the
-`device.port` file), so it is a device release, not a console one.
+**The device-side push was not active on the fleet measured here (2026-11-04).** Those devices ran
+`0.3.271`, whose host frame carries no capabilities, so the console served the same stream with the
+parked-read pump. That is a dated reading, not a current one: the live canary pointer was **2.0.24**
+on 2026-12-02, and DESKTOP-9VH92BJ and DESKTOP-84T3LIN were verified on that build; re-check the
+pointer and each device before relying on this paragraph. The push begins when a device build that
+advertises `terminal.stream` is released and the devices update — that release also carries the
+in-flight port work (device default `7737`, console `7736`, the `device.port` file), so it is a
+device release, not a console one.
 
 ## Why the console deploys differently from a device
 

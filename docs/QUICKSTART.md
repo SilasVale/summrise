@@ -11,8 +11,11 @@ Install from the release; the assets, the silent flags and the uninstall are in
 [`README.md`](../README.md#install-from-a-release):
 
 ```bat
-SummriseSetup-<version>.exe /S /D=C:\SummriseInstall
+SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
+
+Since 2.0.0 the setup file is channel-qualified; the live canary asset measured 2026-12-02 is
+`SummriseSetup-2.0.24-canary.exe` (older releases used the unqualified name).
 
 The device's own panel is loopback only and has no login — if you can read it, you are on the box.
 The compiled default port is **7737**, but the installer passes the port the publish baked in (the

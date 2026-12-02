@@ -74,25 +74,21 @@ process appeared, which is what retired the "the tray registers its reconnect ta
 the `CREATE_NO_WINDOW` fix. The sampler's own `cmd.exe` dominates the `cmd.exe` rows — filter by command line,
 not by name.
 
-## The public download and the current build
+## The public download and the canary in flight
 
 The landing page (`landing/`, live at `https://summrise.saisi.online`) reads the newest **published**
-GitHub release at load and links to it. Measured 2026-10-28:
+GitHub release at load and links to it; it never hardcodes a version. Readings measured
+**2026-12-02** — re-check before relying on them:
 
 | what | reading |
 |---|---|
-| newest published release | `v0.3.12` (prerelease, 2026-10-23) |
-| what the fleet runs | `0.3.152`, and the console `0.3.153` |
-| what the canary mirror serves | `0.3.152`, verified: the signed pointer names it, the artifact matches its digest, the installer is served (`scripts/verify-release.sh 0.3.152 --mirror http://127.0.0.1:18100` -> ok) |
+| live canary mirror | `http://100.85.163.159:18100/release-canary.json` names **2.0.24**; the signed pointer, the artifact digest and the installer `SummriseSetup-2.0.24-canary.exe` were all verified served on 2026-12-02 |
+| newest published GitHub release | **v2.0.26**, an official prerelease with **16 assets**, published 2026-12-02T15:13:00Z — CI-built from the same source as the 2.0.24 canary, but not byte-identical to it |
 
-So the page is truthful ("latest published release") and the product is newer than its front door.
-Closing that gap is a **release decision**, not a page change:
-
-- the installer workflow (`.github/workflows/installer.yml`) runs on a `v*` tag or
-  `workflow_dispatch`, and builds whatever commit it is given;
-- this branch is **226 commits ahead of `origin/main`**, so tagging it would publish unmerged work;
-- the correct order is merge to main (or an explicit canary release from this branch), then tag, then
-  the page picks the new release up on its own — it never hardcodes a version.
+The 2026-10-28 table that used to sit here is history only: it named `v0.3.12` as the published
+release, `0.3.152` on the canary mirror and `0.3.153` on the console, and noted this branch was 226
+commits ahead of `origin/main`. None of those 0.3.x numbers describes what is live today. Device and
+console rollout state is measured separately; this section makes no claim about fleet versions.
 
 ## The console's stderr is a file now
 
@@ -474,7 +470,13 @@ mirror serves it. `scripts/rehearse-release.sh` does all of this in one command.
 Run 2026-10-28: the build produced `SummriseSetup-0.3.167.exe` (6 175 057 B),
 `summrise-device-0.3.167.exe` (15 967 232 B) and the signed documents; `verify-release` answered
 `ok` on the pointer, the artifact digest and the installer. A real publish is the same command with
-the real mirror and `--mirror-dir`, and it is the only step that moves `release-canary.json`.
+the real mirror and `--mirror-dir`: a publish is the step that **advances** `release-canary.json`
+(the script copies `release-$version.json` to `release-$channel.json` and mirrors both). It does not
+write a rollback copy. That copy is made outside the publish: `scripts/canary-watch.sh --withdraw`
+keeps the outgoing pointer as `release-canary.json.withdrawn-<timestamp>` before replacing it
+atomically, and the 2026-12-02 local publish saved one by hand as `release-canary.json.prev-2.0.24`
+(the pre-move 2.0.21 pointer) alongside `cp release-2.0.24.json release-canary.json`. Keep it:
+restoring a pointer does not roll back a device already on the newer version (2.x is forward-only).
 
 **The seeds are the product's signing identity.** Losing the archive means no future release can be
 signed for the devices already in the field; it should live somewhere backed up, not only in `/home`.
