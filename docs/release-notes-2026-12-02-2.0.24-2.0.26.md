@@ -141,3 +141,39 @@ no draft in any of the three attempts.
   and `pointer_previous`; never reuse/rerun/rewrite the retained v2.0.27/28/29 tags.
 - Evidence: `.superpowers/sdd/round36-release/blocked-2.0.30.md:17-78`, `ledger-round7-blocked.md`,
   `ROUND7-INDEX.md`, `execute-2.0.27/28/29.md`, `finalize-2.0.29.md`, `notes-failed-2.0.27-29.md`.
+
+## 10. 2.0.31 — official channel promoted (2026-12-02)
+
+设备 UI 浏览器门禁（target-selection/cast）修复后，2.0.31 走完 tag → CI → installer → draft →
+finalize 全链路，公共 canary 安装包指针由 2.0.20 提升到 2.0.31，官方渠道升级成功。
+
+- **本地门禁**：`scripts/device-ui-browser.mjs` 的 target-selection/cast 修复在 `ci/target-fix`
+  验证 —— `driver.exit=0`、`test result: ok`，**66/66 cases + 37/37 interactions**（含
+  `panel-workspace-browser`），证据 `panel-interaction-fix.md`（`/tmp/panel-fix-gate5.log`）。
+- **集成到 main**：两笔 cherry-pick（`2cdee1c7` + `d77aac34`）净补丁仅改
+  `scripts/device-ui-browser.mjs`（57+/7-），commit `af0bcc70aa4e3f55995f5bc32043cfda1db0456f`；
+  CAS `update-ref` 后直接 push，远端 main 校验相等，未建 tag。证据 `integrate-target-fix.md`。
+- **tag**：annotated `v2.0.31` 对象 `509b3a4cc4bb8cec241666e30c549e2d824c557d` → peeled
+  `af0bcc70…`，直接 push 成功，ls-remote 与 GitHub API（object/peeled）均相符。
+- **CI**：`ci.yml` run `46941570090`（push/main，head `af0bcc70`）attempt 1 `completed/success`，
+  无 rerun。URL: `https://github.com/SilasVale/summrise/actions/runs/46941570090`。
+- **installer**：`installer.yml` run `46940953313`（head `v2.0.31`）attempt 1 因 CI 仍红在 step 20
+  authority 门禁 authority-only 失败（无测试/编译失败，仅 1 字节 CI receipt）；唯一一次允许的重跑
+  （HTTP 201）后 attempt 2 `completed/success`，无第二次 rerun。
+- **draft**：release id `466773326`（`tag_name=v2.0.31`，`draft=true`、`prerelease=false`），
+  **16 资产**全部 `state=uploaded`，保持 draft 待 finalize。
+- **finalize**：attempt 5 修正三处前置后成功 —— `release_source_root` 指向 release-0273 源码、
+  预建证据目录 `evidence-2.0.31e`、把 RFC-8032 测试向量 pubkeys 换为生产 `launcher`/`release` key；
+  HOLD smoke → draft → finalize 各一次 exit 0，状态 `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`，
+  draft `466773326` 已发布（`draft=false`），无 Refusal、锁已释放。
+- **公共指针**：`release-canary.json` 版本 **2.0.31**，605 B，sha256
+  `1b40fd320cbfd947866e98d9ca351b50ef90976790094b1fc7c627dfd718e33c`；
+  `/var/lib/summrise/releases/v2.0.31/canary` **16 leaves** 全匹配；公共设备 exe sha256
+  `659c04ef3e855783f39f5fd3603fdb946414f34af1084f7858e6cfba6b3a07c0`（24,267,264 B）。
+- **设备/console**：finalize 时有意保持不变 —— console 页面与设备舰队仍 `2.0.24`，本次仅提升
+  canary 安装包指针；设备升级 lane（`device-upgrade-031`）尚未产出证据 `devices-2.0.31.md`，
+  待其落地后再记录 2.0.31 设备状态。
+- **失败 tag 保留**：v2.0.27/28/29 仍是 pushed annotated 失败记录，forward-only、未删未改；
+  v2.0.31 为全新周期，未复用/重跑/改写这些 tag（见 §8/§9）。
+- **证据**：`.superpowers/sdd/round36-release/{execute-2.0.31.md,finalize-2.0.31e.md,integrate-target-fix.md}`、
+  `.superpowers/worktrees/release-0273/.superpowers/sdd/round36-release/panel-interaction-fix.md`。
