@@ -279,3 +279,43 @@ remaining corrupt objects; if no remote copy exists, a tree-level synthetic inte
 readable branch tips, explicitly labelled as not representing the lost intermediate history.
 No conflict resolution, force operation, push or build was performed. `main` stayed at `8a6092cf`;
 `git show-ref --heads` emitted zero bytes of stderr.
+
+## 10. Round-34 addendum: one hash-proven ancestor repair, recheck and residual blockers (2026-12-02)
+
+The same rule as §9 was applied: a commit candidate is accepted only when
+`sha1("commit " + len(bytes) + "\0" + bytes)` equals the lost id, and a tree only when a fresh
+`GIT_INDEX_FILE` `write-tree` reproduces it. No field was guessed; nothing was pushed, fetched,
+merged into `main`, repacked, deployed or built. Evidence: `.superpowers/sdd/round34-ancestors/`.
+
+| Object | Type | Verdict |
+|---|---|---|
+| `805f41042c7df3e4553d139d5dee3698e8a4690c` | commit | **RECOVERED**. Reflog `feat/exit-durable-runs`: `24a129ef… → 805f4104…`, `1796123209 +0000`, `commit: fix(runs): refuse wait:false when no worker can own the child`. Parent `24a129ef…` (readable); author = committer = `SilasVale <38638768+SilasVale@users.noreply.github.com> 1796123209 +0000`; tree `7344acc9fbd36b30a9c64c3b93df9dfa5f01cea3` found by exhaustive search over all 27,846 known object ids and verified as a `tree`. The 320-byte candidate is the **unique** SHA-1 match; corrupt original quarantined, object written with `git hash-object -w -t commit --stdin`, `git cat-file -t` = `commit`. Bytes/script: `commit-bytes-805f4104`, `reconstruct-805f4104.py`. |
+| `1b1983f806834093edec4b1bf0c33d984aa6bec2` | commit | **UNPROVEN**. Reflog `feat/kiln-compile-plugin` line 46 gives parent `4bb3dc1b…`, committer time `1796058580` and subject `fix(kiln): bound build logs and redact configured env values (I4, sec-I5)`; it is a cherry-pick of `c0aa8e61…` (identified from `fix/kiln-harden-logs`' reflog/worktree HEAD, created `1796057498`). That source commit is **itself corrupt** (394 zero bytes), so the full message body and author line are unavailable. A subject-only candidate brute-forced over all 27,846 object ids (author times `1796057498` and `1796058580`) yielded **0** SHA-1 matches. Missing: root tree id and full message body/author line. Left corrupt in place. |
+| `7ec0c640b78dc52b2dc9d2d310af36c505e15ca7` | unknown | **UNPROVEN**. All 281 `.git` reflog files searched: zero hits as old or new target. No loose or packed object references the oid, so its type cannot be inferred; loose bytes are 84 zeros and zlib salvage fails. No reflog metadata, no parent/tree, no message — nothing hash-checkable. |
+| `f547e0cc…`, `abdfdab…`, `adf19ec…`, `829add17…` (full ids in `commit-verdicts.txt`) | tree | **UNPROVEN**. Root trees of the four round-33 recovered commits. Fresh-index `write-tree` over all **46** worktree indexes matched none; no readable copy in 8 `/home/zss/wt` clones or 7 pack indexes; loose bytes are 474/474/475/474 zeros (salvage impossible). These are ancestor commits, so no worktree is checked out at them and descendant indexes differ — local material cannot prove their bytes. Archival copies quarantined; originals left in place. |
+
+**Merge recheck:** new scratch worktree/branch `integration-recheck3` at `8a6092cf`; round-32
+`integration-recheck` and round-33 `integration-recheck2` untouched. Same dependency order:
+
+| Branch | Result | Detail |
+|---|---|---|
+| `feat/kiln-compile-plugin` | FAILED | corrupt `1b1983f8…`, abort |
+| `feat/kiln-v11` | FAILED | corrupt `1b1983f8…`, abort |
+| `feat/recoverable-runs` | **CLEAN** | `c59f7df4` |
+| `feat/verifiable-receipts` | FAILED | corrupt `7ec0c640…`, abort |
+| `feat/console-run-recovery` | **CLEAN** | `9993547e` |
+| `feat/exit-durable-runs` | **CLEAN** | `49235ec6` — clears the round-33 FAILED verdict via the `805f4104…` repair |
+| `feat/honest-journal-rows` | **CLEAN** | `9a0dce97` |
+
+CLEAN 4 / CONFLICT 0 / FAILED 3 (round 33: CLEAN 3 / FAILED 4). No conflict was resolved or forced;
+failed merges were aborted. Final scratch3 tip `9a0dce97…`; full output in `merge-log3.txt`.
+
+**fsck:** round-33 after-state 1,233 `error:` / 1,234 lines; after the `805f4104…` repair and before
+the scratch merges 1,174 / 1,175; final after merges 1,187 / 1,188 (the +13 are new scratch3
+reflog/merge references) — net −46 error lines versus round 33.
+
+**Remaining blockers:** the tree `1ab211f0…` (§9); the commits `1b1983f8…` and `7ec0c640…`;
+the four recovered commits' root trees; §3/§7's six plus one unreadable blobs. `main` stayed at
+`8a6092cf`; `git show-ref --heads` emitted zero bytes of stderr both before and after (verified).
+Fallback unchanged: operator fetch from the canonical remote, else an honestly-labelled
+tree-level integration from readable tips; neither was performed.
