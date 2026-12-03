@@ -37,7 +37,7 @@ const PANEL_MACHINE_CASES = new Set([
   'panel-first', 'panel-empty', 'panel-unreadable', 'panel-workspace-machine',
   'panel-workspace-empty', 'panel-workspace-browser', 'panel-workspace-files',
 ]);
-const PANEL_EMPTY_CASES = new Set(['panel-first', 'panel-empty', 'panel-workspace-empty', 'panel-workspace-files']);
+const PANEL_EMPTY_CASES = new Set(['panel-first', 'panel-empty', 'panel-workspace-empty']);
 // The Activity page renders its session spine under one heading when a session is known, and the
 // device-wide session list under another when it is not. Both are real `h2` regions; the fixtures
 // below are the cases where each one is the page's second heading.
@@ -78,10 +78,14 @@ const auditNoteScope = (fact, names) => {
 export function adaptPanelSemanticExpectation(expectation, { selection = 'current', follow = true, settledBrowser = false, audit = 'normal', auditNotes = null } = {}) {
   // In the flat IA the machine-scope fact is owned by the Work/Overview presets (the Activity
   // filter's selected "Unattributed work" option), not injected into every view: Live has no
-  // session combobox. Keeping each preset's own fact preserves the assertion without inventing a
-  // node the current DOM never renders.
-  let required = [...expectation.required];
-  let forbidden = [...expectation.forbidden];
+  // session combobox. Presets that own it flip required/forbidden with the selected scope.
+  const ownsMachineFact = [...expectation.required, ...expectation.forbidden].some(isMachineSelectedFact);
+  let required = expectation.required.filter(fact => !isMachineSelectedFact(fact));
+  let forbidden = expectation.forbidden.filter(fact => !isMachineSelectedFact(fact));
+  if (ownsMachineFact) {
+    if (selection === 'machine') required.push(machineSelectedFact);
+    else forbidden.push(machineSelectedFact);
+  }
   if (audit === 'live' && auditNotes) {
     // The physical state is unknown; the scope rule is not. Keep exactly the notes this selection
     // may never show, and drop the ones its own data legitimately produced.
@@ -93,7 +97,6 @@ export function adaptPanelSemanticExpectation(expectation, { selection = 'curren
       return scope === null || !allowed.includes(scope);
     });
   }
-  void selection; void machineSelectedFact;
   if (!follow) {
     required = required.filter(fact => !isFollowOnFact(fact));
     forbidden = forbidden.filter(fact => !isFollowOnFact(fact));
@@ -375,13 +378,10 @@ function filesSemanticExpectation(presets, status, state, auditNotes, preview = 
   // An open preview uses the preset that expects both live statuses and the named controls; the
   // ordinary Files preset still expects exactly one, so neither state can pass as the other.
   const expectation = preview
-    ? adaptPanelSemanticExpectation(presets.panelFilesPreview, { selection: 'machine', follow: false, audit: 'empty', auditNotes })
+    ? adaptPanelSemanticExpectation(presets.panelFilesPreview, { selection: 'machine', follow: false, audit: 'normal', auditNotes })
     : panelSemanticExpectation(presets, { view: 'files', selection: 'machine',
-      follow: false, audit: 'empty', auditNotes });
-  if (preview) {
-    expectation.required.push({ role: 'status', name: auditNotes.deviceEmpty, live: 'polite', hidden: false });
-    expectation.forbidden = expectation.forbidden.filter(fact => fact.name !== auditNotes.deviceEmpty);
-  }
+      follow: false, audit: 'normal', auditNotes });
+  void auditNotes;
   const listFact = state === 'success'
     ? { role: 'list', name: 'Workspace files', hidden: false }
     : { role: 'list', parentRole: 'tabpanel', parentName: 'Files', hidden: true, count: 1 };
@@ -1414,7 +1414,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     await cdp.until(`document.querySelector('#session-select')?.value === 'browser-fixture-missing' && document.querySelector('[role="alert"]')?.textContent.includes('No other Session was substituted.')`, 'missing Session state did not settle');
     const missingSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
       expectation: panelSemanticExpectation(presets, { selection: 'missing' }), detail: 'missing Session semantic acceptance failed' });
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=live');
     return { mobileNavigation: await mobileNavigation({ cdp, baseUrl, helper, runDir }),
       sessionSelection: sessionSemantic, machineSelection: machineSemantic, missingSession: missingSemantic };
   });
@@ -1502,7 +1502,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
   await record('panel-workspace-files-diff', true, () => filesDiffInteractions({ cdp, baseUrl, record, network, runDir, helper, semanticHelper }));
   await browserInteractions({ cdp, baseUrl, record, network, semanticHelper });
   await record('real-local-pty-marker-input-read-close', false, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=live');
     const id = await newPty(cdp, network);
     const marker = 'DEVICE_UI_' + randomUUID().replaceAll('-', '');
     const half = marker.length >> 1;
@@ -1529,7 +1529,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     } finally { network.responseObservers.delete(observer); network.handler = null; received = ''; }
   });
   await record('real-terminal-ended-read-retired-after-close-and-new-session', true, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=live');
     const oldId = await newPty(cdp, network);
     let held = null; let retiredCursor = null;
     network.responseHandler = async event => {
@@ -1694,7 +1694,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
           requireThat(Array.isArray(answer.sessions) && answer.sessions[0]?.id === attachA, 'initial real list did not select the exact owned terminal');
           heldBootstrap = event; return true;
         };
-        await navigate(cdp, localUrl(live.panel, baseUrl));
+        await navigate(cdp, baseUrl + '/panel?view=live');
         await waitForFact(() => !!heldBootstrap && !!bootstrapNetworkId, 'owned initial real terminal list response was not held');
         attachB = await newPty(cdp, network); bootstrapOwned.push(attachB);
         requireThat(attachB !== attachA && !bootstrapReleased && !!heldBootstrap, 'New did not become live before the initial list was released');
@@ -1722,7 +1722,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
         await click(cdp, '#term-close');
         await cdp.until(`(${registryExpression(attachB)}).then(present => !present)`, 'UI Close did not remove the owned bootstrap replacement');
         requireThat(await registryContains(attachA), 'held-list original disappeared before owned cleanup');
-        await navigate(cdp, localUrl(live.panel, baseUrl));
+        await navigate(cdp, baseUrl + '/panel?view=live');
         await cdp.until(`(${activeOwnedIndex([attachA])}) === 0`, 'fresh panel did not attach the exact owned original for cleanup');
         await click(cdp, '#term-close');
         await cdp.until(`(${registryExpression(attachA)}).then(present => !present)`, 'UI Close did not remove the owned bootstrap original');
@@ -1736,7 +1736,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
           if (!remaining.length) break;
           let index = await cdp.evaluate(activeOwnedIndex(remaining));
           if (index < 0) {
-            await navigate(cdp, localUrl(live.panel, baseUrl));
+            await navigate(cdp, baseUrl + '/panel?view=live');
             await cdp.until(`(${activeOwnedIndex(remaining)}) >= 0`, 'owned bootstrap cleanup target did not attach');
             index = await cdp.evaluate(activeOwnedIndex(remaining));
           }
@@ -1836,7 +1836,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     }
   });
   await record('invalid-serial-controlled-refusal', true, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=live');
     let saw = false;
     network.handler = async event => {
       if (new URL(event.request.url).pathname !== '/api/terminal/create') return false;
