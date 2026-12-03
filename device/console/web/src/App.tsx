@@ -1401,7 +1401,7 @@ export function App() {
           <h1>Connecting to the console</h1>
           {failures.length > 0 ? (
             <>
-              <p className="error" title={failures[0].detail}>
+              <p className="error" role="alert" title={failures[0].detail}>
                 {failures[0].sentence}
               </p>
               <button
@@ -1515,9 +1515,9 @@ export function App() {
                 The operator token is the 64-character secret in the file the console's{" "}
                 <code>--operator-token-file</code> names, on the console host.
               </p>
-              {accessNote && <p className="error">{accessNote}</p>}
+              {accessNote && <p className="error" role="alert">{accessNote}</p>}
               {!accessNote && session.access?.header && session.access.error && (
-                <p className="error">
+                <p className="error" role="alert">
                   Cloudflare Access signed you in, but the console refused the token:{" "}
                   {session.access.error}
                 </p>
@@ -1818,8 +1818,8 @@ export function App() {
                     value={activityView}
                     onChange={setActivityView}
                     segments={[
-                      { value: "stream", label: "Timeline" },
-                      { value: "table", label: "Table" }
+                      { value: "stream", label: "Timeline", id: "activity-section-stream", controls: "activity-panel-stream" },
+                      { value: "table", label: "Table", id: "activity-section-table", controls: "activity-panel-table" }
                     ]}
                   />
                 {/* Live/Pause joins the same control, not a third visual shape: the live state stays a
@@ -1883,7 +1883,13 @@ export function App() {
                 </button>
               </div>
             )}
-            <section className={activityView === "stream" ? "panel activity-panel is-record" : "panel activity-panel"}>
+            <section
+              className={activityView === "stream" ? "panel activity-panel is-record" : "panel activity-panel"}
+              role="tabpanel"
+              id={`activity-panel-${activityView}`}
+              aria-labelledby={`activity-section-${activityView}`}
+              tabIndex={0}
+            >
               {/* **THE VIEW SWITCH LIVES IN THE HEAD, NOT ON A ROW OF ITS OWN (the hundred-and-sixtieth list).** Measured at
                   1440: the segmented control stood alone in a 40 px bar above the filters, so the record began at y=369 —
                   the page's own switch is a page-level control and belongs beside Live/Pause, where the head already keeps

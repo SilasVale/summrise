@@ -860,18 +860,18 @@ export function AuditTable({
           <table className="audit-table">
             <thead>
               <tr>
-                <th>When</th>
-                <th>Device</th>
-                <th>Token</th>
-                <th>What happened</th>
-                <th>Status</th>
+                <th scope="col">When</th>
+                <th scope="col">Device</th>
+                <th scope="col">Token</th>
+                <th scope="col">What happened</th>
+                <th scope="col">Status</th>
 
               </tr>
             </thead>
             {days.map((day) => (
               <tbody key={day.key}>
                 <tr className="audit-day">
-                  <th colSpan={5}>{day.label}</th>
+                  <th scope="colgroup" colSpan={5}>{day.label}</th>
                 </tr>
                 {(() => {
                   const expanded = openDays[day.key] === true;

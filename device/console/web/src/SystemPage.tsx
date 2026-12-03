@@ -708,7 +708,7 @@ export function SystemPage({
           </button>
         </div>
         {restarting && <p className="hint">Asking the device to restart…</p>}
-        {restartError && <p className="error">{restartError}</p>}
+        {restartError && <p className="error" role="alert">{restartError}</p>}
         {restarted && (
           <>
             <p>{RESTARTED_SENTENCE}</p>
@@ -756,7 +756,7 @@ export function SystemPage({
             (or Enter) to ask it for this one.
           </p>
         )}
-        {listError && <p className="error">{listError}</p>}
+        {listError && <p className="error" role="alert">{listError}</p>}
 
         {outcome && (
           <section className="card system-kill">
@@ -772,7 +772,7 @@ export function SystemPage({
                 the success line is only for the pids the device says it ended. */}
             {outcome.report.failed.length > 0 && (
               <>
-                <p className="error">
+                <p className="error" role="alert">
                   {outcome.report.failed.length === 1 &&
                   outcome.report.failed[0].pid === outcome.target.pid
                     ? `The device did not end PID ${outcome.target.pid} (${outcome.target.name}).`
@@ -804,10 +804,10 @@ export function SystemPage({
             <table>
               <thead>
                 <tr>
-                  <th>PID</th>
-                  <th>Process</th>
-                  <th>Memory</th>
-                  <th>
+                  <th scope="col">PID</th>
+                  <th scope="col">Process</th>
+                  <th scope="col">Memory</th>
+                  <th scope="col">
                     <span className="sr-only">Actions</span>
                   </th>
                 </tr>
@@ -933,7 +933,7 @@ export function SystemPage({
             {netResult ? " The result below is from the previous test." : ""}
           </p>
         )}
-        {netError && <p className="error">{netError}</p>}
+        {netError && <p className="error" role="alert">{netError}</p>}
         {netError && netResult && (
           <p className="hint">
             The result below is from the last test that finished; this attempt did not replace it.
@@ -1094,7 +1094,7 @@ export function SystemPage({
             The device audits the call. A process the platform will not let the device signal is
             reported with its reason instead of ending.
           </p>
-          {killError && <p className="error">{killError}</p>}
+          {killError && <p className="error" role="alert">{killError}</p>}
           <div className="modal-actions">
             <button
               type="button"

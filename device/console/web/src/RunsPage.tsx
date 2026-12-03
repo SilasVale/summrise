@@ -310,7 +310,7 @@ export function RunsPage({
           Reading run {detailId}…
         </p>
       )}
-      {detailError && <p className="error">{detailError}</p>}
+      {detailError && <p className="error" role="alert">{detailError}</p>}
 
       <div className="runs-workarea">
         <section className="runs-history-pane" aria-label="Recent runs">
@@ -321,11 +321,11 @@ export function RunsPage({
                 <caption className="sr-only">Recent runs, newest first. Choose a command to open its record.</caption>
                 <thead>
                   <tr>
-                    <th>Command</th>
-                    <th>Exit</th>
-                    <th>Duration</th>
-                    <th>Started</th>
-                    <th>stdout / stderr</th>
+                    <th scope="col">Command</th>
+                    <th scope="col">Exit</th>
+                    <th scope="col">Duration</th>
+                    <th scope="col">Started</th>
+                    <th scope="col">stdout / stderr</th>
                   </tr>
                 </thead>
                 <tbody>

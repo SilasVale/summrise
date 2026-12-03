@@ -41,7 +41,11 @@ export function MobileTabBar({ page, onPage }: { page: Page; onPage: (page: Page
     <nav className="mobile-tabbar" aria-label="Primary tabs">
       {GLOBAL_PAGES.map((entry) => (
         <button key={entry} type="button" className="mobile-tab"
-          aria-current={entry === page ? "page" : undefined} onClick={() => onPage(entry)}>
+          // The selected machine is the device section of Machines, which lives in the drawer on a
+          // phone. Keeping the bottom bar at four destinations, orient it on Machines so a screen
+          // reader still hears where the device page sits (a11y audit P2).
+          aria-current={entry === page || (page === "device" && entry === "machines") ? "page" : undefined}
+          onClick={() => onPage(entry)}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d={ICONS[entry]} />
           </svg>

@@ -50,6 +50,13 @@ export function SegmentedTabs<T extends string>({
 }) {
   const track = useRef<HTMLDivElement>(null);
   const isTabs = variant === "tabs";
+  // A filter's value and its segment values need not be the same key: the Activity machine filter
+  // holds what the record wrote while its chips hold resolved fleet ids. When no enabled segment
+  // matches, park the one Tab stop on the first enabled option rather than making the whole control
+  // unreachable from the keyboard (a11y audit P1).
+  const tabStop =
+    segments.find((segment) => segment.value === value && !segment.disabled)?.value ??
+    segments.find((segment) => !segment.disabled)?.value;
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -90,7 +97,7 @@ export function SegmentedTabs<T extends string>({
             aria-describedby={segment.describedBy}
             aria-selected={isTabs ? selected : undefined}
             aria-pressed={isTabs ? undefined : selected}
-            tabIndex={current ? 0 : -1}
+            tabIndex={segment.value === tabStop ? 0 : -1}
             title={segment.title}
             disabled={segment.disabled}
             className={classes.length ? classes.join(" ") : undefined}

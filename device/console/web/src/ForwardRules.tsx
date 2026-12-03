@@ -224,7 +224,7 @@ export function ForwardRules({
                 <p className="forward-meta">
                   {listenSentence(rule, readAtMs)} · {carriedSentence(rule.connections)}
                 </p>
-                {rule.last_error !== null && <p className="error">{rule.last_error}</p>}
+                {rule.last_error !== null && <p className="error" role="alert">{rule.last_error}</p>}
               </div>
             </article>
           ))}

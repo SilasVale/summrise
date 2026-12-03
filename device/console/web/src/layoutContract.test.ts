@@ -12,7 +12,7 @@ import ts from "typescript";
 import { PageHeading } from "./PageHeading";
 import { DevicePageShell } from "./DevicePageShell";
 import { DevicePicker } from "./DevicePicker";
-import { Rail, PAGE_LABELS, DEVICE_TABS } from "./Rail";
+import { Rail, MobileTabBar, PAGE_LABELS, DEVICE_TABS } from "./Rail";
 import type { Device } from "./api";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -473,6 +473,15 @@ describe("A3 light layout contract", () => {
     const nav = within(container).getByRole("navigation", { name: "Destinations" });
     expect(within(nav).getByRole("button", { name: "Activity" }).getAttribute("aria-current")).toBe("page");
     for (const name of ["Overview", "Machines", "Activity", "Access", "Device"]) expect(within(nav).getByRole("button", { name })).toBeTruthy();
+  });
+
+  it("orients the phone bottom bar while the selected machine is open", () => {
+    const container = dom(createElement(MobileTabBar, { page: "device", onPage: () => {} }));
+    const nav = within(container).getByRole("navigation", { name: "Primary tabs" });
+    const current = within(nav).getAllByRole("button").filter((button) => button.hasAttribute("aria-current"));
+    expect(current).toHaveLength(1);
+    expect(current[0]).toHaveTextContent("Machines");
+    expect(current[0]).toHaveAttribute("aria-current", "page");
   });
 
   it("renders page and tool headings as native semantic levels", () => {

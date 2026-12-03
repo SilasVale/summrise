@@ -563,7 +563,7 @@ export function FilesPage({
           ) : null}
 
           {actionNote && <p className="hint">{actionNote}</p>}
-          {actionError && <p className="error">{actionError}</p>}
+          {actionError && <p className="error" role="alert">{actionError}</p>}
 
           {(entries.length > 0 || up !== null) && (
             <ul className="files-list" aria-label="Folder entries" tabIndex={0}>
@@ -668,7 +668,7 @@ export function FilesPage({
         </section>
         <section className="files-editor-area" aria-label="File workspace">
           {opening !== null && <p className="hint" role="status">Reading {displayFile(opening)}…</p>}
-          {fileError && <p className="error">{fileError}</p>}
+          {fileError && <p className="error" role="alert">{fileError}</p>}
 
           {open && (
             <section className="files-viewer">

@@ -616,7 +616,7 @@ function FleetInventory({ props, problems, ready }: {
       </div>
       {filtered.length === 0 && props.devices.length > 0 && (
         <div className="empty-state in-card">
-          <h2>No machines match these filters.</h2>
+          <h2><span role="status">No machines match these filters.</span></h2>
           <button type="button" onClick={() => { setQuery(""); setStatus("All"); }}>Clear filters</button>
         </div>
       )}

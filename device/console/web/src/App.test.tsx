@@ -2018,6 +2018,24 @@ describe("App", () => {
     );
   });
 
+  it("links each Activity view tab to the panel it switches", async () => {
+    await bootAndSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    const timeline = await screen.findByRole("tab", { name: "Timeline" });
+    const table = screen.getByRole("tab", { name: "Table" });
+    expect(timeline).toHaveAttribute("aria-controls", "activity-panel-stream");
+    expect(table).toHaveAttribute("aria-controls", "activity-panel-table");
+
+    const panel = screen.getByRole("tabpanel", { name: "Timeline" });
+    expect(panel).toHaveAttribute("id", "activity-panel-stream");
+    expect(panel).toHaveAttribute("aria-labelledby", timeline.id);
+
+    fireEvent.click(table);
+    const tablePanel = screen.getByRole("tabpanel", { name: "Table" });
+    expect(tablePanel).toHaveAttribute("id", "activity-panel-table");
+    expect(tablePanel).toHaveAttribute("aria-labelledby", table.id);
+  });
+
   it("draws a call only the machine's journal holds, in the Timeline and not the Table", async () => {
     // The console proxied nothing: the call was made straight to the machine's own endpoint, so its
     // only record is the machine's journal. Before this round the page drew it from the live relay

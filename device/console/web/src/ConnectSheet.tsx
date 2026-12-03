@@ -205,7 +205,7 @@ export function ConnectSheet({
           }))}
         />
 
-        {notice && <p className="error">{notice}</p>}
+        {notice && <p className="error" role="alert">{notice}</p>}
 
         {section === "endpoint" && (
           <div className="connect" role="tabpanel" id={`${tabsId}-panel-endpoint`} aria-labelledby={`${tabsId}-section-endpoint`}>
@@ -832,7 +832,7 @@ function TokensSection({
             </table>
           </div>
         )}
-        {tokensError && <p className="error">{tokensError}</p>}
+        {tokensError && <p className="error" role="alert">{tokensError}</p>}
       </section>
 
       {created ? (
@@ -1043,7 +1043,7 @@ function TokensSection({
             Without this, tools marked destructive are refused. Other tools still need their documented session and transaction prerequisites.
           </p>
 
-          {createError && <p className="error">{createError}</p>}
+          {createError && <p className="error" role="alert">{createError}</p>}
           <div className="connect-actions">
             <button type="button" className="primary" disabled={creating || !canCreate} onClick={() => void create()}>
               {creating ? "Creating…" : "Create token"}
@@ -1072,7 +1072,7 @@ function TokensSection({
             The new token's expiry is a fresh period of the same length, counted from this rotation
             — or never, if this token never expires.
           </p>
-          {rotateError && <p className="error">{rotateError}</p>}
+          {rotateError && <p className="error" role="alert">{rotateError}</p>}
           <div className="modal-actions">
             <button type="button" disabled={rotateBusy} onClick={() => setRotating(null)}>
               Cancel
@@ -1096,7 +1096,7 @@ function TokensSection({
             Any client using this token stops on its next request, and the token cannot be
             recovered. To keep the client working, create a new token and update its configuration.
           </p>
-          {revokeError && <p className="error">{revokeError}</p>}
+          {revokeError && <p className="error" role="alert">{revokeError}</p>}
           <div className="modal-actions">
             <button type="button" disabled={revokeBusy} onClick={() => setRevoking(null)}>
               Cancel

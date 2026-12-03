@@ -63,4 +63,12 @@ describe("SegmentedTabs", () => {
     expect(tab).toHaveAttribute("id", "t-section-endpoint");
     expect(tab).toHaveAttribute("aria-controls", "t-panel-endpoint");
   });
+
+  it("keeps one Tab entry point when no segment matches the value", () => {
+    render(<SegmentedTabs label="Filter by machine" variant="filter" value="not-a-chip" onChange={vi.fn()}
+      segments={[{ value: "", label: "All machines" }, { value: "alpha", label: "Alpha" }]} />);
+    const [all, alpha] = screen.getAllByRole("button");
+    expect(all.tabIndex).toBe(0);
+    expect(alpha.tabIndex).toBe(-1);
+  });
 });

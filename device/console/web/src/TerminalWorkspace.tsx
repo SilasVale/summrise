@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -847,6 +847,24 @@ export function TerminalWorkspace({
   const [findOpen, setFindOpen] = useState(false);
   const [findTerm, setFindTerm] = useState("");
   const [findMiss, setFindMiss] = useState(false);
+  // The session tabs follow the same keyboard contract as SegmentedTabs: one Tab stop, arrows and
+  // Home/End move focus and activate, and the output region is the panel each tab controls.
+  const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.key === active));
+  const tabStopKey = tabs[activeIndex]?.key;
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("button.tab-main:not([disabled])")
+    );
+    const current = buttons.indexOf(event.target as HTMLButtonElement);
+    if (current < 0) return;
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? buttons.length - 1
+      : (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+    event.preventDefault();
+    buttons[next].focus();
+    if (buttons[next] !== buttons[current]) setActive(tabs[next].key);
+  };
   const instances = useRef(new Map<string, Instance>());
   const batches = useRef(new Map<string, TerminalWriteBatcher>());
   /** Each tab's output queue: a read answers with the whole ring, and xterm takes it a frame at a time. */
@@ -2397,7 +2415,7 @@ export function TerminalWorkspace({
               </div>
             </div>
             {listError ? (
-              <p className="error">{listError}</p>
+              <p className="error" role="alert">{listError}</p>
             ) : available.length > 0 ? (
               <ul className="picker">
                 {available.map((entry) => (
@@ -2468,16 +2486,20 @@ export function TerminalWorkspace({
             <span className="hint">{tabs.length} attached</span>
           </div>
           {tabs.length > 0 && (
-            <div className="tabbar" role="tablist" aria-label="Terminal sessions">
-              {tabs.map((tab) => (
+            <div className="tabbar" role="tablist" aria-label="Terminal sessions" onKeyDown={onTabKeyDown}>
+              {tabs.map((tab, index) => (
                 <span
                   key={tab.key}
+                  role="presentation"
                   className={"tab" + (tab.key === active ? " tab-active" : "")}
                 >
                   <button
                     type="button"
                     role="tab"
+                    id={`terminal-section-${index}`}
+                    aria-controls={`terminal-panel-${index}`}
                     aria-selected={tab.key === active}
+                    tabIndex={tab.key === tabStopKey ? 0 : -1}
                     className="tab-main"
                     onClick={() => setActive(tab.key)}
                   >
@@ -2683,7 +2705,8 @@ export function TerminalWorkspace({
 
       {tabs.length > 0 && (
         <div className="terminal-stage">
-          <div className="terminal-screens" role="group" aria-label="Terminal output">
+          <div className="terminal-screens" role="tabpanel"
+            id={`terminal-panel-${activeIndex}`} aria-labelledby={`terminal-section-${activeIndex}`} tabIndex={0}>
             {tabs.map((tab) => (
               <div
                 key={tab.key}
@@ -2884,7 +2907,7 @@ export function TerminalWorkspace({
             <p className="hint">A shell runs on the device as its own user. Nothing else is needed.</p>
           )}
 
-          {connect.error && <p className="error">{connect.error}</p>}
+          {connect.error && <p className="error" role="alert">{connect.error}</p>}
           <div className="modal-actions">
             <button type="button" onClick={() => setConnect(null)}>Cancel</button>
             <button type="button" className="primary" disabled={connect.busy} onClick={() => void submitConnect()}>
@@ -2986,7 +3009,7 @@ export function TerminalWorkspace({
               />
             </>
           )}
-          {presetError && <p className="error">{presetError}</p>}
+          {presetError && <p className="error" role="alert">{presetError}</p>}
           <div className="modal-actions">
             <button type="button" onClick={() => setPresetDialog(false)}>Cancel</button>
             <button type="button" className="primary" onClick={() => void savePreset()}>Save</button>

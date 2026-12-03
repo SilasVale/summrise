@@ -876,6 +876,33 @@ describe("ActivityTimeline", () => {
     );
   });
 
+  it("keeps a machine-name filter keyboard-reachable on the chip it selects", () => {
+    // A shared filter can hold the name a refusal recorded, not the fleet id. The chip set is keyed by
+    // id, so the roving tabindex must follow the resolved scope rather than the raw filter value.
+    const onDevice = vi.fn();
+    render(<ActivityTimeline lines={[fromAlpha, fromBeta]} devices={devices} device="Alpha"
+      onDevice={onDevice} nowMs={Date.UTC(2026, 10, 5, 9, 10, 0)} />);
+    const chips = screen.getByRole("group", { name: "Filter by machine" });
+    const all = within(chips).getByRole("button", { name: "All machines" });
+    const alpha = within(chips).getByRole("button", { name: "Alpha" });
+    expect(alpha).toHaveAttribute("aria-pressed", "true");
+    expect(alpha.tabIndex).toBe(0);
+    expect(all.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(alpha, { key: "ArrowLeft" });
+    expect(all).toHaveFocus();
+    expect(onDevice).toHaveBeenCalledWith("");
+  });
+
+  it("announces the filtered and unfiltered empty states", () => {
+    const now = Date.UTC(2026, 10, 5, 9, 10, 0);
+    const { rerender } = render(<ActivityTimeline lines={[fromAlpha]} devices={devices}
+      device={beta} nowMs={now} />);
+    expect(screen.getByRole("status")).toHaveTextContent("No activity on Beta.");
+    rerender(<ActivityTimeline lines={[]} devices={devices} nowMs={now} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/No activity yet/);
+  });
+
   it("keeps a device filter visible as a chip when this window has no line for it", () => {
     // The table can narrow to a machine whose lines are not in the window the page fetched. The
     // timeline must still show that filter, rather than reading as All machines and lying about it.

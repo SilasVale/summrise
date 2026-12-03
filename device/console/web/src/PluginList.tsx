@@ -494,7 +494,7 @@ function AddPluginSheet({
             ) : null}
           </div>
         )}
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
 
         <details className="plugin-about">
           <summary>What is a plugin?</summary>
@@ -571,7 +571,7 @@ function RemovePluginSheet({
           registration; the source directory stays where it is.
         </p>
         {plugin.path && <p className="mono plugin-path">{plugin.path}</p>}
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
       </div>
     </Sheet>
   );
@@ -650,7 +650,7 @@ function LogsSheet({
       }
     >
       <div className="plugin-logs">
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <pre className="logs mono" ref={body}>
           {lines === null ? "Reading the log…" : lines.length === 0 ? "" : text}
         </pre>

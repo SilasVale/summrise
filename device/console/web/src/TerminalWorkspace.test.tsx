@@ -748,6 +748,28 @@ describe("TerminalWorkspace tab names", () => {
     expect(generated).toHaveTextContent(/^pty · \d+s/);
   });
 
+  it("moves between session tabs with arrow keys and labels the output tabpanel", async () => {
+    render(<TerminalWorkspace grant={GRANT} />);
+    await startPtyTab();
+    await startPtyTab();
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    // Opening a second session takes the screen, so it carries the single Tab stop.
+    expect(tabs[1].tabIndex).toBe(0);
+    expect(tabs[0].tabIndex).toBe(-1);
+
+    const panel = screen.getByRole("tabpanel", { name: /pty/ });
+    expect(panel).toHaveAttribute("id", tabs[1].getAttribute("aria-controls"));
+    expect(panel).toHaveAttribute("aria-labelledby", tabs[1].id);
+
+    fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
+    expect(tabs[0]).toHaveFocus();
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: /pty/ })).toHaveAttribute("aria-labelledby", tabs[0].id);
+    fireEvent.keyDown(tabs[0], { key: "End" });
+    expect(tabs[1]).toHaveFocus();
+  });
+
   it("shows no tab label when no session is attached", async () => {
     render(<TerminalWorkspace grant={GRANT} />);
     expect(await screen.findByText(/No session is open on this device/)).toBeInTheDocument();

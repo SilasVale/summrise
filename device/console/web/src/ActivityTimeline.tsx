@@ -1160,10 +1160,13 @@ export function ActivityTimeline(props: {
               variant="filter"
               className="chips timeline-machines"
               buttonClassName="chip"
-              value={device}
+              // The chips are keyed by resolved scope, not by the raw filter: a name-shaped filter
+              // is the same machine as its fleet id (a11y audit P1). This keeps the roving Tab stop
+              // and the pressed state on the same option.
+              value={scope}
               onChange={setDevice}
               segments={[
-                { value: "", label: "All machines", pressed: device === "" },
+                { value: "", label: "All machines", pressed: scope === "" },
                 ...shownMachines.map((machine) => ({
                   value: machine.id,
                   label: machine.name,
@@ -1330,7 +1333,7 @@ export function ActivityTimeline(props: {
           // the list and keeps the way back next to it.
           <div className="empty-state timeline-empty timeline-empty-filtered">
             <EmptyIcon />
-            <p className="hint">
+            <p className="hint" role="status">
               {status !== "all"
                 ? `No ${status === "failed" ? "failed" : "successful"} ${clientsOnly ? "client calls" : "activity"}${
                     needle !== "" ? ` matching “${query.trim()}”` : ""
@@ -1369,7 +1372,7 @@ export function ActivityTimeline(props: {
              * three explanatory paragraphs; the journal boundary is still stated in the footer,
              * so it is not lost, only no longer repeated here.
              */}
-            <p className="hint">
+            <p className="hint" role="status">
               {props.empty ??
                 (props.machine?.journal === true || props.fleet?.journal === true
                   ? "No activity yet — direct calls live in each machine's own journal."
