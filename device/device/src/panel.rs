@@ -335,7 +335,10 @@ body.local-workspace {
   /* The menu is a sibling above the column. Both need one definite-height flex parent or a
      min-height:100vh column starts below the menu and pushes the status bar off the viewport. */
   body.local-workspace { display:flex; flex-direction:column; height:100vh; }
-  .local-workspace-body { flex:1 0 auto; min-height:0; }
+  /* The column is the scroll box: a non-shrinking child taller than the viewport would hang
+     below the body, so it shrinks to the remaining flex space and scrolls its own content. */
+  .local-workspace-body { flex:1 1 auto; min-height:0; overflow:auto; }
+  .statusbar { position:sticky; bottom:0; z-index:10; }
   .local-sidebar { display:none; }
   .local-mobile-menu { display:block; position:sticky; top:0; z-index:20; padding:0 16px; min-height:52px; background:var(--mobile-menu-bg); -webkit-backdrop-filter:saturate(180%) blur(18px); backdrop-filter:saturate(180%) blur(18px); border-bottom:1px solid var(--line); }
   .local-mobile-menu > summary { display:flex; align-items:center; min-height:52px; padding:0; list-style:none; font-size:14px; font-weight:600; color:var(--ink); cursor:pointer; }
@@ -454,10 +457,8 @@ pub(crate) const MACOS_V2_LAYOUT: &str = r##"
 /// Canonical UI prefix, shared device presentation, this surface's components, V2 tokens, then
 /// the recommended layout. Cascade order is part of the contract: every override must come last.
 fn style_sheet() -> String {
-    summrise_ui::style(&format!(
-        "{COMPONENTS}{}{MACOS_V2}{MACOS_V2_LAYOUT}",
-        panel_workspace::WORKSPACE_COMPONENTS
-    ))
+    let base = format!("{COMPONENTS}{}", panel_workspace::WORKSPACE_COMPONENTS);
+    summrise_ui::style(&format!("{base}{MACOS_V2}{MACOS_V2_LAYOUT}"))
 }
 
 /// The brand mark, the same SVG every surface of the product shows. It is markup, not data.
@@ -2328,6 +2329,14 @@ mod tests {
                 "body.local-workspace { display:flex; flex-direction:column; height:100vh; }"
             ),
             "on mobile the menu and the column share one viewport-height flex parent"
+        );
+        assert!(
+            css.contains(".local-workspace-body { flex:1 1 auto; min-height:0; overflow:auto; }"),
+            "the mobile column shrinks to the viewport and scrolls inside itself"
+        );
+        assert!(
+            css.contains(".statusbar { position:sticky; bottom:0; z-index:10; }"),
+            "the status strip stays pinned while the column scrolls"
         );
     }
 
