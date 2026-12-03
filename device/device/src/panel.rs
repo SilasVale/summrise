@@ -32,9 +32,9 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   #terminal { grid-column: 1 / -1; }
   .hero { padding:0; border:0; background:transparent; box-shadow:none; }
   .hero-identity { min-width: 0; }
-  .hero h1 { margin: var(--sp-2) 0 0; font-size: var(--fs-xl); line-height: var(--lh-page); letter-spacing: var(--tracking-display); font-weight: 650; }
+  .hero h1 { margin: var(--sp-2) 0 0; font-size: var(--fs-xl); line-height: var(--lh-page); letter-spacing: var(--tracking-display); font-weight: var(--fw-display); }
   .hero .meta { margin:var(--sp-3) 0 0; color:var(--muted); font-size:var(--fs-base); }
-  .lede { margin:var(--sp-3) 0 0; color:var(--muted); font-size:var(--fs-md); max-width:var(--measure); }
+  .lede { margin:var(--sp-3) 0 0; color:var(--muted); font-size:var(--fs-base); max-width:var(--measure); }
   .hero .actions { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
   .copy-tools { margin-left:auto; }
   .local-support .card { border:0; background:transparent; }
@@ -49,18 +49,29 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   dt { color: var(--muted); font-size: var(--fs-base); }
   dd { margin: 0; overflow-wrap: anywhere; font-size: var(--fs-base); }
   .mono, code { font-family: var(--font-mono); font-size: var(--fs-base); }
-  .button, header button, #copy-local, #term-pty, #term-serial, #term-close {
+  /* One button system: every control shares the same box, and its tone comes from a single
+     modifier — primary (one per view), secondary (neutral), danger (destructive) or toggle. */
+  .button, header button, #copy-local, #term-pty, #term-serial, #term-close,
+  .btn-primary, .btn-secondary, .btn-tone-danger, .btn-toggle {
     display: inline-flex; align-items: center; justify-content: center; min-height: var(--control-h);
-    font-family: var(--font); font-size: var(--fs-base); font-weight: 600; line-height: 1.3;
-    padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--radius-xs);
+    font-family: var(--font); font-size: var(--fs-base); font-weight: var(--fw-semi); line-height: 1.3;
+    padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm2);
     background: var(--surface); color: var(--ink); cursor: pointer; text-decoration: none;
   }
   .button:hover, header button:hover, #copy-local:hover, #term-pty:hover, #term-serial:hover, #term-close:hover { background: var(--panel-2); border-color: var(--accent); }
-  .button.primary, form button { background: var(--accent-solid); color: var(--accent-fg); border-color: transparent; }
-  .button.primary:hover, form button:hover { background: var(--accent-hover); color: var(--accent-fg); }
+  .button.primary, form button, .btn-primary { background: var(--accent-solid); color: var(--accent-fg); border-color: transparent; }
+  .button.primary:hover, form button:hover, .btn-primary:hover { background: var(--accent-hover); color: var(--accent-fg); }
+  .btn-secondary, .button.secondary { background: var(--surface); color: var(--ink); border-color: var(--line-strong); }
+  .btn-tone-danger, .button.danger { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+  .btn-tone-danger:hover, .button.danger:hover { background: var(--danger-soft); border-color: var(--danger); }
+  /* A disabled action must look disabled at rest, not only refuse the click. */
+  .btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--faint); background: var(--panel-2); border-color: var(--line); opacity: .55; cursor: not-allowed; }
+  .btn-toggle[aria-pressed="true"] { background: var(--panel-2); color: var(--accent); border-color: var(--accent); }
   header button.copied, #copy-local.copied { border-color: var(--ok); color: var(--ok); }
-  .chip, .claim-badge { border-radius: var(--radius-xs); }
+  /* Chips keep the shared pill radius; the panel no longer squares them off. */
   .chip { height: auto; min-height: 24px; white-space: normal; font-size: var(--fs-base); }
+  /* Anchors into collapsed disclosures must land below the 64px topbar, not behind it. */
+  #enroll-form, #machine-details { scroll-margin-top: calc(64px + var(--sp-4)); }
   form { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
   form h3 { margin: 0 0 var(--sp-1); font-size: var(--fs-base); font-weight: 600; }
   form label { color: var(--muted); font-size: var(--fs-base); }
@@ -93,11 +104,16 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
      measurement, the terminal then renders one row more than the pane can show, and that
      last row is cut off. content-box keeps the measured height equal to the space the
      terminal really has; the height is compensated so the pane still occupies 20rem. */
-  .term-host { box-sizing: content-box; height: calc(20rem - 2 * var(--sp-2) - 2px); min-width: 0; overflow: hidden; background: var(--term-canvas); border: 1px solid var(--line); border-radius: var(--radius-xs); padding: var(--sp-2); }
-  .term-host:empty::before { content: "No session attached"; display: grid; place-items: center; height: 100%; color: var(--muted); font-size: var(--fs-base); }
-  /* An empty canvas is an empty state, not the page's largest object. While nothing is attached the
-     host is a 10rem placeholder; the terminal shortens this rule's reach the moment it opens (the
-     host stops matching :empty) and takes the full 20rem above. */
+  .term-host { box-sizing: content-box; height: calc(20rem - 2 * var(--sp-2) - 2px); min-width: 0; overflow: hidden; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius-sm2); box-shadow: inset 0 1px 2px var(--line); padding: var(--sp-2); }
+  /* The empty state is an overlay beside the host, so xterm keeps an untouched element to mount into.
+     It carries one instruction and one real action, and disappears as soon as a session attaches
+     (the host stops matching :empty). The host compacts to 10rem until then. */
+  .term-surface { position:relative; min-width:0; }
+  .term-empty { display:none; position:absolute; inset:0; place-content:center; justify-items:center; gap:var(--sp-2); padding:var(--sp-4); text-align:center; pointer-events:none; }
+  .term-host:empty + .term-empty { display:grid; }
+  .term-empty-label { margin:0; color:var(--muted); font-size:var(--fs-base); }
+  .term-empty-hint { margin:0; color:var(--faint); font-size:var(--fs-base); }
+  .term-empty-cta { pointer-events:auto; }
   .term-host:empty { height: calc(10rem - 2 * var(--sp-2) - 2px); }
   .xterm .xterm-viewport { background-color: var(--term-canvas); }
   .term-sessions { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
@@ -506,7 +522,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
             }
             div class="term-controls" {
                 div class="term-new" role="group" aria-label="New terminal session" {
-                    button id="term-pty" type="button" { "New pty" }
+                    button id="term-pty" class="btn-secondary" type="button" { "New pty" }
                     details id="term-serial-details" class="term-serial-details" {
                         summary { "Advanced serial settings" }
                         div class="term-serial-fields" role="group" aria-label="New serial session" {
@@ -518,16 +534,21 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                                 label for="term-baud" { "Baud rate" }
                                 input id="term-baud" type="number" placeholder="115200" value="115200" aria-label="Baud rate" title="Baud rate";
                             }
-                            button id="term-serial" type="button" { "New serial" }
+                            button id="term-serial" class="btn-secondary" type="button" { "New serial" }
                         }
                     }
                 }
-                button id="term-close" class="term-close" type="button" { "Close" }
+                button id="term-close" class="term-close btn-tone-danger" type="button" disabled[facts.sessions.is_empty()] { "Close" }
             }
-            div id="term-host" class="term-host" {}
-            p class="hint" id="term-status" role="status" {
-                "Open a pty or serial session with the controls above. This page attaches to the selected Session, or the first existing session when none is selected."
+            div class="term-surface" {
+                div id="term-host" class="term-host" {}
+                div class="term-empty" {
+                    p class="term-empty-label" { "No session attached" }
+                    p class="term-empty-hint" { "Open a pty or serial line to start." }
+                    button id="term-empty-pty" class="term-empty-cta btn-secondary" type="button" { "New pty" }
+                }
             }
+            p class="hint" id="term-status" role="status" { "Attaches to the selected Session." }
             button id="term-retry" type="button" hidden { "Retry terminal list" }
             div id="terminal-sessions" class="term-sessions hint" {
                 @if facts.sessions.is_empty() {
@@ -606,7 +627,7 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
         details id="machine-details" class="machine-details" open[outcome.is_some()] {
             summary {
                 span { "Machine details" }
-                span class="hint" { "Connection · Build · Updates · Diagnostics" }
+                span class="hint" { "Enrollment · Connection · Build · Updates · Diagnostics" }
             }
             div class="machine-details-body" {
                 div class="machine-copy-tools" {
@@ -1407,9 +1428,9 @@ mod tests {
             .split("<a ")
             .skip(1)
             .map(|link| link.split_once("</a>").unwrap().0)
-            .find(|link| link.ends_with(">Enroll this machine"))
+            .find(|link| link.ends_with(">Link this machine to a console"))
             .expect("unlinked machine keeps local enrollment entry");
-        assert!(enroll.contains("href=\"#machine-details\""));
+        assert!(enroll.contains("href=\"#enroll-form\""));
         assert!(!enroll.contains("target="));
     }
 
@@ -1440,7 +1461,7 @@ mod tests {
         assert!(html.contains("<label for=\"term-port\">Serial port</label>"));
         assert!(html.contains("<label for=\"term-baud\">Baud rate</label>"));
         assert!(html.contains(
-            "class=\"button primary\" href=\"#machine-details\">Enroll this machine</a>"
+            "class=\"button primary btn-primary\" href=\"#enroll-form\">Link this machine to a console</a>"
         ));
         for (action, fields) in [
             (
@@ -2375,8 +2396,31 @@ mod tests {
             "the placeholder canvas is compact: {empty}"
         );
         assert!(
-            rule(COMPONENTS, ".term-host:empty::before").contains("No session attached"),
-            "the compact state still says what is missing"
+            rule(COMPONENTS, ".term-host:empty + .term-empty").contains("display:grid"),
+            "the empty overlay is tied to the empty host, not a second terminal surface"
+        );
+        let mut empty_facts = facts();
+        empty_facts.sessions.clear();
+        let html = page(&empty_facts, None, "test-boot").into_string();
+        assert!(
+            html.contains("class=\"term-empty-label\">No session attached"),
+            "the compact state still says what is missing: {html}"
+        );
+        assert!(
+            html.contains("id=\"term-empty-pty\""),
+            "the empty state carries a real next action: {html}"
+        );
+        assert!(
+            html.contains(
+                "id=\"term-close\" class=\"term-close btn-tone-danger\" type=\"button\" disabled"
+            ),
+            "a Close with no session to close is disabled at first paint: {html}"
+        );
+        assert!(
+            COMPONENTS.contains(
+                ".btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--faint)"
+            ),
+            "a disabled Close also reads as disabled at rest, not only on click"
         );
     }
 

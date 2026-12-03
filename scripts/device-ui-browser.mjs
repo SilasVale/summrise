@@ -56,12 +56,12 @@ const ACTIVITY_DEVICE_SESSIONS_CASES = new Set([
   // the page's second heading is the rail's "Device sessions".
   'activity-missing-session',
 ]);
-const machineSelectedFact = Object.freeze({ role: 'option', name: 'Machine work', selected: true, hidden: false });
-const followOnFact = Object.freeze({ role: 'button', name: 'Follow current', pressed: true, hidden: false });
-const followOffFact = Object.freeze({ role: 'button', name: 'Follow off', pressed: false, hidden: false });
-const isMachineSelectedFact = fact => fact?.role === 'option' && fact.name === 'Machine work'
+const machineSelectedFact = Object.freeze({ role: 'option', name: 'Unattributed work', selected: true, hidden: false });
+const followOnFact = Object.freeze({ role: 'button', name: 'Following live', pressed: true, hidden: false });
+const followOffFact = Object.freeze({ role: 'button', name: 'Follow live', pressed: false, hidden: false });
+const isMachineSelectedFact = fact => fact?.role === 'option' && fact.name === 'Unattributed work'
   && fact.selected === true && fact.hidden === false;
-const isFollowOnFact = fact => fact?.role === 'button' && fact.name === 'Follow current'
+const isFollowOnFact = fact => fact?.role === 'button' && fact.name === 'Following live'
   && fact.pressed === true && fact.hidden === false;
 
 // A live panel's data decides which audit note is truthful, so a live expectation cannot require one.

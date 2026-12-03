@@ -211,17 +211,17 @@ test('settled semantic assertions accept a valid tree and report only private fa
 });
 
 test('panel semantic adaptation asserts Machine selection and Follow off without weakening the opposite states', () => {
-  const followOn = { role: 'button', name: 'Follow current', pressed: true, hidden: false };
-  const machine = { role: 'option', name: 'Machine work', selected: true, hidden: false };
+  const followOn = { role: 'button', name: 'Following live', pressed: true, hidden: false };
+  const machine = { role: 'option', name: 'Unattributed work', selected: true, hidden: false };
   const expectation = driver.adaptPanelSemanticExpectation({ required: [followOn], forbidden: [machine] }, {
     selection: 'machine', follow: false,
   });
   const tree = {
     schemaVersion: 1, route: { path: '/panel' }, viewport: { width: 1280, height: 900 }, focus: null,
     nodes: [
-      semanticNode('session', 'combobox', 'Session', {}, null),
-      semanticNode('machine-option', 'option', 'Machine work', { selected: true }, 'session'),
-      semanticNode('follow', 'button', 'Follow off', { pressed: false }, 'session'),
+      semanticNode('session', 'combobox', 'Activity filter', {}, null),
+      semanticNode('machine-option', 'option', 'Unattributed work', { selected: true }, 'session'),
+      semanticNode('follow', 'button', 'Follow live', { pressed: false }, 'session'),
     ],
   };
   assert.deepEqual(semantic.assertDeviceUiSemanticTree(tree, expectation), { failures: [] });

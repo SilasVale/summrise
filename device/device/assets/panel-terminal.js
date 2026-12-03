@@ -42,6 +42,9 @@
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
+  // Close is only a real action while a session exists. SSR disables it on first paint; the terminal
+  // enables it as soon as a session attaches and disables it again when that session is released.
+  const termClose = document.getElementById("term-close");
 
   let session = null;
   let cursor = 0;
@@ -123,6 +126,7 @@
     if (opened) return;
     opened = true;
     term.open(document.getElementById("term-host"));
+    if (termClose) termClose.disabled = false;
     presentTerminal();
     term.onData(queue);
     term.onResize((size) => {
@@ -266,6 +270,7 @@
   }
 
   function retireSession() {
+    if (termClose) termClose.disabled = true;
     if (!session) return;
     cleanup.set(session, { inflight: null });
     clearInput();
@@ -325,6 +330,7 @@
   }
 
   document.getElementById("term-pty").addEventListener("click", () => create("pty"));
+  document.getElementById("term-empty-pty")?.addEventListener("click", () => create("pty"));
   document.getElementById("term-serial").addEventListener("click", () => create("serial"));
   document.getElementById("term-close").addEventListener("click", close);
   document.getElementById("term-retry").addEventListener("click", () => void attachExisting());

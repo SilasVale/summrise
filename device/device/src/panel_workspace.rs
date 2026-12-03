@@ -322,26 +322,31 @@ impl activity_contract::SessionAttributionTxn for TxnFact {
 pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .workspace-shell { display:grid; gap:var(--sp-5); min-width:0; }
   .workspace-hero .actions { margin-left:auto; }
-  .workspace-layout { display:grid; grid-template-columns:minmax(17rem, .8fr) minmax(0, 1.6fr); gap:var(--sp-5); align-items:start; min-width:0; }
+  .workspace-layout { display:grid; grid-template-columns:minmax(20rem, 1fr) minmax(0, 1.55fr); gap:var(--sp-5); align-items:start; min-width:0; }
   .workspace-activity, .workspace-live { min-width:0; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); }
   .workspace-pane-head { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2) var(--sp-3); padding:var(--sp-4); border-bottom:1px solid var(--line); }
-  .workspace-pane-head h2 { margin:0; font-size:var(--fs-lg); font-weight:650; }
+  .workspace-pane-head h2 { margin:0; font-size:var(--fs-lg); font-weight:var(--fw-semi); }
   .workspace-pane-head .hint { margin-left:auto; }
   .workspace-session-bar { display:grid; gap:var(--sp-3); padding:var(--sp-4); border-bottom:1px solid var(--line); }
   .workspace-session-form { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:var(--sp-2); margin:0; padding:0; border:0; }
   .workspace-session-form label { grid-column:1 / -1; }
-  .workspace-session-form select { min-width:0; min-height:var(--control-h); font:inherit; font-size:var(--fs-base); color:var(--ink); background:var(--surface); border:1px solid var(--line-strong); border-radius:var(--radius-xs); padding:0 var(--sp-2); }
-  .workspace-session-form button { min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:600; padding:var(--sp-2) var(--sp-3); border:1px solid transparent; border-radius:var(--radius-xs); background:var(--accent-solid); color:var(--accent-fg); cursor:pointer; }
+  .workspace-session-form select { min-width:0; min-height:var(--control-h); font:inherit; font-size:var(--fs-base); color:var(--ink); background:var(--surface); border:1px solid var(--line-strong); border-radius:var(--radius-sm2); padding:0 var(--sp-2); }
+  .workspace-session-form button { min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:var(--fw-semi); padding:var(--sp-2) var(--sp-3); border:1px solid transparent; border-radius:var(--radius-sm2); background:var(--accent-solid); color:var(--accent-fg); cursor:pointer; }
   .workspace-session-links { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
-  .workspace-session-link { max-width:100%; padding:var(--sp-1) var(--sp-2); border:1px solid var(--line); border-radius:var(--radius-xs); color:var(--muted); font-size:var(--fs-base); text-decoration:none; overflow-wrap:anywhere; }
+  .workspace-session-link { max-width:100%; padding:var(--sp-1) var(--sp-2); border:1px solid var(--line); border-radius:var(--radius-pill); color:var(--muted); font-size:var(--fs-base); text-decoration:none; overflow-wrap:anywhere; }
   .workspace-session-link[aria-current="page"] { border-color:var(--accent); color:var(--accent); }
   .workspace-session-summary { display:grid; gap:var(--sp-2); margin:0; padding:var(--sp-4); border-bottom:1px solid var(--line); }
-  .workspace-session-summary h3 { margin:0; font-size:var(--fs-base); font-weight:650; overflow-wrap:anywhere; }
+  .workspace-session-summary h3 { margin:0; font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .workspace-session-summary p { margin:0; }
-   #session-end { min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:600; padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--surface); color:var(--ink); cursor:pointer; }
-   #session-end:disabled { color:var(--muted); background:var(--panel-2); cursor:not-allowed; }
+   /* Ending work is destructive: danger tone by default, never only on hover. */
+   #session-end { min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:var(--fw-semi); padding:var(--sp-2) var(--sp-3); border:1px solid var(--danger); border-radius:var(--radius-sm2); background:var(--danger-soft); color:var(--danger); cursor:pointer; }
+   #session-end:disabled { color:var(--muted); background:var(--panel-2); border-color:var(--line); cursor:not-allowed; }
   .workspace-goal { font-family:var(--font-serif); }
-  .workspace-counts { display:flex; flex-wrap:wrap; gap:var(--sp-1) var(--sp-3); margin:0; padding:var(--sp-3) var(--sp-4); color:var(--muted); font-size:var(--fs-base); border-bottom:1px solid var(--line); }
+  .workspace-counts { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1) var(--sp-2); margin:0; padding:var(--sp-3) var(--sp-4); border-bottom:1px solid var(--line); }
+  .workspace-counts .chip { color:var(--muted); }
+  .workspace-counts .chip.ok { color:var(--ok); }
+  .workspace-counts .chip.fail { color:var(--danger); }
+  .workspace-counts-caption { color:var(--faint); font-size:var(--fs-sm); }
   .workspace-event-list {
     list-style:none; max-height:36rem; margin:0; padding:0; overflow:auto;
     scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent;
@@ -373,16 +378,18 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .workspace-event-evidence summary { cursor:pointer; color:var(--muted); font-size:var(--fs-base); }
   .workspace-event-evidence dl { margin-top:var(--sp-2); }
   .workspace-event-evidence dd { white-space:pre-wrap; }
-  .workspace-note { margin:0; padding:var(--sp-3) var(--sp-4); color:var(--muted); font-size:var(--fs-sm); line-height:1.6; border-top:1px solid var(--line); }
-  /* A note that is announced (status/alert) is state text, not secondary metadata: the panel's own
-     accessibility contract holds every announced text to the 13px key-text floor. */
-  .workspace-note[role] { font-size:var(--fs-base); }
-  .workspace-live .workspace-pane-head { padding-bottom:var(--sp-3); }
-  #follow-current { margin-left:auto; min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:600; padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--surface); color:var(--ink); cursor:pointer; }
-  #follow-current[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
-  #live-tabs { display:flex; flex-wrap:wrap; gap:var(--sp-2); padding:var(--sp-3) var(--sp-4); border-bottom:1px solid var(--line); }
-  .live-tab { display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:var(--sp-2); min-height:var(--control-h); padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--surface); color:var(--ink); font:inherit; font-size:var(--fs-base); font-weight:600; cursor:pointer; }
-  .live-tab[aria-selected="true"] { border-color:var(--accent); color:var(--accent); }
+  .workspace-note { margin:0; padding:var(--sp-3) var(--sp-4); color:var(--muted); font-size:var(--fs-base); line-height:1.6; border-top:1px solid var(--line); }
+  /* The follow toggle carries its own state: a green dot and "Following live" while pressed, so the
+     state is readable without hovering. The dot is a pseudo-element, leaving textContent to JS. */
+  #follow-current { margin-left:auto; min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:var(--fw-semi); padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-sm2); background:var(--surface); color:var(--ink); cursor:pointer; }
+  #follow-current[aria-pressed="true"]::before { content:""; display:inline-block; width:var(--sp-2); height:var(--sp-2); margin-right:var(--sp-2); border-radius:var(--radius-pill); background:var(--ok); vertical-align:middle; }
+  /* Live status only speaks when it is not the default: an idle status stays in the accessibility
+     tree but out of sight, so the header shows one state concept instead of two competing badges. */
+  .workspace-status-chip.is-idle { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  /* Segmented control: one recessed track, one raised selected cell with an accent indicator. */
+  #live-tabs { display:flex; flex-wrap:wrap; gap:var(--sp-1); padding:var(--sp-1); border-bottom:1px solid var(--line); background:var(--panel-2); border-radius:var(--radius-sm2); }
+  .live-tab { display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:var(--sp-2); min-height:var(--control-h); padding:var(--sp-2) var(--sp-3); border:1px solid transparent; border-radius:var(--radius-sm2); background:transparent; color:var(--muted); font:inherit; font-size:var(--fs-base); font-weight:var(--fw-semi); cursor:pointer; }
+  .live-tab[aria-selected="true"] { background:var(--panel); color:var(--accent); border-color:var(--line); box-shadow:var(--elev-segment), inset 0 -2px 0 var(--accent); }
   .live-tab:disabled { color:var(--faint); background:transparent; border-style:dashed; cursor:not-allowed; }
   .live-tab-stage { font-size:var(--fs-base); font-weight:500; }
   .workspace-view-pane { min-width:0; padding:var(--sp-4); }
@@ -400,7 +407,7 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
      in the order it acts instead of as three equal-weight buttons. */
   #browser-navigate { background:var(--accent-solid); color:var(--accent-fg); border-color:transparent; }
   #browser-navigate:hover { background:var(--accent-hover); color:var(--accent-fg); }
-  #browser-operation { margin:var(--sp-3) 0 0; font-size:var(--fs-base); font-weight:650; overflow-wrap:anywhere; }
+  #browser-operation { margin:var(--sp-3) 0 0; font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .browser-stage { min-width:0; margin-top:var(--sp-3); }
   #browser-frame { display:block; width:100%; max-width:100%; min-height:16rem; max-height:32rem; object-fit:contain; border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--term-canvas); }
   #browser-frame[hidden] { display:none; }
@@ -412,7 +419,7 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .files-breadcrumb-list li + li::before { content:"/"; margin-right:var(--sp-2); color:var(--faint); }
   .files-breadcrumb { min-height:var(--control-h); max-width:100%; padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--surface); color:var(--accent); font:inherit; font-size:var(--fs-base); font-weight:600; overflow-wrap:anywhere; cursor:pointer; }
   .files-breadcrumb:disabled { color:var(--ink); cursor:default; }
-  .files-status { margin:0 0 var(--sp-3); color:var(--muted); font-size:var(--fs-base); font-weight:650; overflow-wrap:anywhere; }
+  .files-status { margin:0 0 var(--sp-3); color:var(--muted); font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .files-status[data-state="refused"], .files-status[data-state="failed"] { color:var(--error); }
   #files-retry { min-height:var(--control-h); margin-bottom:var(--sp-3); padding:var(--sp-2) var(--sp-3); border:1px solid transparent; border-radius:var(--radius-xs); background:var(--accent-solid); color:var(--accent-fg); font:inherit; font-size:var(--fs-base); font-weight:600; cursor:pointer; }
   #files-retry[hidden], #files-list[hidden] { display:none; }
@@ -429,17 +436,17 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
      at 390/1280/1440. Both panes share this one no-overflow rule set and the same box model. */
   .files-preview, .files-diff { min-width:0; margin-top:var(--sp-4); }
   .files-preview[hidden], .files-diff[hidden] { display:none; }
-  .files-preview-status { margin:0 0 var(--sp-2); color:var(--muted); font-size:var(--fs-base); font-weight:650; overflow-wrap:anywhere; }
+  .files-preview-status { margin:0 0 var(--sp-2); color:var(--muted); font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .files-preview-status[data-state="refused"], .files-preview-status[data-state="failed"] { color:var(--error); }
   .files-preview-close { box-sizing:border-box; min-height:var(--control-h); margin:0 0 var(--sp-2); padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--surface); color:var(--ink); font:inherit; font-size:var(--fs-base); font-weight:600; cursor:pointer; }
   .files-preview-close[hidden] { display:none; }
   .files-preview-text { box-sizing:border-box; display:block; min-width:0; width:100%; max-width:100%; max-height:24rem; margin:0; padding:var(--sp-3); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--term-canvas); color:var(--ink); font-family:var(--font-mono); font-size:var(--fs-base); scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
-  .files-diff-status { margin:0 0 var(--sp-2); color:var(--muted); font-size:var(--fs-base); font-weight:650; overflow-wrap:anywhere; }
+  .files-diff-status { margin:0 0 var(--sp-2); color:var(--muted); font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .files-diff-status[data-state="refused"], .files-diff-status[data-state="failed"] { color:var(--error); }
   .files-diff-close { box-sizing:border-box; min-height:var(--control-h); margin:0 0 var(--sp-2); padding:var(--sp-2) var(--sp-3); border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--surface); color:var(--ink); font:inherit; font-size:var(--fs-base); font-weight:600; cursor:pointer; }
   .files-diff-close[hidden] { display:none; }
   .files-diff-text { box-sizing:border-box; display:block; min-width:0; width:100%; max-width:100%; max-height:24rem; margin:0; padding:var(--sp-3); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line-strong); border-radius:var(--radius-xs); background:var(--term-canvas); color:var(--ink); font-family:var(--font-mono); font-size:var(--fs-base); scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
-  .ops-status { margin:0 0 var(--sp-3); color:var(--muted); font-size:var(--fs-base); font-weight:650; overflow-wrap:anywhere; }
+  .ops-status { margin:0 0 var(--sp-3); color:var(--muted); font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .ops-status[data-state="missing"], .ops-status[data-state="failed"] { color:var(--error); }
   .ops-list { list-style:none; max-height:36rem; margin:0; padding:0; overflow:auto; border:1px solid var(--line-strong); border-radius:var(--radius-xs); scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
   .ops-list[hidden] { display:none; }
@@ -449,7 +456,7 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .ops-summary { min-width:0; overflow-wrap:anywhere; }
   .ops-group { margin-right:var(--sp-2); color:var(--faint); font-size:var(--fs-base); text-transform:uppercase; letter-spacing:var(--tracking-label); }
    .machine-details { min-width:0; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); }
-  .machine-details > summary { min-height:var(--control-h); padding:var(--sp-3) var(--sp-4); font-size:var(--fs-base); font-weight:650; color:var(--ink); cursor:pointer; }
+  .machine-details > summary { min-height:var(--control-h); padding:var(--sp-3) var(--sp-4); font-size:var(--fs-base); font-weight:var(--fw-semi); color:var(--ink); cursor:pointer; }
   /* The summary's label and its section hints are two items, not one word. They stay inline and the
      gap is the hint's own margin, so the native list-item marker always shares the first line with
      the label: a block or flex wrapper would be full-width at 390px and orphan the marker above it
@@ -459,12 +466,12 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .machine-details[open] > summary { border-bottom:1px solid var(--line); }
   .machine-details-body { display:grid; gap:var(--sp-5); padding:var(--sp-4); }
   .machine-detail-section { min-width:0; }
-  .machine-detail-section > h3 { margin:0 0 var(--sp-3); font-size:var(--fs-base); font-weight:650; }
+  .machine-detail-section > h3 { margin:0 0 var(--sp-3); font-size:var(--fs-base); font-weight:var(--fw-semi); }
   .machine-detail-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:var(--sp-5); }
   .machine-copy-tools { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); margin-bottom:var(--sp-4); }
   .term-panel-body { display:grid; gap:var(--sp-3); min-width:0; }
   .term-panel-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--sp-2) var(--sp-3); }
-  .term-panel-heading h3 { margin:0; font-size:var(--fs-base); font-weight:650; }
+  .term-panel-heading h3 { margin:0; font-size:var(--fs-base); font-weight:var(--fw-semi); }
   .term-panel-heading .hint { margin:0; }
   .term-serial-details { min-width:0; }
   .term-serial-details > summary { min-height:var(--control-h); padding:var(--sp-2) 0; color:var(--muted); font-size:var(--fs-base); cursor:pointer; }
@@ -474,8 +481,13 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .term-session-link { max-width:100%; overflow-wrap:anywhere; }
   @media (max-width: 900px) {
     .workspace-layout, .machine-detail-grid { grid-template-columns:minmax(0, 1fr); }
-    .workspace-live { order:-1; }
+    /* Reading order is DOM order: the AI activity summary stays above Live view. */
     .workspace-event-list { max-height:none; }
+    .workspace-event { grid-template-columns:minmax(0, 1fr) auto; }
+    .workspace-event-time { grid-column:1; }
+    .workspace-event-summary { grid-column:1 / -1; }
+    .workspace-event > .chip { grid-column:2; grid-row:1; justify-self:end; }
+    .workspace-event-evidence { grid-column:1 / -1; }
   }
   @media (max-width: 600px) {
     .workspace-hero .actions { margin-left:0; width:100%; }
@@ -529,21 +541,21 @@ pub(crate) fn hero(facts: &PanelFacts) -> Markup {
                 p class="eyebrow" { "Device runtime" }
                 h1 { "This machine" }
                 p class="meta" {
-                    span class="chip ok" { "Running" } " · Version " (facts.version) " · " (facts.channel) " · pid " (facts.pid) " · loopback only"
+                    span class="chip ok" { "Running" } " · Version " (facts.version) " · " (facts.channel) " · loopback only"
                 }
                 @if let Some(url) = linked {
                     p class="lede" { "Linked to " span class="mono" { (url) } ". The console can reach this machine from anywhere." }
                 } @else {
-                    p class="lede" { "Not linked to a console. Enrol it once to reach this machine from anywhere." }
+                    p class="lede" { "Not linked to a console. Enrol once to reach this machine from anywhere." }
                 }
             }
             div class="actions" {
                 @if let Some(url) = linked {
                     a class="button primary" href=(url) target="_blank" rel="noopener noreferrer" { "Open console" }
                 } @else {
-                    a class="button primary" href="#machine-details" { "Enroll this machine" }
+                    a class="button primary btn-primary" href="#enroll-form" { "Link this machine to a console" }
                 }
-                a class="button" href="#machine-details" { "Machine details" }
+                a class="button btn-secondary" href="#machine-details" { "Machine details" }
             }
         }
     }
@@ -593,9 +605,9 @@ pub(crate) fn activity(
             }
             div class="workspace-session-bar" {
                 form class="workspace-session-form" method="get" action="/panel" {
-                    label for="session-select" { "Session" }
+                    label for="session-select" { "Activity filter" }
                     select id="session-select" name="session" {
-                        option value="machine" selected[view.machine_work] { "Machine work" }
+                        option value="machine" selected[view.machine_work] { "Unattributed work" }
                         @if let Some(requested) = requested.filter(|_| view.missing_session) {
                             option value=(requested) selected { "Missing session " (requested) }
                         }
@@ -605,11 +617,12 @@ pub(crate) fn activity(
                             }
                         }
                     }
-                    button type="submit" { "Open" }
+                    button type="submit" { "View activity" }
                 }
                 nav class="workspace-session-links" aria-label="Workspace sessions" {
                     a class="workspace-session-link" href="?session=machine" data-session="machine"
-                        aria-current=[view.machine_work.then_some("page")] { "Machine work" }
+                        aria-current=[view.machine_work.then_some("page")]
+                        aria-label="Current: unattributed work" { "Current" }
                     @for session in &view.sessions {
                         a class="workspace-session-link"
                             href=(format!("?session={}", session.id))
@@ -624,9 +637,10 @@ pub(crate) fn activity(
             }
             @if !view.audit_unreadable {
                 p class="workspace-counts" {
-                    span { (view.counts.calls) " " (if view.counts.calls == 1 { "call" } else { "calls" }) }
-                    span { (view.counts.failures) " failures" }
-                    span { (view.counts.refusals) " refused" }
+                    span class="chip" { (view.counts.calls) " " (if view.counts.calls == 1 { "call" } else { "calls" }) }
+                    span class=(if view.counts.failures > 0 { "chip warn" } else { "chip" }) { (view.counts.failures) " failures" }
+                    span class=(if view.counts.refusals > 0 { "chip fail" } else { "chip" }) { (view.counts.refusals) " refused" }
+                    @if view.truncated { span class="workspace-counts-caption" { "of newest 200" } }
                 }
             }
             @if view.truncated {
@@ -719,7 +733,7 @@ pub(crate) fn activity(
                 }
             } @else if view.machine_work {
                 p class="workspace-session-summary" {
-                    h3 { "Machine work" }
+                    h3 { "Showing: unattributed work" }
                     p class="hint" { "Operations with no Session attribution stay here; the panel does not guess an owner." }
                 }
             } @else if let Some(session) = selected {
@@ -773,8 +787,8 @@ pub(crate) fn live_view(
         section class="workspace-live" aria-label="Live view" {
             header class="workspace-pane-head" {
                 h2 { "Live view" }
-                span class="chip ok" id="workspace-status" role="status" aria-live="polite" { "Live" }
-                button id="follow-current" type="button" aria-pressed="true" title="Follow the current operation" { "Follow current" }
+                span class="chip ok workspace-status-chip is-idle" id="workspace-status" role="status" aria-live="polite" { "Live" }
+                button id="follow-current" class="btn-toggle" type="button" aria-pressed="true" title="Follow the live operation" { "Following live" }
             }
             div id="live-tabs" role="tablist" aria-label="Live resource" {
                 button id="terminal-tab" class="live-tab" type="button" role="tab"
@@ -814,7 +828,7 @@ pub(crate) fn live_view(
                 p id="browser-operation" role="status" aria-live="polite" { "Browser idle" }
                 div class="browser-stage" {
                     img id="browser-frame" alt="Live frame of the selected browser tab" hidden;
-                    p id="browser-placeholder" class="workspace-disabled" { "Choose an open browser tab to view its live frame." }
+                    p id="browser-placeholder" class="workspace-disabled" { "Choose an open browser tab to view its live frame, or open a new tab above." }
                 }
                 p id="browser-status" role="status" aria-live="polite" { "No browser action yet." }
                 p id="browser-frame-time" class="hint" { "No frame received." }
@@ -1335,7 +1349,7 @@ mod tests {
             .find("id=\"workspace-events\"")
             .expect("the activity landmark is rendered");
         let activity = &html[start..];
-        assert!(activity.contains("Machine work"), "{activity}");
+        assert!(activity.contains("Unattributed work"), "{activity}");
         assert!(activity.contains("Ran a command"), "{activity}");
     }
 
@@ -1375,7 +1389,10 @@ mod tests {
             list < end,
             "the operations must precede the End work session button: {html}"
         );
-        assert!(html.contains("<h3>Machine work</h3>"), "{html}");
+        assert!(
+            html.contains("<h3>Showing: unattributed work</h3>"),
+            "{html}"
+        );
     }
 
     /// Counts are over the whole filtered window; the list paints at most fifty rows. The bounded

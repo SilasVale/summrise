@@ -258,7 +258,12 @@
   function setWorkspaceStatus(text, disconnected) {
     if (!workspaceStatus) return;
     workspaceStatus.textContent = text;
-    workspaceStatus.className = disconnected ? "chip warn" : "chip ok";
+    // The default "Live" state stays in the accessibility tree but out of sight, so the Live view
+    // head carries one state concept (the follow toggle). Any other state is a visible status chip.
+    const idle = text === "Live" && !disconnected;
+    workspaceStatus.className = idle
+      ? "chip ok workspace-status-chip is-idle"
+      : `chip ${disconnected ? "warn" : "ok"} workspace-status-chip is-alert`;
   }
 
   function evidenceCell(row, name, value, hidden = false) {
@@ -755,7 +760,7 @@
     follow = enabled;
     if (followButton) {
       followButton.setAttribute("aria-pressed", String(enabled));
-      followButton.textContent = enabled ? "Follow current" : "Follow off";
+      followButton.textContent = enabled ? "Following live" : "Follow live";
     }
   }
 
