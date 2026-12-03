@@ -192,9 +192,7 @@ main[data-ui-density="workspace"] .page { max-width: none; }
   letter-spacing: var(--tracking-tight);
 }
 .machine-work-icon { color: var(--accent); background: var(--accent-soft); border-radius: var(--radius-sm); }
-.fleet-status-filters button[aria-pressed="true"] {
-  color: var(--accent-on-soft); background: var(--accent-soft); border-color: var(--accent);
-}
+/* Machine status pills share the one SegmentedTabs skin below; no per-page selected fill. */
 .device-heading {
   display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-5);
   min-width: 0; padding-bottom: var(--sp-5); border-bottom: 1px solid var(--line);
@@ -348,12 +346,23 @@ button.link {
   font-weight: var(--fw-medium); text-decoration: underline; min-height: var(--control-h);
 }
 button.link:hover { background: transparent; color: var(--accent); border-color: transparent; }
-.seg { display: inline-flex; gap: var(--sp-0-5); background: var(--control-bg); border: 0; border-radius: var(--radius-sm2); padding: var(--sp-0-5); }
+/* S5 PR3 — the single segmented skin. Recessed track; the selected option is a
+   white pill with a 1px ink border. Tabs and filters differ only in ARIA role. */
+.seg {
+  display: inline-flex; align-items: center; gap: var(--sp-0-5); padding: var(--sp-0-5);
+  background: var(--surface-recessed); border: 1px solid var(--line); border-radius: var(--radius-sm2);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ink) 6%, transparent);
+}
 .seg button {
-  border: 0; background: transparent; padding: var(--sp-1) var(--sp-2); border-radius: var(--radius-xs);
+  border: 1px solid transparent; background: transparent; color: var(--ink-muted);
+  padding: var(--sp-1) var(--sp-2); border-radius: var(--radius-xs);
   min-height: var(--control-h); font-size: var(--fs-base);
 }
-.seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: var(--elev-segment); }
+.seg button[aria-pressed="true"], .seg button[aria-selected="true"], .seg button.seg-on {
+  background: var(--bg); color: var(--ink); border-color: var(--ink);
+  box-shadow: var(--elev-segment); font-weight: var(--fw-semi);
+}
+.seg button:disabled { color: var(--ink-faint); cursor: not-allowed; }
 input[type="checkbox"] { accent-color: var(--accent); }
 button {
   font: inherit; font-size: var(--fs-base); font-weight: var(--fw-medium); line-height: var(--lh-tight);
@@ -646,19 +655,9 @@ tr:last-child td { border-bottom: 0; }
 .modal .auth-choice legend { padding: 0 var(--sp-1); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-1-5); }
 .connect { display: grid; gap: var(--sp-2); }
-.connect-tabs {
-  display: inline-flex; gap: var(--sp-0-5); padding: var(--sp-0-5); border-bottom: 0;
-  background: var(--control-bg); border-radius: var(--radius-sm2);
-}
-.connect-tabs button {
-  font: inherit; cursor: pointer; border: 0; border-radius: var(--radius-xs); background: transparent;
-  color: var(--ink-muted); font-size: var(--fs-base); padding: var(--sp-1) var(--sp-3);
-}
-.connect-tabs button[aria-selected="true"] {
-  background: var(--panel); color: var(--ink); box-shadow: var(--elev-segment);
-  border-bottom-color: transparent; font-weight: var(--fw-semi);
-}
-.connect-tabs button:focus-visible,
+/* Access tabs are the same component with the same track; only a wider pad. */
+.connect-tabs { flex-wrap: wrap; }
+.connect-tabs button { padding: var(--sp-1) var(--sp-3); }
 .seg button:focus-visible { box-shadow: none; }
 .token-list { display: grid; gap: var(--sp-1-5); }
 .token-list h3 {
@@ -743,7 +742,7 @@ tr:last-child td { border-bottom: 0; }
 .token-table tr.is-managed .token-facts { color: var(--ink-faint); }
 .token-table tr.is-managed .token-disclosure:hover { color: var(--accent-on-soft); }
 .token-table-scroll { container: token-list / inline-size; }
-.connect-tabs button:hover { background: transparent; color: var(--ink); }
+.seg button:not([aria-pressed="true"]):not([aria-selected="true"]):not(.seg-on):hover { background: var(--panel-2); color: var(--ink); }
 .sheet-body > p { max-width: var(--measure); }
 .sheet-body::-webkit-scrollbar { width: 10px; height: 10px; }
 .sheet-body::-webkit-scrollbar-thumb {

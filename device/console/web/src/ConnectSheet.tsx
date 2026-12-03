@@ -1,10 +1,11 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, type Created, type Device, type LiveTool, type TokenMeta } from "./api";
 import { groupByCapability } from "./capabilities";
 import { copyText } from "./copy";
 import { clockTime, exactMoment, isoDate, lastHeardMs, message, seenAgo, shortId } from "./format";
 import { Modal } from "./Modal";
 import { Sheet } from "./Sheet";
+import { SegmentedTabs } from "./SegmentedTabs";
 import { toolsReadState } from "./toolsRead";
 import { useLiveTools } from "./useLiveTools";
 import { useToolCatalogue, type CatalogueTool } from "./useToolCatalogue";
@@ -19,18 +20,6 @@ const SECTION_LABEL: Record<ConnectSection, string> = {
 };
 
 const SECTIONS: readonly ConnectSection[] = ["endpoint", "clients", "tokens"];
-
-function moveTab(event: KeyboardEvent<HTMLElement>) {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-  const index = tabs.indexOf(event.target as HTMLButtonElement);
-  if (index < 0) return;
-  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
-    : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-  event.preventDefault();
-  tabs[next].focus();
-  tabs[next].click();
-}
 
 const TOKEN_EXPIRIES = [
   { seconds: 0, label: "Never" },
@@ -198,27 +187,23 @@ export function ConnectSheet({
 
   const body = (
       <div className="connect-sheet">
-        <div className="connect-tabs" role="tablist" aria-label="Connect sections" onKeyDown={moveTab}>
-          {SECTIONS.map((entry) => (
-            <button
-              key={entry}
-              type="button"
-              role="tab"
-              id={`${tabsId}-section-${entry}`}
-              aria-controls={`${tabsId}-panel-${entry}`}
-              tabIndex={section === entry ? 0 : -1}
-              aria-selected={section === entry}
-              onClick={() => {
-                setSection(entry);
-                setCopied(null);
-                setCopiedClient(null);
-                setNotice(null);
-              }}
-            >
-              {SECTION_LABEL[entry]}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          label="Connect sections"
+          className="connect-tabs"
+          value={section}
+          onChange={(next) => {
+            setSection(next);
+            setCopied(null);
+            setCopiedClient(null);
+            setNotice(null);
+          }}
+          segments={SECTIONS.map((entry) => ({
+            value: entry,
+            label: SECTION_LABEL[entry],
+            id: `${tabsId}-section-${entry}`,
+            controls: `${tabsId}-panel-${entry}`
+          }))}
+        />
 
         {notice && <p className="error">{notice}</p>}
 
@@ -264,25 +249,21 @@ export function ConnectSheet({
 
         {section === "clients" && (
           <div role="tabpanel" id={`${tabsId}-panel-clients`} aria-labelledby={`${tabsId}-section-clients`}>
-            <div className="connect-tabs" role="tablist" aria-label="Client" onKeyDown={moveTab}>
-              {CLIENT_IDS.map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  id={`${tabsId}-client-${id}`}
-                  aria-controls={`${tabsId}-client-panel-${id}`}
-                  tabIndex={client === id ? 0 : -1}
-                  aria-selected={client === id}
-                  onClick={() => {
-                    setClient(id);
-                    setCopiedClient(null);
-                  }}
-                >
-                  {CLIENT_LABELS[id]}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              label="Client"
+              className="connect-tabs"
+              value={client}
+              onChange={(next) => {
+                setClient(next);
+                setCopiedClient(null);
+              }}
+              segments={CLIENT_IDS.map((id) => ({
+                value: id,
+                label: CLIENT_LABELS[id],
+                id: `${tabsId}-client-${id}`,
+                controls: `${tabsId}-client-panel-${id}`
+              }))}
+            />
             <div className="connect" role="tabpanel" id={`${tabsId}-client-panel-${client}`} aria-labelledby={`${tabsId}-client-${client}`}>
               <p className="hint">
                 The token is created in Tokens and shown once; paste it where <code>&lt;token&gt;</code>{" "}

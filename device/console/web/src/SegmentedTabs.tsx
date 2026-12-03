@@ -1,0 +1,94 @@
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
+
+/**
+ * The console's one segmented control.
+ *
+ * Visual contract (S5, PR3): a recessed track; the selected option is a white
+ * pill with a 1px ink border. Both the tab and the filter shapes share this
+ * component, this geometry and this keyboard behaviour — only the ARIA role
+ * changes, because "which view am I in" is a tab and "which rows do I keep" is
+ * a toggle. Keeping the visuals in one place is the point of the unification.
+ *
+ * - variant="tabs"   -> role=tablist / role=tab / aria-selected (view switches)
+ * - variant="filter" -> role=group  / button / aria-pressed  (filters, Live/Pause)
+ *
+ * Roving tabindex: exactly one option is in the Tab order; ArrowLeft/ArrowRight
+ * and Home/End move focus AND activate, matching the pre-existing Connect tabs.
+ */
+export type Segment<T extends string> = {
+  value: T;
+  label: ReactNode;
+  /** Tabpanel wiring; preserved from the previous hand-rolled tab implementations. */
+  id?: string;
+  controls?: string;
+  title?: string;
+  disabled?: boolean;
+};
+
+export function SegmentedTabs<T extends string>({
+  label,
+  segments,
+  value,
+  onChange,
+  variant = "tabs",
+  className,
+}: {
+  label: string;
+  segments: readonly Segment<T>[];
+  value: T;
+  onChange: (next: T) => void;
+  variant?: "tabs" | "filter";
+  className?: string;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const isTabs = variant === "tabs";
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(
+      track.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? [],
+    );
+    const current = buttons.indexOf(event.target as HTMLButtonElement);
+    if (current < 0) return;
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? buttons.length - 1
+      : (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+    event.preventDefault();
+    buttons[next].focus();
+    // With a single enabled option (or a disabled neighbour) there is nowhere to
+    // move: focus it, but do not fire a change the operator did not ask for.
+    if (buttons[next] !== buttons[current]) buttons[next].click();
+  };
+
+  return (
+    <div
+      ref={track}
+      className={className ? `seg ${className}` : "seg"}
+      role={isTabs ? "tablist" : "group"}
+      aria-label={label}
+      onKeyDown={onKeyDown}
+    >
+      {segments.map((segment) => {
+        const selected = segment.value === value;
+        return (
+          <button
+            key={segment.value}
+            type="button"
+            role={isTabs ? "tab" : undefined}
+            id={segment.id}
+            aria-controls={segment.controls}
+            aria-selected={isTabs ? selected : undefined}
+            aria-pressed={isTabs ? undefined : selected}
+            tabIndex={selected ? 0 : -1}
+            title={segment.title}
+            disabled={segment.disabled}
+            className={selected ? "seg-on" : undefined}
+            onClick={() => onChange(segment.value)}
+          >
+            {segment.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

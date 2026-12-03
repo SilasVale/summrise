@@ -21,6 +21,7 @@ import { auditFailed, type AuditFilter } from "./auditFilter";
 import { mergeActivityWindow, type WindowCounts } from "./activityMerge";
 import { activityDaySentence } from "./activitySummary";
 import { ActivityTimeline } from "./ActivityTimeline";
+import { SegmentedTabs } from "./SegmentedTabs";
 import { useJoinMarks } from "./useJoinMarks";
 import { machineCounts, mergeMachineRows } from "./machineRows";
 import { useFleetRecord } from "./useFleetRecord";
@@ -1811,33 +1812,42 @@ export function App() {
                 )}
               </div>
               <div className="page-actions">
-                  <div className="seg stream-views" role="tablist" aria-label="Activity view">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activityView === "stream"}
-                      className={activityView === "stream" ? "seg-on" : undefined}
-                      onClick={() => setActivityView("stream")}
-                    >
-                      Timeline
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activityView === "table"}
-                      className={activityView === "table" ? "seg-on" : undefined}
-                      onClick={() => setActivityView("table")}
-                    >
-                      Table
-                    </button>
-                  </div>
-                <span className={"live-state" + (live.state === "live" && !activityPaused ? " is-active" : "")}>
-                  <span className="live-dot" aria-hidden="true" />
-                  {activityPaused ? "Paused" : live.state === "live" ? "Live" : live.state === "offline" ? "Offline" : "Connecting"}
-                </span>
-                <button type="button" onClick={pauseActivity}>
-                  {activityPaused ? (freshActivity > 0 ? `Resume (${freshActivity} new)` : "Resume") : "Pause"}
-                </button>
+                  <SegmentedTabs
+                    label="Activity view"
+                    className="stream-views"
+                    value={activityView}
+                    onChange={setActivityView}
+                    segments={[
+                      { value: "stream", label: "Timeline" },
+                      { value: "table", label: "Table" }
+                    ]}
+                  />
+                {/* Live/Pause joins the same control, not a third visual shape: the live state stays a
+                    semantic chip inside its segment, the other segment is the Pause/Resume action. */}
+                <SegmentedTabs
+                  label="Activity stream"
+                  variant="filter"
+                  className="live-control"
+                  value={activityPaused ? "pause" : "live"}
+                  // Pause and Resume share the "pause" value: the segment is the action, so either
+                  // click on it toggles. Choosing the live side only acts when a pause is in force.
+                  onChange={(next) => { if (next === "pause" || activityPaused) pauseActivity(); }}
+                  segments={[
+                    {
+                      value: "live",
+                      label: (
+                        <span className={"live-state" + (live.state === "live" && !activityPaused ? " is-active" : "")}>
+                          <span className="live-dot" aria-hidden="true" />
+                          {activityPaused ? "Paused" : live.state === "live" ? "Live" : live.state === "offline" ? "Offline" : "Connecting"}
+                        </span>
+                      )
+                    },
+                    {
+                      value: "pause",
+                      label: activityPaused ? (freshActivity > 0 ? `Resume (${freshActivity} new)` : "Resume") : "Pause"
+                    }
+                  ]}
+                />
               </div>
             </header>
             {auditFailedNotice !== null && (

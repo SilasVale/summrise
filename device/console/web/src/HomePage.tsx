@@ -3,6 +3,7 @@ import type { LiveLine, StartedCall } from "./liveActivity";
 import { useEffect, useRef, useState } from "react";
 import { api, type Device, type Installer } from "./api";
 import { DeviceCard } from "./DeviceCard";
+import { SegmentedTabs } from "./SegmentedTabs";
 import { copyText } from "./copy";
 import { presenceText, seenAgo, shortId } from "./format";
 import { PageHeading } from "./PageHeading";
@@ -579,13 +580,18 @@ function FleetInventory({ props, problems, ready }: {
           <span className="field-label">Search machines</span>
           <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or machine ID" />
         </label>
-        <div className="fleet-status-filters" role="group" aria-label="Machine status">
-          {(["All", "Online", "Offline", "Needs attention"] as const).map((filter) => (
-            <button type="button" key={filter} aria-pressed={effectiveStatus === filter} disabled={filter === "Needs attention" && !ready} onClick={() => setStatus(filter)}>
-              {filter}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          label="Machine status"
+          variant="filter"
+          className="fleet-status-filters"
+          value={effectiveStatus}
+          onChange={setStatus}
+          segments={(["All", "Online", "Offline", "Needs attention"] as const).map((filter) => ({
+            value: filter,
+            label: filter,
+            disabled: filter === "Needs attention" && !ready
+          }))}
+        />
       </div>
       <p className="hint fleet-results">
         {!ready && props.devices.length === 0
