@@ -46,17 +46,30 @@ jobs:
       - name: the activity contract checker regressions
         run: node --test scripts/check-activity-contract.test.mjs
       # NO setup-chrome HERE. The 2.0.26 green browser acceptance (artifact 15617332518) ran with
-      # no setup-chrome step and no CHROME in any step env: both the Rust registry and the Node
-      # driver resolved the runner's preinstalled browser through findChrome's PATH candidates.
+      # no setup-chrome step: both the Rust registry and the Node driver resolved the runner's
+      # preinstalled browser through findChrome's PATH candidates.
       # 7fa50c84 added setup-chrome; its `addPath` injects CfT 158.0.8127.91 ahead of the runner
       # image, and 65c84909 only scoped the CHROME env to this step - the PATH change stayed. The
       # 2.0.28 acceptance (artifact 15632541672) then failed in the real-browser cast interaction.
-      # Restore the known-green environment: no extra browser installation, no CHROME override.
+      # Restore the known-green environment: no extra browser installation, no PATH injection.
       # The Rust gate now hands its resolved browser to the Node child (see http.rs), so both
       # halves of the gate use one binary even if a future step changes PATH again.
       - name: the device UI behavior regressions
         timeout-minutes: 5
-        run: node --test scripts/device-ui-semantic.test.mjs scripts/device-ui-a11y.test.mjs scripts/device-terminal.test.mjs scripts/device-activity.test.mjs scripts/device-ui-browser.test.mjs
+        run: node --test scripts/device-ui-semantic.test.mjs scripts/device-terminal.test.mjs scripts/device-activity.test.mjs scripts/device-ui-browser.test.mjs
+      # THE EXTENDED a11y GATE RUNS HERE WITH A REAL BROWSER, MATCHING THE VERIFIED LOCAL COMMAND
+      # `CHROME=$HOME/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome node --test
+      # scripts/device-ui-a11y.test.mjs` (25/25 locally). Its 25 cases include the extension checks
+      # (ANSI light/dark contrast >=4.5:1, disabled text, card-radius parity, >=32px hit areas) and
+      # three CDP capture cases that need a launched Chromium. CHROME is pinned to the runner's own
+      # preinstalled browser - the same binary the PATH candidates resolve - so the gate runs with
+      # a real browser explicitly. Fail-closed: node --test exits non-zero on any failed case, there
+      # is no continue-on-error, and no threshold is relaxed.
+      - name: the extended device UI a11y gate (real Chrome)
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node --test scripts/device-ui-a11y.test.mjs
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: device
