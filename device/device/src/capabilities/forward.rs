@@ -225,7 +225,53 @@ impl SuperviseConfig {
 
     /// Validate once, at parse, and normalise the defaults into the row that is persisted. A
     /// refusal here is a sentence the caller can act on; nothing is written until this succeeds.
-    pub fn validate(&mut self, default_target: &str) -> Result<(), String> {
+    ///
+    /// **`auth`/`host_key` ARE PART OF THIS CONTRACT FOR A PRODUCT ROW.** A supervisor connects with
+    /// nobody present, so a password inline in the row would be a credential that outlives its
+    /// caller and `via`'s identity could otherwise be decided by first use. Only key-by-reference
+    /// and a SHA-256 pin are accepted. A legacy rule (no `supervise`) never reaches this method.
+    pub fn validate(
+        &mut self,
+        default_target: &str,
+        auth: &Auth,
+        host_key: Option<&str>,
+    ) -> Result<(), String> {
+        if self.is_product() {
+            match auth {
+                Auth::Key { path } if path.is_absolute() => {}
+                Auth::Key { .. } => {
+                    return Err(
+                        "supervise (origin:product) requires an ABSOLUTE auth.path: a relative key \
+                         path would resolve against a different directory at boot"
+                            .into(),
+                    );
+                }
+                Auth::Password { .. } => {
+                    return Err(
+                        "supervise (origin:product) refuses inline password auth: a supervised rule \
+                         runs with nobody present, so use auth.kind=key with an absolute key path"
+                            .into(),
+                    );
+                }
+            }
+            match host_key.map(str::trim).filter(|pin| !pin.is_empty()) {
+                Some(pin) if pin.starts_with("SHA256:") && pin.len() > "SHA256:".len() => {}
+                Some(pin) => {
+                    return Err(format!(
+                        "supervise (origin:product) host_key \"{pin}\" is not a SHA-256 fingerprint: \
+                         it must be the form ssh-keygen prints, e.g. SHA256:abc…"
+                    ));
+                }
+                None => {
+                    return Err(
+                        "supervise (origin:product) requires a host_key SHA-256 pin (SHA256:…): a \
+                         rule connects with nobody present and must not decide via's identity by \
+                         itself"
+                            .into(),
+                    );
+                }
+            }
+        }
         let kind = self.health.kind.as_deref().ok_or_else(|| {
             "supervise.health.kind is required when supervise is present: choose tcp or http"
                 .to_owned()
@@ -507,7 +553,7 @@ impl RuleSpec {
         let mut spec = Self::parse(name, listen, target, via, auth, host_key)?;
         if let Some(mut config) = supervise {
             let default_target = format!("{}:{}", spec.target.0, spec.target.1);
-            config.validate(&default_target)?;
+            config.validate(&default_target, &spec.auth, spec.host_key.as_deref())?;
             spec.supervise = Some(config);
         }
         Ok(spec)
@@ -645,6 +691,41 @@ struct SupervisionState {
     health: ForwardHealth,
     restarts: u64,
     last_error: Option<String>,
+}
+
+/// One supervisor's identity in the registry. A cancelled token alone is not enough to discard a
+/// verdict: a replacement inserts a NEW generation, so a probe that was in flight when the row was
+/// rebuilt must not clear the new row's state or spend its restart budget (`monitor.rs`'s pattern).
+#[derive(Clone)]
+struct SupervisorToken {
+    cancel: Cancel,
+    generation: u64,
+}
+
+/// Test-only gate for `probe_through_tunnel`: a live probe hands the test a one-shot it must answer
+/// with the verdict instead of dialing the listener. This exists so the generation-guard test can
+/// hold a verdict in flight while `reconcile` replaces the supervisor — the exact race a real
+/// listener cannot schedule deterministically. Compiled out of the device build.
+#[cfg(test)]
+static PROBE_GATE: std::sync::OnceLock<
+    std::sync::Mutex<
+        HashMap<String, tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<bool>>>,
+    >,
+> = std::sync::OnceLock::new();
+
+/// Keyed by the rule's `listen`: tests run in parallel, so two gated supervisors must not steal
+/// each other's verdicts.
+#[cfg(test)]
+fn gated_probe(listen: &str) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let sender = slot
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(listen)?
+        .clone();
+    let (verdict, receiver) = tokio::sync::oneshot::channel();
+    sender.send(verdict).ok()?;
+    Some(receiver)
 }
 
 #[cfg(test)]
@@ -1905,6 +1986,12 @@ mod tests {
         config
     }
 
+    fn key_auth() -> Auth {
+        Auth::Key {
+            path: std::path::PathBuf::from("/owner-only/id_ed25519"),
+        }
+    }
+
     #[test]
     fn supervise_defaults_are_bounded_and_restarts_stop_at_the_cap() {
         let config = SuperviseConfig::default();
@@ -1948,33 +2035,47 @@ mod tests {
 
     #[test]
     fn supervise_validation_refuses_bad_values_and_caps_the_probe_timeout() {
+        let key = key_auth();
+        let pin = Some("SHA256:abc");
         let mut bad = supervise("udp");
-        assert!(bad.validate("127.0.0.1:8080").is_err(), "bad kind");
+        assert!(
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
+            "bad kind"
+        );
         let mut bad = supervise("tcp");
         bad.health.interval_ms = Some(MIN_INTERVAL_MS - 1);
-        assert!(bad.validate("127.0.0.1:8080").is_err(), "short interval");
+        assert!(
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
+            "short interval"
+        );
         let mut bad = supervise("tcp");
         bad.backoff_ms = vec![0, 1_000, 5_000, 15_000, 15_000];
         assert!(
-            bad.validate("127.0.0.1:8080").is_err(),
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
             "five backoff steps"
         );
         let mut bad = supervise("tcp");
         bad.max_restarts = MAX_RESTARTS + 1;
-        assert!(bad.validate("127.0.0.1:8080").is_err(), "too many restarts");
+        assert!(
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
+            "too many restarts"
+        );
         let mut bad = supervise("tcp");
         bad.health.path = Some("/has space".into());
         assert!(
-            bad.validate("127.0.0.1:8080").is_err(),
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
             "tcp cannot take a path"
         );
         let mut bad = supervise("http");
         bad.health.path = Some("/has space".into());
-        assert!(bad.validate("127.0.0.1:8080").is_err(), "whitespace path");
+        assert!(
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
+            "whitespace path"
+        );
         let mut bad = supervise("tcp");
         bad.health.expect = Some("ok".into());
         assert!(
-            bad.validate("127.0.0.1:8080").is_err(),
+            bad.validate("127.0.0.1:8080", &key, pin).is_err(),
             "tcp cannot take expect"
         );
 
@@ -1982,9 +2083,133 @@ mod tests {
         good.health.path = Some("/health".into());
         good.health.expect = Some("ok".into());
         good.health.timeout_ms = Some(60_000);
-        good.validate("127.0.0.1:8080").expect("valid config");
+        good.validate("127.0.0.1:8080", &key, pin)
+            .expect("valid config");
         assert!(good.health.timeout_ms.expect("cap applied") <= MAX_PROBE_TIMEOUT_MS);
         assert_eq!(good.health.target.as_deref(), Some("127.0.0.1:8080"));
+    }
+
+    /// The taskbook's secret boundary: a supervised product row is key-by-reference with a SHA-256
+    /// pin. The legacy path (no `supervise`) is deliberately untouched and keeps inline passwords.
+    #[test]
+    fn supervised_rules_require_a_key_by_reference_and_a_sha256_pin() {
+        let listen = "127.0.0.1:18081";
+        let target = "127.0.0.1:8080";
+        let via = "u@127.0.0.1:22";
+
+        // A legacy rule is unchanged: inline password AND no pin are still accepted.
+        let legacy = RuleSpec::parse("legacy", listen, target, via, password(), None)
+            .expect("legacy rules keep their old contract");
+        assert!(legacy.supervise.is_none());
+
+        // The same credentials are refused as soon as the row asks for product supervision.
+        let refused = RuleSpec::parse_supervised(
+            "s",
+            listen,
+            target,
+            via,
+            password(),
+            None,
+            Some(supervise("tcp")),
+        )
+        .expect_err("an inline password is not a supervised credential");
+        assert!(
+            refused.contains("password"),
+            "the refusal must name the offending shape: {refused}"
+        );
+
+        let no_pin = RuleSpec::parse_supervised(
+            "s",
+            listen,
+            target,
+            via,
+            key_auth(),
+            None,
+            Some(supervise("tcp")),
+        )
+        .expect_err("a supervised rule must pin via's host key");
+        assert!(
+            no_pin.contains("host_key") && no_pin.contains("SHA-256"),
+            "the refusal must ask for a SHA-256 pin: {no_pin}"
+        );
+
+        let bad_pin = RuleSpec::parse_supervised(
+            "s",
+            listen,
+            target,
+            via,
+            key_auth(),
+            Some("ssh-rsa AAA…"),
+            Some(supervise("tcp")),
+        )
+        .expect_err("a non-fingerprint pin is not a pin");
+        assert!(bad_pin.contains("SHA-256"), "clear error: {bad_pin}");
+
+        let relative_key = RuleSpec::parse_supervised(
+            "s",
+            listen,
+            target,
+            via,
+            Auth::Key {
+                path: std::path::PathBuf::from("relative/id_ed25519"),
+            },
+            Some("SHA256:abc"),
+            Some(supervise("tcp")),
+        )
+        .expect_err("a relative key path would move at boot");
+        assert!(
+            relative_key.contains("ABSOLUTE"),
+            "clear error: {relative_key}"
+        );
+
+        let accepted = RuleSpec::parse_supervised(
+            "s",
+            listen,
+            target,
+            via,
+            key_auth(),
+            Some("SHA256:abc"),
+            Some(supervise("tcp")),
+        )
+        .expect("key by reference plus a pin is the supervised shape");
+        assert!(accepted.supervise.as_ref().expect("config").is_supervised());
+        assert_eq!(accepted.host_key.as_deref(), Some("SHA256:abc"));
+
+        // An unsupervised future row (origin != product) does not inherit the new restriction.
+        let mut future = supervise("tcp");
+        future.origin = "future-thing".into();
+        let unadopted = RuleSpec::parse_supervised(
+            "future",
+            listen,
+            target,
+            via,
+            password(),
+            None,
+            Some(future),
+        )
+        .expect("an unadopted row keeps its own auth contract");
+        assert!(!unadopted.supervise.expect("config").is_supervised());
+
+        // Bypass attempt through unknown fields: a stray inline secret inside the supervise block
+        // is dropped on deserialisation, so it cannot become part of a persisted product row.
+        let row = serde_json::json!({
+            "name": "s",
+            "listen": listen,
+            "target": target,
+            "via": via,
+            "auth": { "kind": "key", "path": "/owner-only/id_ed25519" },
+            "host_key": "SHA256:abc",
+            "supervise": {
+                "health": { "kind": "tcp" },
+                "auth": { "kind": "password", "password": "smuggled-secret" }
+            }
+        });
+        let loaded: Rule = serde_json::from_value(row).expect("a future field is tolerated");
+        let bytes = serde_json::to_string(&loaded).expect("serialize");
+        assert!(
+            !bytes.contains("smuggled-secret"),
+            "unknown fields must not carry a secret into the persisted row: {bytes}"
+        );
     }
 
     #[tokio::test]
@@ -2064,7 +2289,7 @@ mod tests {
         let stop = lock(&fixture.registry.inner)
             .supervisors
             .get("s")
-            .cloned()
+            .map(|token| token.cancel.clone())
             .expect("one supervisor for the supervised rule");
         assert_eq!(lock(&fixture.registry.inner).supervisors.len(), 1);
 
@@ -2084,6 +2309,212 @@ mod tests {
         );
         stop.cancel();
     }
+
+    /// A gated supervisor parked on its SECOND probe: verdict 1 was false (one failure), verdict 2
+    /// is still in the test's hands. The 30 ms interval is below the parse floor because this
+    /// drives the loop, not config validation (which has its own test).
+    async fn gated_supervisor(
+        tag: &str,
+    ) -> (
+        Fixture,
+        tokio::sync::oneshot::Sender<bool>,
+        u64,
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<bool>>,
+    ) {
+        use tokio::sync::{mpsc, oneshot};
+
+        let fixture = Fixture::new(tag);
+        let listen = format!("127.0.0.1:{}", free_port());
+        let mut config = supervise("tcp");
+        config.health.interval_ms = Some(30);
+        config.health.timeout_ms = Some(250);
+        config.backoff_ms = vec![0];
+        config.max_restarts = 1;
+        config.health.target = Some("127.0.0.1:8080".into());
+        let mut rule = spec("s", &listen, "127.0.0.1:8080", "u@127.0.0.1:1").to_rule();
+        rule.auth = key_auth();
+        rule.host_key = Some("SHA256:abc".into());
+        rule.supervise = Some(config);
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.rules.push(rule);
+        }
+        // Arm the test-only gate BEFORE the supervisor starts; each probe now waits for a verdict
+        // supplied by this test instead of dialing the listener.
+        let (gate_tx, mut gate_rx) = mpsc::unbounded_channel::<oneshot::Sender<bool>>();
+        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(listen.clone(), gate_tx);
+        fixture.registry.reconcile();
+        let old_generation = fixture
+            .registry
+            .supervisor_generation("s")
+            .expect("the old prober is installed");
+        let first = tokio::time::timeout(Duration::from_secs(2), gate_rx.recv())
+            .await
+            .expect("first probe reached the gate")
+            .expect("gate is live");
+        first.send(false).expect("deliver the first verdict");
+        let stale = tokio::time::timeout(Duration::from_secs(2), gate_rx.recv())
+            .await
+            .expect("second probe reached the gate")
+            .expect("gate is live");
+        // Keep the receiver alive in the caller: a replacement supervisor's probe is gated too
+        // and must stay parked, so it cannot produce a verdict that masks the stale one's effect.
+        (fixture, stale, old_generation, listen, gate_rx)
+    }
+
+    /// NON-VACUOUS: a stale false verdict held across a cancel + `reconcile` must not clear the new
+    /// generation's `listening`/`since_ms` or spend its restart budget.
+    #[tokio::test]
+    async fn a_cancelled_generation_cannot_clear_or_spend_the_next_generations_budget() {
+        let (fixture, stale, old_generation, listen, _gate_rx) =
+            gated_supervisor("supervise-generation").await;
+
+        // Replace the supervisor the way an edit does, but deliberately KEEP the supervision
+        // state: only `add` resets it. The new generation must own this state and budget alone.
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.needs_rebuild.insert("s".to_owned(), true);
+            inner.supervision.insert(
+                "s".to_owned(),
+                SupervisionState {
+                    health: ForwardHealth::Healthy,
+                    restarts: 0,
+                    last_error: None,
+                },
+            );
+        }
+        fixture.registry.reconcile();
+        // `reconcile` installs a fresh `ForwardState` for the new generation. Let its executor
+        // bind, then stamp the state with a sentinel the stale verdict must not clear.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            if let Some(state) = inner.states.get_mut("s") {
+                state.listening = true;
+                state.since_ms = Some(1234);
+            }
+        }
+        let new_generation = fixture
+            .registry
+            .supervisor_generation("s")
+            .expect("a new prober is installed");
+        assert!(
+            new_generation > old_generation,
+            "reconcile must advance the epoch: {old_generation} -> {new_generation}"
+        );
+
+        // Release the OLD verdict only after the new generation owns the state. The new prober is
+        // gated too, so it cannot produce a verdict that would mask the stale one's effect.
+        stale.send(false).expect("deliver the stale verdict");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(
+            fixture.registry.supervision("s"),
+            SupervisionState {
+                health: ForwardHealth::Healthy,
+                restarts: 0,
+                last_error: None,
+            },
+            "a stale verdict must not clear health, last_error or spend the new generation's budget"
+        );
+        let state = fixture
+            .registry
+            .state("s")
+            .expect("the row is still visible");
+        assert!(
+            state.listening && state.since_ms == Some(1234),
+            "a stale verdict must not clear the new generation's listener state: {state:?}"
+        );
+        assert_eq!(
+            fixture.registry.supervisor_generation("s"),
+            Some(new_generation),
+            "the new prober is still the current one"
+        );
+
+        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
+        let stop = lock(&fixture.registry.inner)
+            .supervisors
+            .remove("s")
+            .map(|token| token.cancel);
+        if let Some(stop) = stop {
+            stop.cancel();
+        }
+    }
+
+    /// Non-vacuous for the GENERATION check specifically: the old stop token is deliberately NOT
+    /// cancelled (it is reinstalled with a newer epoch), so a `stop.is_cancelled()`-only check
+    /// would still take the second-failure path. Only the generation guard can discard this verdict.
+    #[tokio::test]
+    async fn a_replaced_generation_is_discarded_even_without_a_cancel() {
+        let (fixture, stale, old_generation, listen, _gate_rx) =
+            gated_supervisor("supervise-generation-only").await;
+        let old_stop = lock(&fixture.registry.inner)
+            .supervisors
+            .get("s")
+            .map(|token| token.cancel.clone())
+            .expect("the old prober's token");
+        let newer = fixture.registry.ensure_supervisor("s", &old_stop);
+        assert!(newer > old_generation, "the epoch advances on replacement");
+        assert!(
+            !old_stop.is_cancelled(),
+            "this case has no cancel signal at all"
+        );
+
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.supervision.insert(
+                "s".to_owned(),
+                SupervisionState {
+                    health: ForwardHealth::Healthy,
+                    restarts: 0,
+                    last_error: None,
+                },
+            );
+            if let Some(state) = inner.states.get_mut("s") {
+                state.listening = true;
+                state.since_ms = Some(1234);
+            }
+        }
+        stale.send(false).expect("deliver the stale verdict");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(
+            fixture.registry.supervision("s"),
+            SupervisionState {
+                health: ForwardHealth::Healthy,
+                restarts: 0,
+                last_error: None,
+            },
+            "a generation change alone must discard an in-flight verdict"
+        );
+        let state = fixture
+            .registry
+            .state("s")
+            .expect("the row is still visible");
+        assert!(
+            state.listening && state.since_ms == Some(1234),
+            "a generation change alone must not clear listener state: {state:?}"
+        );
+
+        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
+        let stop = lock(&fixture.registry.inner)
+            .supervisors
+            .remove("s")
+            .map(|token| token.cancel);
+        if let Some(stop) = stop {
+            stop.cancel();
+        }
+    }
 }
 
 /// One bounded probe through a rule's own tunnel.
@@ -2097,6 +2528,10 @@ mod tests {
 async fn probe_through_tunnel(config: &SuperviseConfig, listen: &str, cancel: &Cancel) -> bool {
     if cancel.is_cancelled() {
         return false;
+    }
+    #[cfg(test)]
+    if let Some(verdict) = gated_probe(listen) {
+        return verdict.await.unwrap_or(false);
     }
     let work = async {
         let mut stream = tokio::net::TcpStream::connect(listen).await.ok()?;
@@ -2216,7 +2651,7 @@ impl ForwardRegistry {
         let tokens: Vec<Cancel> = {
             let mut inner = lock(&self.inner);
             let mut all: Vec<Cancel> = inner.cancels.drain().map(|(_, cancel)| cancel).collect();
-            all.extend(inner.supervisors.drain().map(|(_, cancel)| cancel));
+            all.extend(inner.supervisors.drain().map(|(_, token)| token.cancel));
             all
         };
         for token in tokens {
@@ -2257,12 +2692,50 @@ impl ForwardRegistry {
         f(inner.supervision.entry(name.to_owned()).or_default());
     }
 
+    /// The generation of the supervisor that currently owns a rule's health. `reconcile` assigns a
+    /// fresh one whenever it inserts or replaces a prober; a verdict from any other generation is
+    /// stale, even if its own stop token has not been observed yet.
+    fn supervisor_generation(&self, name: &str) -> Option<u64> {
+        lock(&self.inner)
+            .supervisors
+            .get(name)
+            .map(|token| token.generation)
+    }
+
+    /// Whether `generation` still owns this rule's supervisor. Checked after EVERY await in the
+    /// loop, before any mutation of shared state or the restart budget.
+    fn supervisor_is_current(&self, name: &str, generation: u64) -> bool {
+        self.supervisor_generation(name) == Some(generation)
+    }
+
+    /// Insert (or replace) a supervisor token, advancing the epoch. Every installation goes
+    /// through here — `reconcile` calls it — so no prober can inherit another one's generation.
+    fn ensure_supervisor(&self, name: &str, stop: &Cancel) -> u64 {
+        let mut inner = lock(&self.inner);
+        let generation = inner.next_generation;
+        inner.next_generation = inner.next_generation.saturating_add(1);
+        inner.supervisors.insert(
+            name.to_owned(),
+            SupervisorToken {
+                cancel: stop.clone(),
+                generation,
+            },
+        );
+        generation
+    }
+
     /// One probe loop per supervised product rule. Two consecutive failed probes mark the rule
     /// `degraded`; with `restart_on_half_dead` the executor is cancelled, the bounded ladder is
     /// slept through with cancellation, and one fresh executor is spawned. A spent budget leaves
     /// a visible `failed` row and ends the loop — no restart until a human edits the row or the
     /// device boots again. No credential is read, logged or put in a state field here.
-    async fn run_supervisor(self: Arc<Self>, rule: Rule, stop: Cancel, mut executor: Cancel) {
+    async fn run_supervisor(
+        self: Arc<Self>,
+        rule: Rule,
+        stop: Cancel,
+        mut executor: Cancel,
+        generation: u64,
+    ) {
         let Some(config) = rule.supervise.clone() else {
             return;
         };
@@ -2275,11 +2748,22 @@ impl ForwardRegistry {
                 () = stop.cancelled() => return,
                 () = tokio::time::sleep(config.interval()) => {}
             }
+            if stop.is_cancelled() || !self.supervisor_is_current(&rule.name, generation) {
+                return;
+            }
             // No verdict before the listener is bound: a bind-ladder delay is not a dead tunnel.
             if !self.is_listening(&rule.name) {
                 continue;
             }
-            if probe_through_tunnel(&config, &rule.listen, &stop).await {
+            let healthy = probe_through_tunnel(&config, &rule.listen, &stop).await;
+            // **THE GENERATION GUARD.** A cancel or a reconcile that arrived while the probe was
+            // in flight makes this verdict stale. It must be discarded BEFORE the failure counter
+            // advances or any shared state is touched: a replaced prober owns the state and the
+            // restart budget now, and this loop no longer has a say in either.
+            if stop.is_cancelled() || !self.supervisor_is_current(&rule.name, generation) {
+                return;
+            }
+            if healthy {
                 failures = 0;
                 self.update_supervision(&rule.name, |view| {
                     view.health = ForwardHealth::Healthy;
@@ -2318,7 +2802,9 @@ impl ForwardRegistry {
                 () = stop.cancelled() => return,
                 () = tokio::time::sleep(delay) => {}
             }
-            if stop.is_cancelled() {
+            // The same guard after the backoff await: a new generation may have taken over while
+            // this loop slept, and it must be the one to install its own executor.
+            if stop.is_cancelled() || !self.supervisor_is_current(&rule.name, generation) {
                 return;
             }
             let fresh = Cancel::new();
@@ -2417,8 +2903,8 @@ impl ForwardRegistry {
             if let Some(cancel) = inner.cancels.remove(name) {
                 cancel.cancel();
             }
-            if let Some(cancel) = inner.supervisors.remove(name) {
-                cancel.cancel();
+            if let Some(token) = inner.supervisors.remove(name) {
+                token.cancel.cancel();
             }
             inner.states.remove(name);
             inner.supervision.remove(name);
@@ -2452,9 +2938,10 @@ impl ForwardRegistry {
                     cancel.cancel();
                 }
                 // The executor and its prober are one generation; rebuilding only one would leave
-                // a prober watching a listener a different task now owns.
-                if let Some(stop) = inner.supervisors.remove(name) {
-                    stop.cancel();
+                // a prober watching a listener a different task now owns. Removing the token makes
+                // the old loop's generation check fail even if its verdict is still in flight.
+                if let Some(token) = inner.supervisors.remove(name) {
+                    token.cancel.cancel();
                 }
             }
             inner
@@ -2471,6 +2958,11 @@ impl ForwardRegistry {
                 .as_ref()
                 .is_some_and(|config| config.is_supervised())
                 .then(Cancel::new);
+            // Installing the token advances the epoch BEFORE the task is spawned; a verdict from
+            // the prober this call replaces is now recognisably stale.
+            let generation = stop
+                .as_ref()
+                .map(|stop| self.ensure_supervisor(&rule.name, stop));
             {
                 let mut inner = lock(&self.inner);
                 // `supervision` is deliberately NOT reset here: an internal rebuild keeps the
@@ -2486,19 +2978,18 @@ impl ForwardRegistry {
                     },
                 );
                 inner.cancels.insert(rule.name.clone(), cancel.clone());
-                if let Some(stop) = &stop {
-                    inner.supervisors.insert(rule.name.clone(), stop.clone());
-                }
             }
             // NOTHING JOINS THESE TASKS, AND THAT IS DELIBERATE: each is stopped by its `Cancel`,
             // stored in `cancels`/`supervisors` and taken out when a rule is removed or replaced.
             // A `JoinHandle` table would only grow, holding tasks nobody waits for.
             self.spawn_executor(&rule, cancel.clone(), BIND_RETRY_MS.to_vec());
-            if let Some(stop) = stop {
+            if let (Some(stop), Some(generation)) = (stop, generation) {
                 let registry = Arc::clone(self);
                 let spawned = rule.clone();
                 tokio::spawn(async move {
-                    registry.run_supervisor(spawned, stop, cancel).await;
+                    registry
+                        .run_supervisor(spawned, stop, cancel, generation)
+                        .await;
                 });
             }
         }
@@ -2510,9 +3001,12 @@ struct Inner {
     rules: Vec<Rule>,
     states: HashMap<String, ForwardState>,
     cancels: HashMap<String, Cancel>,
-    /// One stop token per supervised rule's probe loop. Kept apart from `cancels` so an executor
-    /// rebuild never silently leaves a second prober behind.
-    supervisors: HashMap<String, Cancel>,
+    /// One stop token plus generation per supervised rule's probe loop. Kept apart from `cancels`
+    /// so an executor rebuild never silently leaves a second prober behind; the generation is
+    /// bumped on every insertion/replacement, so a verdict from the previous token is discarded.
+    supervisors: HashMap<String, SupervisorToken>,
+    /// The epoch source: `reconcile` takes the next value whenever it installs a supervisor.
+    next_generation: u64,
     /// Health verdicts and the spent restart budget; in memory only, one entry per supervised row.
     supervision: HashMap<String, SupervisionState>,
     /// The pre-exit hook is composed once per process, not once per `start()`.
