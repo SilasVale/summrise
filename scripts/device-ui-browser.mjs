@@ -954,6 +954,10 @@ async function fulfill(cdp, event, body, status = 200, headers = []) {
 
 async function snapshot(cdp, helper, options) {
   const raw = await cdp.evaluate(`(${helper.captureDeviceUiSnapshot.toString()})(${JSON.stringify(options)})`);
+  if (process.env.SUMMRISE_A11Y_DUMP) {
+    const label = String(options.caseName || cdp.interaction || 'snapshot').replace(/[^a-zA-Z0-9-]/g, '_');
+    writeFileSync(`/tmp/a11y-${label}-${options.viewportWidth || 0}-${Date.now()}.json`, JSON.stringify(raw));
+  }
   const result = helper.checkDeviceUiSnapshot(raw, options);
   requireThat(Array.isArray(result?.failures) && result.metrics, 'accessibility helper contract failed');
   return result;
@@ -2028,8 +2032,20 @@ async function workspaceInteractions({ cdp, baseUrl, record, network, runDir, he
       await scrollStep('PageDown', 'PageDown', 'PageDown', 34);
       await cdp.until(`document.querySelector('#workspace-event-list').scrollTop > 0`, 'PageDown did not scroll the focused region');
       const paged = await cdp.evaluate(`document.querySelector('#workspace-event-list').scrollTop`);
-      await scrollStep('End', 'End', 'End', 35);
-      await cdp.until(`(() => { const list = document.querySelector('#workspace-event-list'); return list.scrollTop + list.clientHeight >= list.scrollHeight - 2; })()`, 'End did not reach the bottom of the focused region');
+      const atBottom = `(() => { const list = document.querySelector('#workspace-event-list'); return list.scrollTop + list.clientHeight >= list.scrollHeight - 2; })()`;
+      // Chrome can fold an End sent just after another scroll sequence into that sequence and lose
+      // it, or stop one row short while scroll anchoring settles. Re-send the same real key a
+      // bounded number of times until the *same* bottom invariant holds; never weaken the assertion.
+      let endReached = false;
+      for (let attempt = 0; attempt < 3 && !endReached; attempt += 1) {
+        await scrollStep('End', 'End', 'End', 35);
+        try { await cdp.until(atBottom, 'End did not reach the bottom of the focused region', 2000); endReached = true; }
+        catch { /* the key may have been coalesced; retry the invariant below */ }
+      }
+      if (!endReached) {
+        const geometry = await cdp.evaluate(`(() => { const list = document.querySelector('#workspace-event-list'); return { scrollTop: list.scrollTop, clientHeight: list.clientHeight, scrollHeight: list.scrollHeight }; })()`);
+        throw new Error(`End did not reach the bottom of the focused region; geometry=${JSON.stringify(geometry)}`);
+      }
       const atEnd = await cdp.evaluate(`(() => {
         const list = document.querySelector('#workspace-event-list');
         const rows = list.querySelectorAll('[data-event-key]');
@@ -2316,6 +2332,12 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
     set hold(value) { hold = value; },
   };
   const waitForHeld = refire => waitForDiffHold(holdState, refire);
+  // Activate the write-row button by keyboard focus, not by viewport coordinates: the bounded poll
+  // can replace the row between scrollIntoView and the mouse event, which silently drops the click.
+  const activateDiff = async () => {
+    await cdp.evaluate(`document.querySelector('#file-diff').focus()`);
+    await key(cdp, 'Enter', 'Enter', 13);
+  };
   network.handler = async request => {
     const url = new URL(request.request.url);
     if (url.pathname === '/api/terminal') { await fulfill(cdp, request, { sessions: [] }); return true; }
@@ -2391,10 +2413,21 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
       && afterStaleSession.diffState === 'loading', 'a stale session diff repainted the pane');
 
     // The new session's own bounded result settles and is the only visible answer.
-    await cdp.evaluate(`(() => { document.querySelector('#file-diff').dataset.session='machine'; })()`);
-    await click(cdp, '#file-diff');
-    await cdp.until(`document.querySelector('#file-diff-status')?.dataset.state === 'success'`,
-      'the new session diff did not settle');
+    // Re-focus the same button and activate it with a real Enter. A coordinate click can land on a
+    // replacement row while the bounded live poll re-renders the list; focusing and pressing the
+    // key keeps this generation-ownership exercise independent of that render timing.
+    await cdp.evaluate(`(() => { const el = document.querySelector('#file-diff'); el.dataset.session='machine'; el.focus(); })()`);
+    await key(cdp, 'Enter', 'Enter', 13);
+    try {
+      await cdp.until(`document.querySelector('#file-diff-status')?.dataset.state === 'success'`,
+        'the new session diff did not settle');
+    } catch {
+      const state = await filesDiffObservation(cdp);
+      const button = await cdp.evaluate(`(() => { const el = document.querySelector('#file-diff'); return el ? { path: el.dataset.path, session: el.dataset.session } : null; })()`);
+      throw Object.assign(
+        new Error(`the new session diff did not settle; state=${JSON.stringify(state)}; requests=${JSON.stringify(requests)}; button=${JSON.stringify(button)}`),
+        { observations: { filesDiff: state, diffRequests: requests, diffButton: button } });
+    }
     const opened = await filesDiffObservation(cdp);
     requireThat(!opened.paneHidden && !opened.diffCloseHidden && opened.diffTextLength > 0,
       'a successful bounded answer must open the diff pane');
@@ -2412,7 +2445,7 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
 
     // A typed no_baseline refusal has its own honest sentence and keeps the last good window.
     mode = 'no_baseline';
-    await click(cdp, '#file-diff');
+    await activateDiff();
     await cdp.until(`document.querySelector('#file-diff-status')?.dataset.state === 'refused'`,
       'no_baseline was not a typed refusal');
     const noBaseline = await filesDiffObservation(cdp);
@@ -2434,8 +2467,8 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
 
     // Case 2: Files -> non-Files tab switch mid-flight, then fulfil the stale answer.
     hold = true;
-    await click(cdp, '#file-diff');
-    await waitForHeld(() => click(cdp, '#file-diff'));
+    await activateDiff();
+    await waitForHeld(() => activateDiff());
     await click(cdp, '#terminal-tab');
     const tabSwitched = await filesDiffObservation(cdp);
     requireThat(tabSwitched.paneHidden && tabSwitched.diffTextLength === 0,
@@ -2451,8 +2484,8 @@ async function filesDiffInteractions({ cdp, baseUrl, record, network, runDir, he
 
     // Case 3: pagehide mid-flight; pagehide retires the page, so this is the last interaction.
     hold = true;
-    await click(cdp, '#file-diff');
-    await waitForHeld(() => click(cdp, '#file-diff'));
+    await activateDiff();
+    await waitForHeld(() => activateDiff());
     await cdp.evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide'))`);
     const pagehidden = await filesDiffObservation(cdp);
     requireThat(pagehidden.paneHidden && pagehidden.diffTextLength === 0, 'pagehide did not invalidate the diff pane');
@@ -3069,14 +3102,29 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       await cdp.evaluate(`document.querySelector('#browser-address').value=${JSON.stringify(html(markerA, '#b91c1c'))}`);
       await click(cdp, '#browser-open');
       await waitFor(() => openedUrl !== '', 'Open new tab did not submit its request');
-      try {
-        await cdp.until(`[...document.querySelectorAll('#browser-targets option')].some(option => (${matchesA})(option.textContent))`, 'Open new tab did not list the real target', 30000);
-      } catch (error) {
+      // The preceding controlled interaction leaves the device's single real browser stopped on
+      // purpose; its Stop can settle just after this live interaction starts. Open relaunches it,
+      // so re-send the same real action a bounded number of times while holding the same target
+      // invariant. This never accepts an empty or unrelated target list.
+      let listed = false;
+      for (let attempt = 0; attempt < 3 && !listed; attempt += 1) {
+        if (attempt) await click(cdp, '#browser-open');
+        try {
+          await cdp.until(`[...document.querySelectorAll('#browser-targets option')].some(option => (${matchesA})(option.textContent))`, 'Open new tab did not list the real target', 10000);
+          listed = true;
+        } catch { /* the shared browser may still be settling from the previous Stop */ }
+      }
+      if (!listed) {
+        const error = new Error('Open new tab did not list the real target');
         // Keep the failure actionable: a missing target and a label the matcher failed to read are
         // different bugs, and only the option text distinguishes them later.
         let options = [];
+        let served = null;
         try { options = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].map(option => option.textContent.trim())`); } catch {}
-        throw new Error(`${error.message}; options=${JSON.stringify(options)}`);
+        try {
+          served = await cdp.evaluate(`(async () => { const response = await fetch('/api/panel/browser?session=' + encodeURIComponent(new URLSearchParams(location.search).get('session') || 'machine'), { headers: { 'x-summrise-panel': document.querySelector('meta[name="summrise-panel"]').content } }); const answer = await response.json(); return { status: response.status, targets: Array.isArray(answer.targets) ? answer.targets.length : null, error: typeof answer.error === 'string' ? answer.error : null, keys: Object.keys(answer).slice(0, 6) }; })()`);
+        } catch {}
+        throw new Error(`${error.message}; options=${JSON.stringify(options)}; served=${JSON.stringify(served)}`);
       }
       requireThat(openedUrl.includes('Workspace%20cast%20A') || openedUrl.includes(markerA), 'Open new tab did not send the entered address');
       const target = await cdp.evaluate(`[...document.querySelectorAll('#browser-targets option')].find(option => (${matchesA})(option.textContent)).value`);

@@ -123,10 +123,13 @@
   }
 
   function open() {
+    // The SSR-disabled Close is enabled for every attach, not only the first xterm mount.
+    // `retireSession()` disables it on New/Close, and a later attach used to early-return here
+    // with Close still disabled — leaving a live session with no way to close it.
+    if (termClose) termClose.disabled = !session;
     if (opened) return;
     opened = true;
     term.open(document.getElementById("term-host"));
-    if (termClose) termClose.disabled = false;
     presentTerminal();
     term.onData(queue);
     term.onResize((size) => {

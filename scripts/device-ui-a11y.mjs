@@ -82,6 +82,9 @@ export function captureDeviceUiSnapshot(options = {}) {
     const texts = [];
     for (const el of visibleElements) {
       if (el.matches('script,style,noscript,option,svg,svg *,canvas') || el.closest('.xterm')) continue;
+      // aria-hidden glyphs and zero-sized decorative text are not in the accessibility tree:
+      // measuring their font size or paint would demand contrast for text no operator can read.
+      if (el.closest('[aria-hidden="true"]') || parseFloat(getComputedStyle(el).fontSize) === 0) continue;
       if (![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
       const cs = getComputedStyle(el);
       const important = el.closest('summary,button,[role="button"],[role="status"],[role="alert"],.chip,.receipt,.effects,.enroll-status,.timeline-error,.step-outcome');
