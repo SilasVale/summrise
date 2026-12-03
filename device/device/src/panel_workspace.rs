@@ -622,51 +622,6 @@ pub(crate) fn activity(
                     }
                 }
             }
-            @if view.missing_session {
-                p class="workspace-note" role="alert" {
-                    "Session " (requested.unwrap_or("(unknown)")) " is not in this workspace window. No other Session was substituted."
-                }
-            } @else if view.machine_work {
-                p class="workspace-session-summary" {
-                    h3 { "Machine work" }
-                    p class="hint" { "Operations with no Session attribution stay here; the panel does not guess an owner." }
-                }
-            } @else if let Some(session) = selected {
-                div class="workspace-session-summary" {
-                    h3 { (session.id) }
-                    p class="hint" {
-                        (session.state) " · " (session.holder)
-                        " · started " (if session.started_at_ms == 0 { "start time unavailable".to_owned() } else { panel::local_at(session.started_at_ms).map(|at| at.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| "time unavailable".to_owned()) })
-                    }
-                    @if !session.shell.is_empty() {
-                        p class="hint mono" { (session.shell) }
-                    }
-                    @if let Some(goal) = &session.goal {
-                        p class="workspace-goal" {
-                            span class="claim-badge" { "CLAIM" } " " (goal)
-                            @if let Some(by) = &session.goal_by { " · set by " (by) }
-                        }
-                    } @else {
-                        p class="workspace-goal none" { "No goal set." }
-                    }
-                    @if let Some(id) = &session.open_txn {
-                        p class="hint" {
-                            "Open transaction " span class="mono" { (id) }
-                            @if let Some(purpose) = &session.open_purpose { " — " (purpose) }
-                        }
-                    }
-                    @if let (Some(tool), Some(at)) = (&session.last_call, session.last_call_at_ms) {
-                        p class="hint" { "Last call " span class="mono" { (tool) } " · " (panel::local_at(at).map(|at| at.format("%H:%M:%S").to_string()).unwrap_or_default()) }
-                    }
-                }
-            } @else {
-                p class="workspace-session-summary none" { "No Session on this machine." }
-            }
-            button id="session-end" class="workspace-session-end" type="button"
-                data-session=[selected.map(|session| session.id.as_str())]
-                disabled[selected.as_ref().map_or(true, |session| session.open_txn.is_none())] {
-                "End work session"
-            }
             @if !view.audit_unreadable {
                 p class="workspace-counts" {
                     span { (view.counts.calls) " " (if view.counts.calls == 1 { "call" } else { "calls" }) }
@@ -674,9 +629,24 @@ pub(crate) fn activity(
                     span { (view.counts.refusals) " refused" }
                 }
             }
+            @if view.truncated {
+                // The counts cover the whole filtered window while the list only paints the newest
+                // page, so say both numbers up front: the operations are visible on the first screen
+                // and the "100 calls" above them explains itself instead of reading like a blank card.
+                p class="workspace-note" id="workspace-bounded"
+                  // The audit-tail cut is a tooltip, so the visible sentence can state the counts
+                  // without dropping the older-lines explanation for pointer users.
+                  title=[facts.audit_truncated.then_some("The newest 200 lines; older lines are not shown.")] {
+                    @if view.counts.calls > view.events.len() {
+                        "Newest " (view.events.len()) " of " (view.counts.calls) " calls in this window."
+                    } @else {
+                        (view.counts.calls) " calls in this window."
+                    }
+                }
+            }
             @if view.audit_unreadable {
                 p class="workspace-note none" id="workspace-unreadable" role="status" { "The device's audit could not be read." }
-            } @else if view.events.is_empty() && !view.missing_session {
+            } @else if view.events.is_empty() && view.counts.calls == 0 && !view.missing_session {
                 p class="workspace-note none" id="workspace-empty" role="status" {
                     @if view.selected_session.is_some() {
                         "No call has been recorded for this Session."
@@ -740,14 +710,53 @@ pub(crate) fn activity(
                     }
                 }
             }
-            @if view.truncated {
-                p class="workspace-note" id="workspace-bounded" {
-                    @if facts.audit_truncated {
-                        "The newest 200 lines; older lines are not shown."
+            // The explanatory state and the End button follow the operations: the first screen of the
+            // card leads with the session selector, the counts and the event list, not with a heading
+            // and a disabled button over a clipped window that reads as empty.
+            @if view.missing_session {
+                p class="workspace-note" role="alert" {
+                    "Session " (requested.unwrap_or("(unknown)")) " is not in this workspace window. No other Session was substituted."
+                }
+            } @else if view.machine_work {
+                p class="workspace-session-summary" {
+                    h3 { "Machine work" }
+                    p class="hint" { "Operations with no Session attribution stay here; the panel does not guess an owner." }
+                }
+            } @else if let Some(session) = selected {
+                div class="workspace-session-summary" {
+                    h3 { (session.id) }
+                    p class="hint" {
+                        (session.state) " · " (session.holder)
+                        " · started " (if session.started_at_ms == 0 { "start time unavailable".to_owned() } else { panel::local_at(session.started_at_ms).map(|at| at.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| "time unavailable".to_owned()) })
+                    }
+                    @if !session.shell.is_empty() {
+                        p class="hint mono" { (session.shell) }
+                    }
+                    @if let Some(goal) = &session.goal {
+                        p class="workspace-goal" {
+                            span class="claim-badge" { "CLAIM" } " " (goal)
+                            @if let Some(by) = &session.goal_by { " · set by " (by) }
+                        }
                     } @else {
-                        "Showing the newest 50 calls in this view."
+                        p class="workspace-goal none" { "No goal set." }
+                    }
+                    @if let Some(id) = &session.open_txn {
+                        p class="hint" {
+                            "Open transaction " span class="mono" { (id) }
+                            @if let Some(purpose) = &session.open_purpose { " — " (purpose) }
+                        }
+                    }
+                    @if let (Some(tool), Some(at)) = (&session.last_call, session.last_call_at_ms) {
+                        p class="hint" { "Last call " span class="mono" { (tool) } " · " (panel::local_at(at).map(|at| at.format("%H:%M:%S").to_string()).unwrap_or_default()) }
                     }
                 }
+            } @else {
+                p class="workspace-session-summary none" { "No Session on this machine." }
+            }
+            button id="session-end" class="workspace-session-end" type="button"
+                data-session=[selected.map(|session| session.id.as_str())]
+                disabled[selected.as_ref().map_or(true, |session| session.open_txn.is_none())] {
+                "End work session"
             }
         }
     }
@@ -1328,6 +1337,113 @@ mod tests {
         let activity = &html[start..];
         assert!(activity.contains("Machine work"), "{activity}");
         assert!(activity.contains("Ran a command"), "{activity}");
+    }
+
+    /// The first screen of the card must lead with the operations, not with a heading and a disabled
+    /// button above a clipped window. The user-reported 2.0.33 screenshot showed the selector, the
+    /// Machine work explanation, the End button and the counts with no visible rows: reordering puts
+    /// the same SSR rows (ids/classes/ARIA unchanged) ahead of both trailing controls.
+    #[test]
+    fn workspace_render_puts_operations_before_the_state_explanation_and_end_button() {
+        let mut machine = facts();
+        machine.audit = Some(vec![
+            begin(2, AT, "runs.exec", None, Some("command=cargo test")),
+            end(2, AT + 1_000, true, "exit status 0"),
+        ]);
+        let html = panel::page(&machine, None, TEST_BOOT).into_string();
+        let list = html
+            .find(r#"<ol class="workspace-event-list""#)
+            .expect("the event list renders on the first screen");
+        let explanation = html
+            .find("Operations with no Session attribution stay here")
+            .expect("the Machine work explanation still renders");
+        let end = html
+            .find(r#"id="session-end""#)
+            .expect("the End work session control still renders");
+        let counts = html
+            .find(r#"class="workspace-counts""#)
+            .expect("the counts row renders");
+        assert!(
+            counts < list,
+            "counts must sit above the operations: {html}"
+        );
+        assert!(
+            list < explanation,
+            "the operations must precede the Machine work explanation: {html}"
+        );
+        assert!(
+            list < end,
+            "the operations must precede the End work session button: {html}"
+        );
+        assert!(html.contains("<h3>Machine work</h3>"), "{html}");
+    }
+
+    /// Counts are over the whole filtered window; the list paints at most fifty rows. The bounded
+    /// note has to state both numbers so a clipped window cannot read like an empty card.
+    #[test]
+    fn workspace_bounded_note_states_the_window_count_and_the_rendered_page() {
+        let mut many = facts();
+        let mut audit = Vec::new();
+        for id in 1..=55u64 {
+            audit.push(begin(id, AT + id * 1_000, "files.write", None, None));
+        }
+        many.audit = Some(audit);
+        many.audit_truncated = true;
+        let html = panel::page(&many, None, TEST_BOOT).into_string();
+        assert!(
+            html.contains("Newest 50 of 55 calls in this window."),
+            "the bounded note must state both the rendered page and the window count: {html}"
+        );
+        assert!(
+            html.contains(r#"title="The newest 200 lines; older lines are not shown.""#),
+            "the audit-tail cut stays explained in the note's tooltip: {html}"
+        );
+
+        let mut few = facts();
+        few.audit = Some(vec![
+            begin(1, AT, "files.write", None, None),
+            begin(2, AT + 1_000, "files.write", None, None),
+            begin(3, AT + 2_000, "files.write", None, None),
+        ]);
+        few.audit_truncated = true;
+        let html = panel::page(&few, None, TEST_BOOT).into_string();
+        assert!(
+            html.contains("3 calls in this window."),
+            "a bounded window with no hidden page states its count: {html}"
+        );
+    }
+
+    /// Defensive truthfulness guard for a mixed snapshot: an empty note is only honest when the
+    /// window itself recorded no calls. Otherwise the (possibly empty) list and bounded note render.
+    #[test]
+    fn workspace_empty_note_is_suppressed_when_counts_disagree_with_zero_rows() {
+        let facts = facts();
+        let mut view = project(&facts, None, 50, TEST_BOOT);
+        assert!(view.events.is_empty());
+        assert_eq!(view.counts.calls, 0);
+        view.truncated = true;
+
+        let empty = activity(&facts, &view, None).into_string();
+        assert!(empty.contains(r#"id="workspace-empty""#), "{empty}");
+
+        view.counts.calls = 7;
+        let inconsistent = activity(&facts, &view, None).into_string();
+        assert!(
+            !inconsistent.contains(r#"id="workspace-empty""#),
+            "a positive count must not be described as an empty device: {inconsistent}"
+        );
+        assert!(
+            inconsistent.contains(r#"<ol class="workspace-event-list""#),
+            "the list still renders with zero rows: {inconsistent}"
+        );
+        assert!(
+            inconsistent.contains("Newest 0 of 7 calls in this window."),
+            "the bounded note explains the disagreement: {inconsistent}"
+        );
+        assert!(
+            !inconsistent.contains("No call has been recorded on this device."),
+            "{inconsistent}"
+        );
     }
 
     #[test]
@@ -1943,8 +2059,8 @@ mod tests {
             "an unbounded window has no bounds note to point at"
         );
 
-        // A bounded audit window renders the note and describes the region with it. The wording is
-        // the audit-truncated explanation, not the selected-view page size.
+        // A bounded audit window renders the note and describes the region with it. The wording now
+        // states both the rendered page and the window-wide count, which also explains the clip.
         let mut bounded_facts = facts();
         let mut audit = Vec::new();
         for id in 1..=55u64 {
@@ -1960,10 +2076,12 @@ mod tests {
             "a clipped window's region is described by its bounds note"
         );
         assert!(
-            html.contains(
-                r#"<p class="workspace-note" id="workspace-bounded">The newest 200 lines; older lines are not shown.</p>"#
-            ),
+            html.contains("Newest 50 of 55 calls in this window."),
             "the described note is the readable explanation of the clip"
+        );
+        assert!(
+            html.contains(r#"title="The newest 200 lines; older lines are not shown.""#),
+            "the audit-tail cut remains available on the described note"
         );
     }
 

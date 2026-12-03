@@ -371,7 +371,12 @@
       const scroll = document.createElement("div");
       scroll.className = "workspace-event-scroll";
       scroll.append(list);
-      activity.append(scroll);
+      // SSR places the region above the state explanation and the End button; a poll that first
+      // meets a populated window after an empty/unreadable paint must take that same place, or the
+      // operations would land below the controls again.
+      const follower = activity.querySelector(".workspace-session-summary") || byId("session-end");
+      if (follower) activity.insertBefore(scroll, follower);
+      else activity.append(scroll);
     }
     const existing = new Map([...list.querySelectorAll("[data-event-key]")].map((row) => [row.dataset.eventKey, row]));
     events.forEach((event, index) => {
@@ -471,7 +476,11 @@
         : sessionScoped
           ? "No call has been recorded for this Session."
           : "No call has been recorded on this device.";
-      activity.append(note);
+      // The note stands in for the state region, which SSR renders above the explanation and End
+      // button. Append-at-end would put a created note below those controls.
+      const follower = activity.querySelector(".workspace-session-summary") || byId("session-end");
+      if (follower) activity.insertBefore(note, follower);
+      else activity.append(note);
     }
     const list = activity.querySelector(".workspace-event-list");
     if (list) list.hidden = kind !== null;
@@ -479,27 +488,26 @@
 
   // SSR omits the counts row while the audit is unreadable, so unknown is never printed as zero.
   // A row therefore cannot be found by a later readable poll unless the poll creates it, mirroring
-  // setEmptyState's creation-on-demand notes. It takes the row's SSR place: after the End button and
-  // before the state region that follows it (the unreadable/empty note, the event scroll, or the
-  // bounded note). Any .workspace-note is not an anchor — the missing-Session alert is one too, but
-  // SSR renders it before the End button, so anchoring on it would lift the row above the alert.
+  // setEmptyState's creation-on-demand notes. It takes SSR's new place directly under the session
+  // bar: before the bounded note, the state region (unreadable/empty note or event scroll), the
+  // session explanation and the End button. Any .workspace-note is not an anchor — the missing-
+  // Session alert is one too, and it now lives below the operations, so anchoring on it would push
+  // the row under the work instead of above it.
   function ensureCountsRow() {
     let counts = activity.querySelector(".workspace-counts");
     if (counts) return counts;
     counts = document.createElement("p");
     counts.className = "workspace-counts";
     counts.append(document.createElement("span"), document.createElement("span"), document.createElement("span"));
-    const anchor = byId("workspace-unreadable")
+    const anchor = byId("workspace-bounded")
+      || byId("workspace-unreadable")
       || byId("workspace-empty")
       || activity.querySelector(".workspace-event-scroll")
-      || byId("workspace-bounded");
-    if (anchor) {
-      activity.insertBefore(counts, anchor);
-    } else {
-      const end = byId("session-end");
-      if (end) end.after(counts);
-      else activity.append(counts);
-    }
+      || activity.querySelector(".workspace-event-list")
+      || activity.querySelector(".workspace-session-summary")
+      || byId("session-end");
+    if (anchor) activity.insertBefore(counts, anchor);
+    else activity.append(counts);
     return counts;
   }
 
@@ -509,7 +517,9 @@
     // A named-but-absent Session suppresses the empty note: neither scope's claim is knowable, and
     // the alert above already says no other Session was substituted.
     if (view.audit_unreadable) setEmptyState("workspace-unreadable", false);
-    else if (view.events.length === 0 && !view.missing_session) setEmptyState("workspace-empty", view.selected_session !== null);
+    // An empty note claims the whole view recorded nothing, which is only honest when the window's
+    // count is zero too. A mixed snapshot (positive count, zero rendered rows) still renders the list.
+    else if (view.events.length === 0 && view.counts?.calls === 0 && !view.missing_session) setEmptyState("workspace-empty", view.selected_session !== null);
     else setEmptyState(null, false);
     reconcileEvents(view.events, retained);
 
@@ -535,10 +545,29 @@
       bounded = document.createElement("p");
       bounded.className = "workspace-note";
       bounded.id = "workspace-bounded";
-      bounded.textContent = "Showing the newest 50 calls in this view.";
-      activity.append(bounded);
+      // SSR nests the note between the counts row and the list; a poll that first meets a bounded
+      // window takes that same place so the explanation stays beside the counts it describes.
+      const anchor = byId("workspace-unreadable")
+        || byId("workspace-empty")
+        || activity.querySelector(".workspace-event-scroll")
+        || activity.querySelector(".workspace-event-list")
+        || activity.querySelector(".workspace-session-summary")
+        || byId("session-end");
+      if (anchor) activity.insertBefore(bounded, anchor);
+      else activity.append(bounded);
     }
-    if (bounded) bounded.hidden = !view.truncated;
+    if (bounded) {
+      bounded.hidden = !view.truncated;
+      if (!bounded.hidden) {
+        // Both numbers come from this one snapshot: counts cover the window, rows are the capped
+        // page. Every 1s poll rewrites the note, so it cannot drift from the counts above the list.
+        const calls = Number.isFinite(view.counts?.calls) ? view.counts.calls : 0;
+        const rendered = view.events.length;
+        bounded.textContent = calls > rendered
+          ? `Newest ${rendered} of ${calls} calls in this window.`
+          : `${calls} calls in this window.`;
+      }
+    }
     // The reconcile above measured before this render created or hid the bounds note that describes
     // the region; measure again now that the description exists.
     markBoundedList();

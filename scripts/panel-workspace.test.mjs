@@ -259,10 +259,10 @@ function workspace(notes = []) {
   return { ...createPage(activity), list };
 }
 
-// SSR's #workspace-events order: header, session bar, an optional Session alert (a p.workspace-note
-// that sits BEFORE the End button), the End button, then the state region — the unreadable note, the
-// empty note, or the event-scroll wrapper — and finally the optional bounded note. The counts row SSR
-// omits on an unreadable page belongs between the End button and that region.
+// SSR's #workspace-events order: header, session bar, optional counts row, optional bounded note,
+// the state region (the unreadable note, the empty note, or the event-scroll wrapper), then the
+// session explanation (optionally a missing-Session alert) and the End button. The counts row and
+// bounded note SSR omits on an unreadable page belong before the state region.
 function ssrWorkspace({ alert = false, region = "unreadable" } = {}) {
   const activity = new Element("section");
   activity.id = "workspace-events";
@@ -271,17 +271,6 @@ function ssrWorkspace({ alert = false, region = "unreadable" } = {}) {
   const bar = new Element("div");
   bar.className = "workspace-session-bar";
   activity.append(header, bar);
-  if (alert) {
-    const notice = new Element("p");
-    notice.className = "workspace-note";
-    notice.attributes.role = "alert";
-    notice.textContent = "Session session-missing is not in this workspace window. No other Session was substituted.";
-    activity.append(notice);
-  }
-  const end = new Element("button");
-  end.id = "session-end";
-  end.className = "workspace-session-end";
-  activity.append(end);
   if (region === "unreadable" || region === "empty") {
     const id = region === "unreadable" ? "workspace-unreadable" : "workspace-empty";
     const text = region === "unreadable"
@@ -297,6 +286,17 @@ function ssrWorkspace({ alert = false, region = "unreadable" } = {}) {
     scroll.append(list);
     activity.append(scroll);
   }
+  if (alert) {
+    const notice = new Element("p");
+    notice.className = "workspace-note";
+    notice.attributes.role = "alert";
+    notice.textContent = "Session session-missing is not in this workspace window. No other Session was substituted.";
+    activity.append(notice);
+  }
+  const end = new Element("button");
+  end.id = "session-end";
+  end.className = "workspace-session-end";
+  activity.append(end);
   return { ...createPage(activity), end };
 }
 
@@ -817,10 +817,10 @@ test("a readable poll after an unreadable load creates the counts row SSR omitte
   assert.deepEqual(countsText(page.activity.querySelector(".workspace-counts")), ["2 calls", "1 failures", "0 refused"]);
 });
 
-test("the created counts row takes SSR's place directly after the End button, before the empty note", () => {
+test("the created counts row takes SSR's place above the state region, before the End button", () => {
   // SSR omits p.workspace-counts on an unreadable page, so a later readable empty poll must create
-  // the row in SSR's order: state region (empty note) below the counts row, which itself sits directly
-  // below the End button. An append-at-end insertion would land under the created note and list.
+  // the row in SSR's new order: counts above the state region and above the End button. An append-
+  // at-end insertion would land under the created note, list and controls again.
   const page = ssrWorkspace({ region: "unreadable" });
   page.render(unreadableSnapshot());
   page.render(workspaceSnapshot({ events: [], counts: { calls: 0, failures: 0, refusals: 0 }, selected_session: "session-a" }));
@@ -830,15 +830,16 @@ test("the created counts row takes SSR's place directly after the End button, be
   const order = page.activity.children;
   const empty = order.find((child) => child.id === "workspace-empty");
   assert.ok(empty, "the readable empty poll creates the empty note");
-  assert.equal(order.indexOf(counts), order.indexOf(page.end) + 1, "the created row sits directly after the End button");
   assert.ok(order.indexOf(counts) < order.indexOf(empty), "the counts row precedes the empty note, as SSR renders it");
+  assert.ok(order.indexOf(counts) < order.indexOf(page.end), "the created row sits above the End button");
+  assert.ok(order.indexOf(empty) < order.indexOf(page.end), "the state region stays above the End button");
   assert.equal(empty.hidden, false, "the readable empty state shows its scope note");
 });
 
-test("the created counts row lands after the End button, not before the missing-Session alert", () => {
-  // The missing-Session alert is also a p.workspace-note, but SSR renders it BEFORE the End button;
-  // the counts row belongs after the button. Anchoring on "any .workspace-note" put the row above the
-  // alert and the button, so this state pins the anchor to the elements that actually follow the row.
+test("the created counts row lands above the missing-Session alert and the End button", () => {
+  // The missing-Session alert is also a p.workspace-note, but SSR now renders it BELOW the list with
+  // the rest of the explanation; the counts row belongs above it. Anchoring on "any .workspace-note"
+  // would drop the row below the alert, so this state pins the anchor to the state region.
   const page = ssrWorkspace({ alert: true, region: "unreadable" });
   page.render(unreadableSnapshot({ missing_session: true, selected_session: null }));
   page.render(workspaceSnapshot({ missing_session: true, selected_session: null, counts: { calls: 1, failures: 0, refusals: 0 } }));
@@ -849,16 +850,16 @@ test("the created counts row lands after the End button, not before the missing-
   const alert = order.find((child) => child.attributes.role === "alert");
   assert.ok(alert, "the missing-Session alert is rendered");
   assert.ok(order.indexOf(alert) < order.indexOf(page.end), "SSR puts the alert before the End button");
-  assert.equal(order.indexOf(counts), order.indexOf(page.end) + 1, "the created row sits directly after the End button");
-  assert.ok(order.indexOf(alert) < order.indexOf(counts), "the created row must not displace the alert above it");
+  assert.ok(order.indexOf(counts) < order.indexOf(alert), "the created row must stay above the alert");
+  assert.ok(order.indexOf(counts) < order.indexOf(page.end), "the created row sits above the End button");
   const unreadable = order.find((child) => child.id === "workspace-unreadable");
   assert.ok(unreadable, "the unreadable state region is rendered");
   assert.ok(order.indexOf(counts) < order.indexOf(unreadable), "the counts row precedes the SSR state region");
 });
 
-test("the created counts row falls back to directly after the End button when no SSR follower exists", () => {
-  // Defensive fallback for a partially mutated DOM where none of the four SSR followers survive: the
-  // row still takes the End button's following position instead of being appended below the list.
+test("the created counts row precedes the list even without a scroll wrapper", () => {
+  // Defensive case for a partially mutated DOM with no scroll wrapper: the bare list is still a
+  // valid SSR follower, so the row takes its place instead of being appended below the operations.
   const activity = new Element("section");
   activity.id = "workspace-events";
   const header = new Element("header");
@@ -913,6 +914,63 @@ test("an unreadable snapshot never creates a counts row", () => {
 
   page.render(unreadableSnapshot());
   assert.equal(page.activity.querySelector(".workspace-counts"), null, "a repeated unreadable poll still creates nothing");
+});
+
+test("the bounds note states the window count and the rendered page from the same snapshot", () => {
+  const page = ssrWorkspace({ region: "scroll" });
+  page.render(workspaceSnapshot({
+    events: Array.from({ length: 50 }, (_, index) => event(index + 1)),
+    counts: { calls: 100, failures: 0, refusals: 0 },
+    truncated: true,
+  }));
+
+  const order = page.activity.children;
+  const counts = page.activity.querySelector(".workspace-counts");
+  const note = order.find((child) => child.id === "workspace-bounded");
+  const scroll = page.activity.querySelector(".workspace-event-scroll");
+  assert.ok(note && !note.hidden, "the poll creates the visible bounds note");
+  assert.equal(note.textContent, "Newest 50 of 100 calls in this window.");
+  assert.ok(order.indexOf(counts) < order.indexOf(note), "the note follows the counts it explains");
+  assert.ok(order.indexOf(note) < order.indexOf(scroll), "the note precedes the operations");
+  assert.equal(scroll.querySelector(".workspace-event-list").children.length, 50, "the rendered page is bounded at 50 rows");
+
+  // The next 1s poll rewrites the same note from its own snapshot: no duplicated note, no drift.
+  page.render(workspaceSnapshot({
+    events: [event(1), event(2)],
+    counts: { calls: 2, failures: 0, refusals: 0 },
+    truncated: true,
+  }));
+  assert.equal(note.textContent, "2 calls in this window.");
+  assert.equal(order.filter((child) => child.id === "workspace-bounded").length, 1, "the note is reused, not duplicated");
+
+  // An unbounded poll hides the note but keeps the row for a later bounded snapshot.
+  page.render(workspaceSnapshot({ events: [event(1)], counts: { calls: 2, failures: 0, refusals: 0 }, truncated: false }));
+  assert.equal(note.hidden, true, "the note hides when the window is no longer bounded");
+});
+
+test("an empty note is shown only when the window recorded no calls", () => {
+  const page = ssrWorkspace({ region: "scroll" });
+  // A positive count with zero rendered rows is an inconsistent snapshot: keep the list in the DOM
+  // and explain the bounds rather than claiming the whole device recorded nothing.
+  page.render(workspaceSnapshot({
+    events: [],
+    counts: { calls: 7, failures: 0, refusals: 0 },
+    truncated: true,
+  }));
+  assert.equal(page.activity.children.some((child) => child.id === "workspace-empty"), false);
+  assert.ok(page.activity.querySelector(".workspace-event-list"), "the list still renders with zero rows");
+  const note = page.activity.children.find((child) => child.id === "workspace-bounded");
+  assert.equal(note.textContent, "Newest 0 of 7 calls in this window.");
+
+  // A consistent empty window still shows the quiet scope note, and no bounded explanation.
+  page.render(workspaceSnapshot({
+    events: [],
+    counts: { calls: 0, failures: 0, refusals: 0 },
+    truncated: false,
+  }));
+  const empty = page.activity.children.find((child) => child.id === "workspace-empty");
+  assert.ok(empty && !empty.hidden, "a zero-call window still shows the empty note");
+  assert.equal(empty.textContent, "No call has been recorded for this Session.");
 });
 
 test("a live target-list render never overwrites an Address the operator has edited", () => {
