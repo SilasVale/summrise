@@ -1300,7 +1300,7 @@ async function newPty(cdp, network) {
   };
   network.responseObservers.add(observer);
   try {
-    await click(cdp, '#term-empty-pty');
+    await click(cdp, '#term-pty');
     const end = Date.now() + 10000;
     while (!id && Date.now() < end) await delay(50);
     requireThat(id, 'actual PTY create response missing');
@@ -1795,7 +1795,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
           }
           return false;
         };
-        await click(cdp, '#term-empty-pty');
+        await click(cdp, '#term-pty');
         await cdp.until(`/Close failed.*retry/i.test(document.querySelector('#term-status')?.textContent || '')`, 'release failure was not visible');
         requireThat(refusedRelease && !unexpectedCreate && await registryContains(releaseA), 'failed release did not retain the exact owned row and block New');
         requireThat(await cdp.evaluate(`!document.querySelector('#term-status').textContent.includes('session closed') && !document.querySelector('#term-status').textContent.includes('live')`), 'failed release falsely reported a closed or live session');
