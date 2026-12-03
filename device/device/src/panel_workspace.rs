@@ -265,7 +265,7 @@ fn event_status_label(status: &str) -> &'static str {
 /// would ask the endpoint for the workspace root. Only normal components survive, joined with `/`
 /// on every host — the same normalization the Files API echoes, so the button names exactly the key
 /// the loopback diff endpoint expects.
-fn diff_path_from_args(args: &str) -> Option<String> {
+pub(crate) fn diff_path_from_args(args: &str) -> Option<String> {
     let raw = args
         .split_whitespace()
         .find_map(|part| part.strip_prefix("path="))?;
@@ -694,7 +694,7 @@ pub(crate) fn activity(
                                     // a path. The id is shared across rows; JS selects by data-path.
                                     @if event.tool == "files.write" {
                                         @if let Some(path) = diff_path_from_args(&event.args) {
-                                            button id="file-diff" class="files-diff-button" type="button"
+                                            button class="files-diff-button" type="button"
                                                 data-path=(path)
                                                 data-session=(event.session.as_deref().unwrap_or("machine")) {
                                                 "Show what changed"
@@ -784,6 +784,7 @@ pub(crate) fn live_view(
     selected_terminal: Option<&str>,
     initial_view: &str,
     terminal: Markup,
+    diff_trigger: Option<(&str, &str)>,
 ) -> Markup {
     html! {
         section class="workspace-live" aria-label="Live view" {
@@ -859,6 +860,13 @@ pub(crate) fn live_view(
                     }
                     button id="files-preview-close" class="files-preview-close" type="button" hidden { "Close preview" }
                     pre id="files-preview-text" class="files-preview-text" tabindex="0" aria-label="Workspace preview text" {}
+                }
+                // The diff trigger belongs to the Files tool, not to the Work view's event row:
+                // in the flat IA the two views are never open at once. The event row still carries a
+                // class-delegated control; this one is the keyboard-reachable Files trigger.
+                @if let Some((path, session)) = diff_trigger {
+                    button id="file-diff" class="files-diff-button" type="button"
+                        data-path=(path) data-session=(session) { "Show what changed" }
                 }
                 // One shared diff pane, closed until a bounded diff answer succeeds. Its <pre>
                 // keeps diff content out of the semantic tree, exactly like the preview's, and no

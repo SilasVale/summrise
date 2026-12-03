@@ -1256,10 +1256,15 @@ fn work_view(
 }
 
 /// Live: one full-width tool at a time, with a compact pty/serial rail. Terminal is the default.
-fn live_view_final(terminal: Markup, selected: Option<&str>, initial: &str) -> Markup {
+fn live_view_final(
+    terminal: Markup,
+    selected: Option<&str>,
+    initial: &str,
+    diff_trigger: Option<(&str, &str)>,
+) -> Markup {
     html! {
         div class="final-live" data-session=[selected] {
-            (panel_workspace::live_view(selected, initial, terminal))
+            (panel_workspace::live_view(selected, initial, terminal, diff_trigger))
         }
     }
 }
@@ -1312,6 +1317,21 @@ fn render_with_view(
         "terminal"
     };
     let terminal = terminal_panel(facts);
+    // The Files diff trigger needs the newest recorded write path, which Work owns in the flat IA.
+    let diff_trigger = projected.events.iter().find_map(|event| {
+        (event.tool == "files.write")
+            .then(|| panel_workspace::diff_path_from_args(&event.args))
+            .flatten()
+            .map(|path| {
+                (
+                    path,
+                    event.session.as_deref().unwrap_or("machine").to_owned(),
+                )
+            })
+    });
+    let diff_trigger = diff_trigger
+        .as_ref()
+        .map(|(path, session)| (path.as_str(), session.as_str()));
 
     html! {
         (DOCTYPE)
@@ -1336,7 +1356,7 @@ fn render_with_view(
                             (work_view(facts, &projected, requested))
                         }
                         div class="final-view" data-view-pane="live" hidden[view != "live"] {
-                            (live_view_final(terminal, selected_terminal.as_deref(), initial_view))
+                            (live_view_final(terminal, selected_terminal.as_deref(), initial_view, diff_trigger))
                         }
                         div class="final-view" data-view-pane="machine" hidden[view != "machine"] {
                             (machine_view_final(facts, outcome))
