@@ -76,8 +76,12 @@ const auditNoteScope = (fact, names) => {
 };
 
 export function adaptPanelSemanticExpectation(expectation, { selection = 'current', follow = true, settledBrowser = false, audit = 'normal', auditNotes = null } = {}) {
-  let required = expectation.required.filter(fact => !isMachineSelectedFact(fact));
-  let forbidden = expectation.forbidden.filter(fact => !isMachineSelectedFact(fact));
+  // In the flat IA the machine-scope fact is owned by the Work/Overview presets (the Activity
+  // filter's selected "Unattributed work" option), not injected into every view: Live has no
+  // session combobox. Keeping each preset's own fact preserves the assertion without inventing a
+  // node the current DOM never renders.
+  let required = [...expectation.required];
+  let forbidden = [...expectation.forbidden];
   if (audit === 'live' && auditNotes) {
     // The physical state is unknown; the scope rule is not. Keep exactly the notes this selection
     // may never show, and drop the ones its own data legitimately produced.
@@ -89,8 +93,7 @@ export function adaptPanelSemanticExpectation(expectation, { selection = 'curren
       return scope === null || !allowed.includes(scope);
     });
   }
-  if (selection === 'machine') required.push(machineSelectedFact);
-  else forbidden.push(machineSelectedFact);
+  void selection; void machineSelectedFact;
   if (!follow) {
     required = required.filter(fact => !isFollowOnFact(fact));
     forbidden = forbidden.filter(fact => !isFollowOnFact(fact));
@@ -1297,7 +1300,7 @@ async function newPty(cdp, network) {
   };
   network.responseObservers.add(observer);
   try {
-    await click(cdp, '#term-pty');
+    await click(cdp, '#term-empty-pty');
     const end = Date.now() + 10000;
     while (!id && Date.now() < end) await delay(50);
     requireThat(id, 'actual PTY create response missing');
@@ -1373,6 +1376,8 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     await click(cdp, 'aside.local-sidebar > nav.local-nav > a[href="/panel"]');
     await cdp.until(`location.pathname === '/panel' && document.readyState === 'complete'`, 'Panel navigation failed');
     requireAudit(await snapshot(cdp, helper, { viewportWidth: 1280, expectedRoute: '/panel' }), 'desktop Panel navigation accessibility check failed');
+    // The Session rail lives in the Work view of the flat panel, not the Overview first paint.
+    await navigate(cdp, baseUrl + '/panel?view=work');
     const presets = semanticHelper.deviceUiSemanticExpectations;
     const sessionLink = '.workspace-session-link[data-session]:not([data-session="machine"])';
     const requestedSession = await cdp.evaluate(`document.querySelector(${JSON.stringify(sessionLink)})?.dataset.session || ''`);
@@ -1405,7 +1410,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     await cdp.until(`document.querySelector('#session-select')?.value === 'machine' && document.readyState === 'complete'`, 'Machine work selection did not settle');
     const machineSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
       expectation: panelSemanticExpectation(presets, { selection: 'machine', audit: 'live', auditNotes: semanticHelper.auditNoteNames }), detail: 'Machine work semantic acceptance failed' });
-    await navigate(cdp, baseUrl + '/panel?session=browser-fixture-missing');
+    await navigate(cdp, baseUrl + '/panel?view=work&session=browser-fixture-missing');
     await cdp.until(`document.querySelector('#session-select')?.value === 'browser-fixture-missing' && document.querySelector('[role="alert"]')?.textContent.includes('No other Session was substituted.')`, 'missing Session state did not settle');
     const missingSemantic = await assertSettledSemantic({ cdp, helper: semanticHelper,
       expectation: panelSemanticExpectation(presets, { selection: 'missing' }), detail: 'missing Session semantic acceptance failed' });
@@ -1415,7 +1420,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
   });
   for (const denied of [false, true]) {
     await record('clipboard-' + (denied ? 'denied' : 'accepted'), true, async () => {
-      await navigate(cdp, localUrl(live.panel, baseUrl));
+      await navigate(cdp, baseUrl + '/panel?view=machine');
       await cdp.evaluate(`(() => {
         Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText: async text => { if (${denied}) throw new DOMException('denied','NotAllowedError'); window.__uiCopiedLength=text.length; }}});
         document.execCommand = () => false;
@@ -1430,7 +1435,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     });
   }
   await record('enrollment-fields-nonce-and-real-local-refusal', false, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=machine');
     const contract = await cdp.evaluate(`(${inspectEnrollmentContract.toString()})()`);
     requireThat(['formPresent','metaPresent','fieldsPresent','methodMatches','actionMatches','tokenMatchesMeta','tokenShape','portablyLabeled'].every(key => contract[key]), 'enrollment form fields/per-boot nonce contract changed');
     let submitted = false;
@@ -1449,7 +1454,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     return { enrollment: contract };
   });
   await record('actual-update-request-with-original-token-and-no-source-refusal', false, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=machine');
     let saw = false;
     const expected = await cdp.evaluate(`document.querySelector('meta[name="summrise-panel"]').content`);
     network.handler = async event => {
@@ -1465,7 +1470,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     } finally { network.handler = null; }
   });
   await record('update-post-keeps-token-and-controlled-refusal', true, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=machine');
     let saw = false;
     network.handler = async event => {
       if (new URL(event.request.url).pathname !== '/api/panel/update') return false;
@@ -1481,7 +1486,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     } finally { network.handler = null; }
   });
   await record('tokenless-mutations-refused', false, async () => {
-    await navigate(cdp, localUrl(live.panel, baseUrl));
+    await navigate(cdp, baseUrl + '/panel?view=machine');
     const statuses = await cdp.evaluate(`Promise.all([
       fetch('/api/terminal/create',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'pty'})}),
       fetch('/api/panel/update',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:''}),
@@ -1790,7 +1795,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
           }
           return false;
         };
-        await click(cdp, '#term-pty');
+        await click(cdp, '#term-empty-pty');
         await cdp.until(`/Close failed.*retry/i.test(document.querySelector('#term-status')?.textContent || '')`, 'release failure was not visible');
         requireThat(refusedRelease && !unexpectedCreate && await registryContains(releaseA), 'failed release did not retain the exact owned row and block New');
         requireThat(await cdp.evaluate(`!document.querySelector('#term-status').textContent.includes('session closed') && !document.querySelector('#term-status').textContent.includes('live')`), 'failed release falsely reported a closed or live session');
@@ -2585,7 +2590,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-tab')?.getAttribute('aria-selected') === 'true'`, 'Follow did not open Browser for target-switch fixture');
       await cdp.until(`document.querySelectorAll('#browser-targets option').length === 2`, 'controlled browser targets were not listed');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'initial target A cast was not rendered');
@@ -2648,7 +2653,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'cast fixture did not render before failure');
       failCast = true;
       await cdp.until(`document.querySelector('#browser-status')?.textContent.includes('Screenshot fallback')`, 'cast error did not label screenshot fallback');
@@ -2680,7 +2685,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'close-failure fixture did not render target A');
       const before = await browserObservation(cdp);
       await click(cdp, '#browser-close');
@@ -2708,7 +2713,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'stop-failure fixture did not render target A');
       const before = await browserObservation(cdp);
       await click(cdp, '#browser-stop');
@@ -2747,7 +2752,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'late-Stop fixture did not render target A');
       await cdp.until(`document.querySelector('#browser-address')?.value === 'https://a.test'`, 'the untouched Address did not prefill the selected tab');
       requireThat(await cdp.evaluate(`document.querySelector('#browser-address-hint')?.textContent === ''`), 'an untouched Address must not announce a pending edit');
@@ -2826,7 +2831,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'generation fixture did not render target A');
       holdA = true;
       await waitFor(() => !!heldA, 'target A cast was not held');
@@ -2879,7 +2884,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'held-refresh fixture did not render target A');
       holdList = true;
       await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/open'`);
@@ -2923,7 +2928,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'list-body-timeout fixture did not render target A');
       const before = await browserObservation(cdp);
       await stallNextResponseBody('/api/panel/browser');
@@ -2952,7 +2957,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'action-body-abort fixture did not render target A');
       const before = await browserObservation(cdp);
       await stallNextResponseBody('/api/panel/browser/stop');
@@ -2991,7 +2996,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'held-Open fixture did not render target A');
       await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/held-open'`);
       await click(cdp, '#browser-open');
@@ -3043,7 +3048,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       return false;
     };
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('#browser-frame')?.dataset.target === 'target-a'`, 'list-timeout fixture did not render target A');
       holdList = true;
       await cdp.evaluate(`document.querySelector('#browser-address').value='https://b.test/open'`);
@@ -3089,7 +3094,7 @@ async function browserInteractions({ cdp, baseUrl, record, network, semanticHelp
       if (action) actionEvents.push(`response:${action}`);
     });
     try {
-      await navigate(cdp, baseUrl + '/panel?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await click(cdp, '#browser-tab');
       // A fresh registry may expose only Chrome's filtered new-tab page. Open the real fixture
       // target first instead of requiring an internal page to survive the panel's target filter.

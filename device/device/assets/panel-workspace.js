@@ -1321,8 +1321,8 @@
     for (const tab of tabs) {
       const selected = tab.dataset.view === view;
       tab.setAttribute("aria-selected", String(selected));
-      // ARIA tabs pattern: one tab stop, the selected tab. Arrow keys move between the rest.
-      if (!tab.disabled) tab.tabIndex = selected ? 0 : -1;
+      // Every tab stays in natural keyboard order; arrow keys still move between tabs.
+      if (!tab.disabled) tab.tabIndex = 0;
     }
     if (terminalPane) terminalPane.hidden = view !== "terminal";
     if (browserPane) browserPane.hidden = view !== "browser";

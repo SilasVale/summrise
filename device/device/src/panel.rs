@@ -471,7 +471,7 @@ pub(crate) const FINAL_S5: &str = r##"
     --bg:#fff; --panel:#fff; --panel-2:#fff; --panel-3:#fafafa; --sidebar:#fff;
     /* S5 adaptation: the base sheet's --faint #8b8b90 is 3.39:1 on this white canvas.
        This documented local exception is 4.72:1 and keeps the same quiet hierarchy. */
-    --ink:#1d1d1f; --muted:#6e6e73; --faint:#737378;
+    --ink:#1d1d1f; --muted:#5d5d63; --faint:#737378;
     --disabled-fg:#737378; --disabled-bg:#fff;
     --line:#ececf0; --line-strong:#d9d9de; --line-soft:#ececf0;
     --card-radius:20px;
@@ -517,44 +517,47 @@ pub(crate) const FINAL_S5: &str = r##"
 /* Flat sidebar: identity is a card, not a link; the four views are the only navigation. */
 .final-machine-card { margin:0 0 18px; padding:16px; border:1px solid var(--line); border-radius:10px; background:var(--panel); box-shadow:var(--shadow); }
 .final-machine-card .card-title { margin:0 0 6px; font-size:13px; font-weight:650; }
-.final-machine-card .card-running { display:flex; align-items:center; gap:6px; margin:0 0 5px; color:var(--ok); font-size:12px; font-weight:600; }
+.final-machine-card .card-running { display:flex; align-items:center; gap:6px; margin:0 0 5px; color:var(--ok); font-size:13px; font-weight:600; }
 .final-machine-card .card-running::before { content:''; width:8px; height:8px; border-radius:50%; background:var(--ok); }
-.final-machine-card .card-version { display:inline-block; padding:2px 7px; border-radius:9px; background:var(--accent-soft); color:var(--accent-on-soft); font-size:12px; font-weight:600; }
-.final-machine-card .card-scope { margin:5px 0 0; color:var(--muted); font-size:12px; }
-.final-nav a { min-height:34px; border-radius:8px; font-size:13px; }
+.final-machine-card .card-version { display:inline-block; padding:2px 7px; border-radius:9px; background:var(--accent-soft); color:var(--accent-on-soft); font-size:13px; font-weight:600; }
+.final-machine-card .card-scope { margin:5px 0 0; color:var(--muted); font-size:13px; }
+.final-nav { display:flex; flex-direction:column; gap:2px; }
+.final-nav a { display:flex; align-items:center; gap:10px; min-height:34px; padding:0 10px; border-radius:8px; color:var(--muted); font-size:13px; font-weight:500; text-decoration:none; }
+.final-nav a:hover { background:var(--nav-hover); color:var(--ink); }
+.route-nav { gap:2px; }
 .final-nav a[aria-current="page"] { position:relative; background:#fff; border:1px solid #1d1d1f; color:#1d1d1f; font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.06); }
 .final-nav a[aria-current="page"]::before { content:''; position:absolute; left:0; top:7px; bottom:7px; width:2px; border-radius:2px; background:#1d1d1f; }
-.final-copy { display:block; width:100%; min-height:32px; margin:12px 0 0; padding:6px 10px; border:0; border-top:1px solid var(--line); background:transparent; color:var(--muted); font-size:12px; text-align:left; cursor:pointer; }
+.final-copy { display:block; width:100%; min-height:32px; margin:12px 0 0; padding:6px 10px; border:0; border-top:1px solid var(--line); background:transparent; color:var(--muted); font-size:13px; text-align:left; cursor:pointer; }
 .final-copy:hover { color:var(--ink); }
 /* One page head, one primary action; no repeated runtime metadata. */
 .final-head { justify-content:space-between; }
 .final-head h1 { margin:0; font-size:22px; font-weight:650; letter-spacing:-.02em; }
 .final-head .head-meta { display:flex; align-items:center; gap:8px; }
-.final-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--line); border-radius:11px; color:var(--muted); font-size:12px; }
+.final-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--line); border-radius:11px; color:var(--muted); font-size:13px; }
 .final-pill .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
 .final-view { display:grid; gap:14px; max-width:980px; }
 .final-view[hidden] { display:none !important; }
 .final-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
 .final-card > h2, .final-card > h3 { margin:0 0 8px; font-size:15px; font-weight:650; }
-.final-card > p { margin:0 0 8px; color:var(--muted); font-size:12.5px; }
+.final-card > p { margin:0 0 8px; color:var(--muted); font-size:13px; }
 .final-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
 .final-stat { padding:12px 14px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
 .final-stat .label { margin:0 0 4px; color:var(--muted); font-size:12px; }
 .final-stat .value { margin:0; color:var(--ink); font-size:16px; font-weight:650; overflow-wrap:anywhere; }
 .final-attention { display:grid; gap:8px; }
-.final-attention-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid var(--line-soft); font-size:12.5px; }
+.final-attention-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid var(--line-soft); font-size:13px; }
 .final-attention-row:last-child { border-bottom:0; }
 .final-empty { display:grid; justify-items:center; gap:7px; padding:20px 12px; text-align:center; }
 .final-empty::before { content:''; width:34px; height:34px; border-radius:50%; background:var(--accent-soft); }
-.final-empty p { max-width:34em; margin:0; color:var(--muted); font-size:12px; line-height:1.45; }
-.final-btn, .local-workspace .final-btn { min-height:32px; padding:6px 14px; border:1px solid #1d1d1f; border-radius:9px; background:#1d1d1f; color:#fff; font-size:12px; font-weight:600; text-decoration:none; cursor:pointer; }
+.final-empty p { max-width:34em; margin:0; color:var(--muted); font-size:13px; line-height:1.45; }
+.final-btn, .local-workspace .final-btn { min-height:32px; padding:6px 14px; border:1px solid #1d1d1f; border-radius:9px; background:#1d1d1f; color:#fff; font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; }
 .final-btn.secondary, .local-workspace .final-btn.secondary { background:#fff; border-color:#d9d9de; color:#1d1d1f; }
-.final-link { color:var(--accent); font-size:12px; text-decoration:none; }
+.final-link { color:var(--accent); font-size:13px; text-decoration:none; }
 /* Work: master-detail with one protagonist. */
 .final-master-detail { display:grid; grid-template-columns:300px minmax(0,1fr); align-items:start; gap:14px; }
 .final-master-detail > * { min-width:0; }
 .final-detail { padding:18px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
-.final-detail .crumb { margin:0 0 6px; color:var(--muted); font-size:12px; }
+.final-detail .crumb { margin:0 0 6px; color:var(--muted); font-size:13px; }
 /* Live: one full-width tool, a light terminal and a compact session rail. */
 .final-live .workspace-live { border:0; background:transparent; box-shadow:none; }
 .final-live .term-surface { padding:0; border:1px solid var(--term-border); border-radius:var(--card-radius); background:var(--term-bg); box-shadow:var(--shadow); overflow:hidden; }
@@ -584,7 +587,7 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-live .xterm .xterm-fg-14 { color:var(--term-bright-cyan) !important; }
 .final-live .xterm .xterm-fg-15 { color:var(--term-bright-white) !important; }
 .final-session-rail { display:flex; flex-wrap:wrap; gap:8px; min-height:32px; padding:8px 10px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
-.final-session-rail .rail-item { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:4px 10px; border:1px solid var(--line); border-radius:8px; color:var(--muted); font-size:12px; text-decoration:none; }
+.final-session-rail .rail-item { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:4px 10px; border:1px solid var(--line); border-radius:8px; color:var(--muted); font-size:13px; text-decoration:none; }
 .final-session-rail .rail-item .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
 .final-term-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .final-term-tools .term-serial-fields { display:flex; flex-wrap:wrap; gap:8px; }
@@ -597,7 +600,7 @@ pub(crate) const FINAL_S5: &str = r##"
 .settings-row > summary::-webkit-details-marker { display:none; }
 .settings-row > summary .row-icon { display:grid; place-items:center; width:30px; height:30px; border-radius:7px; background:var(--accent-soft); }
 .settings-row > summary .row-title { min-width:0; font-size:13px; font-weight:650; }
-.settings-row > summary .row-title small { display:block; overflow:hidden; color:var(--muted); font-size:12px; font-weight:400; text-overflow:ellipsis; white-space:nowrap; }
+.settings-row > summary .row-title small { display:block; overflow:hidden; color:var(--muted); font-size:13px; font-weight:400; text-overflow:ellipsis; white-space:nowrap; }
 .settings-row > summary .chevron { color:var(--faint); font-size:20px; transition:transform .15s ease; }
 .settings-row[open] > summary { background:var(--panel-2); }
 .settings-row[open] > summary .chevron { transform:rotate(90deg); }
@@ -609,20 +612,23 @@ pub(crate) const FINAL_S5: &str = r##"
 .local-tabbar { display:none; }
 @media (max-width:700px) {
   body.local-workspace { overflow-x:hidden; }
-  .local-sidebar, .local-mobile-menu { display:none; }
-  .final-mobile-summary { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:8px; min-height:56px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
-  .final-mobile-summary svg { width:26px; height:26px; }
-  .final-mobile-summary .name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; font-weight:600; }
-  .final-mobile-summary .card-version { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
-  .final-mobile-summary .card-scope { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
-  .local-workspace main { padding-bottom:96px; font-size:12px; }
+  .local-sidebar { display:none; }
+  .local-mobile-menu { display:block; }
+  .final-mobile-summary { position:sticky; top:0; z-index:20; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:56px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  .final-mobile-summary svg { width:26px; height:26px; flex:none; }
+  /* Every chip label must stay inside its reachable bounds: ellipsis hides text from the
+     keyboard/scroll audit, so these wrap instead of clipping. */
+  .final-mobile-summary .name { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; font-size:13px; font-weight:600; }
+  .final-mobile-summary .card-version { flex:0 1 auto; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+  .final-mobile-summary .card-scope { flex:0 1 auto; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+  .local-workspace main { padding-bottom:96px; font-size:13px; }
   .final-head h1 { font-size:19px; }
   .final-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .final-master-detail { grid-template-columns:minmax(0,1fr); }
   .final-card, .final-detail { padding:14px; }
   .final-attention-row { flex-wrap:wrap; }
   .local-tabbar { position:fixed; right:0; bottom:0; left:0; z-index:30; display:grid; grid-template-columns:repeat(4,1fr); min-height:calc(64px + env(safe-area-inset-bottom,0px)); padding-bottom:env(safe-area-inset-bottom,0px); border-top:1px solid var(--line); background:var(--panel); }
-  .local-tabbar a { display:grid; place-items:center; gap:2px; min-height:64px; border-radius:8px; color:var(--muted); font-size:12px; text-decoration:none; }
+  .local-tabbar a { display:grid; place-items:center; gap:2px; min-height:64px; border-radius:8px; color:var(--muted); font-size:13px; text-decoration:none; }
   .local-tabbar a .tab-icon { font-size:18px; line-height:1; }
   .local-tabbar a[aria-current="page"] { background:var(--accent-soft); color:var(--accent-on-soft); font-weight:600; }
   .settings-row > summary { grid-template-columns:30px minmax(0,1fr) 18px; min-height:54px; padding:9px 11px; }
@@ -669,7 +675,7 @@ pub(crate) const FINAL_P1: &str = r##"
   .final-master-detail.sheet-open > .final-detail .sheet-back {
     display:inline-flex; align-items:center; min-height:32px; margin:0 0 10px;
     padding:4px 10px; border:1px solid var(--line-strong); border-radius:9px;
-    background:var(--panel); color:var(--ink); font-size:12px; cursor:pointer;
+    background:var(--panel); color:var(--ink); font-size:13px; cursor:pointer;
   }
 }
 @media (prefers-reduced-motion:reduce) {
@@ -1061,13 +1067,26 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
         ("machine", "Machine"),
     ];
     let icons = ["O", "W", "L", "M"];
-    let links = html! {
+    let view_links = html! {
         @for ((name, label), icon) in names.iter().zip(icons.iter()) {
             a href=(view_href(name, session)) data-machine-view=(name)
                 aria-current=[(*name == view).then_some("page")] {
                 span class="local-nav-icon" aria-hidden="true" { (icon) }
                 span class="local-nav-text" { (label) }
             }
+        }
+    };
+    // The two first-class device routes stay in one honest, keyboard-operable nav. The four view
+    // links below are a separate workspace control; a route link must never carry a ?view= query,
+    // so both /panel and /activity remain real destinations with exactly one current page.
+    let route_links = html! {
+        a href="/panel" aria-current="page" title="This machine" {
+            span class="local-nav-icon" aria-hidden="true" { "M" }
+            span class="local-nav-text" { "This machine" }
+        }
+        a href="/activity" title="Activity" {
+            span class="local-nav-icon" aria-hidden="true" { "A" }
+            span class="local-nav-text" { "Activity" }
         }
     };
     html! {
@@ -1081,13 +1100,19 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
                 p class="card-scope" { "loopback only" }
             }
             p class="local-nav-label" { "Workspace" }
-            nav class="local-nav final-nav" aria-label="Local navigation" { (&links) }
+            nav class="final-nav" aria-label="Workspace views" { (&view_links) }
+            p class="local-nav-label" { "Local workspace" }
+            nav class="local-nav route-nav" aria-label="Local navigation" { (&route_links) }
             button id="nav-copy" class="final-copy" type="button" data-copy="diagnostics"
                 data-status="sidebar-copy-status" data-label="Copy diagnostics"
                 data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
                 "Copy diagnostics"
             }
             span class="copy-status" id="sidebar-copy-status" role="status" {}
+        }
+        details class="local-mobile-menu" {
+            summary { "Summrise · Menu" }
+            nav class="local-nav" aria-label="Local navigation" { (&route_links) }
         }
         div class="final-mobile-summary" {
             (PreEscaped(mobile_brand_mark()))

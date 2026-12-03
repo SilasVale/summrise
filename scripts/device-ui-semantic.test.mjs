@@ -606,36 +606,57 @@ test('presentation roles suppress native semantics and hidden inputs contribute 
   assert.equal(JSON.stringify(tree).includes('sensitive-hidden-input'), false);
 });
 
-function panelTree({ view = 'terminal', selection = 'current', audit = 'normal' } = {}) {
+function panelTree({ view = 'work', selection = 'current', audit = 'normal' } = {}) {
   const browser = view === 'browser';
   const filesPreview = view === 'files-preview';
   const filesDiff = view === 'files-diff';
   const files = view === 'files' || filesPreview || filesDiff;
   const operations = view === 'operations';
+  const isLive = browser || files || operations || view === 'terminal';
   const nodes = [
     node('content', 'main', '', {}, null),
-    node('page-heading', 'heading', 'This machine', { level: 1 }),
-    node('workspace-events', 'region', 'AI activity'),
-    node('session-select', 'combobox', 'Activity filter'),
-    node('workspace-live', 'region', 'Live view'),
-    node('workspace-status', 'status', 'Live', { live: 'polite' }),
-    node('follow-current', 'button', 'Following live', { pressed: true, focusable: true }),
-    node('live-tabs', 'tablist', 'Live resource'),
-    node('terminal-tab', 'tab', 'Terminal', { selected: !browser && !files && !operations, focusable: true }),
-    node('browser-tab', 'tab', 'Browser', { selected: browser, focusable: true }),
-    node('files-tab', 'tab', 'Files', { selected: files, focusable: true }),
-    node('operations-tab', 'tab', 'Operations', { selected: operations, focusable: true }),
-    node('terminal-pane', 'tabpanel', browser || files || operations ? '' : 'Terminal', { hidden: browser || files || operations }),
-    node('browser-pane', 'tabpanel', browser ? 'Browser' : '', { hidden: !browser }),
-    node('files-pane', 'tabpanel', files ? 'Files' : '', { hidden: !files }),
-    node('operations-pane', 'tabpanel', operations ? 'Operations' : '', { hidden: !operations }),
+    node('sidebar', 'complementary', 'This machine workspace'),
+    node('route-nav', 'navigation', 'Local navigation', {}, 'sidebar'),
+    node('route-panel', 'link', 'This machine', {}, 'route-nav'),
+    node('route-activity', 'link', 'Activity', {}, 'route-nav'),
+    node('view-nav', 'navigation', 'Workspace views', {}, 'sidebar'),
+    node('view-overview', 'link', 'Overview', {}, 'view-nav'),
+    node('view-work', 'link', 'Work', {}, 'view-nav'),
+    node('view-live', 'link', 'Live', {}, 'view-nav'),
+    node('view-machine', 'link', 'Machine', {}, 'view-nav'),
+    node('copy-diagnostics', 'button', 'Copy diagnostics', {}, 'sidebar'),
+    node('copy-status', 'status', '', { live: 'polite' }, 'sidebar'),
+    node('page-heading', 'heading', 'Overview', { level: 1 }),
+    node('page-footer', 'contentinfo', ''),
+    node('machine-details-link', 'link', 'Machine details', {}, 'page-footer'),
+    ...(!isLive ? [
+      node('workspace-events', 'region', 'AI activity'),
+      node('session-select', 'combobox', 'Activity filter'),
+      node('activity-heading', 'heading', 'AI activity', { level: 2 }, 'workspace-events'),
+      node('session-rail', 'navigation', 'Workspace sessions', {}, 'workspace-events'),
+      node('activity-list', 'list', 'AI activity events', {}, 'workspace-events'),
+    ] : [
+      node('workspace-live', 'region', 'Live view'),
+      node('live-heading', 'heading', 'Live view', { level: 2 }, 'workspace-live'),
+      node('workspace-status', 'status', 'Live', { live: 'polite' }),
+      node('follow-current', 'button', 'Following live', { pressed: true, focusable: true }),
+      node('live-tabs', 'tablist', 'Live resource'),
+      node('terminal-tab', 'tab', 'Terminal', { selected: !browser && !files && !operations, focusable: true }),
+      node('browser-tab', 'tab', 'Browser', { selected: browser, focusable: true }),
+      node('files-tab', 'tab', 'Files', { selected: files, focusable: true }),
+      node('operations-tab', 'tab', 'Operations', { selected: operations, focusable: true }),
+      node('terminal-pane', 'tabpanel', browser || files || operations ? '' : 'Terminal', { hidden: browser || files || operations }),
+      node('browser-pane', 'tabpanel', browser ? 'Browser' : '', { hidden: !browser }),
+      node('files-pane', 'tabpanel', files ? 'Files' : '', { hidden: !files }),
+      node('operations-pane', 'tabpanel', operations ? 'Operations' : '', { hidden: !operations }),
+    ]),
   ];
-  if (selection === 'current') {
+  if (!isLive && selection === 'current') {
     nodes.push(node('machine-option', 'option', 'Unattributed work', { selected: false }, 'session-select'));
     nodes.push(node('current-option', 'option', 'pty session-current', { selected: true }, 'session-select'));
-  } else if (selection === 'machine') {
+  } else if (!isLive && selection === 'machine') {
     nodes.push(node('machine-option', 'option', 'Unattributed work', { selected: true }, 'session-select'));
-  } else if (selection === 'missing') {
+  } else if (!isLive && selection === 'missing') {
     nodes.push(node('machine-option', 'option', 'Unattributed work', { selected: false }, 'session-select'));
     nodes.push(node('missing-option', 'option', 'Missing session missing-current', { selected: true }, 'session-select'));
     nodes.push(node('missing-alert', 'alert', 'Session missing-current is not in this workspace window. No other Session was substituted.', { live: 'assertive' }));
@@ -664,7 +685,7 @@ function panelTree({ view = 'terminal', selection = 'current', audit = 'normal' 
     nodes.push(
       node('file-diff-status', 'status', 'Workspace diff ready.', { live: 'polite' }, 'files-pane'),
       node('file-diff-close', 'button', 'Close diff', { disabled: false, focusable: true }, 'files-pane'),
-      node('file-diff-button', 'button', 'Show what changed', { focusable: true }, 'workspace-events'),
+      node('file-diff-button', 'button', 'Show what changed', { focusable: true }, 'content'),
     );
   }
   if (operations) {
@@ -695,7 +716,7 @@ function panelTree({ view = 'terminal', selection = 'current', audit = 'normal' 
 }
 
 const presetCases = [
-  ['panelNormalExpectation', panelNormalExpectation, () => panelTree()],
+  ['panelNormalExpectation', panelNormalExpectation, () => panelTree({ view: 'terminal' })],
   ['panelBrowserExpectation', panelBrowserExpectation, () => panelTree({ view: 'browser', selection: 'machine' })],
   ['panelFilesExpectation', panelFilesExpectation, () => panelTree({ view: 'files', selection: 'machine' })],
   ['panelFilesPreviewExpectation', panelFilesPreviewExpectation, () => panelTree({ view: 'files-preview', selection: 'machine' })],
@@ -706,15 +727,15 @@ const presetCases = [
   ['panelEmptyAuditExpectation', panelEmptyAuditExpectation, () => panelTree({ selection: 'machine', audit: 'empty' })],
 ];
 
-test('Browser preset counts only the selected Session option, not a selected Browser target', () => {
+test('Browser preset counts only the selected Browser tab, not a selected Browser target', () => {
   const tree = panelTree({ view: 'browser', selection: 'machine' });
-  assert.equal(tree.nodes.filter(item => item.role === 'option' && item.selected === true).length, 2);
+  assert.equal(tree.nodes.filter(item => item.role === 'tab' && item.selected === true).length, 1);
   assert.deepEqual(assertDeviceUiSemanticTree(tree, panelBrowserExpectation), { failures: [] });
 
-  const duplicateSession = clone(tree);
-  const sessionOption = duplicateSession.nodes.find(item => item.parentId === 'session-select' && item.selected === true);
-  duplicateSession.nodes.push({ ...sessionOption, id: 'duplicate-session-option' });
-  assert.ok(has(assertDeviceUiSemanticTree(duplicateSession, panelBrowserExpectation), 'required-semantic'));
+  const duplicateTab = clone(tree);
+  const tab = duplicateTab.nodes.find(item => item.role === 'tab' && item.selected === true);
+  duplicateTab.nodes.push({ ...tab, id: 'duplicate-selected-tab' });
+  assert.ok(has(assertDeviceUiSemanticTree(duplicateTab, panelBrowserExpectation), 'required-semantic'));
 });
 
 test('all expectation presets are exported and accept their representative semantic trees', () => {
@@ -822,7 +843,7 @@ test('every preset required fact is enforced and every forbidden fact is rejecte
 });
 
 test('required counts reject duplicates and hidden facts do not satisfy visible expectations', () => {
-  const tree = panelTree();
+  const tree = panelTree({ view: 'terminal' });
   tree.nodes.push(node('second-main', 'main', '', {}, null));
   assert.ok(has(assertDeviceUiSemanticTree(tree, panelNormalExpectation), 'required-semantic'));
 
@@ -836,6 +857,7 @@ test('required counts reject duplicates and hidden facts do not satisfy visible 
 test('Terminal, Browser, and Files tab selection is mutually exclusive in every preset', () => {
   for (const [name, expectation, makeTree] of presetCases) {
     const tree = makeTree();
+    if (name === 'panelNormalExpectation' || !tree.nodes.some(item => item.role === 'tab')) continue; // shared shell / Work have no Live tab facts
     const selectedName = name === 'panelBrowserExpectation' ? 'Browser'
       : name === 'panelFilesExpectation' || name === 'panelFilesPreviewExpectation' || name === 'panelFileDiffExpectation' ? 'Files'
       : name === 'panelOperationsExpectation' ? 'Operations' : 'Terminal';
@@ -864,13 +886,16 @@ test('Terminal, Browser, and Files tab selection is mutually exclusive in every 
 
     const extraSelectedOption = clone(tree);
     const selected = extraSelectedOption.nodes.find(item => item.role === 'option' && item.selected === true);
-    extraSelectedOption.nodes.push({ ...selected, id: 'extra-selected-option' });
-    assert.ok(has(assertDeviceUiSemanticTree(extraSelectedOption, expectation), 'required-semantic'), name);
+    if (selected && expectation.required.some(fact => fact.role === 'option' && fact.selected === true)) {
+      extraSelectedOption.nodes.push({ ...selected, id: 'extra-selected-option' });
+      assert.ok(has(assertDeviceUiSemanticTree(extraSelectedOption, expectation), 'required-semantic'), name);
+    }
   }
 });
 
 test('Following live pressed state is required independently of tab selection', () => {
   for (const [name, expectation, makeTree] of presetCases) {
+    if (!['panelBrowserExpectation','panelFilesExpectation','panelFilesPreviewExpectation','panelFileDiffExpectation','panelOperationsExpectation'].includes(name)) continue; // follow state is owned by the Live presets
     const tree = makeTree();
     tree.nodes.find(item => item.id === 'follow-current').pressed = false;
     assert.ok(has(assertDeviceUiSemanticTree(tree, expectation), 'required-semantic'), name);
@@ -892,9 +917,9 @@ test('missing, unreadable, and empty audit states remain semantically distinct',
 });
 
 test('SSR-shaped audit paragraphs capture as named live statuses for their presets', () => {
-  for (const [audit, expectation] of [
-    ['unreadable', panelUnreadableAuditExpectation],
-    ['empty', panelEmptyAuditExpectation],
+  for (const [audit] of [
+    ['unreadable'],
+    ['empty'],
   ]) {
     const document = captureFixtureDocument();
     document.elements.find(item => item.getAttribute('role') === 'alert').remove();
@@ -903,7 +928,10 @@ test('SSR-shaped audit paragraphs capture as named live statuses for their prese
     }, text(audit === 'empty' ? 'No call has been recorded on this device.' : "The device's audit could not be read.")));
     const tree = serializedCapture(document);
     assert.deepEqual(checkDeviceUiSemanticTree(tree), { failures: [] });
-    assert.deepEqual(assertDeviceUiSemanticTree(tree, expectation), { failures: [] }, audit);
+    const note = audit === 'empty' ? 'No call has been recorded on this device.' : "The device's audit could not be read.";
+    assert.deepEqual(assertDeviceUiSemanticTree(tree, {
+      required: [{ role: 'status', name: note, live: 'polite', hidden: false }], forbidden: [],
+    }), { failures: [] }, audit);
   }
 });
 

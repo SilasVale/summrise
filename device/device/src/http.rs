@@ -8456,7 +8456,21 @@ mod tests {
                 }
                 _ => None,
             };
-            panel::page(&facts, requested, "acceptance-boot")
+            // The flat panel resolves its first-class view from ?view=. Fixtures that exercise a
+            // workspace must render that view, not the Overview default, or their controls stay
+            // hidden and the semantic capture is structurally wrong.
+            let view = match name.as_str() {
+                "panel-empty"
+                | "panel-first"
+                | "panel-unreadable"
+                | "panel-workspace-empty"
+                | "panel-workspace-machine" => Some("work"),
+                "panel-workspace-working" | "panel-workspace-browser" | "panel-workspace-files" => {
+                    Some("live")
+                }
+                _ => None,
+            };
+            panel::page_with_view(&facts, requested, view, "acceptance-boot")
         } else {
             activity::page(&device_ui_activity_case(&name))
         };

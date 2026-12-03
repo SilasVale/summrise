@@ -621,12 +621,12 @@ pub(crate) fn activity(
                     button type="submit" { "View activity" }
                 }
                 nav class="workspace-session-links" aria-label="Workspace sessions" {
-                    a class="workspace-session-link" href="?session=machine" data-session="machine"
+                    a class="workspace-session-link" href="?view=work&session=machine" data-session="machine"
                         aria-current=[view.machine_work.then_some("page")]
                         aria-label="Current: unattributed work" { "Current" }
                     @for session in &view.sessions {
                         a class="workspace-session-link"
-                            href=(format!("?session={}", session.id))
+                            href=(format!("?view=work&session={}", session.id))
                             data-session=(session.id)
                             data-kind=[session_kind_attr(session)]
                             aria-current=[(view.selected_session.as_deref() == Some(session.id.as_str())).then_some("page")]
@@ -794,15 +794,15 @@ pub(crate) fn live_view(
             }
             div id="live-tabs" role="tablist" aria-label="Live resource" {
                 button id="terminal-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "terminal" { "true" } else { "false" }) tabindex=(if initial_view == "terminal" { "0" } else { "-1" }) aria-controls="terminal-pane" data-view="terminal" { "Terminal" }
+                    aria-selected=(if initial_view == "terminal" { "true" } else { "false" }) aria-controls="terminal-pane" data-view="terminal" { "Terminal" }
                 button id="browser-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "browser" { "true" } else { "false" }) tabindex=(if initial_view == "browser" { "0" } else { "-1" }) aria-controls="browser-pane" data-view="browser" { "Browser" }
+                    aria-selected=(if initial_view == "browser" { "true" } else { "false" }) aria-controls="browser-pane" data-view="browser" { "Browser" }
                 button id="files-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "files" { "true" } else { "false" }) tabindex=(if initial_view == "files" { "0" } else { "-1" }) aria-controls="files-pane" data-view="files" {
+                    aria-selected=(if initial_view == "files" { "true" } else { "false" }) aria-controls="files-pane" data-view="files" {
                     "Files"
                 }
                 button id="ops-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "operations" { "true" } else { "false" }) tabindex=(if initial_view == "operations" { "0" } else { "-1" }) aria-controls="ops-pane" data-view="operations" {
+                    aria-selected=(if initial_view == "operations" { "true" } else { "false" }) aria-controls="ops-pane" data-view="operations" {
                     "Operations"
                 }
             }
@@ -817,7 +817,7 @@ pub(crate) fn live_view(
                     select id="browser-targets" aria-label="Browser tab" {}
                     div class="browser-address-row" {
                         label for="browser-address" { "Address" }
-                        input id="browser-address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.test" aria-describedby="browser-address-hint";
+                        input id="browser-address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.test" aria-label="Browser address" aria-describedby="browser-address-hint";
                         span id="browser-address-hint" class="browser-address-hint" aria-live="polite" {}
                         button id="browser-open" type="button" { "Open new tab" }
                     }

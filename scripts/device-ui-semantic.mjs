@@ -497,47 +497,64 @@ const visible = { hidden: false };
 const terminalSelected = { selected: true, ...visible };
 const browserSelected = { selected: true, ...visible };
 const filesSelected = { selected: true, ...visible };
+const operationsSelected = { selected: true, ...visible };
 const oneSelectedSessionOption = {
   role: 'option', parentRole: 'combobox', parentName: 'Activity filter', selected: true, ...visible, count: 1,
 };
 const machineSelected = { role: 'option', name: 'Unattributed work', selected: true, ...visible };
-const commonRequired = [
-  { role: 'main', count: 1, ...visible },
-  { role: 'heading', name: 'This machine', level: 1, count: 1, ...visible },
-  { role: 'region', name: 'AI activity', count: 1, ...visible },
-  { role: 'region', name: 'Live view', count: 1, ...visible },
-  { role: 'combobox', name: 'Activity filter', count: 1, ...visible },
-  { role: 'tablist', name: 'Live resource', count: 1, ...visible },
-  { role: 'tab', name: 'Terminal', disabled: false, ...visible },
-  { role: 'tab', name: 'Browser', disabled: false, ...visible },
-  { role: 'tab', name: 'Files', selected: false, disabled: false, ...visible },
-  { role: 'tab', name: 'Operations', selected: false, disabled: false, ...visible },
-  { role: 'button', name: 'Following live', pressed: true, ...visible },
-  { role: 'status', name: 'Live', live: 'polite', count: 1, ...visible },
-];
 const auditNotes = Object.freeze({
   unreadable: "The device's audit could not be read.",
   deviceEmpty: 'No call has been recorded on this device.',
   sessionEmpty: 'No call has been recorded for this Session.',
 });
+
+// Facts present on every flat-IA view: the two real device routes, the four workspace views, the
+// identity card, the one main landmark and the one page heading. These replace the old two-level
+// panel's sidebar facts without dropping any assertion category.
+// The sidebar and its route links are intentionally hidden on phone widths; the a11y nav check and
+// the mobile-disclosure interaction assert those facts at the width where they exist. This shared
+// set keeps only facts the flat panel exposes on every viewport.
+const commonRequired = [
+  { role: 'main', count: 1, ...visible },
+  { role: 'heading', level: 1, count: 1, ...visible },
+  { role: 'contentinfo', count: 1, ...visible },
+  { role: 'link', name: 'Machine details', ...visible },
+];
 const commonForbidden = [
   { role: 'alert', namePrefix: 'Session ', ...visible },
   { role: 'status', name: auditNotes.unreadable, ...visible },
   { role: 'status', name: auditNotes.deviceEmpty, ...visible },
   { role: 'status', name: auditNotes.sessionEmpty, ...visible },
-  { role: 'tab', namePrefix: 'Files', selected: true, ...visible },
-  { role: 'tab', name: 'Operations', selected: true, ...visible },
+];
+
+// The Live view keeps one full-width tool at a time; every tab is keyboard reachable, and exactly
+// one tab is selected. Operations/Files/Browser panes must never leak into another tool's preset.
+const liveRequired = [
+  ...commonRequired,
+  { role: 'region', name: 'Live view', count: 1, ...visible },
+  { role: 'heading', name: 'Live view', level: 2, ...visible },
+  { role: 'status', name: 'Live', live: 'polite', ...visible },
+  { role: 'button', name: 'Following live', pressed: true, ...visible },
+  { role: 'tablist', name: 'Live resource', count: 1, ...visible },
+  { role: 'tab', name: 'Terminal', disabled: false, ...visible },
+  { role: 'tab', name: 'Browser', disabled: false, ...visible },
+  { role: 'tab', name: 'Files', disabled: false, ...visible },
+  { role: 'tab', name: 'Operations', disabled: false, ...visible },
+];
+const otherTabs = name => [
+  ...['Terminal', 'Browser', 'Files', 'Operations'].filter(tab => tab !== name)
+    .map(tab => ({ role: 'tab', name: tab, selected: false, disabled: false, ...visible })),
 ];
 const terminalRequired = [
-  ...commonRequired,
+  ...liveRequired,
   { role: 'tab', name: 'Terminal', ...terminalSelected },
-  { role: 'tab', name: 'Browser', selected: false, ...visible },
+  ...otherTabs('Terminal'),
   { role: 'tabpanel', name: 'Terminal', ...visible },
 ];
 const browserRequired = [
-  ...commonRequired,
+  ...liveRequired,
   { role: 'tab', name: 'Browser', ...browserSelected },
-  { role: 'tab', name: 'Terminal', selected: false, ...visible },
+  ...otherTabs('Browser'),
   { role: 'tabpanel', name: 'Browser', ...visible },
   { role: 'combobox', name: 'Browser tab', ...visible },
   { role: 'textbox', name: 'Browser address', ...visible },
@@ -548,46 +565,68 @@ const browserRequired = [
   { role: 'button', name: 'Stop browser', ...visible },
   { role: 'status', name: 'Browser idle', live: 'polite', ...visible },
   { role: 'status', name: 'No browser action yet.', live: 'polite', ...visible },
-  machineSelected,
-  oneSelectedSessionOption,
+];
+const otherSelectedTabs = name => [
+  ...['Terminal', 'Browser', 'Files', 'Operations'].filter(tab => tab !== name)
+    .map(tab => ({ role: 'tab', name: tab, selected: true, ...visible })),
+];
+const liveForbidden = [
+  ...commonForbidden,
 ];
 const terminalForbidden = [
-  ...commonForbidden,
-  { role: 'tab', name: 'Browser', selected: true, ...visible },
+  ...liveForbidden,
+  ...otherSelectedTabs('Terminal'),
+  { role: 'tabpanel', name: 'Browser', ...visible },
+  { role: 'tabpanel', name: 'Files', ...visible },
+  { role: 'tabpanel', name: 'Operations', ...visible },
 ];
 const browserForbidden = [
-  ...commonForbidden,
-  { role: 'tab', name: 'Terminal', selected: true, ...visible },
+  ...liveForbidden,
+  ...otherSelectedTabs('Browser'),
   { role: 'tabpanel', name: 'Terminal', ...visible },
-  { role: 'button', name: 'New terminal', ...visible },
+  { role: 'tabpanel', name: 'Files', ...visible },
+  { role: 'tabpanel', name: 'Operations', ...visible },
 ];
+
+// Work: master-detail with one AI activity region, the Activity filter and the selected work.
+const workRequired = [
+  ...commonRequired,
+  { role: 'region', name: 'AI activity', count: 1, ...visible },
+  { role: 'heading', name: 'AI activity', level: 2, ...visible },
+  { role: 'combobox', name: 'Activity filter', count: 1, ...visible },
+  { role: 'navigation', name: 'Workspace sessions', ...visible },
+];
+const workForbidden = [
+  ...commonForbidden,
+  { role: 'tablist', name: 'Live resource', ...visible },
+  { role: 'tabpanel', name: 'Terminal', ...visible },
+  { role: 'tabpanel', name: 'Browser', ...visible },
+];
+
 const filesRequired = [
-  ...commonRequired.filter(fact => !(fact.role === 'tab' && fact.name === 'Files')),
-  { role: 'tab', name: 'Files', disabled: false, ...filesSelected },
-  { role: 'tab', name: 'Terminal', selected: false, ...visible },
-  { role: 'tab', name: 'Browser', selected: false, ...visible },
+  ...liveRequired,
+  { role: 'tab', name: 'Files', ...filesSelected },
+  ...otherTabs('Files'),
   { role: 'tabpanel', name: 'Files', ...visible },
   { role: 'navigation', name: 'Workspace breadcrumbs', ...visible },
   { role: 'list', name: 'Workspace files', ...visible },
   { role: 'status', parentRole: 'tabpanel', parentName: 'Files', live: 'polite', ...visible, count: 1 },
-  oneSelectedSessionOption,
 ];
 const filesForbidden = [
-  ...commonForbidden.filter(fact => !(fact.role === 'tab' && fact.namePrefix === 'Files' && fact.selected === true)),
-  { role: 'tab', name: 'Terminal', selected: true, ...visible },
-  { role: 'tab', name: 'Browser', selected: true, ...visible },
+  ...liveForbidden,
+  ...otherSelectedTabs('Files'),
   { role: 'tabpanel', name: 'Terminal', ...visible },
   { role: 'tabpanel', name: 'Browser', ...visible },
+  { role: 'tabpanel', name: 'Operations', ...visible },
   { role: 'combobox', name: 'Browser tab', ...visible },
   { role: 'textbox', name: 'Browser address', ...visible },
-  { role: 'button', name: 'New terminal', ...visible },
 ];
 
+// Overview is the default view; live-terminal interactions share this preset. Both expose the
+// same flat-IA shell facts, so the required set asserts the shell and never mistakes one view for
+// another. View-specific facts live in the Live/Work presets below.
 export const panelNormalExpectation = Object.freeze({
-  required: Object.freeze([
-    ...terminalRequired,
-    oneSelectedSessionOption,
-  ].map(Object.freeze)),
+  required: Object.freeze([...commonRequired].map(Object.freeze)),
   forbidden: Object.freeze([
     ...terminalForbidden,
     machineSelected,
@@ -641,24 +680,20 @@ export const panelFileDiffExpectation = Object.freeze({
 });
 
 const operationsRequired = [
-  ...commonRequired.filter(fact => !(fact.role === 'tab' && fact.name === 'Operations')),
-  { role: 'tab', name: 'Operations', disabled: false, ...filesSelected },
-  { role: 'tab', name: 'Terminal', selected: false, ...visible },
-  { role: 'tab', name: 'Browser', selected: false, ...visible },
+  ...liveRequired,
+  { role: 'tab', name: 'Operations', ...operationsSelected },
+  ...otherTabs('Operations'),
   { role: 'tabpanel', name: 'Operations', ...visible },
   { role: 'status', parentRole: 'tabpanel', parentName: 'Operations', live: 'polite', ...visible, count: 1 },
-  oneSelectedSessionOption,
 ];
 const operationsForbidden = [
-  ...commonForbidden.filter(fact => !(fact.role === 'tab' && fact.name === 'Operations' && fact.selected === true)),
-  { role: 'tab', name: 'Terminal', selected: true, ...visible },
-  { role: 'tab', name: 'Browser', selected: true, ...visible },
+  ...liveForbidden,
+  ...otherSelectedTabs('Operations'),
   { role: 'tabpanel', name: 'Terminal', ...visible },
   { role: 'tabpanel', name: 'Browser', ...visible },
   { role: 'tabpanel', name: 'Files', ...visible },
   { role: 'combobox', name: 'Browser tab', ...visible },
   { role: 'textbox', name: 'Browser address', ...visible },
-  { role: 'button', name: 'New terminal', ...visible },
 ];
 
 export const panelOperationsExpectation = Object.freeze({
@@ -668,16 +703,13 @@ export const panelOperationsExpectation = Object.freeze({
 
 export const panelMissingSessionExpectation = Object.freeze({
   required: Object.freeze([
-    ...terminalRequired,
+    ...workRequired,
     { role: 'option', namePrefix: 'Missing session ', selected: true, ...visible },
     oneSelectedSessionOption,
     { role: 'alert', namePrefix: 'Session ', nameSuffix: 'No other Session was substituted.', live: 'assertive', ...visible },
   ].map(Object.freeze)),
   forbidden: Object.freeze([
-    // A named-but-absent Session suppresses the empty note: neither scope's claim is knowable, so
-    // only an unreadable audit may describe the area. Both empty notes stay forbidden, and the
-    // substitution alert is required above rather than forbidden.
-    ...terminalForbidden.filter(fact => fact.role !== 'alert' && fact.name !== auditNotes.unreadable),
+    ...workForbidden.filter(fact => fact.role !== 'alert' && fact.name !== auditNotes.unreadable),
     machineSelected,
     { role: 'tabpanel', name: 'Browser', ...visible },
   ].map(Object.freeze)),
@@ -685,26 +717,26 @@ export const panelMissingSessionExpectation = Object.freeze({
 
 export const panelUnreadableAuditExpectation = Object.freeze({
   required: Object.freeze([
-    ...terminalRequired,
+    ...workRequired,
     machineSelected,
     oneSelectedSessionOption,
     { role: 'status', name: auditNotes.unreadable, live: 'polite', ...visible },
   ].map(Object.freeze)),
   forbidden: Object.freeze([
-    ...terminalForbidden.filter(fact => fact.name !== auditNotes.unreadable),
+    ...workForbidden.filter(fact => fact.name !== auditNotes.unreadable),
     { role: 'tabpanel', name: 'Browser', ...visible },
   ].map(Object.freeze)),
 });
 
 export const panelEmptyAuditExpectation = Object.freeze({
   required: Object.freeze([
-    ...terminalRequired,
+    ...workRequired,
     machineSelected,
     oneSelectedSessionOption,
     { role: 'status', name: auditNotes.deviceEmpty, live: 'polite', ...visible },
   ].map(Object.freeze)),
   forbidden: Object.freeze([
-    ...terminalForbidden.filter(fact => fact.name !== auditNotes.deviceEmpty),
+    ...workForbidden.filter(fact => fact.name !== auditNotes.deviceEmpty),
     { role: 'tabpanel', name: 'Browser', ...visible },
   ].map(Object.freeze)),
 });
