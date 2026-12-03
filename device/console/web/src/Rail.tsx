@@ -30,6 +30,28 @@ const ICONS: Record<Page, string> = {
   device: "M3 4.5h18v12H3zM9 20.5h6M12 16.5v4"
 };
 
+/**
+ * S5 §7 phone navigation: the four global destinations as a bottom tab bar. The sidebar/drawer
+ * stays the overflow door for the selected-machine section; this bar carries the primary IA.
+ * It is rendered only under 640px and is named separately from the rail so tests and the browser
+ * gate can still address the drawer's `Destinations` navigation unambiguously.
+ */
+export function MobileTabBar({ page, onPage }: { page: Page; onPage: (page: Page) => void }) {
+  return (
+    <nav className="mobile-tabbar" aria-label="Primary tabs">
+      {GLOBAL_PAGES.map((entry) => (
+        <button key={entry} type="button" className="mobile-tab"
+          aria-current={entry === page ? "page" : undefined} onClick={() => onPage(entry)}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={ICONS[entry]} />
+          </svg>
+          <span>{PAGE_LABELS[entry]}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 /** Global destinations and the current machine are separate navigation groups. */
 export function Rail({ page, onPage, machineName, footer }: {
   page: Page;

@@ -1005,12 +1005,11 @@ describe("ActivityTimeline", () => {
 
   it("says what this page is and how its first line gets there when it has none", () => {
     render(<ActivityTimeline lines={[]} devices={[]} />);
-    expect(screen.getByText(/No activity yet\./)).toBeInTheDocument();
-    // The record names its own boundary: a call straight to the machine is not in it.
-    expect(
-      screen.getByText(/straight to a machine's own endpoint is not/)
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Connect a client/)).toBeInTheDocument();
+    // S5 §6.5: one icon, ONE sentence, one action — not a second explanatory paragraph.
+    expect(screen.getByText(/^No activity yet — connect a client to route the first call here\.$/)).toBeInTheDocument();
+    expect(document.querySelector(".empty-state.timeline-empty .empty-state-icon")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect a client" })).toBeInTheDocument();
+    expect(screen.queryByText(/straight to a machine's own endpoint is not/)).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing has happened yet.")).not.toBeInTheDocument();
   });
 
@@ -2110,14 +2109,15 @@ describe("ActivityTimeline's fleet record (round 13)", () => {
     expect(screen.queryByRole("button", { name: "Read older rows from the machine" })).toBeNull();
   });
 
-  it("says a direct call is read from the machine's journal when the fleet's record was read", () => {
+  it("names the machine journal in one sentence when the fleet's record was read", () => {
     render(<ActivityTimeline lines={[]} devices={devices} fleet={{ line: null, journal: true }} />);
-    expect(screen.getByText(/read from that machine's journal/)).toBeInTheDocument();
+    expect(screen.getByText(/direct calls live in each machine's own journal/)).toBeInTheDocument();
   });
 
-  it("keeps the old empty sentence when no machine's record was read", () => {
+  it("offers the connect action when no machine's record was read", () => {
     render(<ActivityTimeline lines={[]} devices={devices} fleet={{ line: null, journal: false }} />);
-    expect(screen.getByText(/endpoint is not\./)).toBeInTheDocument();
+    expect(screen.getByText(/route the first call here/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect a client" })).toBeInTheDocument();
   });
 });
 
@@ -2250,7 +2250,7 @@ describe("ActivityTimeline's machine rows", () => {
         machine={{ contributed: 0, state: "read", unknown: false, journal: true, error: null, more: false, paged: false, readingOlder: false, olderError: null }}
       />
     );
-    expect(document.body.textContent).toContain("is read from that machine's journal");
+    expect(document.body.textContent).toContain("direct calls live in each machine's own journal");
   });
 
   it("does not claim the journal was read when the machine does not offer it", () => {

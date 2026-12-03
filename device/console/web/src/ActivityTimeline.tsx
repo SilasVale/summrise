@@ -25,7 +25,18 @@ import {
 } from "./machineRows";
 import { journalRowSentence, useJournalRow } from "./useJournalRow";
 import { EvidenceInspector } from "./EvidenceInspector";
+import { SegmentedTabs, type Segment } from "./SegmentedTabs";
 import "./styles/activity.css";
+
+/** S5 §6.5's one 1.5px ink-line icon for an empty record. */
+function EmptyIcon() {
+  return (
+    <svg className="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12h4l2.5-6 4 12 2.5-6h5" />
+    </svg>
+  );
+}
 
 /**
  * The counts of a window nothing was asked about: a fleet window, a filtered day with no calls, or a
@@ -810,6 +821,8 @@ export function ActivityTimeline(props: {
    */
   onMachineOlder?: () => void;
   empty?: string;
+  /** The empty state's one action: open the Connect sheet for the current machine. */
+  onConnect?: () => void;
   /**
    * A fixed clock, for a page that is paused: the age column stops at this moment instead of
    * counting up, and the 1 s ticker that would move it is not started.
@@ -1137,58 +1150,61 @@ export function ActivityTimeline(props: {
             <span className="filter-label" id="timeline-machines-label">
               Machines
             </span>
-            <div className="chips timeline-machines" role="group" aria-label="Filter by machine">
-              <button
-                type="button"
-                className="chip"
-                aria-pressed={device === ""}
-                onClick={() => setDevice("")}
-              >
-                All machines
-              </button>
-              {shownMachines.map((machine) => (
-                <button
-                  key={machine.id}
-                  type="button"
-                  className={machine.known ? "chip" : "chip is-old"}
-                  title={machine.title}
-                  aria-pressed={scope === machine.id}
-                  onClick={() => setDevice(machine.id)}
-                >
-                  {machine.name}
-                </button>
-              ))}
-            </div>
+            {/*
+             * S5 §6.2/§4: the machine scope uses the same SegmentedTabs component and geometry as
+             * the view tabs. `chip` is retained on each option so the browser gate's existing
+             * `.timeline-machines .chip` selectors still name the very same controls.
+             */}
+            <SegmentedTabs<string>
+              label="Filter by machine"
+              variant="filter"
+              className="chips timeline-machines"
+              buttonClassName="chip"
+              value={device}
+              onChange={setDevice}
+              segments={[
+                { value: "", label: "All machines", pressed: device === "" },
+                ...shownMachines.map((machine) => ({
+                  value: machine.id,
+                  label: machine.name,
+                  title: machine.title,
+                  pressed: scope === machine.id,
+                  className: machine.known ? undefined : "is-old"
+                }))
+              ] satisfies Segment<string>[]}
+            />
           </div>
           <div className="filter-block filter-block-callers">
             <span className="filter-label" id="timeline-callers-label">
               Callers
             </span>
-            <div
+            {/*
+             * Two independent narrowings share one track; `pressed` keeps them independent while
+             * `value` only parks the roving tabindex. "Clients only" stays the first option so the
+             * gate's `.timeline-callers button` text assertion still reads the same control.
+             */}
+            <SegmentedTabs<string>
+              label="Callers"
+              variant="filter"
               className="chips timeline-callers"
-              role="group"
-              aria-labelledby="timeline-callers-label"
-            >
-              <button
-                type="button"
-                className="chip"
-                aria-pressed={clientsOnly}
-                aria-describedby="timeline-clients-window"
-                title="Only calls a client made: the caller says so, or the row carries a token"
-                onClick={() => setClientsOnly(!clientsOnly)}
-              >
-                Clients only
-              </button>
-              <button
-                type="button"
-                className="chip"
-                aria-pressed={status === "failed"}
-                title="Only the exchanges that failed"
-                onClick={() => setStatus(status === "failed" ? "all" : "failed")}
-              >
-                Failures only
-              </button>
-            </div>
+              buttonClassName="chip"
+              value={clientsOnly ? "clients" : status === "failed" ? "failed" : "clients"}
+              onChange={(next) => {
+                if (next === "clients") setClientsOnly(!clientsOnly);
+                else setStatus(status === "failed" ? "all" : "failed");
+              }}
+              segments={[
+                {
+                  value: "clients", label: "Clients only", pressed: clientsOnly,
+                  describedBy: "timeline-clients-window",
+                  title: "Only calls a client made: the caller says so, or the row carries a token"
+                },
+                {
+                  value: "failed", label: "Failures only", pressed: status === "failed",
+                  title: "Only the exchanges that failed"
+                }
+              ]}
+            />
           </div>
           <label className="audit-field timeline-search">
             <span>Search activity</span>
@@ -1313,6 +1329,7 @@ export function ActivityTimeline(props: {
           // A filter that hides every row is not "nothing happened": the page names what narrowed
           // the list and keeps the way back next to it.
           <div className="empty-state timeline-empty timeline-empty-filtered">
+            <EmptyIcon />
             <p className="hint">
               {status !== "all"
                 ? `No ${status === "failed" ? "failed" : "successful"} ${clientsOnly ? "client calls" : "activity"}${
@@ -1345,21 +1362,25 @@ export function ActivityTimeline(props: {
             </div>
           </div>
         ) : (
-          <p className="hint timeline-empty">
-            {props.empty ??
-              // **A DIRECT CALL IS NOW READ, NOT MISSING (round 8).** The old sentence ended "is
-              // not" — true of this console's audit and false of a machine window, which now reads
-              // that machine's own journal. A fleet window asks each machine it draws, so
-              // `fleet.journal` is the same fact for the fleet; a window whose read failed says so
-              // in the footer, and claiming to have read it here would be a second voice.
-              (props.machine?.journal === true || props.fleet?.journal === true
-                ? "No activity yet. Calls routed through this console are written here; a call " +
-                  "made straight to a machine's own endpoint is read from that machine's journal. " +
-                  "Connect a client sets up the credential that routes one here."
-                : "No activity yet. Calls routed through this console are written here; a call " +
-                  "made straight to a machine's own endpoint is not. Connect a client sets up the " +
-                  "credential that routes one here.")}
-          </p>
+          <div className="empty-state timeline-empty">
+            <EmptyIcon />
+            {/*
+             * S5 §6.5 — one icon, ONE sentence (at most two lines), one action. The old copy had
+             * three explanatory paragraphs; the journal boundary is still stated in the footer,
+             * so it is not lost, only no longer repeated here.
+             */}
+            <p className="hint">
+              {props.empty ??
+                (props.machine?.journal === true || props.fleet?.journal === true
+                  ? "No activity yet — direct calls live in each machine's own journal."
+                  : "No activity yet — connect a client to route the first call here.")}
+            </p>
+            <div className="timeline-empty-actions">
+              <button type="button" onClick={() => props.onConnect?.()}>
+                Connect a client
+              </button>
+            </div>
+          </div>
         )
       ) : (
         <div className="timeline">

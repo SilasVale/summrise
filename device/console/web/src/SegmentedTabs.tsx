@@ -23,6 +23,11 @@ export type Segment<T extends string> = {
   controls?: string;
   title?: string;
   disabled?: boolean;
+  /** Independent toggle filters: two options may be pressed at once. */
+  pressed?: boolean;
+  describedBy?: string;
+  /** Keep a component's legacy class (e.g. `is-old`) on its option button. */
+  className?: string;
 };
 
 export function SegmentedTabs<T extends string>({
@@ -32,6 +37,7 @@ export function SegmentedTabs<T extends string>({
   onChange,
   variant = "tabs",
   className,
+  buttonClassName,
 }: {
   label: string;
   segments: readonly Segment<T>[];
@@ -39,6 +45,8 @@ export function SegmentedTabs<T extends string>({
   onChange: (next: T) => void;
   variant?: "tabs" | "filter";
   className?: string;
+  /** Shared class on every option, so existing `.chip` selectors keep naming the control. */
+  buttonClassName?: string;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const isTabs = variant === "tabs";
@@ -69,7 +77,9 @@ export function SegmentedTabs<T extends string>({
       onKeyDown={onKeyDown}
     >
       {segments.map((segment) => {
-        const selected = segment.value === value;
+        const current = segment.value === value;
+        const selected = segment.pressed ?? current;
+        const classes = [selected ? "seg-on" : null, buttonClassName, segment.className].filter(Boolean);
         return (
           <button
             key={segment.value}
@@ -77,12 +87,13 @@ export function SegmentedTabs<T extends string>({
             role={isTabs ? "tab" : undefined}
             id={segment.id}
             aria-controls={segment.controls}
+            aria-describedby={segment.describedBy}
             aria-selected={isTabs ? selected : undefined}
             aria-pressed={isTabs ? undefined : selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={current ? 0 : -1}
             title={segment.title}
             disabled={segment.disabled}
-            className={selected ? "seg-on" : undefined}
+            className={classes.length ? classes.join(" ") : undefined}
             onClick={() => onChange(segment.value)}
           >
             {segment.label}

@@ -16,6 +16,8 @@
 :root {
   /* Surfaces: pure white ground, near-white cards, no blur and no grey panels. */
   --bg:#ffffff;
+  /* Modal cards must be opaque on the scrim; panels may stay translucent. */
+  --surface-solid:#ffffff;
   --panel:rgba(255,255,255,.82);
   --panel-2:color-mix(in srgb, var(--ink) 3%, #ffffff);
   --panel-3:color-mix(in srgb, var(--ink) 5%, #ffffff);

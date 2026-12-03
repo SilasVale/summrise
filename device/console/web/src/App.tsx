@@ -35,7 +35,7 @@ import {
 } from "./fleetRecord";
 import { useMachineDay } from "./useMachineDay";
 import { useMachineRows } from "./useMachineRows";
-import { DEVICE_TAB_LABELS, PAGE_LABELS, Rail, type DeviceTab, type Page } from "./Rail";
+import { DEVICE_TAB_LABELS, MobileTabBar, PAGE_LABELS, Rail, type DeviceTab, type Page } from "./Rail";
 import { Modal } from "./Modal";
 import { ConnectSheet, type ConnectSection } from "./ConnectSheet";
 import { TerminalWorkspace } from "./TerminalWorkspace";
@@ -1955,6 +1955,7 @@ export function App() {
                   onManageToken={(tokenId) =>
                     setConnect({ section: "tokens", device: chosen, tokenId })
                   }
+                  onConnect={() => setConnect({ section: "endpoint", device: chosen })}
                 />
               ) : (
                 <AuditTable
@@ -2145,6 +2146,7 @@ export function App() {
           </DevicePageShell>
         )}
       </main>
+      {phone && <MobileTabBar page={page} onPage={go} />}
 
       {connect && (
         <ConnectSheet

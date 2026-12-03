@@ -105,8 +105,9 @@ main.terminal-main { display: grid; grid-template-rows: auto minmax(0, 1fr); ali
   font-size: var(--fs-lg); line-height: var(--lh-mark); cursor: pointer; min-height: var(--control-h);
   min-width: var(--control-h);
 }
-.device-tabs-nudge.left { left: 0; background: linear-gradient(to right, var(--bg) 55%, transparent); }
-.device-tabs-nudge.right { right: 0; background: linear-gradient(to left, var(--bg) 55%, transparent); }
+/* S5 §0: no decorative gradients. The scroll hint is an inked chevron on the white ground. */
+.device-tabs-nudge.left { left: 0; background: var(--bg); }
+.device-tabs-nudge.right { right: 0; background: var(--bg); }
 .device-tabs-nudge:hover { color: var(--accent); }
 .device-tabs-nudge:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: none; }
 .rail-btn[aria-current="page"] svg { color: var(--sidebar-focus); }
@@ -138,6 +139,12 @@ main.terminal-main { display: grid; grid-template-rows: auto minmax(0, 1fr); ali
 }
 .workspace-topbar { grid-area: header; position: relative; z-index: 20; min-width: 0; background: var(--panel); border-bottom: 1px solid var(--line); }
 .workspace-content { grid-area: main; min-width: 0; min-height: 0; overflow: auto; background: var(--bg); }
+/* The page change moves focus to <main> so the first control is one Tab away. That container is
+   not an interactive target: the browser's default keyboard focus ring used to draw a 1px black
+   box around the whole content pane. Keep the focus (and keyboard reachability), drop only the
+   ring on this programmatic, non-interactive target. Interactive descendants keep their own
+   :focus-visible rings below. */
+.workspace-content:focus, .workspace-content:focus-visible { outline: none; }
 main[data-ui-density="workspace"] .page { max-width: none; }
 .page-heading-copy { display: grid; gap: var(--sp-2); min-width: 0; }
 .page-head[data-heading-level="2"] .page-title { font-size: var(--fs-lg); line-height: var(--lh-section); font-weight: var(--fw-semi); }
@@ -172,6 +179,9 @@ main[data-ui-density="workspace"] .page { max-width: none; }
 .workspace-sidebar :focus-visible { outline: 2px solid var(--sidebar-focus); outline-offset: 2px; }
 .workspace-nav-toggle { display: none; }
 .workspace-nav-backdrop { display: none; }
+/* S5 §7 phone navigation: four primary tabs pinned to the bottom. The topbar "Navigation"
+   button stays as the drawer's overflow door for the selected-machine section. */
+.mobile-tabbar { display: none; }
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-4); min-width: 0; margin: 0; }
 .metric-card {
   display: grid; align-content: start; gap: var(--sp-2); min-width: 0; padding: var(--sp-5);
@@ -396,13 +406,13 @@ a.btn.primary { background: var(--accent-solid); color: var(--accent-fg); border
 a.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 button.chip-action { border: 0; cursor: pointer; }
 button.chip-action:hover { border-color: transparent; }
-button.chip-bad.chip-action:hover { background-color: var(--error-soft); }
+button.chip-bad.chip-action:hover { background-color: var(--bg); border-color: var(--error); }
 .check {
   display: inline-flex; align-items: center; gap: var(--sp-1-5); min-height: var(--control-h);
   font-size: var(--fs-sm); font-weight: var(--fw-regular);
 }
-button.chip-tag { border: 0; background: var(--surface-chip); color: var(--ink-muted); font-family: inherit; cursor: pointer; }
-button.chip-tag:hover { border-color: transparent; background: var(--accent-soft); color: var(--accent-on-soft); }
+button.chip-tag { border: 1px solid var(--line); background: var(--bg); color: var(--ink-muted); font-family: inherit; cursor: pointer; }
+button.chip-tag:hover { border-color: var(--ink); background: var(--bg); color: var(--ink); }
 .upload-control {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
   padding: var(--sp-1-5) var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm2);
@@ -570,6 +580,14 @@ tr:last-child td { border-bottom: 0; }
 }
 .offline-notice strong { color: var(--warn); }
 .empty-state.in-card { background: none; border: 0; box-shadow: none; border-radius: 0; gap: var(--sp-3); padding: var(--sp-3) 0; }
+/* S5 §6.5 — one 1.5px ink icon, one sentence, one action; no second explanation. */
+.empty-state.timeline-empty {
+  justify-items: center; text-align: center; padding: 40px 16px; gap: var(--sp-3);
+  background: var(--bg); border: 0; box-shadow: none; border-radius: 0;
+}
+.empty-state-icon { width: 28px; height: 28px; color: var(--ink); }
+.timeline-empty p.hint { margin: 0; font-size: var(--fs-sm); color: var(--muted); max-width: 46ch; }
+.timeline-empty-actions { display: flex; justify-content: center; gap: var(--sp-2); flex-wrap: wrap; }
 .facts > div:last-child { border-bottom: 0; }
 .panel > p { max-width: var(--measure); }
 .tab-body { display: grid; gap: var(--sp-4); min-width: 0; }
@@ -632,7 +650,7 @@ tr:last-child td { border-bottom: 0; }
 }
 .modal {
   width: min(28rem, 100%); max-height: calc(100vh - 3rem); overflow: auto; display: grid;
-  background: var(--panel); border: 1px solid var(--line); box-shadow: var(--elev-2); padding: var(--sp-5);
+  background: var(--surface-solid); border: 1px solid var(--line); box-shadow: var(--elev-2); padding: var(--sp-5);
   gap: var(--sp-3); border-radius: var(--radius);
 }
 .modal h2 { font-size: var(--fs-lg); }
@@ -1082,15 +1100,12 @@ tr:last-child td { border-bottom: 0; }
 }
 .filter-block-callers { align-items: start; }
 .filter-count { font-size: var(--fs-sm); color: var(--ink-muted); }
-.timeline-machines { align-items: center; flex: 0 1 auto; }
-.timeline-machines .chip { border: 0; cursor: pointer; }
-.timeline-machines .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-on-soft); }
-.timeline-callers { align-items: center; }
-.timeline-callers .chip { border: 0; cursor: pointer; }
-.timeline-callers .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-on-soft); }
+.timeline-machines, .timeline-callers { align-items: center; flex: 0 1 auto; }
+.timeline-machines.chips, .timeline-callers.chips { display: flex; }
+.timeline-machines .chip, .timeline-callers .chip { cursor: pointer; }
 .timeline-console-reads { align-items: center; margin: 0 0 var(--sp-2); }
-.timeline-console-reads .chip { border: 0; cursor: pointer; }
-.timeline-console-reads .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-on-soft); }
+.timeline-console-reads .chip { cursor: pointer; }
+.timeline-console-reads .chip[aria-pressed="true"] { background: var(--bg); border-color: var(--ink); color: var(--ink); }
 .timeline-search { display: grid; gap: var(--sp-1-5); min-width: 0; margin-left: auto; }
 .timeline-search input { width: 18rem; max-width: 100%; }
 .timeline { display: grid; gap: var(--sp-6); }
@@ -1739,15 +1754,19 @@ summary:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(
 .vitals-dot-disk { fill: var(--warn); }
 .vitals-caption { margin: var(--sp-1) 0 0; color: var(--ink-muted); font-size: var(--fs-sm); line-height: var(--lh-body); }
 .vitals-collecting { margin: var(--sp-1) 0 0; color: var(--ink-muted); font-size: var(--fs-sm); line-height: var(--lh-body); }
+/* S5 §6.3: status chips are white with a hairline edge; the semantic colour lives in the
+   word (AA -text value), never as a fill. 999px is the spec's --s5-r-pill, and 32px is the
+   §7 target floor for a clickable chip (the old 24px fill was the actual violation). */
 .chip {
-  border-radius: var(--radius-pill); background: var(--panel-3); color: var(--ink); white-space: nowrap;
-  display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 24px;
+  border-radius: var(--radius-pill); background: var(--bg); border: 1px solid var(--line);
+  color: var(--ink); white-space: nowrap;
+  display: inline-flex; align-items: center; gap: var(--sp-1); min-height: var(--control-h);
   padding: var(--sp-0-5) var(--sp-2); font-size: var(--fs-base); font-weight: var(--fw-medium);
   line-height: var(--lh-tight);
 }
-.chip-ok { background: var(--ok-soft); color: var(--ok); }
-.chip-warn { background: var(--warn-soft); color: var(--warn); }
-.chip-bad { background: var(--error-soft); color: var(--error); }
+.chip-ok { background: var(--bg); border-color: var(--line); color: var(--ok); }
+.chip-warn { background: var(--bg); border-color: var(--line); color: var(--warn); }
+.chip-bad { background: var(--bg); border-color: var(--line); color: var(--error); }
 .serial-framing { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: var(--sp-2); }
 .serial-framing > div { display: grid; gap: var(--sp-1); min-width: 0; }
 .serial-framing label { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--ink-muted); }
@@ -2277,6 +2296,22 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   }
   .workspace-frame[data-nav-open="true"] .workspace-sidebar { transform: none; }
   .workspace-sidebar.is-open { transform: none; }
+  /* Four S5 tabs, safe-area aware; the 96px clearance keeps the last card out from under them. */
+  .mobile-tabbar {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    padding: var(--sp-1) var(--sp-2) calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .mobile-tabbar .mobile-tab {
+    display: grid; justify-items: center; align-content: center; gap: 2px; min-width: 0;
+    min-height: 48px; padding: var(--sp-1) 2px; border: 1px solid transparent; border-radius: var(--radius-sm2);
+    background: var(--bg); color: var(--muted); font-size: var(--fs-2xs); line-height: var(--lh-tight);
+  }
+  .mobile-tabbar .mobile-tab[aria-current="page"] {
+    border-color: var(--ink); color: var(--ink); font-weight: var(--fw-semi);
+  }
+  .workspace-content { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   .workspace-nav-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
   .workspace-nav-backdrop { display: block; position: fixed; inset: 0; z-index: 44; background: var(--scrim); border: 0; border-radius: 0; }
   .topbar-inner { height: 64px; padding: 0 var(--sp-4); gap: var(--sp-2); }
