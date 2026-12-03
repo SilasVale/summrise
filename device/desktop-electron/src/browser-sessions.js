@@ -38,12 +38,12 @@ exports.browserCloseAll = browserCloseAll;
 // instead of a preload-bearing window.
 const electron_1 = require("electron");
 const summrise_shell_policy_1 = require("./summrise_shell_policy");
-const window_chrome_1 = require("./window-chrome");
 /** The CDP port every session window is advertised on. Read from the SAME boot table `main.ts` parses,
  *  rather than bound: it is a policy constant, not host state — `main.ts` does not own 9333, it passes
  *  it to `--remote-debugging-port` and `agent/summrise-shell-policy`'s `boot.rs` defines it. Bound state
  *  is for what the host OWNS; a second reader of the crate's table is not a second decision. */
 const CDP_PORT = JSON.parse((0, summrise_shell_policy_1.shellConstants)()).CDP_PORT;
+const window_chrome_1 = require("./window-chrome");
 let bound = null;
 /** Called ONCE by `main.ts`, before any `browser-session:*` channel can be invoked. */
 function browserSessionsBind(host) { bound = host; }

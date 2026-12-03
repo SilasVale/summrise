@@ -62,11 +62,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 // must not depend on each other, because each glue compiles its own `.wasm` and the port state would
 // exist twice.
 const electron_1 = require("electron");
-const window_chrome_1 = require("./window-chrome");
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
 const http = __importStar(require("http"));
 const helper_host_1 = require("./helper-host");
+const window_chrome_1 = require("./window-chrome");
 const summrise_url_policy_1 = require("./summrise_url_policy");
 const summrise_shell_policy_1 = require("./summrise_shell_policy");
 // THE TWO EMBEDDED VIEWS ARE ONE MODULE, INSTANTIATED TWICE. `embedded-slot.ts` holds the pattern
@@ -571,7 +571,8 @@ ipcHandle("embedded-dsh:recover", () => dshSlot.recover());
 // route, so this is the whole table — never a list this shell keeps a second copy of.
 ipcHandle("embedded-dsh:targets", () => ({ ok: true, targets: (0, summrise_url_policy_1.dshOrigins)() }));
 // ── Window caption controls (the Win10 / forced frameless HOST window only) ──────────────────────
-// Same ONE door as every other channel: a device page has no preload and cannot invoke these.
+// Same ONE door as every other channel: a device page has no preload and cannot invoke these. The
+// renderer asks `mode()` before drawing any button; on macOS/Win11 the OS draws the controls instead.
 ipcHandle("window-controls:mode", () => (0, window_chrome_1.chromeMode)("host"));
 ipcHandle("window-controls:minimize", () => { hostWin?.minimize(); return { ok: true }; });
 ipcHandle("window-controls:toggle-maximize", () => {
