@@ -598,12 +598,48 @@ pub(crate) const FINAL_S5: &str = r##"
 @media (prefers-reduced-motion:reduce) { .settings-row > summary .chevron { transition:none; } }
 "##;
 
+/// P1: a mobile master-detail sheet, restrained micro-interactions and dark polish. Kept as a
+/// separate cascade layer so P0's measured light tokens remain untouched.
+pub(crate) const FINAL_P1: &str = r##"
+.final-btn, .final-btn.secondary, .final-session-rail .rail-item, .settings-row > summary {
+  transition:background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+.final-btn:hover { box-shadow:0 4px 14px rgba(17,17,26,.12); }
+.final-btn.secondary:hover { background:#f5f5f7; }
+.final-nav a:focus-visible, .local-tabbar a:focus-visible {
+  outline:2px solid var(--focus-ring); outline-offset:-2px;
+}
+.final-detail .sheet-back { display:none; }
+@media (prefers-color-scheme: dark) {
+  .final-nav a[aria-current="page"] { background:#2c2c2e; border-color:#f5f5f7; color:#f5f5f7; }
+  .final-nav a[aria-current="page"]::before { background:#f5f5f7; }
+  .final-btn, .local-workspace .final-btn { background:#3a3a3c; border-color:#3a3a3c; color:#f5f5f7; }
+  .final-btn.secondary, .local-workspace .final-btn.secondary { background:#2c2c2e; border-color:#545458; color:#f5f5f7; }
+  .final-stat, .final-card, .final-detail, .final-session-rail, .final-machine-card { border-color:#3a3a3c; }
+}
+@media (max-width:700px) {
+  .final-master-detail.sheet-open > .final-detail {
+    position:fixed; inset:auto 0 0; z-index:40; max-height:78vh; overflow:auto;
+    border-radius:20px 20px 0 0; padding-bottom:calc(96px + env(safe-area-inset-bottom,0px));
+    box-shadow:0 -8px 30px rgba(17,17,26,.12);
+  }
+  .final-master-detail.sheet-open > .final-detail .sheet-back {
+    display:inline-flex; align-items:center; min-height:32px; margin:0 0 10px;
+    padding:4px 10px; border:1px solid var(--line-strong); border-radius:9px;
+    background:var(--panel); color:var(--ink); font-size:12px; cursor:pointer;
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  .final-btn, .final-btn.secondary, .final-session-rail .rail-item, .settings-row > summary { transition:none; }
+}
+"##;
+
 /// Canonical UI prefix, shared device presentation, this surface's components, V2 tokens, then
-/// the recommended layout and the final S5 layer. Cascade order is part of the contract: every
+/// the recommended layout and the final layers. Cascade order is part of the contract: every
 /// override must come last.
 fn style_sheet() -> String {
     let base = format!("{COMPONENTS}{}", panel_workspace::WORKSPACE_COMPONENTS);
-    summrise_ui::style(&format!("{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}"))
+    summrise_ui::style(&format!("{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}"))
 }
 
 /// The brand mark, the same SVG every surface of the product shows. It is markup, not data.
@@ -1097,6 +1133,7 @@ fn work_view(
         div class="final-master-detail" {
             (panel_workspace::activity(facts, projected, requested))
             section class="final-detail" aria-label="Selected work" {
+                button class="sheet-back" type="button" aria-label="Back to sessions" { "‹ Sessions" }
                 p class="crumb" { "Work / Sessions" }
                 h2 { "No Session selected" }
                 div class="final-empty" {
