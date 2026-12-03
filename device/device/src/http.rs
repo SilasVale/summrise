@@ -719,8 +719,6 @@ struct PanelQuery {
     enrolled: Option<String>,
     error: Option<String>,
     session: Option<String>,
-    /// The first-class view selected by the flat sidebar. Everything else keeps working without it.
-    view: Option<String>,
 }
 
 /// `GET /panel`: the panel rendered from [`panel::PanelFacts`] instead of `panel.html`.
@@ -739,25 +737,22 @@ async fn panel_page(
 
     let facts = panel_facts(&app);
     let source_boot = app.boot.to_string();
-    let view = query.view.as_deref();
     let markup = if let Some(error) = query.error {
-        panel::enroll_result_with_view(
+        panel::enroll_result(
             &facts,
             panel::EnrollOutcome::Failed(error),
             query.session.as_deref(),
-            view,
             &source_boot,
         )
     } else if query.enrolled.as_deref() == Some("1") {
-        panel::enroll_result_with_view(
+        panel::enroll_result(
             &facts,
             panel::EnrollOutcome::Enrolled,
             query.session.as_deref(),
-            view,
             &source_boot,
         )
     } else {
-        panel::page_with_view(&facts, query.session.as_deref(), view, &source_boot)
+        panel::page(&facts, query.session.as_deref(), &source_boot)
     };
 
     Html(markup.into_string()).into_response()

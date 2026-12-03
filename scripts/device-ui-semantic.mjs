@@ -559,7 +559,7 @@ const browserForbidden = [
   ...commonForbidden,
   { role: 'tab', name: 'Terminal', selected: true, ...visible },
   { role: 'tabpanel', name: 'Terminal', ...visible },
-  { role: 'button', name: 'New terminal', ...visible },
+  { role: 'button', name: 'New pty', ...visible },
 ];
 const filesRequired = [
   ...commonRequired.filter(fact => !(fact.role === 'tab' && fact.name === 'Files')),
@@ -580,7 +580,7 @@ const filesForbidden = [
   { role: 'tabpanel', name: 'Browser', ...visible },
   { role: 'combobox', name: 'Browser tab', ...visible },
   { role: 'textbox', name: 'Browser address', ...visible },
-  { role: 'button', name: 'New terminal', ...visible },
+  { role: 'button', name: 'New pty', ...visible },
 ];
 
 export const panelNormalExpectation = Object.freeze({
@@ -658,7 +658,7 @@ const operationsForbidden = [
   { role: 'tabpanel', name: 'Files', ...visible },
   { role: 'combobox', name: 'Browser tab', ...visible },
   { role: 'textbox', name: 'Browser address', ...visible },
-  { role: 'button', name: 'New terminal', ...visible },
+  { role: 'button', name: 'New pty', ...visible },
 ];
 
 export const panelOperationsExpectation = Object.freeze({
