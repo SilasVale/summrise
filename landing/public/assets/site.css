@@ -173,6 +173,9 @@ html[lang="zh-CN"] h2, html[lang="zh-CN"] h3 { letter-spacing: 0; }
   .hero-secondary { justify-content: center; }
   .window-bar { gap: 8px; padding-inline: 10px; }
   .capture-pill { font-size: 9px; padding-inline: 6px; }
+  /* The mcp.json sample is one long unbroken token; wrap it inside the card on a
+     phone instead of leaving a 141px horizontal scroll in the pre. */
+  .code-window pre { padding: 16px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .card-section, .how-section, .record-section, .cta-section { padding-block: 52px; }
   .record-grid { grid-template-columns: minmax(0, 1fr); }
   .record-shot-wrap { border-right: 0; border-bottom: 1px solid var(--line); }
