@@ -40,7 +40,7 @@ export function Rail({ page, onPage, machineName, footer }: {
   const destination = (entry: Page) => (
     <button key={entry} type="button" className="rail-btn" aria-current={entry === page ? "page" : undefined}
       title={entry === "device" && machineName ? machineName : PAGE_LABELS[entry]} onClick={() => onPage(entry)}>
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d={ICONS[entry]} />
       </svg>
       <span className="rail-label">{PAGE_LABELS[entry]}</span>

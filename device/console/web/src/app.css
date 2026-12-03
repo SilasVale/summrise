@@ -117,7 +117,7 @@ main.terminal-main { display: grid; grid-template-rows: auto minmax(0, 1fr); ali
 .workspace-head {
   display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; min-width: 0;
   padding: var(--sp-3) var(--sp-4); background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius); box-shadow: none;
+  border-radius: var(--radius); box-shadow: var(--shadow);
 }
 .workspace-identity { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .workspace-identity h2 { font-size: var(--fs-lg); overflow-wrap: anywhere; }
@@ -456,11 +456,11 @@ button.chip { min-height: var(--control-h); }
 .error { color: var(--error); font-size: var(--fs-base); }
 .columns { display: grid; gap: var(--sp-4); align-items: start; min-width: 0; }
 .col { display: grid; gap: var(--sp-4); align-content: start; min-width: 0; }
-.panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--sp-5); box-shadow: none; }
+.panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--sp-5); box-shadow: var(--shadow); }
 .cards { min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: var(--sp-3); }
 .card {
   min-width: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: var(--sp-5); gap: var(--sp-4); box-shadow: none;
+  border-radius: var(--radius); padding: var(--sp-5); gap: var(--sp-4); box-shadow: var(--shadow);
   transition: border-color var(--dur-interaction) var(--ease);
 }
 .facts {
@@ -479,7 +479,7 @@ button.chip { min-height: var(--control-h); }
 .notice .retry-outcome { display: block; margin-top: var(--sp-1); }
 .empty-state {
   display: grid; justify-items: start; align-content: start; min-width: 0; background: var(--surface);
-  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: none; padding: var(--sp-6);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--sp-6);
   gap: var(--sp-4);
 }
 .empty-state h2 { font-size: var(--fs-lg); }

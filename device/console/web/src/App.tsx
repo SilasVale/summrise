@@ -1593,7 +1593,7 @@ export function App() {
         <div className="topbar-inner">
           {phone && <button type="button" className="workspace-nav-toggle" ref={navigationTrigger} aria-controls="workspace-navigation"
             aria-expanded={navigationOpen} aria-label="Navigation" onClick={() => setNavigationOpen((open) => !open)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
           </button>}
           <div className="workspace-breadcrumb" aria-label="Current location">
             <span>Workspace</span><span aria-hidden="true"> / </span>

@@ -1,0 +1,67 @@
+/* S5 "White + Soft Card" token layer for the React console.
+ *
+ * tokens.css is GENERATED from device/ui::TOKENS and is pinned byte-for-byte by
+ * `generated_tokens_match_the_canonical_sheet` (device/console/tests/tokens.rs).
+ * Changing the canonical Rust palette is outside this console-web-only change, so this
+ * overlay re-declares the *public* custom properties after tokens.css and before app.css.
+ * Every component reads those names, so the whole console moves to S5 without layout,
+ * component structure or business logic changing.
+ *
+ * Intentional S5 adaptations (console keeps its a11y contract):
+ *   --faint      #6e6e73 instead of the S5 #8b8b90 (5.07:1 on white, not 3.39:1).
+ *   --line-strong #8e8e93 instead of the S5 #d9d9de (3.26:1 control boundary on white,
+ *                not 1.41:1). This is a neutral grey ink, not a purple or a fill.
+ * No gradient, no purple, logo colours untouched; terminal ANSI colours are retained.
+ */
+:root {
+  /* Surfaces: pure white ground, near-white cards, no blur and no grey panels. */
+  --bg:#ffffff;
+  --panel:rgba(255,255,255,.82);
+  --panel-2:color-mix(in srgb, var(--ink) 3%, #ffffff);
+  --panel-3:color-mix(in srgb, var(--ink) 5%, #ffffff);
+  --sidebar:#ffffff;
+  --surface:var(--panel);
+  --surface-chip:var(--panel-3);
+  --surface-recessed:#ffffff;
+
+  /* Text and hairlines: ink + semantic greys only. */
+  --ink:#1d1d1f;
+  --muted:#6e6e73;
+  --faint:#6e6e73;
+  --line:#ececf0;
+  --line-soft:#ececf0;
+  --line-strong:#8e8e93;
+
+  /* Ink primary / white secondary buttons; neutral washes instead of terracotta. */
+  --accent:#1d1d1f;
+  --accent-solid:#1d1d1f;
+  --accent-hover:#3a3a3c;
+  --accent-fg:#ffffff;
+  --accent-soft:#f2f2f5;
+  --accent-on-soft:#1d1d1f;
+  --sidebar-ink:#1d1d1f;
+  --sidebar-muted:#6e6e73;
+  --sidebar-selected:#ffffff;
+  --sidebar-focus:#1d1d1f;
+
+  /* Semantic status colours from S5 (the only non-ink accents on the page). */
+  --ok:#1a7138;
+  --warn:#7d5800;
+  --danger:#a52a22;
+
+  /* 2px ink focus ring; the 32px control floor and 14/13px body scale are already canonical. */
+  --focus-ring:#1d1d1f;
+  --ring:0 0 0 2px var(--focus-ring);
+
+  /* Soft, neutral dual ambient shadow, no blur and no inset grey fill. */
+  --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04);
+  --shadow-pop:var(--shadow);
+  --shadow-2:var(--shadow);
+  --elev-2:var(--shadow);
+  --radius:20px;
+
+  /* Terminal sits on the same white ground with a neutral selection. */
+  --term-canvas:#ffffff;
+  --term-selection:rgba(29,29,31,.14);
+  --scrim:color-mix(in srgb, #1d1d1f 36%, transparent);
+}

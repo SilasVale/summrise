@@ -61,7 +61,7 @@ export function AccountMenu({
     >
       <summary aria-label="Account menu" title="Account">
         <span className="account-mark" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="12" cy="8" r="3.5" />
             <path d="M5 20a7 7 0 0 1 14 0" />
           </svg>
