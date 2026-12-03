@@ -667,6 +667,11 @@ pub struct SwapResult {
     /// Why the update rolled back or was refused; absent for `applied`.
     #[serde(default)]
     pub reason: Option<String>,
+    /// The stable classifier the launcher writes beside `reason` for the audit. Absent on an older
+    /// result, and unknown codes collapse to [`ReasonKind::Unspecified`] in the enum's own
+    /// deserializer, so a newer launcher cannot hide an apply behind a field this build rejects.
+    #[serde(default)]
+    pub reason_kind: Option<ReasonKind>,
 }
 
 /// Ask the supervisor to swap, after a successful [`stage`].
@@ -2236,6 +2241,98 @@ mod tests {
         // older result without `reason_kind` is unaffected by this boundary change.
         let absent = r#"{"outcome":"applied","at_ms":200}"#;
         assert!(serde_json::from_str::<SwapResult>(absent).is_ok());
+    }
+
+    #[test]
+    fn a_launcher_result_with_reason_kind_is_awaited_without_the_full_timeout() {
+        // The launcher writes pretty JSON with `reason_kind` beside the other fields. The strict
+        // reader used to treat that new field as a leftover, so `await_swap_result` polled until
+        // its 60 s deadline instead of returning the answer that was already on disk.
+        let dir = TempDir::new("result-launcher-reason-kind");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).expect("the install directory is creatable");
+        fs::write(
+            swap_result_path(&install),
+            br#"{
+  "outcome": "applied",
+  "version": "0.4.0",
+  "sha256": "abababab",
+  "at_ms": 200,
+  "reason_kind": "none"
+}"#,
+        )
+        .expect("the result is writable");
+
+        let result = await_swap_result(&install, 100, Duration::from_millis(500))
+            .expect("a launcher-written result must parse as this request's answer");
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert_eq!(result.version.as_deref(), Some("0.4.0"));
+        assert_eq!(result.reason_kind, Some(ReasonKind::None));
+    }
+
+    #[test]
+    fn a_legacy_result_without_reason_kind_still_awaits() {
+        // An older launcher never wrote the field; the reader must stay backward compatible.
+        let dir = TempDir::new("result-legacy-no-reason-kind");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).expect("the install directory is creatable");
+        fs::write(
+            swap_result_path(&install),
+            br#"{"outcome":"applied","version":"1.0.0","at_ms":200}"#,
+        )
+        .expect("the result is writable");
+
+        let result = await_swap_result(&install, 100, Duration::from_millis(500))
+            .expect("an older result without reason_kind must still parse");
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert_eq!(result.version.as_deref(), Some("1.0.0"));
+        assert_eq!(
+            result.reason_kind, None,
+            "an older result has no classifier"
+        );
+    }
+
+    #[test]
+    fn an_unknown_reason_kind_does_not_fail_the_whole_result() {
+        // A future launcher's code must collapse to `Unspecified` inside the closed enum (already
+        // covered at the enum level), and must not reject the surrounding result any more.
+        let document = r#"{"outcome":"applied","version":"0.4.0","at_ms":200,"reason_kind":"a_future_launcher_code"}"#;
+        let result: SwapResult =
+            serde_json::from_str(document).expect("a future reason code must not fail the result");
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert_eq!(result.version.as_deref(), Some("0.4.0"));
+        assert_eq!(
+            result.reason_kind,
+            Some(ReasonKind::Unspecified),
+            "a code this build does not know stays inside the closed set"
+        );
+    }
+
+    #[test]
+    fn launcher_written_result_is_read_by_the_device_waiter() {
+        // No hand-copied JSON: use the launcher's own constructor and writer exactly as the
+        // supervisor does, then read it back with the device's CLI waiter.
+        let dir = TempDir::new("result-roundtrip");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).expect("the install directory is creatable");
+        let sha256 = "cd".repeat(32);
+        let written = summrise_launch::SwapResult::applied("0.4.0", sha256.clone(), 200);
+        summrise_launch::write_swap_result(&swap_result_path(&install), &written)
+            .expect("the launcher writes the result");
+        let bytes = fs::read(swap_result_path(&install)).expect("the result is readable");
+        assert!(
+            std::str::from_utf8(&bytes)
+                .expect("the result is UTF-8")
+                .contains("reason_kind"),
+            "the launcher really writes reason_kind, so the device reader must accept it"
+        );
+
+        let result = await_swap_result(&install, 100, Duration::from_millis(500))
+            .expect("the device waiter must accept the launcher's result without timing out");
+        assert_eq!(result.outcome, SwapOutcome::Applied);
+        assert_eq!(result.version.as_deref(), Some("0.4.0"));
+        assert_eq!(result.sha256.as_deref(), Some(sha256.as_str()));
+        assert_eq!(result.reason_kind, Some(ReasonKind::None));
     }
 
     #[test]

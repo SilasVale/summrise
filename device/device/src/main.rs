@@ -274,6 +274,8 @@ fn install_staged(
             sha256: Some(staged.sha256.clone()),
             at_ms: update::now_ms(),
             reason: None,
+            // The direct hand-off applies cleanly, the same class the launcher writes.
+            reason_kind: Some(crate::update::ReasonKind::None),
         }),
         update::Handoff::Swap { requested_at_ms } => {
             update::await_swap_result(install, requested_at_ms, SWAP_RESULT_TIMEOUT)
@@ -3734,6 +3736,7 @@ mod tests {
             sha256: None,
             at_ms: 1,
             reason: None,
+            reason_kind: None,
         };
 
         assert_eq!(
