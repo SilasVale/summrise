@@ -76,6 +76,10 @@
   gap: var(--sp-2) var(--sp-3);
   padding: var(--sp-4) var(--sp-5);
 }
+/* A sticky inspector can scroll its header button to the very top of the viewport at 200% zoom.
+   Reserve room for the 2px focus ring when the browser brings that button into view, so the ring
+   is painted whole instead of being cropped by the viewport or the inspector's overflow. */
+.activity-inspector-head .mini { scroll-margin-top: var(--sp-6); }
 .activity-inspector-context { flex-basis: 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .activity-inspector-body { min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
 .activity-inspector.is-empty .activity-inspector-body { padding: 0 var(--sp-5) var(--sp-5); }
