@@ -403,6 +403,7 @@ pub async fn serve(
     // A supervised app restarts through the launcher after the answer reaches the page or the MCP
     // client; a standalone process has no supervisor to bring it back, so its handlers never call
     // this hook. One closure serves both the enrollment and `host.restart`.
+    //
     let restart = restart::exit_soon();
     let (app, browser, _txns, runs) = router_with(
         &config,
@@ -417,6 +418,18 @@ pub async fn serve(
         bus,
         txn_boot.as_str(),
     );
+    // The restart thread bypasses the async shutdown drain, so the pre-exit step closes every still
+    // open run as `interrupted`. The registry exists only after `router_with` returns; arming here
+    // also covers the check-update handoff, which calls the same hook directly.
+    restart::set_before_exit(Arc::new({
+        let runs = Arc::clone(&runs);
+        move || {
+            let closed = runs.close_open_pending();
+            if closed > 0 {
+                eprintln!("summrise-device: restart closed {closed} open runs as interrupted");
+            }
+        }
+    }));
     let listener = bind(&config).await?;
     let address = listener.local_addr()?;
 
@@ -2114,6 +2127,12 @@ async fn panel_snapshot(
         Ok(events) => serde_json::json!(events),
         Err(_) => serde_json::Value::Null,
     };
+    // The same tail, filtered to the structured update lifecycle: one field added beside `events`
+    // so an older panel can ignore it and a reader need not parse free-text verdicts.
+    let update_events = match app.store.tail_update_events("update.", EVENT_TAIL) {
+        Ok(events) => serde_json::json!(events),
+        Err(_) => serde_json::Value::Null,
+    };
     Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
@@ -2122,6 +2141,7 @@ async fn panel_snapshot(
         "state": state,
         "data_dir": app.data.display().to_string(),
         "events": events,
+        "updateEvents": update_events,
         // The console link's own story. A device cannot report a failure while it is failing, so this
         // is the last attempt it knows about — and it is the one place that knows it: the panel, on the
         // machine, which is where an operator looks when the console says "offline".

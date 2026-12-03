@@ -3393,6 +3393,54 @@ pub enum SwapOutcome {
     Refused,
 }
 
+/// The closed set of machine-readable reasons a supervisor result may carry.
+///
+/// The free-text `reason` stays operator-facing; this classifier is the stable fact the device can
+/// write to its audit without guessing from prose. Every spelling is fixed here, so a new launcher
+/// code can be added to the vocabulary deliberately rather than leaking free text into the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonKind {
+    None,
+    Request,
+    Signature,
+    Digest,
+    Version,
+    Health,
+    Policy,
+    Rollback,
+    Unspecified,
+}
+
+impl ReasonKind {
+    /// The whole vocabulary, in one place, for readers that validate the closed set.
+    pub const ALL: [Self; 9] = [
+        Self::None,
+        Self::Request,
+        Self::Signature,
+        Self::Digest,
+        Self::Version,
+        Self::Health,
+        Self::Policy,
+        Self::Rollback,
+        Self::Unspecified,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Request => "request",
+            Self::Signature => "signature",
+            Self::Digest => "digest",
+            Self::Version => "version",
+            Self::Health => "health",
+            Self::Policy => "policy",
+            Self::Rollback => "rollback",
+            Self::Unspecified => "unspecified",
+        }
+    }
+}
+
 /// The supervisor's answer, written atomically to `<install>/swap.result.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwapResult {
@@ -3414,6 +3462,11 @@ pub struct SwapResult {
     /// Why a request was refused, or why a rollback happened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The stable classifier for the reason, written beside the free text for the device's audit.
+    /// Absent means an older result; the device then records `none` for applied and `unspecified`
+    /// for a refusal or rollback, never guessing a class from the free text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_kind: Option<ReasonKind>,
 }
 
 impl SwapResult {
@@ -3428,6 +3481,7 @@ impl SwapResult {
             sha256: Some(sha256.into()),
             at_ms,
             reason: None,
+            reason_kind: Some(ReasonKind::None),
         }
     }
 
@@ -3443,6 +3497,7 @@ impl SwapResult {
             sha256: Some(sha256.into()),
             at_ms,
             reason: Some(reason.into()),
+            reason_kind: Some(ReasonKind::Rollback),
         }
     }
 
@@ -3453,6 +3508,7 @@ impl SwapResult {
             sha256: None,
             at_ms,
             reason: Some(reason.into()),
+            reason_kind: Some(ReasonKind::Unspecified),
         }
     }
 
@@ -3468,6 +3524,7 @@ impl SwapResult {
             sha256: Some(sha256.into()),
             at_ms,
             reason: Some(reason.into()),
+            reason_kind: Some(ReasonKind::Unspecified),
         }
     }
 }
@@ -5140,7 +5197,9 @@ mod tests {
         let applied = serde_json::to_string(&SwapResult::applied("2.0.4", &sha256, 42)).unwrap();
         assert_eq!(
             applied,
-            format!(r#"{{"outcome":"applied","version":"2.0.4","sha256":"{sha256}","at_ms":42}}"#)
+            format!(
+                r#"{{"outcome":"applied","version":"2.0.4","sha256":"{sha256}","at_ms":42,"reason_kind":"none"}}"#
+            )
         );
 
         let rolled_back = serde_json::to_string(&SwapResult::rolled_back(
@@ -5153,13 +5212,14 @@ mod tests {
         assert_eq!(
             rolled_back,
             format!(
-                r#"{{"outcome":"rolled_back","version":"2.0.4","sha256":"{sha256}","at_ms":43,"reason":"health failed"}}"#
+                r#"{{"outcome":"rolled_back","version":"2.0.4","sha256":"{sha256}","at_ms":43,"reason":"health failed","reason_kind":"rollback"}}"#
             )
         );
 
         let refused = serde_json::to_string(&SwapResult::refused(44, "request was old")).unwrap();
         assert_eq!(
-            refused, r#"{"outcome":"refused","at_ms":44,"reason":"request was old"}"#,
+            refused,
+            r#"{"outcome":"refused","at_ms":44,"reason":"request was old","reason_kind":"unspecified"}"#,
             "a request that never reached a verified pair has no digest to name"
         );
 
@@ -5172,7 +5232,7 @@ mod tests {
         assert_eq!(
             refused_verified,
             format!(
-                r#"{{"outcome":"refused","sha256":"{sha256}","at_ms":45,"reason":"the request named another version"}}"#
+                r#"{{"outcome":"refused","sha256":"{sha256}","at_ms":45,"reason":"the request named another version","reason_kind":"unspecified"}}"#
             ),
             "a refusal after verification names the artifact it did not install"
         );

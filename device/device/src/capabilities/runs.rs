@@ -1122,6 +1122,24 @@ impl Runs {
         summary
     }
 
+    /// Close every still-open pending row `interrupted`, without spawning, killing or waiting for a
+    /// worker. The supervised restart calls this on its pre-exit thread: by then the answer has been
+    /// written, the process is about to disappear and no exit code was observed for any of these
+    /// runs. There is deliberately no history row and no `finished` disposition here.
+    pub(crate) fn close_open_pending(&self) -> usize {
+        let mut closed = 0;
+        for id in self.pending.open_ids() {
+            if self
+                .pending
+                .close(&id, ExitDisposition::Interrupted)
+                .is_ok()
+            {
+                closed += 1;
+            }
+        }
+        closed
+    }
+
     /// Append one row, rotating a full current file out of the way first.
     fn append(&self, record: &Record) -> Result<(), RunsError> {
         let _history = lock(&self.history_lock);
@@ -4575,6 +4593,45 @@ mod tests {
                 history_lines(),
                 before,
                 "a status call wrote no history row"
+            );
+        }
+
+        /// The supervised restart's pre-exit seam: an accepted `wait: false` run is closed honestly
+        /// and never acquires a fabricated history row, exit code or success verdict.
+        #[test]
+        fn restart_disposition_close_seam_interrupts_open_runs_without_a_history_row() {
+            let dir = TempDir::new("restart-close-seam");
+            let data = dir.join("data");
+            fs::create_dir_all(&data).expect("the data directory is creatable");
+            let runs = Runs::with_limits(&data, dir.as_ref(), Limits::default());
+            let id = "run-7-7";
+            runs.pending
+                .open(&PendingFact {
+                    id: id.to_owned(),
+                    started_at_ms: 1_000,
+                    request_digest: "ab".repeat(32),
+                })
+                .expect("the accepted run opens a pending row");
+            assert_eq!(runs.pending.open_ids(), vec![id.to_owned()]);
+
+            assert_eq!(runs.close_open_pending(), 1, "one open row is closed");
+            assert!(runs.pending.open_ids().is_empty(), "no run is left open");
+
+            let pending = fs::read_to_string(data.join(crate::runs_pending::PENDING_FILE))
+                .expect("the pending journal is written");
+            let close: serde_json::Value =
+                serde_json::from_str(pending.lines().last().expect("a close line"))
+                    .expect("the close is JSON");
+            assert_eq!(close["k"], "close");
+            assert_eq!(close["d"], "interrupted");
+            assert!(close.get("exit_code").is_none(), "no exit code is invented");
+            assert!(
+                !data.join(HISTORY_FILE).exists(),
+                "no runs.jsonl row is fabricated"
+            );
+            assert!(
+                matches!(runs.get(id), Err(RunsError::UnknownRun)),
+                "readback stays unknown, never success"
             );
         }
     }

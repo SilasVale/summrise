@@ -61,6 +61,11 @@ pub fn call(
                 Ok(events) => json!(events),
                 Err(_) => Value::Null,
             };
+            // Additive: the structured update lifecycle is a filtered view of the same event log.
+            let update_events = match store.tail_update_events("update.", EVENT_TAIL) {
+                Ok(events) => json!(events),
+                Err(_) => Value::Null,
+            };
             // The record's facts are the device page's answer to "is my history here": where it
             // lives, how big it is, and the sequence bounds. `null` on a process with no record,
             // never an invented zero.
@@ -72,6 +77,7 @@ pub fn call(
                 "state": state,
                 "health": health,
                 "events": events,
+                "updateEvents": update_events,
                 "record": record,
                 // A recorded digest is not a measurement. This is the file the supervisor will boot
                 // next, hashed now, so a baseline whose sidecar and bytes disagree cannot hide

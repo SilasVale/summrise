@@ -18,6 +18,59 @@ use summrise_core::{
 };
 
 use crate::config::Release;
+use crate::update::ReasonKind;
+
+/// The closed set of structured update lifecycle events written to `events.jsonl`.
+///
+/// Three names, no free text: a check, an applied swap, and the one refusal event that covers both
+/// `refused` and `rolled_back` outcomes. A reader never has to learn a fourth spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateEventName {
+    Check,
+    Applied,
+    Refused,
+}
+
+impl UpdateEventName {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 3] = [Self::Check, Self::Applied, Self::Refused];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "update.check",
+            Self::Applied => "update.applied",
+            Self::Refused => "update.refused",
+        }
+    }
+}
+
+/// The closed set of outcomes carried by an update event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateEventOutcome {
+    Checked,
+    Applied,
+    Refused,
+    RolledBack,
+}
+
+impl UpdateEventOutcome {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Checked,
+        Self::Applied,
+        Self::Refused,
+        Self::RolledBack,
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Checked => "checked",
+            Self::Applied => "applied",
+            Self::Refused => "refused",
+            Self::RolledBack => "rolled_back",
+        }
+    }
+}
 
 /// The state document's file name, relative to the data directory (design §4.2).
 pub const STATE_FILE: &str = "state.json";
@@ -272,6 +325,21 @@ impl Store {
             last_result_at_ms: Some(started_at_ms),
             last_check,
         };
+        // The boot is the evidence, so the boot's own time is the event's time. There is no digest
+        // measurement on this path: inventing one from the sidecar would claim a check that did not
+        // happen here.
+        append_update_event(
+            &self.data,
+            &UpdateEvent {
+                name: UpdateEventName::Applied,
+                ts_ms: started_at_ms,
+                from: Some(previous_version),
+                to: Some(&state.install.version),
+                sha256: None,
+                outcome: UpdateEventOutcome::Applied,
+                reason_kind: ReasonKind::None,
+            },
+        );
         true
     }
 
@@ -333,6 +401,32 @@ impl Store {
         Ok(events)
     }
 
+    /// The last `limit` structured update events whose `event` starts with `prefix`.
+    ///
+    /// An additive reader: it filters the same JSON lines `tail_events` already returns, so a legacy
+    /// row stays untouched and a torn line keeps the generic reader's text fallback. A missing log
+    /// is an empty answer, not a failure.
+    pub fn tail_update_events(
+        &self,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
+        let mut matched: Vec<serde_json::Value> = self
+            .tail_events(usize::MAX)?
+            .into_iter()
+            .filter(|value| {
+                value
+                    .get("event")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|event| event.starts_with(prefix))
+            })
+            .collect();
+        if matched.len() > limit {
+            matched.drain(..matched.len() - limit);
+        }
+        Ok(matched)
+    }
+
     /// Read the state document, or a fresh one when there is no file yet.
     ///
     /// Only `state.json` is opened. A `.tmp` left by a write that never reached its rename describes
@@ -389,7 +483,28 @@ impl Store {
             .load()
             .map_err(|error| io::Error::other(error.to_string()))?;
         state.update.last_check = Some(UpdateCheck { at_ms, trigger });
-        self.save(&state)
+        self.save(&state)?;
+        // The check's own moment and the versions it was checking. No digest is measured here and
+        // no call id exists: both stay null rather than being inferred from the trigger.
+        let from = state.install.version.clone();
+        let to = state
+            .update
+            .to
+            .clone()
+            .unwrap_or_else(|| state.install.version.clone());
+        append_update_event(
+            &self.data,
+            &UpdateEvent {
+                name: UpdateEventName::Check,
+                ts_ms: at_ms,
+                from: Some(&from),
+                to: Some(&to),
+                sha256: None,
+                outcome: UpdateEventOutcome::Checked,
+                reason_kind: ReasonKind::None,
+            },
+        );
+        Ok(())
     }
 
     /// `<install>/swap.result.json` — the supervisor's answer to a swap request.
@@ -525,6 +640,23 @@ impl Store {
             return Ok(false);
         }
 
+        // Captured before the result's fields are folded into the document. The audit never copies
+        // free text: the classifier comes from the launcher when it wrote one, and the digest is
+        // either the result's own 64-hex value or the staged sidecar it names.
+        let from = state.install.version.clone();
+        let event_reason_kind = result.reason_kind;
+        let event_sha256 = result
+            .sha256
+            .as_deref()
+            .filter(|digest| is_sha256_hex(digest))
+            .map(str::to_owned)
+            .or_else(|| {
+                result
+                    .version
+                    .as_deref()
+                    .and_then(|version| self.rolled_back_artifact(version, result.at_ms))
+                    .map(|artifact| artifact.sha256)
+            });
         let version = result.version.as_deref().unwrap_or("an unnamed release");
         let (outcome, verdict, detail) = match result.outcome {
             SwapOutcomeFile::Applied => (
@@ -593,6 +725,45 @@ impl Store {
             outcome: verdict,
             detail,
         };
+        // One row per accepted result. The dedupe guard at the top already returned for an older
+        // `at_ms`, so a one-second reconcile cannot write a second row; all three values below are
+        // closed-set strings and the free-text reason never reaches this file.
+        let (name, outcome, default_reason) = match result.outcome {
+            SwapOutcomeFile::Applied => (
+                UpdateEventName::Applied,
+                UpdateEventOutcome::Applied,
+                ReasonKind::None,
+            ),
+            SwapOutcomeFile::RolledBack => (
+                UpdateEventName::Refused,
+                UpdateEventOutcome::RolledBack,
+                // A legacy result has no classifier: the outcome is a rollback, but the reason is
+                // not known to be one, so free text must not be turned into a classification.
+                ReasonKind::Unspecified,
+            ),
+            SwapOutcomeFile::Refused => (
+                UpdateEventName::Refused,
+                UpdateEventOutcome::Refused,
+                ReasonKind::Unspecified,
+            ),
+        };
+        let to = state
+            .update
+            .to
+            .clone()
+            .unwrap_or_else(|| state.install.version.clone());
+        append_update_event(
+            &self.data,
+            &UpdateEvent {
+                name,
+                ts_ms: result.at_ms,
+                from: Some(&from),
+                to: Some(&to),
+                sha256: event_sha256.as_deref(),
+                outcome,
+                reason_kind: event_reason_kind.unwrap_or(default_reason),
+            },
+        );
         Ok(true)
     }
 
@@ -677,6 +848,8 @@ struct SwapResultFile {
     sha256: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    reason_kind: Option<ReasonKind>,
     at_ms: u64,
 }
 
@@ -767,6 +940,48 @@ fn read_new_repairs(path: &Path, offset: u64) -> io::Result<(Vec<RepairRecord>, 
         }
     }
     Ok((records, consumed as u64))
+}
+
+/// One structured update lifecycle row, with every field present so readers never guess at a key.
+pub(crate) struct UpdateEvent<'a> {
+    pub(crate) name: UpdateEventName,
+    pub(crate) ts_ms: u64,
+    pub(crate) from: Option<&'a str>,
+    pub(crate) to: Option<&'a str>,
+    pub(crate) sha256: Option<&'a str>,
+    pub(crate) outcome: UpdateEventOutcome,
+    pub(crate) reason_kind: ReasonKind,
+}
+
+/// Append one update lifecycle row to `<data>/events.jsonl`, best effort.
+///
+/// The row is deliberately narrow: three closed-set strings, two version strings, one validated
+/// digest, one observed timestamp and a null `run_id`. No reason text, token, environment value or
+/// path can reach it. A failed write is loud but never stops the state change it describes.
+fn append_update_event(data: &Path, event: &UpdateEvent<'_>) {
+    let line = serde_json::json!({
+        "event": event.name.as_str(),
+        "ts_ms": event.ts_ms,
+        "from": event.from,
+        "to": event.to,
+        "sha256": event.sha256.filter(|digest| is_sha256_hex(digest)),
+        "outcome": event.outcome.as_str(),
+        "reason_kind": event.reason_kind.as_str(),
+        "run_id": Option::<&str>::None,
+    });
+    let mut text = line.to_string();
+    text.push('\n');
+    let write = (|| -> io::Result<()> {
+        fs::create_dir_all(data)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data.join("events.jsonl"))?;
+        file.write_all(text.as_bytes())
+    })();
+    if let Err(error) = write {
+        eprintln!("summrise-device: cannot record the update audit event: {error}");
+    }
 }
 
 /// Append the operator's `force_reinstall` override to `<data>/events.jsonl`.
@@ -1952,5 +2167,298 @@ mod tests {
         let event: serde_json::Value = serde_json::from_str(events.trim()).expect("JSON");
         assert_eq!(event["event"], "repaired_from_previous");
         assert_eq!(event["from"], "previous");
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────────────────────
+    // Structured update lifecycle events
+    // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    const UPDATE_EVENT_KEYS: [&str; 8] = [
+        "event",
+        "ts_ms",
+        "from",
+        "to",
+        "sha256",
+        "outcome",
+        "reason_kind",
+        "run_id",
+    ];
+
+    fn audit_rows(dir: &TempDir) -> Vec<serde_json::Value> {
+        let path = dir.join("data").join("events.jsonl");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("the event log is readable: {error}"),
+        };
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("each event is one JSON object"))
+            .collect()
+    }
+
+    fn write_result_with_reason(
+        store: &Store,
+        outcome: &str,
+        version: Option<&str>,
+        sha256: Option<&str>,
+        reason: Option<&str>,
+        reason_kind: Option<&str>,
+        at_ms: u64,
+    ) {
+        let mut document = serde_json::json!({ "outcome": outcome, "at_ms": at_ms });
+        if let Some(version) = version {
+            document["version"] = serde_json::json!(version);
+        }
+        if let Some(sha256) = sha256 {
+            document["sha256"] = serde_json::json!(sha256);
+        }
+        if let Some(reason) = reason {
+            document["reason"] = serde_json::json!(reason);
+        }
+        if let Some(reason_kind) = reason_kind {
+            document["reason_kind"] = serde_json::json!(reason_kind);
+        }
+        let path = store.swap_result_path();
+        fs::create_dir_all(path.parent().expect("the result has a parent"))
+            .expect("the install directory is creatable");
+        fs::write(path, document.to_string()).expect("the supervisor's result is written");
+    }
+
+    #[test]
+    fn update_audit_closed_sets_have_exactly_the_documented_spellings() {
+        use crate::update::ReasonKind;
+
+        let events: Vec<&str> = UpdateEventName::ALL
+            .iter()
+            .map(|name| name.as_str())
+            .collect();
+        assert_eq!(events, ["update.check", "update.applied", "update.refused"]);
+        let outcomes: Vec<&str> = UpdateEventOutcome::ALL
+            .iter()
+            .map(|outcome| outcome.as_str())
+            .collect();
+        assert_eq!(outcomes, ["checked", "applied", "refused", "rolled_back"]);
+        let reasons: Vec<&str> = ReasonKind::ALL.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "none",
+                "request",
+                "signature",
+                "digest",
+                "version",
+                "health",
+                "policy",
+                "rollback",
+                "unspecified",
+            ]
+        );
+    }
+
+    #[test]
+    fn update_audit_check_writes_one_complete_row_and_no_free_text() {
+        let dir = TempDir::new("audit-check");
+        let (store, _) = store_in(&dir);
+        saved(&store);
+        let from = store.load().expect("the document loads").install.version;
+
+        store
+            .record_update_check(1_700_000_000_123, UpdateCheckTrigger::Start)
+            .expect("the check is recorded");
+
+        let rows = audit_rows(&dir);
+        assert_eq!(rows.len(), 1, "one check, one row");
+        let row = &rows[0];
+        let object = row.as_object().expect("an event is a JSON object");
+        assert_eq!(object.len(), UPDATE_EVENT_KEYS.len());
+        for key in UPDATE_EVENT_KEYS {
+            assert!(object.contains_key(key), "every row carries `{key}`");
+        }
+        assert_eq!(row["event"], "update.check");
+        assert_eq!(row["ts_ms"], 1_700_000_000_123u64);
+        assert_eq!(row["from"], from);
+        assert_eq!(row["outcome"], "checked");
+        assert_eq!(row["reason_kind"], "none");
+        assert!(row["run_id"].is_null(), "no call context is invented");
+        let text = fs::read_to_string(dir.join("data").join("events.jsonl")).unwrap();
+        assert!(
+            !text.contains("start"),
+            "the trigger is not copied as free text"
+        );
+    }
+
+    #[test]
+    fn update_audit_applied_emits_exactly_once() {
+        let dir = TempDir::new("audit-applied");
+        let (store, _) = store_in(&dir);
+        saved(&store);
+        let from = store.load().expect("the document loads").install.version;
+        let sha = "ab".repeat(32);
+        write_result_with_sha(&store, "applied", Some("2.0.4"), Some(&sha), 1_000);
+
+        let mut state = store.load().expect("the document loads");
+        assert!(store
+            .apply_swap_result(&mut state)
+            .expect("the result reads"));
+        store.save(&state).expect("the document saves");
+
+        let rows = audit_rows(&dir);
+        assert_eq!(rows.len(), 1, "one applied result, one row");
+        let row = &rows[0];
+        assert_eq!(row["event"], "update.applied");
+        assert_eq!(row["ts_ms"], 1_000u64);
+        assert_eq!(row["from"], from);
+        assert_eq!(row["to"], "2.0.4");
+        assert_eq!(row["sha256"], sha);
+        assert_eq!(row["outcome"], "applied");
+        assert_eq!(row["reason_kind"], "none");
+        assert!(row["run_id"].is_null());
+
+        let mut again = store.load().expect("the document loads");
+        assert!(!store
+            .apply_swap_result(&mut again)
+            .expect("the dedupe holds"));
+        assert_eq!(
+            audit_rows(&dir).len(),
+            1,
+            "a second reconcile emits nothing"
+        );
+    }
+
+    #[test]
+    fn update_audit_refusal_never_copies_its_free_text_reason() {
+        let dir = TempDir::new("audit-refused");
+        let (store, _) = store_in(&dir);
+        saved(&store);
+        let secret = "ghp_do_not_copy_this_token";
+        write_result_with_reason(
+            &store,
+            "refused",
+            None,
+            None,
+            Some(secret),
+            Some("signature"),
+            2_000,
+        );
+
+        let mut state = store.load().expect("the document loads");
+        assert!(store
+            .apply_swap_result(&mut state)
+            .expect("the result reads"));
+        store.save(&state).expect("the document saves");
+
+        let rows = audit_rows(&dir);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["event"], "update.refused");
+        assert_eq!(row["outcome"], "refused");
+        assert_eq!(row["reason_kind"], "signature");
+        assert!(row["sha256"].is_null());
+        let text = fs::read_to_string(dir.join("data").join("events.jsonl")).unwrap();
+        assert!(
+            !text.contains(secret),
+            "no secret or free text in the audit row"
+        );
+        assert!(
+            store.load().unwrap().last_verdict.detail.contains(secret),
+            "the free text stays in the operator-facing verdict"
+        );
+    }
+
+    #[test]
+    fn update_audit_legacy_rolled_back_result_is_honest_and_unspecified() {
+        let dir = TempDir::new("audit-rollback");
+        let (store, _) = store_in(&dir);
+        saved(&store);
+        write_result_with_sha(
+            &store,
+            "rolled_back",
+            Some("2.0.5"),
+            Some("not-a-digest"),
+            3_000,
+        );
+
+        let mut state = store.load().expect("the document loads");
+        assert!(store
+            .apply_swap_result(&mut state)
+            .expect("the result reads"));
+        store.save(&state).expect("the document saves");
+
+        let rows = audit_rows(&dir);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(
+            row["event"], "update.refused",
+            "there is no fourth event type"
+        );
+        assert_eq!(row["outcome"], "rolled_back");
+        assert_eq!(row["to"], "2.0.5");
+        assert!(row["sha256"].is_null(), "a bad digest is not a digest");
+        assert_eq!(
+            row["reason_kind"], "unspecified",
+            "legacy free text is not classified"
+        );
+    }
+
+    #[test]
+    fn update_audit_boot_claim_emits_once_and_short_circuit_emits_none() {
+        let dir = TempDir::new("audit-boot");
+        let (store, _) = store_in(&dir);
+        let mut state = saved(&store);
+        let previous = state.install.version.clone();
+        state.install.version = "2.0.9".to_owned();
+
+        assert!(store.record_version_change(&mut state, &previous, 4_000));
+        let rows = audit_rows(&dir);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["event"], "update.applied");
+        assert_eq!(rows[0]["ts_ms"], 4_000u64);
+        assert_eq!(rows[0]["from"], previous);
+        assert_eq!(rows[0]["to"], "2.0.9");
+        assert_eq!(rows[0]["outcome"], "applied");
+        assert_eq!(rows[0]["reason_kind"], "none");
+        assert!(
+            rows[0]["sha256"].is_null(),
+            "a boot claim has no measured digest"
+        );
+
+        let mut state = store.load().expect("the document loads");
+        assert!(!store.record_version_change(&mut state, "2.0.9", 5_000));
+        assert_eq!(audit_rows(&dir).len(), 1, "an early return emits nothing");
+    }
+
+    #[test]
+    fn update_audit_tail_filters_prefix_and_limit() {
+        let dir = TempDir::new("audit-tail");
+        let (store, _) = store_in(&dir);
+        saved(&store);
+        store
+            .record_update_check(1_000, UpdateCheckTrigger::Start)
+            .unwrap();
+        store
+            .record_update_check(2_000, UpdateCheckTrigger::Schedule)
+            .unwrap();
+        let path = dir.join("data").join("events.jsonl");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("not json at all\n");
+        fs::write(&path, text).unwrap();
+
+        let all = store.tail_events(10).expect("the generic tail still works");
+        assert_eq!(all.len(), 3, "a non-JSON line survives as text");
+        assert_eq!(
+            all[2],
+            serde_json::Value::String("not json at all".to_owned())
+        );
+
+        let updates = store
+            .tail_update_events("update.", 1)
+            .expect("the filtered tail reads");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["ts_ms"], 2_000u64);
+        let none = store
+            .tail_update_events("repair.", 10)
+            .expect("a foreign prefix reads");
+        assert!(none.is_empty());
     }
 }

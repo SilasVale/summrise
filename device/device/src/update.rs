@@ -575,6 +575,55 @@ impl SwapOutcome {
     }
 }
 
+/// The closed set of machine-readable reason kinds the device will put in an audit row.
+///
+/// This mirrors the launcher's vocabulary by spelling, not by type: the device cannot depend on the
+/// launcher in production. An unrecognised code in a result is a parse error for this field alone,
+/// so the audit can never carry a kind outside the set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonKind {
+    None,
+    Request,
+    Signature,
+    Digest,
+    Version,
+    Health,
+    Policy,
+    Rollback,
+    Unspecified,
+}
+
+impl ReasonKind {
+    /// The whole vocabulary, in one place, for the closed-set contract test.
+    #[cfg(test)]
+    pub const ALL: [Self; 9] = [
+        Self::None,
+        Self::Request,
+        Self::Signature,
+        Self::Digest,
+        Self::Version,
+        Self::Health,
+        Self::Policy,
+        Self::Rollback,
+        Self::Unspecified,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Request => "request",
+            Self::Signature => "signature",
+            Self::Digest => "digest",
+            Self::Version => "version",
+            Self::Health => "health",
+            Self::Policy => "policy",
+            Self::Rollback => "rollback",
+            Self::Unspecified => "unspecified",
+        }
+    }
+}
+
 /// The supervisor's answer, as `<install>/swap.result.json` carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
