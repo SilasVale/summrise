@@ -498,21 +498,21 @@ const terminalSelected = { selected: true, ...visible };
 const browserSelected = { selected: true, ...visible };
 const filesSelected = { selected: true, ...visible };
 const oneSelectedSessionOption = {
-  role: 'option', parentRole: 'combobox', parentName: 'Session', selected: true, ...visible, count: 1,
+  role: 'option', parentRole: 'combobox', parentName: 'Activity filter', selected: true, ...visible, count: 1,
 };
-const machineSelected = { role: 'option', name: 'Machine work', selected: true, ...visible };
+const machineSelected = { role: 'option', name: 'Unattributed work', selected: true, ...visible };
 const commonRequired = [
   { role: 'main', count: 1, ...visible },
   { role: 'heading', name: 'This machine', level: 1, count: 1, ...visible },
   { role: 'region', name: 'AI activity', count: 1, ...visible },
   { role: 'region', name: 'Live view', count: 1, ...visible },
-  { role: 'combobox', name: 'Session', count: 1, ...visible },
+  { role: 'combobox', name: 'Activity filter', count: 1, ...visible },
   { role: 'tablist', name: 'Live resource', count: 1, ...visible },
   { role: 'tab', name: 'Terminal', disabled: false, ...visible },
   { role: 'tab', name: 'Browser', disabled: false, ...visible },
   { role: 'tab', name: 'Files', selected: false, disabled: false, ...visible },
   { role: 'tab', name: 'Operations', selected: false, disabled: false, ...visible },
-  { role: 'button', name: 'Follow current', pressed: true, ...visible },
+  { role: 'button', name: 'Following live', pressed: true, ...visible },
   { role: 'status', name: 'Live', live: 'polite', count: 1, ...visible },
 ];
 const auditNotes = Object.freeze({

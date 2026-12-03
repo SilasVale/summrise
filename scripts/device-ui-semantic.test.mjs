@@ -284,14 +284,14 @@ function captureFixtureDocument() {
   const main = element('main', { id: 'content', tabindex: '-1', 'data-semantic-id': 'panel-main' },
     element('h1', {}, text('This machine')),
     element('section', { 'aria-label': 'AI activity' },
-      element('label', { for: 'session-select' }, text('Session')),
+      element('label', { for: 'session-select' }, text('Activity filter')),
       element('select', { id: 'session-select' },
-        element('option', { value: 'machine', selected: true }, text('Machine work')),
+        element('option', { value: 'machine', selected: true }, text('Unattributed work')),
         element('option', { value: 'session-current' }, text('pty session-current'))),
       element('p', { role: 'alert' }, text('Session missing is not in this workspace window. No other Session was substituted.'))),
     element('section', { 'aria-label': 'Live view' },
       element('span', { id: 'workspace-status', role: 'status', 'aria-live': 'polite' }, text('Live')),
-      element('button', { id: 'follow-current', 'aria-pressed': 'true' }, text('Follow current')),
+      element('button', { id: 'follow-current', 'aria-pressed': 'true' }, text('Following live')),
       element('div', { role: 'tablist', 'aria-label': 'Live resource' },
         element('button', { id: 'terminal-tab', role: 'tab', 'aria-selected': 'true' }, text('Terminal')),
         element('button', { id: 'browser-tab', role: 'tab', 'aria-selected': 'false' }, text('Browser')),
@@ -356,11 +356,11 @@ test('serialized capture is self-contained and computes semantic identity, names
   assert.deepEqual(checkDeviceUiSemanticTree(tree), { failures: [] });
   assert.deepEqual(tree.route, { path: '/__ui-fixtures/panel-normal', hash: '#machine-details' });
   assert.deepEqual(tree.viewport, { width: 1280, height: 900 });
-  assert.deepEqual(tree.focus, { id: 'follow-current', role: 'button', name: 'Follow current' });
+  assert.deepEqual(tree.focus, { id: 'follow-current', role: 'button', name: 'Following live' });
 
   const byId = id => tree.nodes.find(item => item.id === id);
   assert.equal(byId('panel-main').role, 'main', 'data-semantic-id precedes the DOM id');
-  assert.equal(byId('session-select').name, 'Session');
+  assert.equal(byId('session-select').name, 'Activity filter');
   assert.equal(byId('session-select').parentId, tree.nodes.find(item => item.role === 'region' && item.name === 'AI activity').id);
   assert.equal(byId('workspace-status').live, 'polite');
   assert.equal(byId('follow-current').selected, null, 'aria-pressed does not overload selection');
@@ -374,7 +374,7 @@ test('serialized capture is self-contained and computes semantic identity, names
   assert.equal(byId('browser-pane').hidden, true);
   assert.equal(byId('browser-pane').name, '', 'hidden subtrees contribute no text');
   assert.equal(tree.nodes.find(item => item.role === 'heading' && item.name === 'This machine').level, 1);
-  assert.equal(tree.nodes.find(item => item.role === 'option' && item.name === 'Machine work').selected, true);
+  assert.equal(tree.nodes.find(item => item.role === 'option' && item.name === 'Unattributed work').selected, true);
   assert.equal(tree.nodes.find(item => item.role === 'region' && item.name === 'AI activity').parentId, 'panel-main');
 });
 
@@ -616,10 +616,10 @@ function panelTree({ view = 'terminal', selection = 'current', audit = 'normal' 
     node('content', 'main', '', {}, null),
     node('page-heading', 'heading', 'This machine', { level: 1 }),
     node('workspace-events', 'region', 'AI activity'),
-    node('session-select', 'combobox', 'Session'),
+    node('session-select', 'combobox', 'Activity filter'),
     node('workspace-live', 'region', 'Live view'),
     node('workspace-status', 'status', 'Live', { live: 'polite' }),
-    node('follow-current', 'button', 'Follow current', { pressed: true, focusable: true }),
+    node('follow-current', 'button', 'Following live', { pressed: true, focusable: true }),
     node('live-tabs', 'tablist', 'Live resource'),
     node('terminal-tab', 'tab', 'Terminal', { selected: !browser && !files && !operations, focusable: true }),
     node('browser-tab', 'tab', 'Browser', { selected: browser, focusable: true }),
@@ -631,12 +631,12 @@ function panelTree({ view = 'terminal', selection = 'current', audit = 'normal' 
     node('operations-pane', 'tabpanel', operations ? 'Operations' : '', { hidden: !operations }),
   ];
   if (selection === 'current') {
-    nodes.push(node('machine-option', 'option', 'Machine work', { selected: false }, 'session-select'));
+    nodes.push(node('machine-option', 'option', 'Unattributed work', { selected: false }, 'session-select'));
     nodes.push(node('current-option', 'option', 'pty session-current', { selected: true }, 'session-select'));
   } else if (selection === 'machine') {
-    nodes.push(node('machine-option', 'option', 'Machine work', { selected: true }, 'session-select'));
+    nodes.push(node('machine-option', 'option', 'Unattributed work', { selected: true }, 'session-select'));
   } else if (selection === 'missing') {
-    nodes.push(node('machine-option', 'option', 'Machine work', { selected: false }, 'session-select'));
+    nodes.push(node('machine-option', 'option', 'Unattributed work', { selected: false }, 'session-select'));
     nodes.push(node('missing-option', 'option', 'Missing session missing-current', { selected: true }, 'session-select'));
     nodes.push(node('missing-alert', 'alert', 'Session missing-current is not in this workspace window. No other Session was substituted.', { live: 'assertive' }));
   }
@@ -869,7 +869,7 @@ test('Terminal, Browser, and Files tab selection is mutually exclusive in every 
   }
 });
 
-test('Follow current pressed state is required independently of tab selection', () => {
+test('Following live pressed state is required independently of tab selection', () => {
   for (const [name, expectation, makeTree] of presetCases) {
     const tree = makeTree();
     tree.nodes.find(item => item.id === 'follow-current').pressed = false;

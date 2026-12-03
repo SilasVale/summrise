@@ -8042,7 +8042,8 @@ mod tests {
                     assert!(html.contains("id=\"follow-current\""));
                 }
                 "panel-workspace-machine" => {
-                    assert!(html.contains("Machine work"));
+                    assert!(html.contains("Unattributed work"));
+                    assert!(html.contains("<h3>Showing: unattributed work</h3>"));
                     assert!(!html.contains("data-session=\"session-fixture-current\""));
                 }
                 "panel-workspace-empty" => {
