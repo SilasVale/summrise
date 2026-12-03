@@ -454,11 +454,156 @@ pub(crate) const MACOS_V2_LAYOUT: &str = r##"
 }
 "##;
 
+/// R10-40 final design: flat sidebar, S5 "White + Soft Card", light terminal, pinned footer and
+/// macOS hierarchy. This sheet is appended last so it wins the cascade without deleting the earlier
+/// rules that other surfaces and tests still rely on. Dark values are restored inside their own
+/// `prefers-color-scheme: dark` block: light is the only authored palette.
+pub(crate) const FINAL_S5: &str = r##"
+@media (prefers-color-scheme: light) {
+  body.local-workspace {
+    --bg:#fff; --panel:#fff; --panel-2:#fff; --panel-3:#fafafa; --sidebar:#fff;
+    --ink:#1d1d1f; --muted:#6e6e73; --faint:#8b8b90;
+    --line:#ececf0; --line-strong:#d9d9de; --line-soft:#ececf0;
+    --card-radius:20px;
+    --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 #fff;
+    --accent:#1d1d1f; --accent-hover:#1d1d1f; --accent-solid:#1d1d1f; --accent-fg:#fff;
+    --accent-soft:#f5f5f7; --accent-on-soft:#1d1d1f; --focus-ring:#1d1d1f;
+    --sidebar-selected:#fff; --nav-hover:rgba(0,0,0,.045);
+    --ok:#1a7138; --warn:#7d5800; --danger:#a52a22;
+    --term-bg:#fff; --term-canvas:#fff; --term-ink:#1d1d1f; --term-fg:#1d1d1f;
+    --term-muted:#6e6e73; --term-border:#ececf0; --term-cta-bg:#fff; --term-cta-hover:#f5f5f7;
+    --term-cta-border:#d9d9de; --term-green:#1a7f37; --term-red:#c0392b;
+    --term-blue:#0b62c4; --term-yellow:#8a5a00;
+    background:#fff;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  body.local-workspace {
+    --bg:#1c1c1e; --panel:#2c2c2e; --panel-2:#3a3a3c; --panel-3:#333335; --sidebar:#1c1c1e;
+    --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
+    --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
+    --shadow:0 8px 30px rgba(0,0,0,.34), 0 2px 8px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.05);
+    --accent:#f5f5f7; --accent-hover:#f5f5f7; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
+    --accent-soft:#3a3a3c; --accent-on-soft:#f5f5f7; --focus-ring:#f5f5f7;
+    --sidebar-selected:#3a3a3c; --nav-hover:rgba(255,255,255,.06);
+    --term-bg:#1e1f22; --term-canvas:#1e1f22; --term-ink:#d4d4d4; --term-fg:#d4d4d4;
+    --term-muted:#98989d; --term-border:#333437; --term-cta-bg:#3a3a3c; --term-cta-hover:#48484a;
+    --term-cta-border:#545458; --term-green:#4ec993; --term-red:#ff7b72;
+    --term-blue:#6cb6ff; --term-yellow:#e3b341;
+  }
+}
+/* Flat sidebar: identity is a card, not a link; the four views are the only navigation. */
+.final-machine-card { margin:0 0 18px; padding:16px; border:1px solid var(--line); border-radius:10px; background:var(--panel); box-shadow:var(--shadow); }
+.final-machine-card .card-title { margin:0 0 6px; font-size:13px; font-weight:650; }
+.final-machine-card .card-running { display:flex; align-items:center; gap:6px; margin:0 0 5px; color:var(--ok); font-size:12px; font-weight:600; }
+.final-machine-card .card-running::before { content:''; width:8px; height:8px; border-radius:50%; background:var(--ok); }
+.final-machine-card .card-version { display:inline-block; padding:2px 7px; border-radius:9px; background:var(--accent-soft); color:var(--accent-on-soft); font-size:11px; font-weight:600; }
+.final-machine-card .card-scope { margin:5px 0 0; color:var(--muted); font-size:11px; }
+.final-nav a { min-height:34px; border-radius:8px; font-size:13px; }
+.final-nav a[aria-current="page"] { position:relative; background:#fff; border:1px solid #1d1d1f; color:#1d1d1f; font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.06); }
+.final-nav a[aria-current="page"]::before { content:''; position:absolute; left:0; top:7px; bottom:7px; width:2px; border-radius:2px; background:#1d1d1f; }
+.final-copy { display:block; width:100%; min-height:32px; margin:12px 0 0; padding:6px 10px; border:0; border-top:1px solid var(--line); background:transparent; color:var(--muted); font-size:11.5px; text-align:left; cursor:pointer; }
+.final-copy:hover { color:var(--ink); }
+/* One page head, one primary action; no repeated runtime metadata. */
+.final-head { justify-content:space-between; }
+.final-head h1 { margin:0; font-size:22px; font-weight:650; letter-spacing:-.02em; }
+.final-head .head-meta { display:flex; align-items:center; gap:8px; }
+.final-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--line); border-radius:11px; color:var(--muted); font-size:11px; }
+.final-pill .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
+.final-view { display:grid; gap:14px; max-width:980px; }
+.final-view[hidden] { display:none !important; }
+.final-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
+.final-card > h2, .final-card > h3 { margin:0 0 8px; font-size:15px; font-weight:650; }
+.final-card > p { margin:0 0 8px; color:var(--muted); font-size:12.5px; }
+.final-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.final-stat { padding:12px 14px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
+.final-stat .label { margin:0 0 4px; color:var(--muted); font-size:11px; }
+.final-stat .value { margin:0; color:var(--ink); font-size:16px; font-weight:650; }
+.final-attention { display:grid; gap:8px; }
+.final-attention-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid var(--line-soft); font-size:12.5px; }
+.final-attention-row:last-child { border-bottom:0; }
+.final-empty { display:grid; justify-items:center; gap:7px; padding:20px 12px; text-align:center; }
+.final-empty::before { content:''; width:34px; height:34px; border-radius:50%; background:var(--accent-soft); }
+.final-empty p { max-width:34em; margin:0; color:var(--muted); font-size:12px; line-height:1.45; }
+.final-btn, .local-workspace .final-btn { min-height:32px; padding:6px 14px; border:1px solid #1d1d1f; border-radius:9px; background:#1d1d1f; color:#fff; font-size:12px; font-weight:600; text-decoration:none; cursor:pointer; }
+.final-btn.secondary, .local-workspace .final-btn.secondary { background:#fff; border-color:#d9d9de; color:#1d1d1f; }
+.final-link { color:var(--accent); font-size:12px; text-decoration:none; }
+/* Work: master-detail with one protagonist. */
+.final-master-detail { display:grid; grid-template-columns:300px minmax(0,1fr); align-items:start; gap:14px; }
+.final-master-detail > * { min-width:0; }
+.final-detail { padding:18px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
+.final-detail .crumb { margin:0 0 6px; color:var(--muted); font-size:11px; }
+/* Live: one full-width tool, a light terminal and a compact session rail. */
+.final-live .workspace-live { border:0; background:transparent; box-shadow:none; }
+.final-live .term-surface { padding:0; border:1px solid var(--term-border); border-radius:var(--card-radius); background:var(--term-bg); box-shadow:var(--shadow); overflow:hidden; }
+.final-live .term-host { height:186px !important; min-height:186px !important; border:0 !important; border-radius:0; padding:12px; background:var(--term-bg); color:var(--term-ink); }
+.final-live .term-host:empty { height:186px !important; }
+.final-live .term-host:empty::before { content:none; }
+.final-live .term-empty-label { color:var(--term-fg); font-size:13px; }
+.final-live .term-empty-label::before { filter:none; }
+.final-live .term-empty-hint { color:var(--term-muted); }
+.final-live .term-empty-cta { background:var(--term-cta-bg); border-color:var(--term-cta-border); color:var(--term-ink); }
+.final-live .xterm, .final-live .xterm-viewport, .final-live .xterm-screen { background:var(--term-bg) !important; color:var(--term-ink) !important; }
+.final-live .xterm .xterm-foreground-green { color:var(--term-green) !important; }
+.final-live .xterm .xterm-foreground-red { color:var(--term-red) !important; }
+.final-live .xterm .xterm-foreground-blue { color:var(--term-blue) !important; }
+.final-live .xterm .xterm-foreground-yellow { color:var(--term-yellow) !important; }
+.final-session-rail { display:flex; flex-wrap:wrap; gap:8px; min-height:32px; padding:8px 10px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
+.final-session-rail .rail-item { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:4px 10px; border:1px solid var(--line); border-radius:8px; color:var(--muted); font-size:12px; text-decoration:none; }
+.final-session-rail .rail-item .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
+.final-term-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.final-term-tools .term-serial-fields { display:flex; flex-wrap:wrap; gap:8px; }
+/* Machine: grouped rows with disclosure, macOS System Settings style. */
+.final-settings { border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); overflow:hidden; }
+.final-settings > .local-nav-label { margin:14px 14px 6px; }
+.settings-row { border-top:1px solid var(--line-soft); }
+.settings-row:first-of-type { border-top:0; }
+.settings-row > summary { display:grid; grid-template-columns:30px minmax(0,1fr) auto 18px; align-items:center; gap:11px; min-height:58px; padding:10px 14px; list-style:none; cursor:pointer; }
+.settings-row > summary::-webkit-details-marker { display:none; }
+.settings-row > summary .row-icon { display:grid; place-items:center; width:30px; height:30px; border-radius:7px; background:var(--accent-soft); }
+.settings-row > summary .row-title { min-width:0; font-size:13px; font-weight:650; }
+.settings-row > summary .row-title small { display:block; overflow:hidden; color:var(--muted); font-size:11.5px; font-weight:400; text-overflow:ellipsis; white-space:nowrap; }
+.settings-row > summary .chevron { color:var(--faint); font-size:20px; transition:transform .15s ease; }
+.settings-row[open] > summary { background:var(--panel-2); }
+.settings-row[open] > summary .chevron { transform:rotate(90deg); }
+.settings-row-body { padding:4px 14px 15px 55px; border-top:1px solid var(--line-soft); }
+.settings-row-body .machine-detail-grid { display:grid; gap:12px; }
+.settings-row-body .machine-detail-section { padding:0; border:0; }
+/* Mobile: bottom 4-tab bar, 12px floor, 32px targets, no overflow. */
+.final-mobile-summary { display:none; }
+.local-tabbar { display:none; }
+@media (max-width:700px) {
+  body.local-workspace { overflow-x:hidden; }
+  .local-sidebar, .local-mobile-menu { display:none; }
+  .final-mobile-summary { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:8px; min-height:56px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  .final-mobile-summary svg { width:26px; height:26px; }
+  .final-mobile-summary .name { font-size:12.5px; font-weight:600; }
+  .final-mobile-summary .card-version { font-size:9.5px; }
+  .final-mobile-summary .card-scope { font-size:10px; }
+  .local-workspace main { padding-bottom:96px; font-size:12px; }
+  .final-head h1 { font-size:19px; }
+  .final-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .final-master-detail { grid-template-columns:minmax(0,1fr); }
+  .final-card, .final-detail { padding:14px; }
+  .final-attention-row { flex-wrap:wrap; }
+  .local-tabbar { position:fixed; right:0; bottom:0; left:0; z-index:30; display:grid; grid-template-columns:repeat(4,1fr); min-height:calc(64px + env(safe-area-inset-bottom,0px)); padding-bottom:env(safe-area-inset-bottom,0px); border-top:1px solid var(--line); background:var(--panel); }
+  .local-tabbar a { display:grid; place-items:center; gap:2px; min-height:64px; border-radius:8px; color:var(--muted); font-size:10.5px; text-decoration:none; }
+  .local-tabbar a .tab-icon { font-size:18px; line-height:1; }
+  .local-tabbar a[aria-current="page"] { background:var(--accent-soft); color:var(--accent-on-soft); font-weight:600; }
+  .settings-row > summary { grid-template-columns:30px minmax(0,1fr) 18px; min-height:54px; padding:9px 11px; }
+  .settings-row > summary .row-status { display:none; }
+  .settings-row-body { padding:4px 11px 14px 11px; }
+  .final-live .term-host, .final-live .term-host:empty { height:124px !important; min-height:124px !important; }
+}
+@media (prefers-reduced-motion:reduce) { .settings-row > summary .chevron { transition:none; } }
+"##;
+
 /// Canonical UI prefix, shared device presentation, this surface's components, V2 tokens, then
-/// the recommended layout. Cascade order is part of the contract: every override must come last.
+/// the recommended layout and the final S5 layer. Cascade order is part of the contract: every
+/// override must come last.
 fn style_sheet() -> String {
     let base = format!("{COMPONENTS}{}", panel_workspace::WORKSPACE_COMPONENTS);
-    summrise_ui::style(&format!("{base}{MACOS_V2}{MACOS_V2_LAYOUT}"))
+    summrise_ui::style(&format!("{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}"))
 }
 
 /// The brand mark, the same SVG every surface of the product shows. It is markup, not data.
@@ -728,20 +873,47 @@ pub(crate) fn page(
     requested_session: Option<&str>,
     source_boot: &str,
 ) -> Markup {
-    render(facts, None, requested_session, source_boot)
+    page_with_view(facts, requested_session, None, source_boot)
+}
+
+/// The same plain read with a server-selected first-class view (`?view=`).
+pub(crate) fn page_with_view(
+    facts: &PanelFacts,
+    requested_session: Option<&str>,
+    view: Option<&str>,
+    source_boot: &str,
+) -> Markup {
+    render_with_view(facts, None, requested_session, view, source_boot)
 }
 
 /// The same page with the enrollment form's outcome inside Machine details.
 ///
 /// A failed enrollment is not an error page: the operator still needs the workspace and the form, so
 /// the banner is a variant of the page rather than a response that replaces it.
+#[allow(dead_code)] // Kept as the stable render entry used by the render tests.
 pub(crate) fn enroll_result(
     facts: &PanelFacts,
     outcome: EnrollOutcome,
     requested_session: Option<&str>,
     source_boot: &str,
 ) -> Markup {
-    render(facts, Some(&outcome), requested_session, source_boot)
+    enroll_result_with_view(facts, outcome, requested_session, None, source_boot)
+}
+
+/// An enrollment outcome always lands on Machine, where the form lives.
+pub(crate) fn enroll_result_with_view(
+    facts: &PanelFacts,
+    outcome: EnrollOutcome,
+    requested_session: Option<&str>,
+    view: Option<&str>,
+    source_boot: &str,
+) -> Markup {
+    let view = if view.is_none() {
+        Some("machine")
+    } else {
+        view
+    };
+    render_with_view(facts, Some(&outcome), requested_session, view, source_boot)
 }
 
 /// The status-bar channel is a proper term for a signed build; an unsigned checkout is never
@@ -768,32 +940,232 @@ fn build_title(facts: &PanelFacts) -> String {
     }
 }
 
+/// The four first-class views. Anything else (legacy anchors, the old `?session=` alone, an
+/// unknown name) resolves to Overview; the JSON/Session contract is untouched by this choice.
+fn final_view(requested: Option<&str>) -> &'static str {
+    match requested.unwrap_or("overview") {
+        "work" | "activity" | "history" => "work",
+        "live" | "terminal" => "live",
+        "machine" | "machine-details" | "settings" => "machine",
+        _ => "overview",
+    }
+}
+
+fn view_href(view: &str, session: Option<&str>) -> String {
+    match session {
+        Some(id) if !id.is_empty() => format!("/panel?view={view}&session={id}"),
+        _ => format!("/panel?view={view}"),
+    }
+}
+
+/// Flat sidebar: the machine is an identity card (never a link), the four views are the only
+/// navigation, and diagnostics is a plain text action inside the same nav surface.
+fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Markup {
+    let names = [
+        ("overview", "Overview"),
+        ("work", "Work"),
+        ("live", "Live"),
+        ("machine", "Machine"),
+    ];
+    let icons = ["O", "W", "L", "M"];
+    let links = html! {
+        @for ((name, label), icon) in names.iter().zip(icons.iter()) {
+            a href=(view_href(name, session)) data-machine-view=(name)
+                aria-current=[(*name == view).then_some("page")] {
+                span class="local-nav-icon" aria-hidden="true" { (icon) }
+                span class="local-nav-text" { (label) }
+            }
+        }
+    };
+    html! {
+        a class="device-skip" href="#content" { "Skip to content" }
+        aside class="local-sidebar" aria-label="This machine workspace" {
+            div class="local-brand" { (PreEscaped(BRAND_MARK)) span class="local-brand-name" { "Summrise" } }
+            div class="final-machine-card" {
+                p class="card-title" { "This machine" }
+                p class="card-running" { "Running" }
+                span class="card-version" { "v" (facts.version) " · " (channel_label(facts)) }
+                p class="card-scope" { "loopback only" }
+            }
+            p class="local-nav-label" { "Workspace" }
+            nav class="local-nav final-nav" aria-label="Local navigation" { (&links) }
+            button id="nav-copy" class="final-copy" type="button" data-copy="diagnostics"
+                data-status="copy-status" data-label="Copy diagnostics"
+                data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
+                "Copy diagnostics"
+            }
+            span class="copy-status" id="copy-status" role="status" {}
+        }
+        div class="final-mobile-summary" {
+            (PreEscaped(BRAND_MARK))
+            span class="name" { "This machine" }
+            span class="card-version" { "v" (facts.version) " · " (channel_label(facts)) }
+            span class="card-scope" { "Running · loopback only" }
+        }
+        nav class="local-tabbar" aria-label="Views" {
+            @for ((name, label), icon) in names.iter().zip(icons.iter()) {
+                a href=(view_href(name, session)) data-machine-view=(name)
+                    aria-current=[(*name == view).then_some("page")] {
+                    span class="tab-icon" aria-hidden="true" { (icon) }
+                    (label)
+                }
+            }
+        }
+    }
+}
+
+/// L1: one title and at most one global affordance. Machine state stays in the sidebar card.
+fn final_head(view: &str, session: Option<&str>) -> Markup {
+    let (title, action) = match view {
+        "work" => (
+            "Work",
+            html! {
+                span class="final-pill" role="status" {
+                    span class="dot" aria-hidden="true" {}
+                    "Following live · on"
+                }
+            },
+        ),
+        "live" => ("Live", html! {}),
+        "machine" => ("Machine", html! {}),
+        _ => ("Overview", html! {}),
+    };
+    let _ = session;
+    html! {
+        header class="topbar local-topbar final-head" {
+            h1 { (title) }
+            div class="head-meta" { (action) }
+        }
+    }
+}
+
+/// Overview: a runtime strip, exactly two attention items and one call to action. It never repeats
+/// the detail that Machine owns, and it never prints the dev binary's raw facts.
+fn overview_view(facts: &PanelFacts, session: Option<&str>) -> Markup {
+    let linked = facts
+        .console_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .is_some();
+    let calls = facts.audit.as_ref().map(Vec::len).unwrap_or(0);
+    html! {
+        div class="final-strip" aria-label="Runtime summary" {
+            div class="final-stat" { p class="label" { "Runtime" } p class="value" { "Running" } }
+            div class="final-stat" { p class="label" { "Version" } p class="value" { "v" (facts.version) " · " (channel_label(facts)) } }
+            div class="final-stat" { p class="label" { "Console" } p class="value" {
+                @if linked { "Linked" } @else { "Not linked" }
+            } }
+            div class="final-stat" { p class="label" { "Calls" } p class="value" { (calls) " recorded" } }
+        }
+        section class="final-card" aria-labelledby="overview-attention" {
+            h2 id="overview-attention" { "Needs your attention" }
+            div class="final-attention" {
+                @if linked {
+                    div class="final-attention-row" {
+                        span { "Console link is active." }
+                        a class="final-btn" href=(facts.console_url.as_deref().unwrap_or_default()) target="_blank" rel="noopener noreferrer" { "Open console" }
+                    }
+                } @else {
+                    div class="final-attention-row" {
+                        span { "This machine is not linked to a console." }
+                        a class="final-btn" href="/panel?view=machine#enroll-form" { "Enroll this machine" }
+                    }
+                }
+                div class="final-attention-row" {
+                    span { "Update status has not been checked yet." }
+                    a class="final-btn secondary" href="/panel?view=machine#updates" { "Check now" }
+                }
+            }
+        }
+        section class="final-card" aria-labelledby="overview-running" {
+            h2 id="overview-running" { "What's running now" }
+            div class="final-empty" {
+                p { "No call has been recorded on this machine yet." }
+                a class="final-btn" href=(view_href("live", session)) { "Open Live view" }
+            }
+        }
+    }
+}
+
+/// Work: a master-detail surface. The activity list is the master; the detail is one object.
+fn work_view(
+    facts: &PanelFacts,
+    projected: &panel_workspace::WorkspaceView,
+    requested: Option<&str>,
+) -> Markup {
+    html! {
+        div class="final-master-detail" {
+            (panel_workspace::activity(facts, projected, requested))
+            section class="final-detail" aria-label="Selected work" {
+                p class="crumb" { "Work / Sessions" }
+                h2 { "No Session selected" }
+                div class="final-empty" {
+                    p { "Choose a Session on the left to see its calls and evidence." }
+                }
+                h3 { "Evidence · 0 items" }
+                p class="hint" { "The full ledger stays at " a href="/activity" { "/activity" } "." }
+            }
+        }
+    }
+}
+
+/// Live: one full-width tool at a time, with a compact pty/serial rail. Terminal is the default.
+fn live_view_final(terminal: Markup, selected: Option<&str>, initial: &str) -> Markup {
+    html! {
+        div class="final-live" data-session=[selected] {
+            (panel_workspace::live_view(selected, initial, terminal))
+        }
+    }
+}
+
+/// Machine: one grouped settings container. Raw facts stay inside this disclosure, never on the
+/// other three views.
+fn machine_view_final(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Markup {
+    html! {
+        div class="final-settings" {
+            p class="local-nav-label" { "This machine · settings" }
+            (machine_details(facts, outcome))
+        }
+    }
+}
+
+#[allow(dead_code)] // Kept as the stable render entry used by the render tests.
 fn render(
     facts: &PanelFacts,
     outcome: Option<&EnrollOutcome>,
     requested: Option<&str>,
     source_boot: &str,
 ) -> Markup {
-    let view = panel_workspace::project(
+    render_with_view(facts, outcome, requested, None, source_boot)
+}
+
+fn render_with_view(
+    facts: &PanelFacts,
+    outcome: Option<&EnrollOutcome>,
+    requested: Option<&str>,
+    view_param: Option<&str>,
+    source_boot: &str,
+) -> Markup {
+    let view = final_view(view_param);
+    let projected = panel_workspace::project(
         facts,
         requested,
         panel_workspace::WORKSPACE_EVENTS,
         source_boot,
     );
-    let selected_terminal = panel_workspace::terminal_session(&view, requested);
-    let initial_view = view
+    let selected_terminal = panel_workspace::terminal_session(&projected, requested);
+    // Terminal is the default tool; a recorded browser event still honours SSR first paint.
+    let initial_view = if projected
         .events
         .first()
-        .map(|event| {
-            if event.tool.starts_with("browser.") {
-                "browser"
-            } else {
-                "terminal"
-            }
-        })
-        .unwrap_or("terminal");
+        .map(|event| event.tool.starts_with("browser."))
+        .unwrap_or(false)
+    {
+        "browser"
+    } else {
+        "terminal"
+    };
     let terminal = terminal_panel(facts);
-    let machine = machine_details(facts, outcome);
 
     html! {
         (DOCTYPE)
@@ -806,20 +1178,22 @@ fn render(
                 link rel="stylesheet" href="/panel/xterm.css";
                 style { (PreEscaped(style_sheet())) }
             }
-            body class="app local-workspace" {
-                (summrise_ui::device_navigation(summrise_ui::DevicePage::Machine, html! { (PreEscaped(BRAND_MARK)) }))
+            body class="app local-workspace" data-machine-view=(view) {
+                (panel_navigation(facts, view, requested))
                 div class="local-workspace-body" {
-                    header class="topbar local-topbar" {
-                        div class="local-breadcrumb" { span { "Local workspace" } span aria-hidden="true" { "/" } strong { "This machine" } }
-                    }
+                    (final_head(view, requested))
                     main id="content" tabindex="-1" {
-                        (panel_workspace::hero(facts))
-                        div class="workspace-shell" {
-                            div class="workspace-layout" {
-                                (panel_workspace::activity(facts, &view, requested))
-                                (panel_workspace::live_view(selected_terminal.as_deref(), initial_view, terminal))
-                            }
-                            (machine)
+                        div class="final-view" data-view-pane="overview" hidden[view != "overview"] {
+                            (overview_view(facts, requested))
+                        }
+                        div class="final-view" data-view-pane="work" hidden[view != "work"] {
+                            (work_view(facts, &projected, requested))
+                        }
+                        div class="final-view" data-view-pane="live" hidden[view != "live"] {
+                            (live_view_final(terminal, selected_terminal.as_deref(), initial_view))
+                        }
+                        div class="final-view" data-view-pane="machine" hidden[view != "machine"] {
+                            (machine_view_final(facts, outcome))
                         }
                     }
                     footer class="statusbar" {
@@ -855,11 +1229,22 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                 h3 { "Terminal" }
                 p class="hint" { "Open a pty or a serial line on this machine. Loopback only; a session does not survive a device restart." }
             }
-            div class="term-controls" {
+            div class="term-controls final-term-tools" {
                 div class="term-new" role="group" aria-label="New terminal session" {
-                    button id="term-pty" class="btn-secondary" type="button" { "New pty" }
+                    button id="term-pty" class="btn-secondary" type="button" { "New terminal" }
+                    label class="sr-only" for="term-attach-select" { "Choose a live session" }
+                    select id="term-attach-select" aria-label="Live sessions" disabled[facts.sessions.is_empty()] {
+                        @if facts.sessions.is_empty() {
+                            option value="" { "No live session" }
+                        } @else {
+                            @for session in &facts.sessions {
+                                option value=(session.id) { (session.kind) " " (session.id) " · " (session.holder) }
+                            }
+                        }
+                    }
+                    button id="term-attach" class="btn-secondary" type="button" disabled[facts.sessions.is_empty()] { "Attach session" }
                     details id="term-serial-details" class="term-serial-details" {
-                        summary { "Advanced serial settings" }
+                        summary { "Open serial…" }
                         div class="term-serial-fields" role="group" aria-label="New serial session" {
                             div class="term-field" {
                                 label for="term-port" { "Serial port" }
@@ -869,7 +1254,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                                 label for="term-baud" { "Baud rate" }
                                 input id="term-baud" type="number" placeholder="115200" value="115200" aria-label="Baud rate" title="Baud rate";
                             }
-                            button id="term-serial" class="btn-secondary" type="button" { "New serial" }
+                            button id="term-serial" class="btn-secondary" type="button" { "Open serial" }
                         }
                     }
                 }
@@ -878,24 +1263,25 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
             div class="term-surface" {
                 div id="term-host" class="term-host" {}
                 div class="term-empty" {
-                    p class="term-empty-label" { "No session attached" }
-                    p class="term-empty-hint" { "Open a pty or serial line to start." }
-                    button id="term-empty-pty" class="term-empty-cta btn-secondary" type="button" { "New pty" }
+                    p class="term-empty-label" { "No pty or serial session is attached." }
+                    p class="term-empty-hint" { "Open a terminal or a serial line to start." }
+                    button id="term-empty-pty" class="term-empty-cta btn-secondary" type="button" { "New terminal" }
                 }
             }
-            p class="hint" id="term-status" role="status" { "Attaches to the selected Session." }
+            p class="hint" id="term-status" role="status" { "Uses the selected Session." }
             button id="term-retry" type="button" hidden { "Retry terminal list" }
-            div id="terminal-sessions" class="term-sessions hint" {
+            div id="terminal-sessions" class="term-sessions final-session-rail" {
                 @if facts.sessions.is_empty() {
-                    "No live session on this machine."
+                    span class="rail-item" { "No live session on this machine." }
                 } @else {
                     ul class="term-session-list" {
                         @for session in &facts.sessions {
                             li {
-                                a class="workspace-session-link term-session-link"
-                                    href=(format!("?session={}", session.id))
+                                a class="workspace-session-link term-session-link rail-item"
+                                    href=(format!("/panel?view=live&session={}", session.id))
                                     data-session=(session.id)
                                 {
+                                    span class="dot" aria-hidden="true" {}
                                     (session.kind) " " (session.id) " · " (session.holder)
                                 }
                             }
@@ -1688,7 +2074,7 @@ mod tests {
             assert!(machine.contains(marker), "Machine details lacks {marker}");
         }
         let serial = details_block(&html, "term-serial-details");
-        assert!(serial.contains("<summary>Advanced serial settings</summary>"));
+        assert!(serial.contains("<summary>Open serial…</summary>"));
         assert!(!opening_tag(&html, "term-serial-details").contains(" open"));
         assert!(serial.contains("id=\"term-port\""));
         assert!(serial.contains("id=\"term-baud\""));
@@ -1706,8 +2092,9 @@ mod tests {
             .split_once("</nav>")
             .unwrap()
             .0;
-        assert!(navigation.contains("href=\"/panel\" aria-current=\"page\""));
-        assert!(navigation.contains("href=\"/activity\""));
+        assert!(navigation.contains("data-machine-view=\"overview\" aria-current=\"page\""));
+        assert!(navigation.contains("data-machine-view=\"machine\""));
+        assert!(!navigation.contains("href=\"/activity\""));
         assert!(!navigation.contains(&facts().panel_token));
         assert!(body.contains("id=\"workspace-events\""));
         assert!(body.contains("id=\"terminal-pane\""));
@@ -1763,9 +2150,9 @@ mod tests {
             .split("<a ")
             .skip(1)
             .map(|link| link.split_once("</a>").unwrap().0)
-            .find(|link| link.ends_with(">Link this machine to a console"))
+            .find(|link| link.ends_with(">Enroll this machine"))
             .expect("unlinked machine keeps local enrollment entry");
-        assert!(enroll.contains("href=\"#enroll-form\""));
+        assert!(enroll.contains("href=\"/panel?view=machine#enroll-form\""));
         assert!(!enroll.contains("target="));
     }
 
@@ -1789,14 +2176,18 @@ mod tests {
             first_link.contains("href=\"#content\""),
             "skip is the first link"
         );
-        assert!(html.contains("href=\"/panel\" aria-current=\"page\""));
-        assert!(html.contains("href=\"/activity\""));
+        assert!(html.contains("data-machine-view=\"overview\" aria-current=\"page\""));
+        assert!(html.contains("data-machine-view=\"machine\""));
+        assert!(
+            html.contains("href=\"/activity\""),
+            "the /activity alias stays in Work"
+        );
         assert_eq!(html.matches("<h1").count(), 1);
         assert!(html.contains("<main id=\"content\" tabindex=\"-1\">"));
         assert!(html.contains("<label for=\"term-port\">Serial port</label>"));
         assert!(html.contains("<label for=\"term-baud\">Baud rate</label>"));
         assert!(html.contains(
-            "class=\"button primary btn-primary\" href=\"#enroll-form\">Link this machine to a console</a>"
+            "class=\"final-btn\" href=\"/panel?view=machine#enroll-form\">Enroll this machine</a>"
         ));
         for (action, fields) in [
             (
@@ -1830,7 +2221,7 @@ mod tests {
         assert!(html.contains("id=\"copy-status\" role=\"status\""));
         let connected = page(&facts(), None, "test-boot").into_string();
         assert!(connected.contains(
-            "class=\"button primary\" href=\"https://console.example.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open console</a>"
+            "class=\"final-btn\" href=\"https://console.example.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open console</a>"
         ));
         let sections: Vec<_> = [
             "id=\"workspace-events\"",
@@ -2206,7 +2597,7 @@ mod tests {
             "AI activity",
             "Live view",
             "Machine details",
-            "Advanced serial settings",
+            "Open serial…",
             "Browser",
             "Files",
             "Check for updates now",
@@ -2264,7 +2655,7 @@ mod tests {
             "the page renders the shared tokens, so its palette is the console's"
         );
         assert!(
-            html.contains(r#"<header class="topbar local-topbar">"#)
+            html.contains(r#"<header class="topbar local-topbar final-head">"#)
                 && html.contains(r#"<footer class="statusbar">"#),
             "the page shell is the console's: a top bar and a status strip"
         );
@@ -2699,15 +3090,15 @@ mod tests {
             .find("class=\"local-sidebar\"")
             .expect("desktop navigation");
         let menu = body
-            .find("class=\"local-mobile-menu\"")
-            .expect("phone disclosure");
+            .find("class=\"final-mobile-summary\"")
+            .expect("compact phone summary");
         let main = body
             .find("<main id=\"content\" tabindex=\"-1\">")
             .expect("focusable main");
         assert!(skip < sidebar && sidebar < menu && menu < main);
         assert_eq!(body.matches("<main ").count(), 1);
-        assert!(body[sidebar..main].contains("<summary>Summrise · Menu</summary>"));
-        assert!(body[sidebar..main].contains("href=\"/activity\""));
+        assert!(body[sidebar..main].contains("class=\"final-machine-card\""));
+        assert!(body[sidebar..main].contains("class=\"local-tabbar\""));
     }
 
     #[test]
@@ -2804,7 +3195,7 @@ mod tests {
         empty_facts.sessions.clear();
         let html = page(&empty_facts, None, "test-boot").into_string();
         assert!(
-            html.contains("class=\"term-empty-label\">No session attached"),
+            html.contains("class=\"term-empty-label\">No pty or serial session is attached."),
             "the compact state still says what is missing: {html}"
         );
         assert!(
@@ -2900,8 +3291,9 @@ mod tests {
     fn the_v2_tokens_are_the_last_word_in_the_sheet() {
         let css = style_sheet();
         assert!(
-            css.ends_with(MACOS_V2_LAYOUT),
-            "the recommended layout is the last rule set in the sheet"
+            css.contains(MACOS_V2_LAYOUT)
+                && css.find(MACOS_V2_LAYOUT).unwrap() < css.find(FINAL_S5).unwrap(),
+            "the final S5 layer is the last rule set in the sheet"
         );
         let v2_at = css.find(MACOS_V2).expect("the visual override is present");
         let layout_at = css
@@ -3203,5 +3595,164 @@ mod tests {
         ] {
             assert!(html.contains(hook), "{hook} survives the layout change");
         }
+    }
+}
+
+#[cfg(test)]
+mod final_view_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn empty_facts() -> PanelFacts {
+        PanelFacts {
+            version: "0.1.0".to_owned(),
+            channel: "stable".to_owned(),
+            sha256: String::new(),
+            pid: 4242,
+            data_dir: "/tmp/panel-design-data".to_owned(),
+            mcp_endpoint: "http://127.0.0.1:18090/mcp".to_owned(),
+            token_file: "/tmp/panel-design-data/token".to_owned(),
+            token_command: "cat \"/tmp/panel-design-data/token\"".to_owned(),
+            state: Some(
+                json!({ "lastVerdict": { "outcome": "ok", "detail": "unclaimed start", "ts": "2026-12-03T00:00:00Z" }, "repairOffset": 0 }),
+            ),
+            events: vec![],
+            audit: Some(vec![]),
+            audit_truncated: false,
+            console_attempt: None,
+            console_url: None,
+            sessions: vec![],
+            txns: vec![],
+            panel_token: "srm_test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn four_views_are_server_selected_and_legacy_names_resolve() {
+        assert_eq!(final_view(None), "overview");
+        assert_eq!(final_view(Some("work")), "work");
+        assert_eq!(final_view(Some("activity")), "work");
+        assert_eq!(final_view(Some("live")), "live");
+        assert_eq!(final_view(Some("machine-details")), "machine");
+        assert_eq!(final_view(Some("nonsense")), "overview");
+        for view in ["overview", "work", "live", "machine"] {
+            let html = page_with_view(&empty_facts(), None, Some(view), "test-boot").into_string();
+            assert!(
+                html.contains(&format!("data-machine-view=\"{view}\"")),
+                "{view}"
+            );
+            let pane = format!("class=\"final-view\" data-view-pane=\"{view}\"");
+            assert!(html.contains(&pane), "{view} pane is always in the DOM");
+        }
+        // `?session=` still selects a terminal session and is preserved on every view link.
+        let html = page_with_view(&empty_facts(), Some("session-1"), Some("work"), "test-boot")
+            .into_string();
+        assert!(
+            html.contains("session=session-1"),
+            "legacy session survived"
+        );
+    }
+
+    #[test]
+    fn primary_views_never_leak_developer_facts() {
+        let facts = empty_facts();
+        // All four panes stay in the SSR DOM; the raw facts must occur only inside the machine pane.
+        let html = page_with_view(&facts, None, Some("overview"), "test-boot").into_string();
+        let machine_at = html.find("data-view-pane=\"machine\"").unwrap();
+        for leak in ["pid 4242", "cat &quot;", "lastVerdict"] {
+            let first = html
+                .find(leak)
+                .unwrap_or_else(|| panic!("{leak} must exist in Machine details"));
+            assert!(first > machine_at, "{leak} leaked before the machine pane");
+            for (at, _) in html.match_indices(leak) {
+                assert!(at > machine_at, "{leak} leaked outside Machine details");
+            }
+        }
+        if let Some(at) = html.find("unverified") {
+            assert!(
+                at > machine_at,
+                "the unsigned digest stays in Machine details"
+            );
+        }
+        assert!(html.contains("id=\"machine-diagnostics\""));
+    }
+
+    #[test]
+    fn overview_has_one_primary_call_to_action() {
+        let html =
+            page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
+        assert_eq!(
+            html.matches("Open Live view").count(),
+            1,
+            "no duplicate CTA"
+        );
+        assert!(html.contains("Needs your attention"));
+        assert!(html.contains("What's running now"));
+        assert_eq!(html.matches("<h1").count(), 1);
+    }
+
+    #[test]
+    fn terminal_uses_the_approved_labels_and_disabled_attach() {
+        let html = page_with_view(&empty_facts(), None, Some("live"), "test-boot").into_string();
+        for label in [
+            "New terminal",
+            "Attach session",
+            "Open serial…",
+            "id=\"terminal-sessions\"",
+        ] {
+            assert!(html.contains(label), "{label}");
+        }
+        assert!(
+            html.contains("id=\"term-attach\" class=\"btn-secondary\" type=\"button\" disabled")
+        );
+        assert!(html.contains("No pty or serial session is attached."));
+        assert!(
+            html.contains("data-copy=\"diagnostics\""),
+            "Copy diagnostics in the sidebar"
+        );
+    }
+
+    #[test]
+    fn sidebar_is_flat_and_machine_card_is_not_a_link() {
+        let html =
+            page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
+        let nav = html
+            .split("aria-label=\"Local navigation\"")
+            .nth(1)
+            .unwrap()
+            .split("</nav>")
+            .next()
+            .unwrap();
+        assert!(
+            !nav.contains("href=\"/activity\""),
+            "Activity is not a sibling nav row"
+        );
+        assert!(
+            !nav.contains("This machine"),
+            "the machine is not a nav row"
+        );
+        assert!(nav.contains("data-machine-view=\"overview\""));
+        assert!(nav.contains("data-machine-view=\"machine\""));
+        let card = html
+            .split("class=\"final-machine-card\"")
+            .nth(1)
+            .unwrap()
+            .split("</div>")
+            .next()
+            .unwrap();
+        assert!(!card.contains("<a "), "the machine card is not a link");
+        assert!(html.contains("local-tabbar"), "mobile four-tab bar exists");
+    }
+
+    #[test]
+    fn s5_is_light_first_and_dark_only_follows_the_system() {
+        let css = style_sheet();
+        assert!(css.contains("--card-radius:20px"));
+        assert!(css.contains("0 8px 30px rgba(17,17,26,.06)"));
+        assert!(css.contains("@media (prefers-color-scheme: dark)"));
+        assert!(css.contains("@media (max-width:700px)"));
+        assert!(
+            css.contains("min-height:64px") || css.contains("64px + env(safe-area-inset-bottom")
+        );
     }
 }

@@ -533,6 +533,7 @@ pub(crate) fn terminal_session(view: &WorkspaceView, requested: Option<&str>) ->
 }
 
 /// The lightweight machine hero: identity and the two doors, not another row of settings cards.
+#[allow(dead_code)] // Kept as the tested hero renderer; the final shell places identity in the sidebar.
 pub(crate) fn hero(facts: &PanelFacts) -> Markup {
     let linked = facts.console_url.as_deref().filter(|url| !url.is_empty());
     html! {
@@ -778,6 +779,7 @@ pub(crate) fn activity(
 
 /// The right Live view. Terminal and Browser keep their live surfaces; Files is a read-only directory
 /// listing whose first paint stays explicitly loading until the bounded panel endpoint confirms it.
+#[allow(dead_code)] // Kept as the tested live renderer; the final shell wraps it in one full-width view.
 pub(crate) fn live_view(
     selected_terminal: Option<&str>,
     initial_view: &str,
