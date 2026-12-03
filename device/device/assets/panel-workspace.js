@@ -1408,19 +1408,6 @@
     });
   }
 
-  // Work master-detail on a phone: a row tap opens the detail as a bottom sheet with a back stop.
-  // On desktop the same nodes stay side by side; no state is hidden from the DOM either way.
-  const masterDetail = document.querySelector(".final-master-detail");
-  const sheetBack = masterDetail?.querySelector(".sheet-back");
-  masterDetail?.querySelector("#workspace-events")?.addEventListener("click", (event) => {
-    if (window.innerWidth > 700 || !event.target.closest(".workspace-event-row, .workspace-session-link")) return;
-    masterDetail.classList.add("sheet-open");
-    sheetBack?.focus();
-  });
-  sheetBack?.addEventListener("click", () => {
-    masterDetail?.classList.remove("sheet-open");
-  });
-
   // Attach session: the dropdown lists each live session with its opener; with no session the
   // control is disabled by the server, so there is no empty-state click to handle.
   byId("term-attach")?.addEventListener("click", () => {
