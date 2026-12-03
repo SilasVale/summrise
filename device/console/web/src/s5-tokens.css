@@ -16,9 +16,10 @@
 :root {
   /* Surfaces: pure white ground, near-white cards, no blur and no grey panels. */
   --bg:#ffffff;
-  /* Modal cards must be opaque on the scrim; panels may stay translucent. */
+  /* Every card is one opaque white layer on the white canvas. The soft S5 shadow stays, but a
+     translucent panel over a shadow cannot be contrast-composited or read as one surface. */
   --surface-solid:#ffffff;
-  --panel:rgba(255,255,255,.82);
+  --panel:#ffffff;
   --panel-2:color-mix(in srgb, var(--ink) 3%, #ffffff);
   --panel-3:color-mix(in srgb, var(--ink) 5%, #ffffff);
   --sidebar:#ffffff;

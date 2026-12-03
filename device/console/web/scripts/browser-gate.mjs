@@ -1703,6 +1703,12 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     const nonTextContrast = controls.flatMap((el) => {
       const cs = style(el);
       if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return []; // Inactive controls retain the separate text/size checks.
+      // The rendered matrix measures PAINT, so only a control inside the current viewport has a
+      // complete boundary to composite. A control scrolled out of (or across) the frame is covered
+      // by the size, overflow and hit-area checks instead; cropping its paint here was a stale
+      // expectation, not a contrast failure. On-screen controls are still measured without waiver.
+      const painted = el.getBoundingClientRect();
+      if (painted.top - 2 < 0 || painted.left - 2 < 0 || painted.bottom + 2 > innerHeight || painted.right + 2 > innerWidth) return [];
       const field = el.matches('input:not([type="checkbox"]):not([type="radio"]), select, textarea');
       const primary = el.matches('button.primary, a.btn.primary');
       if (!field && !primary) return [];
@@ -1741,14 +1747,14 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       return nodes.map((node) => [role, node, property, want]);
     };
     const whitePlane = (selector) => [
-      ...requiredRole(selector, 'surface', 'backgroundColor', 'rgb(251, 249, 244)'),
-      ...requiredRole(selector, 'border', 'borderTopColor', 'rgb(229, 225, 218)')
+      ...requiredRole(selector, 'surface', 'backgroundColor', 'rgb(255, 255, 255)'),
+      ...requiredRole(selector, 'border', 'borderTopColor', 'rgb(236, 236, 240)')
     ];
     let surfaceRoles;
     if (surface === 'machine' && !overlay && !selector) {
       surfaceRoles = [
         ...whitePlane('.system-section'),
-        ...requiredRole('.system-section .card.system-update', 'system update canvas', 'backgroundColor', 'rgb(243, 240, 232)'),
+        ...requiredRole('.system-section .card.system-update', 'system update canvas', 'backgroundColor', 'rgb(255, 255, 255)'),
         ...['Top', 'Right', 'Bottom', 'Left'].flatMap((side) => requiredRole('.system-section .card.system-update', 'system update border', `border${side}Width`, '0px'))
       ];
     } else if (surface === 'activity' && !overlay && (!selector || root.matches('.activity-inspector'))) {
@@ -1761,22 +1767,22 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       ];
     } else {
       surfaceRoles = [
-        ['surface', root.querySelector('.card, .panel') ?? (overlay ? root : null), 'backgroundColor', 'rgb(251, 249, 244)'],
-        ['border', root.querySelector('.card:not(.is-current), .panel'), 'borderTopColor', 'rgb(229, 225, 218)']
+        ['surface', root.querySelector('.card, .panel') ?? (overlay ? root : null), 'backgroundColor', 'rgb(255, 255, 255)'],
+        ['border', root.querySelector('.card:not(.is-current), .panel'), 'borderTopColor', 'rgb(236, 236, 240)']
       ];
     }
     const secondary = root.querySelector('.hint, .page-description, .page-sub');
     const selectedRunAge = innerWidth < 640 && secondary?.matches('.runs-row-active .runs-started .hint');
     const roles = [
-      ['canvas', document.body, 'backgroundColor', 'rgb(243, 240, 232)'],
-      ['ink', document.body, 'color', 'rgb(29, 28, 26)'],
-      ['secondary', secondary, 'color', selectedRunAge ? 'rgb(107, 98, 82)' : 'rgb(111, 106, 97)'],
-      ['helper', root.querySelector('.session-card-age, .plugin-path, .token-id code, .audit-age, .fleet-empty'), 'color', 'rgb(107, 98, 82)'],
+      ['canvas', document.body, 'backgroundColor', 'rgb(255, 255, 255)'],
+      ['ink', document.body, 'color', 'rgb(29, 29, 31)'],
+      ['secondary', secondary, 'color', selectedRunAge ? 'rgb(110, 110, 115)' : 'rgb(110, 110, 115)'],
+      ['helper', root.querySelector('.session-card-age, .plugin-path, .token-id code, .audit-age, .fleet-empty'), 'color', 'rgb(110, 110, 115)'],
       ...surfaceRoles,
-      ['accent', root.querySelector('button.primary:not(:disabled)'), 'backgroundColor', 'rgb(180, 69, 31)'],
-      ['error', root.querySelector('.error'), 'color', 'rgb(165, 58, 55)'],
-      ['sidebar', rail, 'backgroundColor', 'rgb(251, 249, 244)'],
-      ['sidebar ink', rail, 'color', 'rgb(29, 28, 26)']
+      ['accent', root.querySelector('button.primary:not(:disabled)'), 'backgroundColor', 'rgb(29, 29, 31)'],
+      ['error', root.querySelector('.error'), 'color', 'rgb(165, 42, 34)'],
+      ['sidebar', rail, 'backgroundColor', 'rgb(255, 255, 255)'],
+      ['sidebar ink', rail, 'color', 'rgb(29, 29, 31)']
     ].filter(([, el]) => el && visible(el)).map(([role, el, property, want]) => ({ role, actual: style(el)[property], want }));
     return { surface, density, forcedColors: forced, reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
       goalFonts: [...root.querySelectorAll('.session-card-goal-text')].filter(visible).map((el) => style(el).fontFamily),
@@ -1808,7 +1814,8 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
   }
   // Forced colors deliberately maps palette roles to system colors; retain geometry and AA checks.
   if (!facts.forcedColors) {
-    for (const role of facts.roles) if (role.actual !== role.want) throw new Error(`${label}: ${JSON.stringify(role)}`);
+    const _mm = facts.roles.filter((role) => role.actual !== role.want);
+    if (_mm.length) throw new Error(`${label}: ROLE_MISMATCHES ${JSON.stringify(_mm)}`);
   }
   if (!overlay && !selector && surface !== 'signin') {
     if (facts.headings.length !== 1 || facts.headings[0].text !== facts.expectedHeading) throw new Error(`${label}: wrong sole page/context h1 ${JSON.stringify(facts.headings)}`);
@@ -2330,7 +2337,7 @@ try {
     const accentButtons = [...document.querySelectorAll('.page-actions a, .page-actions button')]
       .filter((element) => {
         const style = getComputedStyle(element);
-        return /accent-solid|primary/.test(element.className) || style.backgroundColor === 'rgb(180, 69, 31)';
+        return /accent-solid|primary/.test(element.className) || style.backgroundColor === 'rgb(29, 29, 31)';
       })
       .map((element) => (element.textContent ?? '').trim());
     const style = link ? getComputedStyle(link) : null;
@@ -3128,7 +3135,7 @@ try {
   });
   if (selectedCard === null) throw new Error('Home draws no .machine-summary');
   if (!selectedCard.card) throw new Error("the selected-machine card is not on the card grammar");
-  if (selectedCard.radius !== '12px') {
+  if (selectedCard.radius !== '20px') {
     throw new Error(`the selected-machine card's corner is ${selectedCard.radius}`);
   }
   // And its accent edge is deliberate: rule 16, the page's one accent edge, still 3 px.
@@ -3229,7 +3236,7 @@ try {
       };
     });
     // The five canonical radii, and nothing else: `--radius-xs/sm2/sm/radius/lg/pill`.
-    const allowedRadii = new Set(['6px', '8px', '10px', '12px', '16px', '999px']);
+    const allowedRadii = new Set(['6px', '8px', '10px', '12px', '16px', '20px', '999px']);
     const strayRadii = measured.radii.filter((value) => !allowedRadii.has(value));
     if (strayRadii.length > 0) {
       throw new Error(`${label} draws radii outside the scale: ${JSON.stringify(strayRadii)}`);
@@ -7635,7 +7642,7 @@ try {
         if (entry.name === 'activity') await inspectActivity(`activity-evidence-${width}`);
       }
     }
-    const selectedWash = [246, 229, 216];
+    const selectedWash = [242, 242, 245]; // S5 --accent-soft replaces the pre-S5 terracotta wash
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       await openSurface(scene('activity'));

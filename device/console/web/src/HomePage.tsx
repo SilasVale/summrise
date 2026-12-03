@@ -614,9 +614,11 @@ function FleetInventory({ props, problems, ready }: {
           </tbody>
         </table>
       </div>
+      {/* The no-match sentence stays a real heading; its live region is the independent wrapper.
+          A role=status span inside the h2 swallowed the heading's accessible name. */}
       {filtered.length === 0 && props.devices.length > 0 && (
-        <div className="empty-state in-card">
-          <h2><span role="status">No machines match these filters.</span></h2>
+        <div className="empty-state in-card" role="status">
+          <h2>No machines match these filters.</h2>
           <button type="button" onClick={() => { setQuery(""); setStatus("All"); }}>Clear filters</button>
         </div>
       )}

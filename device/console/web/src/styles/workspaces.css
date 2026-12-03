@@ -57,6 +57,7 @@
   border-top: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
+  box-shadow: none; /* flat row in the rail, not a floating card */
 }
 .terminal-workspace .terminal-session-nav .session-card header > strong,
 .terminal-workspace .session-card-screen,

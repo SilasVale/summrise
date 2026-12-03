@@ -361,7 +361,8 @@ button.link:hover { background: transparent; color: var(--accent); border-color:
 .seg {
   display: inline-flex; align-items: center; gap: var(--sp-0-5); padding: var(--sp-0-5);
   background: var(--surface-recessed); border: 1px solid var(--line); border-radius: var(--radius-sm2);
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ink) 6%, transparent);
+  /* S5: the track is a hairline, not a blurred inset shadow. */
+  box-shadow: none;
 }
 .seg button {
   border: 1px solid transparent; background: transparent; color: var(--ink-muted);
@@ -602,9 +603,11 @@ tr:last-child td { border-bottom: 0; }
 .dot-busy { background: var(--accent); }
 .boot { padding: 2rem; color: var(--ink-muted); }
 .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: var(--sp-5); }
+/* The sign-in card is a single opaque layer on the white canvas. A translucent panel over an
+   outer shadow cannot be contrast-composited, so it carries neither blur nor box shadow. */
 .login {
   width: min(30rem, 100%); display: grid; padding: var(--sp-5); border: 1px solid var(--line);
-  border-radius: var(--radius); background: var(--panel); gap: var(--sp-3);
+  border-radius: var(--radius); background: var(--surface-solid); box-shadow: none; gap: var(--sp-3);
 }
 .login h1 { margin: var(--sp-1) 0 0; font-size: var(--fs-xl); font-weight: var(--fw-semi); letter-spacing: var(--tracking-display); }
 .login h2 { margin: var(--sp-1) 0 0; font-size: var(--fs-lg); }
@@ -786,7 +789,7 @@ tr:last-child td { border-bottom: 0; }
   transition: background var(--dur-interaction) var(--ease);
 }
 .fleet-row:hover { border-color: var(--line-strong); background: transparent; }
-.fleet-row.is-current { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); box-shadow: none; }
+.fleet-row.is-current { border-color: var(--accent); background: var(--row-hover); box-shadow: none; }
 .fleet-open {
   flex: 1; min-width: 0; grid-template-columns: auto minmax(0, 1fr) auto auto auto; font: inherit;
   cursor: pointer; display: flex; align-items: center; gap: var(--sp-2); padding: 0; border: 0;
@@ -926,7 +929,7 @@ tr:last-child td { border-bottom: 0; }
 .fleet-table tbody tr:first-child td { border-top: 0; }
 .fleet-table .fleet-row { display: table-row; border: 0; background: transparent; }
 .fleet-table .fleet-row:hover { background: var(--panel-2); }
-.fleet-table .fleet-row.is-current { background: color-mix(in srgb, var(--accent) 6%, transparent); box-shadow: none; }
+.fleet-table .fleet-row.is-current { background: var(--row-hover); box-shadow: none; }
 .fleet-machine { width: 34%; }
 .fleet-status { display: flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
 .fleet-status .dot { width: 8px; height: 8px; }
@@ -1266,6 +1269,7 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 .terminal-panel {
   display: flex; flex-direction: column; min-height: 0; padding: 0; background: var(--panel);
   border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+  box-shadow: none; /* a scrolled workspace frame, not a floating card */
 }
 .terminal-panel[hidden] { display: none; }
 .terminal-workspace { display: flex; flex-direction: column; min-width: 0; flex: 1; min-height: 0; gap: 0; }
@@ -1558,6 +1562,9 @@ button.timeline-line:focus-visible { box-shadow: none; outline: 2px solid var(--
 .memory-edit .actions { margin-left: 0; justify-content: flex-end; }
 .runs-exec { display: grid; gap: var(--sp-2); }
 .runs-page { display: grid; gap: var(--sp-4); }
+/* At a 200% zoom the heading actions must wrap inside their panel, not escape its rounded edge. */
+.runs-page .page-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.runs-page .page-actions > button, .runs-page .page-actions > .btn { max-width: 100%; white-space: normal; text-align: center; }
 .runs-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3); }
 .runs-field { flex: 0 1 7.5rem; min-width: 0; display: grid; gap: var(--sp-1); }
 .runs-field.command { flex: 1 1 20rem; }
@@ -1898,7 +1905,7 @@ span.files-name { color: var(--ink-muted); }
 .plugin-row {
   display: flex; align-items: flex-start; gap: var(--sp-3); min-width: 0; border: 0;
   border-bottom: 1px solid var(--line); border-radius: 0; padding: var(--sp-3-5) var(--sp-4);
-  background: transparent;
+  background: transparent; box-shadow: none; /* a row in the plugin list, not a floating card */
 }
 .plugin-main { flex: 1; min-width: 0; display: grid; gap: var(--sp-1); }
 .plugin-head { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
@@ -2312,6 +2319,9 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
     border-color: var(--ink); color: var(--ink); font-weight: var(--fw-semi);
   }
   .workspace-content { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+  /* A card scrolled to the bottom of the viewport must clear the fixed tabbar, or its lower
+     hit area belongs to the tabbar and the card is no longer one door. */
+  .fleet-table tbody tr { scroll-margin-bottom: calc(104px + env(safe-area-inset-bottom, 0px)); }
   .workspace-nav-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
   .workspace-nav-backdrop { display: block; position: fixed; inset: 0; z-index: 44; background: var(--scrim); border: 0; border-radius: 0; }
   .topbar-inner { height: 64px; padding: 0 var(--sp-4); gap: var(--sp-2); }
