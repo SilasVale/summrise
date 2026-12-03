@@ -6,13 +6,16 @@
 #
 # Steps (all local; no device, no console login, no network beyond loopback):
 #   1. the device's own render_panel_for_review test writes the panel pages — the same
-#      renderer scripts/panel-preview.sh uses, so this is the real product UI;
-#   2. redact-panel.mjs removes credential-shaped fixture values and applies the S5 skin;
-#   3. a loopback server plus headless Chrome screenshots the overview at the hero's size.
+#      renderer scripts/panel-preview.sh uses, so this is the real product UI. We capture its
+#      `working` variant: an attached pty session with a call record, not the empty overview;
+#   2. redact-panel.mjs removes credential-shaped fixture values, applies the S5 skin and freezes
+#      live polling so the static snapshot keeps the rendered "Live" state;
+#   3. a loopback server plus headless Chrome screenshots that view at the hero's size.
 # Requires: Rust toolchain on PATH (or ~/.cargo/bin), node, python3, Chrome/Chromium.
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$(cd .. && pwd)
+export PATH="$HOME/.cargo/bin:$PATH"
 work=$(mktemp -d)
 port=$((8200 + $$ % 500))
 server=""
@@ -25,8 +28,15 @@ mkdir -p "$work/panel"
     -- --ignored render_panel_for_review >/dev/null )
 cp "$root"/device/device/assets/* "$work/panel/"
 
-# 2. Redact, then skin to the landing page's tokens. Fails closed on secrets.
-node redact-panel.mjs "$work/panel.html" "$work/panel/panel.html"
+# 2. Redact the active-session variant, skin to the landing page's tokens, freeze the poller.
+#    Fails closed on secrets, on a missing active state, and on an empty call record.
+node redact-panel.mjs "$work/panel-workspace-working.html" "$work/panel/panel.html" --static
+grep -q 'class="chip">1 call<' "$work/panel/panel.html" || {
+  echo "capture-hero: the fixture did not render a recorded call" >&2; exit 1; }
+! grep -q '0 calls' "$work/panel/panel.html" || {
+  echo "capture-hero: the fixture rendered an empty call record" >&2; exit 1; }
+! grep -q 'Live updates disconnected' "$work/panel/panel.html" || {
+  echo "capture-hero: the static render still shows a disconnected live view" >&2; exit 1; }
 
 # 3. Screenshot the redacted page at the hero's native size.
 ( cd "$work" && python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1 ) &

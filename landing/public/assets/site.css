@@ -81,8 +81,11 @@ h3 { font-size: 18px; line-height: 1.3; font-weight: 650; letter-spacing: -.015e
 .traffic i:last-child, .code-dots i:last-child, .record-bar-dots i:last-child { background: #5aa878; }
 .window-address { flex: 1; min-width: 0; color: var(--muted); font-size: 11px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .capture-pill { flex: 0 0 auto; padding: 3px 9px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.device-shot-link { display: block; }
 .device-shot { width: 100%; height: auto; }
-.device-figure figcaption { margin-top: 10px; text-align: right; }
+.device-figure figcaption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
+.zoom-link { color: var(--accent); font-size: 11px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.zoom-link:hover { text-decoration: underline; }
 
 /* Value cards: white surface, hairline, soft shadow, 20px radius. */
 .card-section, .how-section, .record-section, .cta-section { border-top: 1px solid var(--line); padding-block: 72px; }
@@ -108,28 +111,20 @@ h3 { font-size: 18px; line-height: 1.3; font-weight: 650; letter-spacing: -.015e
 .code-window pre { margin: 0; padding: 22px; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.8; }
 .code-comment { color: #d9d9de; }
 
-/* Activity showcase: a sample chronological record in a console-like frame. */
+/* Activity showcase: a redacted crop of the product's real AI-activity render. */
 .record-layout { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 44px; align-items: center; }
 .record-intro { min-width: 0; }
 .record-intro > p:not(.kicker) { max-width: 42ch; margin-top: 16px; color: var(--muted); font-size: 15px; line-height: 1.52; }
 .record-intro .text-link { margin-top: 20px; }
 .record-frame { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); background: var(--card); overflow: hidden; }
 .record-bar { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
-.record-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, .55fr); }
-.record-list { min-width: 0; padding: 20px; border-right: 1px solid var(--line); }
-.record-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.record-head strong { font-size: 14px; }
-.record-count { color: var(--muted); font-size: 10px; }
-.record-row { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding-block: 14px; border-top: 1px solid var(--line); }
-.record-row:first-of-type { margin-top: 12px; }
-.record-row time { color: var(--muted); font-family: var(--mono); font-size: 10px; }
-.record-detail { min-width: 0; }
-.record-detail strong { display: block; font-size: 12px; font-weight: 600; }
-.record-detail span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.state-pill { padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+.record-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, .5fr); }
+.record-shot-wrap { display: flex; align-items: center; min-width: 0; padding: 16px; border-right: 1px solid var(--line); }
+.record-shot { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; }
 .record-evidence { padding: 20px; }
 .record-evidence h3 { font-size: 14px; }
 .record-evidence p { margin-top: 8px; color: var(--muted); }
+.record-scope { margin-top: 14px !important; font-size: 11px !important; }
 .record-caption { margin-top: 16px; text-align: right; }
 
 /* Final action and footer sit on the same white plane with hairline boundaries. */
@@ -180,7 +175,7 @@ html[lang="zh-CN"] h2, html[lang="zh-CN"] h3 { letter-spacing: 0; }
   .capture-pill { font-size: 9px; padding-inline: 6px; }
   .card-section, .how-section, .record-section, .cta-section { padding-block: 52px; }
   .record-grid { grid-template-columns: minmax(0, 1fr); }
-  .record-list { border-right: 0; border-bottom: 1px solid var(--line); }
+  .record-shot-wrap { border-right: 0; border-bottom: 1px solid var(--line); }
   .footer-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
   .footer-cols > div:last-child { grid-column: 1 / -1; }
 }
@@ -189,8 +184,6 @@ html[lang="zh-CN"] h2, html[lang="zh-CN"] h3 { letter-spacing: 0; }
   .hero h1 { font-size: 36px; }
   .traffic i, .code-dots i, .record-bar-dots i { width: 7px; height: 7px; }
   .window-address { font-size: 10px; }
-  .record-row { grid-template-columns: 52px minmax(0, 1fr); }
-  .state-pill { grid-column: 2; justify-self: start; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

@@ -1,17 +1,25 @@
 #!/usr/bin/env node
 // Redact a real panel render before it becomes a public marketing asset.
 //
-//   node redact-panel.mjs <rendered-panel.html> <out.html>
+//   node redact-panel.mjs <rendered-panel.html> <out.html> [--static]
 //
 // The input is produced by the device's own render_panel_for_review test — real product
-// markup, fixture values. This step removes credential-shaped values and endpoint details,
-// then applies the landing page's S5 preview skin so the capture shares the page's visual
-// language. It fails closed: if anything secret-shaped survives, no output is written.
+// markup, fixture values. Prefer the `panel-workspace-working.html` variant: it renders an
+// attached session and a recorded call, unlike the default overview. This step removes
+// credential-shaped values and endpoint details, then applies the landing page's S5 preview
+// skin so the capture shares the page's visual language. It fails closed: if anything
+// secret-shaped survives, no output is written.
+//
+// `--static` removes the workspace polling script. A screenshot served from a bare loopback
+// directory has no `/api/panel/workspace`, so that poller would flip the rendered "Live"
+// chip to "Live updates disconnected" and hide the active state the capture is meant to show.
+// Removing that one script leaves the product's server-rendered state untouched.
 import { readFileSync, writeFileSync } from "node:fs";
 
-const [, , input, output] = process.argv;
+const [, , input, output, ...flags] = process.argv;
+const staticCapture = flags.includes("--static");
 if (!input || !output) {
-  console.error("redact-panel: usage: node redact-panel.mjs <in.html> <out.html>");
+  console.error("redact-panel: usage: node redact-panel.mjs <in.html> <out.html> [--static]");
   process.exit(2);
 }
 
@@ -48,6 +56,15 @@ const skin = `<style id="landing-s5-skin">:root{
 }</style>`;
 if (!html.includes("</head>")) throw new Error("redact-panel: no </head> in the render");
 html = html.replace("</head>", `${skin}</head>`);
+
+if (staticCapture) {
+  const pollScript = '<script src="/panel/panel-workspace.js"></script>';
+  if (!html.includes(pollScript)) {
+    throw new Error("redact-panel: live-poll script not found; refusing a silent static capture");
+  }
+  html = html.replace(pollScript, "<!-- live polling disabled for the static capture -->");
+  changes.push("frozen live poll");
+}
 
 // Fail closed on anything that looks like a live credential or host detail.
 const residual = [

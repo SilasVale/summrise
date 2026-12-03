@@ -64,16 +64,22 @@
         <p class="hero-platform" data-i18n="hero.meta">Windows 10/11 · x64 · Connect through MCP</p>
       </div>
       <figure class="device-figure">
-        <!-- Real panel render, redacted by landing/capture-hero.sh; regenerate with that script. -->
+        <!-- Real panel render with an active session and a recorded call, redacted by
+             landing/capture-hero.sh; regenerate with that script. -->
         <div class="window-frame">
           <div class="window-bar">
             <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
             <span class="window-address">localhost:7738 · This machine · Local workspace</span>
             <span class="capture-pill" data-i18n="hero.capture">Redacted capture</span>
           </div>
-          <img class="device-shot" src="assets/panel-hero-redacted.png" width="1155" height="778" alt="Summrise local workspace: a real panel render with credentials redacted, showing machine state, built-in tools and AI activity." data-i18n-alt="hero.imageAlt">
+          <a class="device-shot-link" href="assets/panel-hero-redacted.png" target="_blank" rel="noopener" aria-label="Open the full-size redacted capture" data-i18n-aria-label="hero.zoomAria">
+            <img class="device-shot" src="assets/panel-hero-redacted.png" width="1155" height="778" alt="Summrise local workspace: a real redacted panel render with an attached pty session and one recorded terminal call." data-i18n-alt="hero.imageAlt">
+          </a>
         </div>
-        <figcaption class="meta" data-i18n="hero.caption">Real panel render · redacted · Local workspace — this machine</figcaption>
+        <figcaption class="meta">
+          <span data-i18n="hero.caption">Real panel render · redacted · active local session</span>
+          <a class="zoom-link" href="assets/panel-hero-redacted.png" target="_blank" rel="noopener" data-i18n="hero.zoom">Open full size ↗</a>
+        </figcaption>
       </figure>
     </div>
   </section>
@@ -141,19 +147,20 @@
         <a class="text-link" href="https://github.com/SilasVale/summrise/tree/main/docs" data-i18n="record.link">Read the activity model <span aria-hidden="true">→</span></a>
       </div>
       <div class="record-frame">
-        <div class="record-bar"><span class="record-bar-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-i18n="record.frameLabel">console.saisi.online · Activity · All machines</span></div>
+        <div class="record-bar"><span class="record-bar-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-i18n="record.frameLabel">localhost:7738 · Local workspace · AI activity</span></div>
         <div class="record-grid">
-          <div class="record-list">
-            <p class="record-head"><strong data-i18n="record.recordHead">Chronological record</strong><span class="record-count" data-i18n="record.count">Sample · 3 records</span></p>
-            <div class="record-row"><time>11:09:40</time><div class="record-detail"><strong data-i18n="record.1t">terminal.read was refused</strong><span data-i18n="record.1m">machine-A · unknown_session</span></div><span class="state-pill" data-i18n="record.failed">failed</span></div>
-            <div class="record-row"><time>11:08:12</time><div class="record-detail"><strong data-i18n="record.2t">files.read returned a file</strong><span data-i18n="record.2m">machine-B · README.md</span></div><span class="state-pill" data-i18n="record.passed">ok</span></div>
-            <div class="record-row"><time>11:06:55</time><div class="record-detail"><strong data-i18n="record.3t">terminal.exec completed</strong><span data-i18n="record.3m">machine-A · git status --short</span></div><span class="state-pill" data-i18n="record.passed2">ok</span></div>
+          <div class="record-shot-wrap">
+            <img class="record-shot" src="assets/activity-redacted.png" width="1750" height="564" alt="Redacted AI activity from a real local panel render: one recorded terminal call in an attached pty session." data-i18n-alt="record.imageAlt">
           </div>
-          <aside class="record-evidence"><h3 data-i18n="record.evidence">Evidence</h3><p data-i18n="record.evidenceBody">Select a call to inspect its outcome, context and retained evidence.</p></aside>
+          <aside class="record-evidence">
+            <h3 data-i18n="record.evidence">Evidence</h3>
+            <p data-i18n="record.evidenceBody">The panel records each call with its outcome, arguments and transaction — so a run can be reviewed on the machine where it happened.</p>
+            <p class="meta record-scope" data-i18n="record.scope">Local panel render · fixture session · redacted</p>
+          </aside>
         </div>
       </div>
     </div>
-    <p class="measure meta record-caption" data-i18n="record.caption">Illustrative · Console · Activity — sample records, not a live fleet</p>
+    <p class="measure meta record-caption" data-i18n="record.caption">Real local panel render · redacted · fixture session, not a live fleet</p>
   </section>
 
   <section class="cta-section" id="download" aria-labelledby="cta-title">
@@ -162,7 +169,7 @@
       <h2 id="cta-title" data-i18n="cta.title">Give your AI a real machine.</h2>
       <p class="section-lede" data-i18n="cta.body">Windows 10/11 · x64. One signed installer, one endpoint per machine.</p>
       <div class="actions cta-actions">
-        <a class="btn btn-primary" id="dl-installer" href="https://github.com/SilasVale/summrise/releases"><span id="dl-installer-label" data-i18n="dl.cta1">View Windows releases</span><span aria-hidden="true">↓</span></a>
+        <a class="btn btn-primary" id="dl-installer" href="https://github.com/SilasVale/summrise/releases"><span id="dl-installer-label" data-i18n="dl.cta1">Install on Windows</span><span aria-hidden="true">↓</span></a>
         <a class="text-link" id="dl-notes" href="https://github.com/SilasVale/summrise/tree/main/docs" data-i18n="cta.docs">Read the docs <span aria-hidden="true">→</span></a>
       </div>
     </div>
@@ -178,7 +185,7 @@
     <nav class="footer-cols" aria-label="Footer navigation" data-i18n-aria-label="a11y.footer">
       <div><p class="footer-col-title" data-i18n="footer.product">Product</p><a href="#product" data-i18n="footer.p1">Overview</a><a href="#activity" data-i18n="footer.p2">Machines</a><a href="#activity" data-i18n="footer.p3">Activity</a><a href="#setup" data-i18n="footer.p4">Access</a></div>
       <div><p class="footer-col-title" data-i18n="footer.docsTitle">Docs</p><a href="https://github.com/SilasVale/summrise/blob/main/docs/QUICKSTART.md" data-i18n="footer.d1">Quickstart</a><a href="https://github.com/SilasVale/summrise/tree/main/docs" data-i18n="footer.d2">MCP tools</a><a href="https://github.com/SilasVale/summrise/releases" data-i18n="footer.d3">Releases</a><a href="https://console.saisi.online" data-i18n="footer.d4">Status page</a></div>
-      <div><p class="footer-col-title" data-i18n="footer.statusTitle">Status</p><p class="footer-status"><span aria-hidden="true">●</span> <span data-i18n="footer.status">All systems normal</span></p><p class="meta footer-version"><span data-i18n="footer.versionLabel">Version</span> <strong id="release-tag">see the releases page</strong></p></div>
+      <div><p class="footer-col-title" data-i18n="footer.statusTitle">Status</p><p class="footer-status"><a href="https://console.saisi.online" data-i18n="footer.status">Check the status page</a></p><p class="meta footer-version"><span data-i18n="footer.versionLabel">Version:</span> <strong id="release-tag">see releases</strong></p></div>
     </nav>
   </div>
   <p class="measure release-status" id="release-status" role="status" aria-live="polite" aria-atomic="true" data-state="fallback">Choose a published release to see its available downloads.</p>

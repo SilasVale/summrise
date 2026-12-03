@@ -51,7 +51,7 @@
     var status = document.getElementById("release-status");
     if (status) { status.dataset.state = releaseState; status.textContent = states[releaseState]; }
     var tag = document.getElementById("release-tag");
-    if (tag) tag.textContent = releaseTag || (zh ? ZH["dl.noteFallback"] : "see the releases page");
+    if (tag) tag.textContent = releaseTag || (zh ? ZH["dl.noteFallback"] : "see releases");
     var download = zh ? ZH["dl.download"] : "Download";
     var fallback = zh ? ZH["dl.viewRelease"] : "View release";
     function action(id, asset) {

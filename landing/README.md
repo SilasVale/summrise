@@ -20,12 +20,14 @@ public/
   assets/site.js     the language switch, the newest-release lookup, the sticky-nav hairline
   assets/lang-zh.js  the Chinese strings, one dictionary
   assets/console-home.png  the console's Home, captured from the screenshot harness
-  assets/panel-hero-redacted.png  the hero's real panel render, redacted (capture-hero.sh)
+  assets/panel-hero-redacted.png  the hero's real active panel render, redacted (capture-hero.sh)
+  assets/activity-redacted.png  a real AI-activity crop, redacted (capture-activity.mjs)
   assets/og.png      1200x630 social card, rendered from og.html (S5, same hero copy)
   _headers           cache policy: the page revalidates, the assets may sit for an hour
 check.mjs            the gate: translations, anchors, assets, contrast, social card
 render-og.sh         re-renders public/assets/og.png from og.html
 capture-hero.sh      regenerates the hero image from the real panel, offline
+capture-activity.mjs regenerates the activity crop from the same real panel, offline
 redact-panel.mjs     redaction + S5 skin; refuses to emit a credential-shaped capture
 wrangler.jsonc       the Worker: static assets only, plus the custom domain
 ```
@@ -95,17 +97,34 @@ meta block in `index.html` points at `/assets/og.png` and declares 1200x630 plus
 ./capture-hero.sh       # writes public/assets/panel-hero-redacted.png
 ```
 
-The hero no longer uses an illustrative mock. The script renders the **real device panel** from
-the product's own `render_panel_for_review` test (the same renderer `scripts/panel-preview.sh`
-uses), so it needs no device, console login or network beyond loopback; it needs the Rust
-toolchain, Node, Python and Chrome/Chromium (`CHROME=/path/to/chrome` overrides discovery).
-`redact-panel.mjs` then removes the fixture console token, binary digest, loopback port, token
-file path and bearer placeholder, injects the S5 preview skin so the capture matches the page's
-tokens, and **fails closed** if anything credential-shaped survives. Headless Chrome screenshots
-the redacted page at the hero's native 1155x778.
+The hero no longer uses an illustrative mock, and it no longer shows an empty overview. The
+script renders the **`working` variant** of the product's own `render_panel_for_review` test —
+an attached pty session with a recorded call — using the same renderer as `scripts/panel-preview.sh`.
+It needs no device, console login or network beyond loopback; it needs the Rust toolchain (found
+under `~/.cargo/bin` too), Node, Python and Chrome/Chromium (`CHROME=/path/to/chrome` overrides
+discovery). `redact-panel.mjs --static` removes the fixture console token, binary digest,
+loopback port, token file path and bearer placeholder, injects the S5 preview skin, and removes
+the workspace poller so the screenshot cannot flip the rendered "Live" chip to "Live updates
+disconnected". It **fails closed** on any credential-shaped survivor, and `capture-hero.sh`
+additionally refuses an empty call record. Headless Chrome screenshots the result at the hero's
+native 1155x778. The terminal canvas in that fixture is still unattached — the capture does not
+pretend a session was attached to it; the workspace above it shows the real active session.
 
-If the toolchain or Chrome is unavailable, keep the labelled capture already committed rather
-than substituting a mock; the label and the caption state exactly what the image is.
+```bash
+node capture-activity.mjs     # writes public/assets/activity-redacted.png
+```
+
+The record section uses a real crop of that same panel's AI-activity section, taken at 2x so the
+small text is readable. A live `console.saisi.online` capture is **not** reachable from an
+offline checkout (its 7738 upstream is not on this host), so the section is labelled as a redacted
+local panel render with a fixture session — never as a live fleet or with invented machine names.
+`PLAYWRIGHT_CORE=/path/to/playwright-core` overrides the toolchain path if needed.
+
+The hero thumbnail is also linked to its full-size image ("Open full size ↗"), so the small
+text in the panel is not the only way to read the capture.
+
+If the toolchain or Chrome is unavailable, keep the labelled captures already committed rather
+than substituting a mock; the labels and captions state exactly what the images are.
 
 ## Deploy
 
