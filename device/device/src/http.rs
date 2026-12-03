@@ -12456,7 +12456,7 @@ mod tests {
             "Diagnostics",
             "Recent events",
             "schema",
-            "lastVerdict",
+            ">Running</dd>",
             "<title>Summrise — this machine</title>",
         ] {
             assert!(
@@ -12464,9 +12464,16 @@ mod tests {
                 "{fact:?} is missing from /panel: {html}"
             );
         }
+        let build = html
+            .split_once(r#"id="build""#)
+            .expect("the build section")
+            .1
+            .split_once("</dl>")
+            .expect("the build section closes")
+            .0;
         assert!(
-            html.contains("pid "),
-            "the build section prints the process: {html}"
+            build.contains(">Running</dd>") && !build.contains("pid "),
+            "the build section reads as plain language: {build}"
         );
         // The command is PowerShell on Windows and a shell on Linux; the test asks the same
         // function the page asked instead of assuming the separator (this assertion is why the

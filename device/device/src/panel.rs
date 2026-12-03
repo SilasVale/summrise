@@ -525,8 +525,8 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-nav a { display:flex; align-items:center; gap:10px; min-height:34px; padding:0 10px; border-radius:8px; color:var(--muted); font-size:13px; font-weight:500; text-decoration:none; }
 .final-nav a:hover { background:var(--nav-hover); color:var(--ink); }
 .route-nav { gap:2px; }
-.final-nav a[aria-current="page"] { position:relative; background:#fff; border:1px solid #1d1d1f; color:#1d1d1f; font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.06); }
-.final-nav a[aria-current="page"]::before { content:''; position:absolute; left:0; top:7px; bottom:7px; width:2px; border-radius:2px; background:#1d1d1f; }
+.final-nav a[aria-current="page"] { position:relative; background:var(--panel); border:1px solid var(--ink); color:var(--ink); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.06); }
+.final-nav a[aria-current="page"]::before { content:''; position:absolute; left:0; top:7px; bottom:7px; width:2px; border-radius:2px; background:var(--ink); }
 .final-copy { display:block; width:100%; min-height:32px; margin:12px 0 0; padding:6px 10px; border:0; border-top:1px solid var(--line); background:transparent; color:var(--muted); font-size:13px; text-align:left; cursor:pointer; }
 .final-copy:hover { color:var(--ink); }
 /* One page head, one primary action; no repeated runtime metadata. */
@@ -550,8 +550,8 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-empty { display:grid; justify-items:center; gap:7px; padding:20px 12px; text-align:center; }
 .final-empty::before { content:''; width:34px; height:34px; border-radius:50%; background:var(--accent-soft); }
 .final-empty p { max-width:34em; margin:0; color:var(--muted); font-size:13px; line-height:1.45; }
-.final-btn, .local-workspace .final-btn { min-height:32px; padding:6px 14px; border:1px solid #1d1d1f; border-radius:9px; background:#1d1d1f; color:#fff; font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; }
-.final-btn.secondary, .local-workspace .final-btn.secondary { background:#fff; border-color:#d9d9de; color:#1d1d1f; }
+.final-btn, .local-workspace .final-btn { min-height:32px; padding:6px 14px; border:1px solid var(--ink); border-radius:9px; background:var(--ink); color:var(--panel); font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; }
+.final-btn.secondary, .local-workspace .final-btn.secondary { background:var(--panel); border-color:var(--line-strong); color:var(--ink); }
 .final-link { color:var(--accent); font-size:13px; text-decoration:none; }
 /* Work: master-detail with one protagonist. */
 .final-master-detail { display:grid; grid-template-columns:300px minmax(0,1fr); align-items:start; gap:14px; }
@@ -649,7 +649,9 @@ pub(crate) const FINAL_P1: &str = r##"
   transition:background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
 .final-btn:hover { box-shadow:0 4px 14px rgba(17,17,26,.12); }
-.final-btn.secondary:hover { background:#f5f5f7; }
+.final-btn.secondary:hover { background:var(--accent-soft); }
+/* A disabled control's reason is for assistive tech only: no layout, no second visual cue. */
+.p2-reason { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 /* One New terminal action at a time: the empty canvas owns it until a session attaches. */
 .term-panel-body:has(.term-host:empty) #term-pty { display:none; }
 /* The footer link is a real 32px target; its 12px text size is inherited, not changed. */
@@ -659,11 +661,8 @@ pub(crate) const FINAL_P1: &str = r##"
 }
 .final-detail .sheet-back { display:none; }
 @media (prefers-color-scheme: dark) {
-  .final-nav a[aria-current="page"] { background:#2c2c2e; border-color:#f5f5f7; color:#f5f5f7; }
-  .final-nav a[aria-current="page"]::before { background:#f5f5f7; }
-  .final-btn, .local-workspace .final-btn { background:#3a3a3c; border-color:#3a3a3c; color:#f5f5f7; }
-  .final-btn.secondary, .local-workspace .final-btn.secondary { background:#2c2c2e; border-color:#545458; color:#f5f5f7; }
-  .final-stat, .final-card, .final-detail, .final-session-rail, .final-machine-card { border-color:#3a3a3c; }
+  /* Only the filled CTA keeps a different paint in dark; the other rules already read tokens. */
+  .final-btn, .local-workspace .final-btn { background:var(--panel-2); border-color:var(--panel-2); color:var(--ink); }
   .local-nav a[data-machine-view="overview"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Ccircle%20cx%3D%278%27%20cy%3D%278%27%20r%3D%275.2%27%2F%3E%3Cpath%20d%3D%27M8%202.8v10.4M2.8%208h10.4%27%2F%3E%3C%2Fsvg%3E"); }
   .local-nav a[data-machine-view="work"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272.5%27%20y%3D%273.5%27%20width%3D%2711%27%20height%3D%279%27%20rx%3D%271.6%27%2F%3E%3Cpath%20d%3D%27M5.5%203.5V2.8h5v.7M2.5%207.5h11%27%2F%3E%3C%2Fsvg%3E"); }
   .local-nav a[data-machine-view="live"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272%27%20y%3D%272.5%27%20width%3D%2712%27%20height%3D%2711%27%20rx%3D%271.6%27%2F%3E%3Cpath%20d%3D%27M5%206.5l2%201.8-2%201.8M8.5%2010.2h2.7%27%2F%3E%3C%2Fsvg%3E"); }
@@ -1399,7 +1398,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                 div class="term-new" role="group" aria-label="New terminal session" {
                     button id="term-pty" class="btn-secondary" type="button" { "New terminal" }
                     label class="sr-only" for="term-attach-select" { "Choose a live session" }
-                    select id="term-attach-select" disabled[facts.sessions.is_empty()] {
+                    select id="term-attach-select" disabled[facts.sessions.is_empty()] aria-describedby="term-attach-reason" {
                         @if facts.sessions.is_empty() {
                             option value="" { "No live session" }
                         } @else {
@@ -1408,7 +1407,14 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                             }
                         }
                     }
-                    button id="term-attach" class="btn-secondary" type="button" disabled[facts.sessions.is_empty()] { "Attach session" }
+                    button id="term-attach" class="btn-secondary" type="button" disabled[facts.sessions.is_empty()] aria-describedby="term-attach-reason" { "Attach session" }
+                    span id="term-attach-reason" class="p2-reason" {
+                        @if facts.sessions.is_empty() {
+                            "No live session to attach. Open a terminal first."
+                        } @else {
+                            "A live session is available to attach."
+                        }
+                    }
                     details id="term-serial-details" class="term-serial-details" {
                         summary { "Open serial…" }
                         div class="term-serial-fields" role="group" aria-label="New serial session" {
@@ -1424,7 +1430,14 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                         }
                     }
                 }
-                button id="term-close" class="term-close btn-tone-danger" type="button" disabled[facts.sessions.is_empty()] { "Close" }
+                button id="term-close" class="term-close btn-tone-danger" type="button" disabled[facts.sessions.is_empty()] aria-describedby="term-close-reason" { "Close" }
+                span id="term-close-reason" class="p2-reason" {
+                    @if facts.sessions.is_empty() {
+                        "No live session to close."
+                    } @else {
+                        "Closes the attached terminal session."
+                    }
+                }
             }
             div class="term-surface" {
                 div id="term-host" class="term-host" {}
@@ -1561,7 +1574,7 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
                     section id="mcp" class="machine-detail-section" {
                         h3 { "Connect a client" }
                         p class="hint" {
-                            "For an MCP client on this machine. The token is never printed; read it from the protected file."
+                            "For an MCP client on this machine. The path below is where it reads the token; the device protects the file so only this account can open it. The token is never printed here."
                         }
                         dl id="local" {
                             dt { "MCP endpoint" }
@@ -1598,7 +1611,7 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
                             dt { "Binary sha256" }
                             dd class="mono" title=(digest) { (digest_short) }
                             dt { "Process" }
-                            dd { "pid " (facts.pid) }
+                            dd { "Running" }
                         }
                         h3 { "Updates" }
                         dl id="updates" {
@@ -1649,8 +1662,8 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
                         table {
                             thead {
                                 tr {
-                                    th { "when" }
-                                    th { "event" }
+                                    th scope="col" { "when" }
+                                    th scope="col" { "event" }
                                 }
                             }
                             tbody id="events" {
@@ -1800,6 +1813,8 @@ fn state_rows(state: Option<&serde_json::Value>) -> Vec<(String, String, bool)> 
         None => vec![("state.json".to_owned(), "unreadable".to_owned(), false)],
         Some(serde_json::Value::Object(entries)) => entries
             .iter()
+            // Raw audit keys belong to "Copy diagnostics", not to product-visible copy.
+            .filter(|(key, _)| !matches!(key.as_str(), "lastVerdict" | "repairOffset"))
             .map(|(key, value)| {
                 let structured = matches!(
                     value,
@@ -2558,6 +2573,17 @@ mod tests {
         &css[at..=close]
     }
 
+    /// Product-visible markup minus the hidden Copy diagnostics payload. The payload intentionally
+    /// keeps raw support facts, so a product-copy leak check must look at what a reader sees.
+    pub(super) fn visible_page(html: &str) -> String {
+        let marker = r#"<pre id="diagnostics" hidden>"#;
+        let (before, after) = html
+            .split_once(marker)
+            .unwrap_or_else(|| panic!("the diagnostics payload is in the page"));
+        let (_, tail) = after.split_once("</pre>").expect("the payload closes");
+        format!("{before}{tail}")
+    }
+
     /// The forced-colors fallback block, by its media query.
     fn forced_colors(css: &str) -> &str {
         let at = css
@@ -2958,11 +2984,11 @@ mod tests {
             "2.0.3",
             "canary",
             "b1946ac92492d2347c6235b4d2611184",
-            "pid 4242",
+            ">Running</dd>",
             "http://127.0.0.1:18080/mcp",
             "/var/lib/summrise/token",
             "cat &quot;/var/lib/summrise/token&quot;",
-            "lastVerdict",
+            "The path below is where it reads the token",
             "verified",
             "retried after 2 failed attempts",
             "the tunnel was down",
@@ -3950,7 +3976,7 @@ mod tests {
 
 #[cfg(test)]
 mod final_view_tests {
-    use super::tests::{contrast_ratio, facts, rule};
+    use super::tests::{contrast_ratio, facts, rule, visible_page};
     use super::*;
     use serde_json::json;
 
@@ -4007,19 +4033,25 @@ mod final_view_tests {
     #[test]
     fn primary_views_never_leak_developer_facts() {
         let facts = empty_facts();
-        // All four panes stay in the SSR DOM; the raw facts must occur only inside the machine pane.
+        // All four panes stay in the SSR DOM; raw audit keys are gone from product copy, and the
+        // one functional developer path (the token read command) stays inside the machine pane.
         let html = page_with_view(&facts, None, Some("overview"), "test-boot").into_string();
-        let machine_at = html.find("data-view-pane=\"machine\"").unwrap();
-        for leak in ["pid 4242", "cat &quot;", "lastVerdict"] {
-            let first = html
-                .find(leak)
-                .unwrap_or_else(|| panic!("{leak} must exist in Machine details"));
-            assert!(first > machine_at, "{leak} leaked before the machine pane");
-            for (at, _) in html.match_indices(leak) {
-                assert!(at > machine_at, "{leak} leaked outside Machine details");
-            }
+        let visible = visible_page(&html);
+        let machine_at = visible.find("data-view-pane=\"machine\"").unwrap();
+        for leak in ["pid 4242", "lastVerdict", "repairOffset"] {
+            assert!(
+                !visible.contains(leak),
+                "{leak} must not be product-visible"
+            );
         }
-        if let Some(at) = html.find("unverified") {
+        let cat_at = visible
+            .find("cat &quot;")
+            .expect("the token read command stays in Machine details");
+        assert!(
+            cat_at > machine_at,
+            "the token command leaked outside Machine details"
+        );
+        if let Some(at) = visible.find("unverified") {
             assert!(
                 at > machine_at,
                 "the unsigned digest stays in Machine details"
@@ -4271,6 +4303,148 @@ mod final_view_tests {
         assert!(
             !work.contains("No Session selected"),
             "a selected session must not read as unselected"
+        );
+    }
+
+    /// C5: a column header must name its column to a screen reader's table navigation.
+    #[test]
+    fn p2_recent_events_headers_declare_column_scope() {
+        let html = page_with_view(&empty_facts(), None, Some("machine"), "test-boot").into_string();
+        assert!(
+            html.contains(r#"<th scope="col">when</th>"#),
+            "the time column needs an explicit scope"
+        );
+        assert!(
+            html.contains(r#"<th scope="col">event</th>"#),
+            "the event column needs an explicit scope"
+        );
+        assert!(
+            !html.contains("<th>when</th>") && !html.contains("<th>event</th>"),
+            "no unscoped header remains"
+        );
+    }
+
+    /// C2: a disabled control must say why, not only look disabled.
+    #[test]
+    fn p2_disabled_live_controls_explain_why() {
+        let empty = page_with_view(&empty_facts(), None, Some("live"), "test-boot").into_string();
+        for fragment in [
+            r#"id="term-attach-select" disabled aria-describedby="term-attach-reason""#,
+            r#"id="term-attach" class="btn-secondary" type="button" disabled aria-describedby="term-attach-reason""#,
+            r#"id="term-attach-reason" class="p2-reason""#,
+            "No live session to attach. Open a terminal first.",
+            r#"id="term-close" class="term-close btn-tone-danger" type="button" disabled aria-describedby="term-close-reason""#,
+            r#"id="term-close-reason" class="p2-reason""#,
+            "No live session to close.",
+        ] {
+            assert!(empty.contains(fragment), "{fragment} is missing: {empty}");
+        }
+        let with_session = page_with_view(&facts(), None, Some("live"), "test-boot").into_string();
+        assert!(
+            with_session.contains("A live session is available to attach."),
+            "the reason must track the enabled state"
+        );
+        assert!(
+            FINAL_P1.contains(".p2-reason") && FINAL_P1.contains("clip:rect(0,0,0,0)"),
+            "the reason is available to assistive tech without moving the layout"
+        );
+    }
+
+    /// C3: one token swap must restyle every component; dark must only keep real overrides.
+    #[test]
+    fn p2_final_components_read_tokens_not_literals() {
+        for selector in [
+            r#".final-nav a[aria-current="page"]"#,
+            ".final-btn, .local-workspace .final-btn",
+            ".final-btn.secondary, .local-workspace .final-btn.secondary",
+        ] {
+            let rule = rule(FINAL_S5, selector);
+            for literal in ["#fff", "#1d1d1f", "#d9d9de"] {
+                assert!(
+                    !rule.contains(literal),
+                    "{selector} still hard-codes {literal}: {rule}"
+                );
+            }
+        }
+        let hover = rule(FINAL_P1, ".final-btn.secondary:hover");
+        assert!(
+            !hover.contains("#f5f5f7"),
+            "the hover fill is a token: {hover}"
+        );
+        let selected = rule(FINAL_S5, r#".final-nav a[aria-current="page"]"#);
+        assert!(selected.contains("background:var(--panel)"), "{selected}");
+        assert!(
+            selected.contains("border:1px solid var(--ink)"),
+            "{selected}"
+        );
+        let filled = rule(FINAL_S5, ".final-btn, .local-workspace .final-btn");
+        assert!(filled.contains("background:var(--ink)"), "{filled}");
+        assert!(filled.contains("color:var(--panel)"), "{filled}");
+        let secondary = rule(
+            FINAL_S5,
+            ".final-btn.secondary, .local-workspace .final-btn.secondary",
+        );
+        assert!(
+            secondary.contains("border-color:var(--line-strong)"),
+            "{secondary}"
+        );
+        assert!(hover.contains("var(--accent-soft)"), "{hover}");
+        let dark = FINAL_P1
+            .split("@media (prefers-color-scheme: dark) {")
+            .nth(1)
+            .expect("the final dark block")
+            .split("\n}")
+            .next()
+            .expect("the dark block closes");
+        for redundant in [
+            r#".final-nav a[aria-current="page"]"#,
+            ".final-btn.secondary,",
+            ".final-stat, .final-card",
+        ] {
+            assert!(
+                !dark.contains(redundant),
+                "{redundant} merely restated a token value: {dark}"
+            );
+        }
+        let dark_filled = dark
+            .split('}')
+            .find(|group| group.contains(".final-btn, .local-workspace .final-btn"))
+            .expect("the one dark override that changes paint");
+        assert!(
+            dark_filled.contains("background:var(--panel-2)"),
+            "{dark_filled}"
+        );
+        assert!(dark_filled.contains("color:var(--ink)"), "{dark_filled}");
+    }
+
+    /// C1: product-visible copy is plain language; raw audit keys live in the copy payload.
+    #[test]
+    fn p2_machine_details_use_plain_language_and_keep_raw_facts_in_copy() {
+        let html = page_with_view(&facts(), None, Some("machine"), "test-boot").into_string();
+        let visible = visible_page(&html);
+        assert!(
+            visible.contains("<dt>Process</dt>"),
+            "the row label is plain"
+        );
+        assert!(
+            visible.contains(">Running</dd>"),
+            "the process value is plain"
+        );
+        for raw in ["pid 4242", "lastVerdict", "repairOffset"] {
+            assert!(!visible.contains(raw), "{raw} must not be product-visible");
+        }
+        assert!(
+            visible.contains("The path below is where it reads the token"),
+            "the token path needs plain-language guidance"
+        );
+        let text = diagnostics(&facts());
+        assert!(
+            text.contains("pid 4242"),
+            "support facts stay in the copy payload"
+        );
+        assert!(
+            text.contains("last verdict: verified"),
+            "the raw verdict stays in the copy payload"
         );
     }
 }
