@@ -556,6 +556,9 @@ pub(crate) const FINAL_S5: &str = r##"
 /* Work: master-detail with one protagonist. */
 .final-master-detail { display:grid; grid-template-columns:300px minmax(0,1fr); align-items:start; gap:14px; }
 .final-master-detail > * { min-width:0; }
+/* Work's master column is a two-column grid; the event list must own a full row, otherwise a long
+   session summary in the adjacent cell stretches the rows and the list clips even when short. */
+.final-master-detail .workspace-event-scroll { grid-column:1 / -1; }
 .final-detail { padding:18px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
 .final-detail .crumb { margin:0 0 6px; color:var(--muted); font-size:13px; }
 /* Live: one full-width tool, a light terminal and a compact session rail. */
