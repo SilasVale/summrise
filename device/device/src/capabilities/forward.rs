@@ -1987,8 +1987,14 @@ mod tests {
     }
 
     fn key_auth() -> Auth {
+        // Build the fixture path from a platform root. A literal "/…" is rooted on Unix but NOT
+        // absolute on Windows (no drive/UNC prefix), so `Path::is_absolute()` refused this fixture
+        // on the Windows CI job with the auth.path error instead of reaching the assertion under
+        // test. The production rule stays exactly as strict; only the test's key is portable.
         Auth::Key {
-            path: std::path::PathBuf::from("/owner-only/id_ed25519"),
+            path: std::env::temp_dir()
+                .join("summrise-forward-key")
+                .join("id_ed25519"),
         }
     }
 
@@ -2250,11 +2256,11 @@ mod tests {
 
     #[tokio::test]
     async fn half_dead_restart_is_bounded_and_a_legacy_rule_gets_no_supervisor() {
+        use tokio::sync::{mpsc, oneshot};
+
         let fixture = Fixture::new("supervise-loop");
         let listen = format!("127.0.0.1:{}", free_port());
         let legacy_listen = format!("127.0.0.1:{}", free_port());
-        // A via that refuses immediately: the executor drops the carried stream, which is exactly
-        // the half-dead signal the probe must observe (no slow DNS in this test).
         let plain = spec("legacy", &legacy_listen, "127.0.0.1:8080", "u@127.0.0.1:1");
         let mut rule = plain.to_rule();
         rule.name = "s".to_owned();
@@ -2262,7 +2268,9 @@ mod tests {
         let mut config = supervise("tcp");
         config.health.interval_ms = Some(30);
         config.health.timeout_ms = Some(250);
-        config.backoff_ms = vec![0];
+        // Four bind steps so a cancel/rebind overlap after a restart is retried rather than
+        // leaving the new executor unbound (and the next probe permanently skipped).
+        config.backoff_ms = vec![0, 20, 20, 20];
         config.max_restarts = 1;
         config.health.target = Some("127.0.0.1:8080".into());
         rule.supervise = Some(config);
@@ -2280,6 +2288,20 @@ mod tests {
             "legacy is displayed but never supervised"
         );
 
+        // Drive the probe verdicts through the test gate INSTEAD of dialing a dead SSH hop. A real
+        // dial is a race between the carrier closing the stream and the probe's read timeout; on a
+        // loaded CI runner the timeout can win and report `healthy`, so the restart ladder was
+        // never exercised. The gate makes every verdict a fact this test supplies.
+        let (gate_tx, mut gate_rx) = mpsc::unbounded_channel::<oneshot::Sender<bool>>();
+        {
+            let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+            let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+            assert!(
+                slot.insert(listen.clone(), gate_tx).is_none(),
+                "a fresh listen must not inherit another test's gate"
+            );
+        }
+
         // A half-dead supervised rule: `reconcile` spawns exactly one executor and one prober.
         {
             let mut inner = lock(&fixture.registry.inner);
@@ -2293,20 +2315,36 @@ mod tests {
             .expect("one supervisor for the supervised rule");
         assert_eq!(lock(&fixture.registry.inner).supervisors.len(), 1);
 
+        // Two failures spend the one restart; two more exhaust the budget and leave `failed`.
         let mut observed = false;
-        for _ in 0..300 {
-            let view = fixture.registry.supervision("s");
-            if view.health == ForwardHealth::Failed && view.restarts == 1 {
-                observed = true;
+        for _ in 0..8 {
+            let verdict = tokio::time::timeout(Duration::from_secs(2), gate_rx.recv())
+                .await
+                .expect("a probe reached the gate")
+                .expect("the gate is live");
+            verdict.send(false).expect("deliver a half-dead verdict");
+            for _ in 0..50 {
+                let view = fixture.registry.supervision("s");
+                if view.health == ForwardHealth::Failed && view.restarts == 1 {
+                    observed = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if observed {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(
             observed,
             "half-dead rule must stop at max_restarts with a visible failed row: {:?}",
             fixture.registry.supervision("s")
         );
+
+        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
         stop.cancel();
     }
 

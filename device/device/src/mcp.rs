@@ -7806,7 +7806,13 @@ mod tests {
             ("browser.shutdown", Required::new(&[], &[])),
             (
                 "forward.add",
-                Required::new(&["name", "listen", "target", "via", "auth"], &["host_key"]),
+                // `supervise` is an opt-in field in BOTH the schema (core/capabilities/forward.rs)
+                // and the parser (ForwardAddArgs): absent keeps the legacy rule. The table must
+                // classify it as optional, or every client that omits it fails this check.
+                Required::new(
+                    &["name", "listen", "target", "via", "auth"],
+                    &["host_key", "supervise"],
+                ),
             ),
             ("forward.remove", Required::new(&["name"], &[])),
             ("forward.list", Required::new(&[], &[])),
