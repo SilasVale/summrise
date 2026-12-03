@@ -155,7 +155,8 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
 /// `--accent-hover`, `--accent-soft`, `--accent-on-soft`, `--focus-ring` → `#007aff`, `#007aff`,
 /// `#0062cc`, `#e8f1ff`, `#005bbb`, `#007aff`), not a second palette. Dark mode is a token swap
 /// under `prefers-color-scheme`, never a duplicate stylesheet: the terminal is the only genuinely
-/// dark surface, so its 16-colour palette is adjusted with it.
+/// dark surface, so its 16-colour palette is adjusted with it. Filled accent buttons read
+/// `--accent-fg`, which is white in light and the dark ink in dark (6.85:1 on `#ff9d73`).
 pub(crate) const MACOS_V2: &str = r##"
 /* --- V2 tokens: system font stack, 13px/1.38, compact rhythm ------------------------------- */
 html { -webkit-text-size-adjust:100%; }
@@ -207,7 +208,7 @@ html { -webkit-text-size-adjust:100%; }
     --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
     --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
     --accent:#ff9d73; --accent-solid:#ff9d73; --accent-hover:#ffb28e;
-    --accent-soft:rgba(255,157,115,.16); --accent-on-soft:#ffb28e; --accent-fg:#fff; --focus-ring:#ff9d73;
+    --accent-soft:rgba(255,157,115,.16); --accent-on-soft:#ffb28e; --accent-fg:#2c2c2e; --focus-ring:#ff9d73;
     --ok:#6ee7a0; --warn:#ffd60a; --danger:#ff9a8f;
     --ok-soft:rgba(48,209,88,.16); --warn-soft:rgba(255,214,10,.14); --danger-soft:rgba(255,105,97,.16);
     --sidebar:rgba(42,42,44,.80); --sidebar-ink:#f5f5f7; --sidebar-muted:#a1a1a6;
@@ -373,13 +374,13 @@ pub(crate) const MACOS_V2_LAYOUT: &str = r##"
   .workspace-activity > .workspace-session-bar { grid-column:1 / -1; grid-row:2; display:flex; align-items:center; gap:12px; padding:10px 16px; }
   .workspace-activity .workspace-session-form { grid-template-columns:minmax(0,320px) auto; align-items:center; }
   .workspace-activity .workspace-session-links { margin-left:auto; }
-  .workspace-activity > .workspace-note.none { grid-column:1; grid-row:4; }
+  .workspace-activity > .workspace-note.none { grid-column:1; grid-row:3; }
   /* The machine-work `<p>` is repaired by the parser into sibling h3/p.hint nodes; a selected
      Session is a `<div>` that keeps its own children. Style both, never hide either. */
-  .workspace-activity > h3, .workspace-activity > .workspace-session-summary { grid-column:2; grid-row:4; margin:0; align-self:end; }
-  .workspace-activity > p.hint { grid-column:2; grid-row:5; margin:0; padding-right:16px; white-space:normal; overflow-wrap:anywhere; }
+  .workspace-activity > h3, .workspace-activity > .workspace-session-summary { grid-column:2; grid-row:3; margin:0; align-self:end; }
+  .workspace-activity > p.hint { grid-column:2; grid-row:4; margin:0; padding-right:16px; white-space:normal; overflow-wrap:anywhere; }
   .workspace-activity .workspace-session-summary { display:grid; align-content:end; gap:2px; padding:0; border:0; }
-  .workspace-activity > .workspace-session-end { grid-column:1 / -1; grid-row:6; justify-self:start; }
+  .workspace-activity > .workspace-session-end { grid-column:1 / -1; grid-row:5; justify-self:start; }
   #live-tabs { flex-wrap:nowrap; white-space:nowrap; overflow-x:auto; margin:10px 16px 0; }
   .live-tab { flex:0 0 auto; white-space:nowrap; }
   .workspace-view-pane { padding:12px 16px 16px; }
@@ -2880,6 +2881,109 @@ mod tests {
         );
     }
 
+    /// WCAG 2.1 relative luminance and contrast ratio for two opaque sRGB hex colours.
+    fn contrast_ratio(foreground: &str, background: &str) -> f64 {
+        fn luminance(color: &str) -> f64 {
+            let hex = if color.len() == 4 && color.starts_with('#') {
+                format!(
+                    "#{0}{0}{1}{1}{2}{2}",
+                    &color[1..2],
+                    &color[2..3],
+                    &color[3..4]
+                )
+            } else {
+                color.to_owned()
+            };
+            assert!(
+                hex.starts_with('#') && hex.len() == 7,
+                "opaque hex colour: {hex}"
+            );
+            let channel = |at: usize| {
+                let value =
+                    u8::from_str_radix(&hex[at..at + 2], 16).expect("hex byte") as f64 / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+        }
+        let (fg, bg) = (luminance(foreground), luminance(background));
+        (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05)
+    }
+
+    /// The dark scheme's `:root`, found after the light one in the same sheet.
+    fn dark_root(css: &str) -> &str {
+        let at = css
+            .find("@media (prefers-color-scheme: dark)")
+            .expect("the sheet swaps tokens for dark mode");
+        let open = css[at..].find(":root {").expect("the dark root") + at;
+        let close = css[open..].find('}').expect("the dark root closes") + open;
+        &css[open..=close]
+    }
+
+    fn token<'a>(root: &'a str, name: &str) -> &'a str {
+        root.split(';')
+            .find_map(|decl| decl.trim().strip_prefix(&format!("{name}:")).map(str::trim))
+            .unwrap_or_else(|| panic!("{root} declares {name}"))
+    }
+
+    /// **THE DARK CTA WAS WHITE ON #ff9d73 — 2.03:1, AN AA FAILURE.** Every filled accent button
+    /// takes its text from `--accent-fg`, which is dark ink in dark mode and white in light.
+    #[test]
+    fn filled_accent_buttons_meet_aa_contrast_in_both_schemes() {
+        let (light, dark) = (rule(MACOS_V2, ":root"), dark_root(MACOS_V2));
+        for (root, solid, fg) in [(light, "#b4451f", "#fff"), (dark, "#ff9d73", "#2c2c2e")] {
+            assert_eq!(token(root, "--accent-solid"), solid);
+            assert_eq!(token(root, "--accent-fg"), fg);
+            let ratio = contrast_ratio(fg, solid);
+            assert!(
+                ratio >= 4.5,
+                "{fg} on {solid} measures {ratio:.2}:1, below the AA 4.5:1 floor"
+            );
+        }
+        for (root, hover) in [(light, "#9b3a18"), (dark, "#ffb28e")] {
+            let fg = token(root, "--accent-fg");
+            assert_eq!(token(root, "--accent-hover"), hover);
+            assert!(
+                contrast_ratio(fg, hover) >= 4.5,
+                "the hover fill {hover} with {fg} must stay AA"
+            );
+        }
+        for css in [COMPONENTS, MACOS_V2, panel_workspace::WORKSPACE_COMPONENTS] {
+            for group in css.split('}') {
+                if group.contains("background: var(--accent-solid)")
+                    || group.contains("background:var(--accent-solid)")
+                    || group.contains("background: var(--accent-hover)")
+                    || group.contains("background:var(--accent-hover)")
+                {
+                    assert!(
+                        !group.contains("color:#fff")
+                            && !group.contains("color: #fff")
+                            && !group.contains("color:white"),
+                        "no filled accent button hard-codes white text: {group}"
+                    );
+                }
+            }
+        }
+        for filled in [
+            rule(COMPONENTS, ".button.primary, form button, .btn-primary"),
+            rule(MACOS_V2, ".button.primary"),
+            rule(
+                panel_workspace::WORKSPACE_COMPONENTS,
+                ".workspace-session-form button",
+            ),
+            rule(panel_workspace::WORKSPACE_COMPONENTS, "#browser-navigate"),
+            rule(panel_workspace::WORKSPACE_COMPONENTS, "#files-retry"),
+        ] {
+            assert!(
+                filled.contains("var(--accent-fg)"),
+                "every filled accent button reads --accent-fg: {filled}"
+            );
+        }
+    }
+
     /// The shipped layout is the evidence's Desktop B + Mobile M2 recommendation, not the mock's
     /// split rail. It keeps one vertical flow, a compact mobile hero, one scrollable tab row and a
     /// thumb-reachable primary action that never covers the last card or clips an explanation.
@@ -2890,6 +2994,10 @@ mod tests {
             "max-width:1080px",
             "grid-template-columns:minmax(0,1fr)",
             "grid-column:2; grid-row:1",
+            "grid-column:1; grid-row:3",
+            "grid-column:2; grid-row:3",
+            "grid-column:2; grid-row:4",
+            "grid-column:1 / -1; grid-row:5",
             "height:180px !important",
             "@media (max-width:640px)",
             "font-size:20px",
@@ -2909,6 +3017,10 @@ mod tests {
                 "{rule} is the recommended layout: {MACOS_V2_LAYOUT}"
             );
         }
+        assert!(
+            !MACOS_V2_LAYOUT.contains("grid-row:6"),
+            "the desktop activity rows end at 5; no empty row 3 band"
+        );
         assert!(
             !MACOS_V2_LAYOUT.contains("text-overflow:ellipsis"),
             "no explanation is clipped away; the hint wraps"
