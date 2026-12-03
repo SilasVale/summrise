@@ -62,6 +62,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 // must not depend on each other, because each glue compiles its own `.wasm` and the port state would
 // exist twice.
 const electron_1 = require("electron");
+const window_chrome_1 = require("./window-chrome");
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
 const http = __importStar(require("http"));
@@ -287,6 +288,7 @@ function createHostWindow() {
         title: "Summrise Browser",
         show: false,
         backgroundColor: "#f3f0e8",
+        ...(0, window_chrome_1.windowChrome)("host"),
         ...(windowIcon() ? { icon: windowIcon() } : {}),
         webPreferences: {
             preload: path.join(__dirname, "preload.js"),
@@ -568,6 +570,20 @@ ipcHandle("embedded-dsh:recover", () => dshSlot.recover());
 // origin plus any door the policy was told about); the device serves no `/api/workspace/harnesses`
 // route, so this is the whole table — never a list this shell keeps a second copy of.
 ipcHandle("embedded-dsh:targets", () => ({ ok: true, targets: (0, summrise_url_policy_1.dshOrigins)() }));
+// ── Window caption controls (the Win10 / forced frameless HOST window only) ──────────────────────
+// Same ONE door as every other channel: a device page has no preload and cannot invoke these.
+ipcHandle("window-controls:mode", () => (0, window_chrome_1.chromeMode)("host"));
+ipcHandle("window-controls:minimize", () => { hostWin?.minimize(); return { ok: true }; });
+ipcHandle("window-controls:toggle-maximize", () => {
+    if (!hostWin || hostWin.isDestroyed())
+        return { ok: false };
+    if (hostWin.isMaximized())
+        hostWin.unmaximize();
+    else
+        hostWin.maximize();
+    return { ok: true, maximized: hostWin.isMaximized() };
+});
+ipcHandle("window-controls:close", () => { hostWin?.close(); return { ok: true }; });
 // --- Agent lifecycle (stage-m: Rust owns it; the shell only probes) ---
 // review #2 (HIGH): a raw TCP connect only proves the PORT is held — an agent that is wedged but
 // still listening keeps the connect succeeding. Liveness = GET /api/health answers within the budget.
@@ -751,6 +767,7 @@ if (gotTheLock) {
             // frame in the page's own paper instead of Chromium's white.
             show: false,
             backgroundColor: "#f3f0e8",
+            ...(0, window_chrome_1.windowChrome)("device"),
             // Taskbar + title-bar icon: without this Windows shows the stock electron.exe icon. PNG —
             // Chromium's ICO parser has choked on PNG-compressed 256px entries.
             ...(windowIcon() ? { icon: windowIcon() } : {}),

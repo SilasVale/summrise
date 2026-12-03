@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-// Summrise Desktop host preload — the TWO host-only bridges, exposed to `src/host.html` via
+// Summrise Desktop host preload — the THREE host-only bridges, exposed to `src/host.html` via
 // contextBridge (Electron-native, no HTTP/CORS).
 //
 // THE HOST PAGE IS THE ONLY FRAME THAT GETS THIS. The main window loads a device page and has NO
@@ -16,6 +16,10 @@ Object.defineProperty(exports, "__esModule", { value: true });
 //                            go/state/reload/recover, plus the gone push. `targets` is the policy's
 //                            door list; `open` lets the MAIN process navigate to its configured base,
 //                            so this page never learns the harness port.
+//   window.summriseWindowControls (4) → the 36px title bar: mode/minimize/toggleMaximize/close.
+//                            Host-only, and a THIRD bridge on purpose — window commands never ride
+//                            `summriseBrowser`. The main window has no preload, so no device page can
+//                            reach them.
 //
 // Every subscriber returns an unsubscribe function (not a promise): a page that cannot unsubscribe
 // leaks a listener per mount and shows duplicated navigation events.
@@ -81,4 +85,12 @@ electron_1.contextBridge.exposeInMainWorld("summriseHarness", {
         electron_1.ipcRenderer.on("embedded-dsh:gone", listener);
         return () => electron_1.ipcRenderer.removeListener("embedded-dsh:gone", listener);
     },
+});
+// The ONLY bridge that may drive window chrome. Four channels, all through the shell's one door; the
+// renderer never decides the platform or whether a caption is ours — `mode()` asks the main process.
+electron_1.contextBridge.exposeInMainWorld("summriseWindowControls", {
+    mode: () => electron_1.ipcRenderer.invoke("window-controls:mode"),
+    minimize: () => electron_1.ipcRenderer.invoke("window-controls:minimize"),
+    toggleMaximize: () => electron_1.ipcRenderer.invoke("window-controls:toggle-maximize"),
+    close: () => electron_1.ipcRenderer.invoke("window-controls:close"),
 });

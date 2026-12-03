@@ -38,6 +38,7 @@ exports.browserCloseAll = browserCloseAll;
 // instead of a preload-bearing window.
 const electron_1 = require("electron");
 const summrise_shell_policy_1 = require("./summrise_shell_policy");
+const window_chrome_1 = require("./window-chrome");
 /** The CDP port every session window is advertised on. Read from the SAME boot table `main.ts` parses,
  *  rather than bound: it is a policy constant, not host state — `main.ts` does not own 9333, it passes
  *  it to `--remote-debugging-port` and `agent/summrise-shell-policy`'s `boot.rs` defines it. Bound state
@@ -87,6 +88,7 @@ function browserOpen(url) {
     const id = (0, summrise_shell_policy_1.browserId)(Date.now());
     const bw = new electron_1.BrowserWindow({
         width: 1100, height: 750, title: `Summrise Browser — ${target}`,
+        ...(0, window_chrome_1.windowChrome)("session"),
         ...(deps().windowIcon() ? { icon: deps().windowIcon() } : {}),
         // review #6/#7: these windows load ARBITRARY internet pages. contextIsolation
         // on + nodeIntegration off + NO preload = zero Node/bridge surface (the

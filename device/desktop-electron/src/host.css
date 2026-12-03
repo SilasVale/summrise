@@ -17,6 +17,7 @@
   --danger: #934f3b;
   --warning: #765b25;
   --accent-wash: #f6e5d8;
+  --titlebar-h: 36px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -42,6 +43,19 @@ body { background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -appl
 .breadcrumb-separator { margin: 0 10px; color: var(--helper); }
 .utility-header strong { color: var(--ink); font-weight: 600; }
 .utility-note { color: var(--helper); font-size: 12px; }
+/* Custom title bar. The whole strip is a drag region; only its buttons opt out of dragging, so a
+ * click on a caption control never moves the window. No new colours: paper canvas, ink text, hairline
+ * rule. The native slot views are separate renderers and are NEVER given app-region. */
+.window-titlebar { display: flex; flex: none; align-items: center; gap: 10px; min-height: var(--titlebar-h); padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink); -webkit-app-region: drag; user-select: none; }
+.window-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.window-drag-space { flex: 1 1 auto; min-width: 8px; height: 100%; }
+.caption-buttons { display: none; align-items: center; gap: 2px; }
+.window-titlebar button { -webkit-app-region: no-drag; }
+.frameless .caption-buttons { display: flex; }
+.caption-button { min-width: 32px; min-height: 32px; background: var(--surface); color: var(--ink); }
+/* macOS traffic lights are inset at x:16 — keep the brand/title clear of them. */
+.native-darwin .window-titlebar { padding-inline-start: 84px; }
+[dir="rtl"] .caption-buttons { flex-direction: row-reverse; }
 .notice { flex: none; max-height: 20%; margin: 0; padding: 12px 32px; overflow: auto; border-bottom: 1px solid var(--danger); background: #fff4ef; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
 main { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .pane { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; padding: 28px 32px 32px; gap: 24px; overflow: hidden; }
@@ -109,6 +123,10 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   .tab-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
   .utility-header { min-height: 44px; padding: 8px 16px; }
   .utility-note { display: none; }
+  /* 390px safe: taller touch targets, title still truncates, drag space still absorbs the row. */
+  .window-titlebar { min-height: 40px; padding: 0 12px; gap: 8px; }
+  .caption-button { min-width: 40px; min-height: 40px; }
+  .native-darwin .window-titlebar { padding-inline-start: 76px; }
   .pane { padding: 16px; gap: 16px; }
   .work-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(96px, 30%); gap: 16px; }
   .recovery-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -133,5 +151,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   .brand-mark, .primary, .primary:hover:not(:disabled) { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   .tab[aria-selected="true"] { border-color: Highlight; }
   .status[data-state="ready"] .state { color: CanvasText; }
+  /* WCO colours are main-process values and cannot follow forced-colors; the DOM titlebar can. */
+  .window-titlebar { background: Canvas; color: CanvasText; border-bottom-color: ButtonText; }
+  .caption-button { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
   button:focus-visible, input:focus-visible, select:focus-visible { outline-color: Highlight; }
 }

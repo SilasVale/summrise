@@ -42,6 +42,45 @@
     return;
   }
 
+  // ── Window chrome (36px title bar) ──────────────────────────────────────────────────────────────
+  // The main process decides the platform and whether the caption is ours; this page only paints the
+  // answer. On macOS/WCO the cluster stays hidden and the OS draws the controls (including Alt+Space).
+  var controls = window.summriseWindowControls;
+  var chrome = { platform: "linux", frameless: false };
+  var titlebar = $("window-titlebar");
+  // RTL locales mirror our own caption cluster; OS-drawn WCO/traffic lights stay where the OS puts
+  // them. LTR is the default document direction and is left untouched.
+  if (/^(ar|fa|he|ps|sd|ur|yi)\b/i.test(navigator.language || "")) document.documentElement.dir = "rtl";
+
+  if (controls && typeof controls.mode === "function") {
+    controls.mode().then(function (m) {
+      if (!m || typeof m !== "object") return;
+      chrome = m;
+      document.documentElement.classList.toggle("frameless", !!m.frameless);
+      document.documentElement.classList.toggle("native-darwin", m.platform === "darwin");
+    }).catch(function () { /* no answer: keep the OS-drawn path */ });
+  }
+
+  if (titlebar) {
+    titlebar.addEventListener("dblclick", function (e) {
+      if (!chrome.frameless || !controls || typeof controls.toggleMaximize !== "function") return;
+      if (e.target && e.target.closest && e.target.closest("button")) return;
+      void controls.toggleMaximize().catch(function () {});
+    });
+  }
+
+  var captionButtons = document.querySelectorAll("[data-win-action]");
+  for (var c = 0; c < captionButtons.length; c++) {
+    captionButtons[c].addEventListener("click", function () {
+      if (!chrome.frameless || !controls) return;
+      var action = this.getAttribute("data-win-action");
+      var fn = action === "minimize" ? controls.minimize
+        : action === "maximize" ? controls.toggleMaximize
+        : action === "close" ? controls.close : null;
+      if (typeof fn === "function") void fn().catch(function () {});
+    });
+  }
+
   // ── State ───────────────────────────────────────────────────────────────────────────────────────
   // `?tab=harness` selects Harness; anything else selects Browser.
   var tab = new URLSearchParams(location.search).get("tab") === "harness" ? "harness" : "browser";
@@ -272,6 +311,9 @@
     $("tab-harness").tabIndex = tab === "harness" ? 0 : -1;
     $("browser-pane").hidden = tab !== "browser";
     $("harness-pane").hidden = tab !== "harness";
+    // The title bar carries the CURRENT tab context; the OS window title itself stays "Summrise Browser".
+    var windowTitle = $("window-title");
+    if (windowTitle) windowTitle.textContent = "Summrise Browser — " + (tab === "browser" ? "Browser" : "Harness");
   }
 
   function activate(next) {

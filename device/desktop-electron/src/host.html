@@ -20,6 +20,19 @@
     <p class="sidebar-foot">Choose a tool to work with its page in this desktop window.</p>
   </aside>
   <div class="workspace-shell">
+    <!-- 36px custom title bar: OUTSIDE the sidebar and both panes, so the native slot views and the
+         gate's exact control-ID assertion are untouched. The brand mark is copied VERBATIM from the
+         sidebar identity above — no new asset, colour or theme. -->
+    <header id="window-titlebar" class="window-titlebar" role="toolbar" aria-label="Window controls">
+      <span class="brand-mark" aria-hidden="true">S</span>
+      <span id="window-title" class="window-title">Summrise Browser — Browser</span>
+      <span class="window-drag-space" aria-hidden="true"></span>
+      <span class="caption-buttons" role="group" aria-label="Window caption controls">
+        <button type="button" class="caption-button" data-win-action="minimize" aria-label="Minimize" title="Minimize">&#8722;</button>
+        <button type="button" class="caption-button" data-win-action="maximize" aria-label="Maximize" title="Maximize">&#9633;</button>
+        <button type="button" class="caption-button" data-win-action="close" aria-label="Close" title="Close">&#215;</button>
+      </span>
+    </header>
     <header class="utility-header"><span>Desktop workspace <span class="breadcrumb-separator" aria-hidden="true">/</span> <strong>Tools</strong></span><span class="utility-note">Summrise</span></header>
     <p id="bridge-missing" class="notice" role="alert" hidden></p>
     <main>

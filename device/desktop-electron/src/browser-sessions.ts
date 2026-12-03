@@ -38,6 +38,8 @@ import { browserId, cdpEndpoint, planBrowserOpen, shellConstants } from "./summr
  *  is for what the host OWNS; a second reader of the crate's table is not a second decision. */
 const CDP_PORT: number = (JSON.parse(shellConstants()) as { CDP_PORT: number }).CDP_PORT;
 
+import { windowChrome } from "./window-chrome";
+
 /** The host side of this module's seam: what `main.ts` owns and lends to the browser sessions. */
 export type BrowserSessionsHost = {
   /** `main.ts`'s `loadTarget` — the ONE load door (the URL policy's `sanitizeBrowserUrl`). A function
@@ -96,6 +98,7 @@ export function browserOpen(url?: string): { ok: true; id: string; url: string; 
   const id = browserId(Date.now());
   const bw = new BrowserWindow({
     width: 1100, height: 750, title: `Summrise Browser — ${target}`,
+    ...windowChrome("session"),
     ...(deps().windowIcon() ? { icon: deps().windowIcon() } : {}),
     // review #6/#7: these windows load ARBITRARY internet pages. contextIsolation
     // on + nodeIntegration off + NO preload = zero Node/bridge surface (the
