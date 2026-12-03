@@ -1388,6 +1388,38 @@
       showView(tab.dataset.view);
     });
   }
+
+  // Flat sidebar / bottom tab bar: links are real navigations (no JS required); the key handler
+  // only adds roving focus so a keyboard user can move between the four first-class views.
+  const viewLinks = [...document.querySelectorAll(".final-nav [data-machine-view], .local-tabbar [data-machine-view]")];
+  for (const link of viewLinks) {
+    link.addEventListener("keydown", (event) => {
+      const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
+      if (!keys.includes(event.key)) return;
+      const side = viewLinks.filter((node) => node.closest(".final-nav") === link.closest(".final-nav"));
+      const at = side.indexOf(link);
+      let next = at;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = side.length - 1;
+      else if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (at + 1) % side.length;
+      else next = (at - 1 + side.length) % side.length;
+      event.preventDefault();
+      side[next].focus();
+    });
+  }
+
+  // Attach session: the dropdown lists each live session with its opener; with no session the
+  // control is disabled by the server, so there is no empty-state click to handle.
+  byId("term-attach")?.addEventListener("click", () => {
+    const select = byId("term-attach-select");
+    const id = select?.value;
+    if (!id) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("view", "live");
+    url.searchParams.set("session", id);
+    window.location.assign(url.toString());
+  });
+
   sessionSelect?.addEventListener("change", () => {
     const next = sessionSelect.value || "machine";
     if (next === opsSession) return;
