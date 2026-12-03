@@ -18,6 +18,29 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.37 (2026-12-03)
+
+This is the first window where the S5 work actually shipped, and the one where a tag had to be moved before a
+draft existed. The short verified record is below; the full account, including the five regressions fixed on the
+way, is in the [2.0.37 release notes](release-notes-2026-12-03-2.0.37.md).
+
+| item | value |
+|---|---|
+| source / tag | released from `main` `c74be770d22b9108d898979a2e69bfea3fcebeca`; annotated `v2.0.37` tag object `4857053855e934c923f42e1bfb32f974d0a6702e` → `c74be770` |
+| CI | run `47209676021` success |
+| installer | run `47212310329` success |
+| release | draft `468422098`, 16 assets / 16 leaves |
+| finalize | `.superpowers/sdd/round36-release/evidence-2.0.37/release-final-ggfdxyty`: state `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last=true` |
+| public pointer | `2.0.37`, 605 B, sha256 `bf37d515fbb9aff80860852f3b2bedd3eaebf55123620b563bf8ab558aa63533`; device exe sha `7889a5e99f3a3db7cf486fbaae7c2031c891b8dfcb6b46a3b3e557a9d99eb958` |
+| devices | DESKTOP-9VH92BJ pid `22576`, DESKTOP-84T3LIN pid `16680` on 2.0.37 (current 2.0.37, previous 2.0.36, update applied with trigger `start`) |
+| console | 2.0.37 live sha `1d63046c95111328a9100fad6ce9008a4e7473114750713828972719442659d3` / 8,620,032 B, page meta `2.0.37` with zero 2.0.36 residual; `/installer` staged `SummriseSetup-2.0.37-canary.exe` sha `518818ee080c09179efab8fd40afd79e97e60e3e9e19400c61677e243c2171c3` / 93,484,808 B, backup `.bak-2.0.36` present |
+| shipped | S5 flat panel (Overview / Work / Live / Machine, light terminal; browser acceptance 66/66 cases and 36/37 interactions with one proven host-CDP case), console S5 + SegmentedTabs + a11y, landing v2 (real redacted hero/activity plus Chinese i18n), platform-native window titlebar (security APPROVE), a11y gate extension |
+| regressions | five real ones found and fixed during the window: browser acceptance semantics, landing 390 overflow, console S5 gate alignment, console spacing tokens and Electron `src/*.js` twins |
+| tag move | one-time `e8cfdcf5` → `c74be770`, before publication (installer payload failure, no draft) |
+
+The deploy order above is unchanged: a device release does not redeploy a console, and the page is still embedded
+in the console binary.
+
 ## When GitHub's TLS endpoint drops: push through the tailnet relay
 
 Direct pushes to `github.com` from the build host sometimes fail with
