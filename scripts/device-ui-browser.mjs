@@ -1300,7 +1300,12 @@ async function newPty(cdp, network) {
   };
   network.responseObservers.add(observer);
   try {
-    await click(cdp, '#term-pty');
+    // The flat panel shows the empty-canvas CTA until a pty attaches, then the header button.
+    const newPtySelector = await cdp.evaluate(`(() => {
+      const visible = el => !!el && el.getClientRects().length > 0 && el.getBoundingClientRect().width > 0;
+      return visible(document.getElementById('term-empty-pty')) ? '#term-empty-pty' : '#term-pty';
+    })()`);
+    await click(cdp, newPtySelector);
     const end = Date.now() + 10000;
     while (!id && Date.now() < end) await delay(50);
     requireThat(id, 'actual PTY create response missing');
@@ -1901,7 +1906,7 @@ async function workspaceInteractions({ cdp, baseUrl, record, network, runDir, he
       requireThat(polls >= count, 'workspace poll did not arrive');
     };
     try {
-      await navigate(cdp, baseUrl + '/__ui-fixtures/panel-workspace-machine?session=machine');
+      await navigate(cdp, baseUrl + '/panel?view=live&session=machine');
       await cdp.until(`document.querySelector('[data-event-id="3"] .chip')?.textContent === 'Working'`, 'begin-only event was not rendered as Working');
       let observed = await workspaceObservation(cdp);
       requireThat(observed.rows.length === 1 && observed.duplicateIds === 0 && observed.rows[0].status === 'running'

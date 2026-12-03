@@ -8465,9 +8465,10 @@ mod tests {
                 | "panel-unreadable"
                 | "panel-workspace-empty"
                 | "panel-workspace-machine" => Some("work"),
-                "panel-workspace-working" | "panel-workspace-browser" | "panel-workspace-files" => {
-                    Some("live")
-                }
+                "panel-workspace-working"
+                | "panel-workspace-browser"
+                | "panel-workspace-files"
+                | "panel-workspace-bounded-long" => Some("live"),
                 _ => None,
             };
             panel::page_with_view(&facts, requested, view, "acceptance-boot")
