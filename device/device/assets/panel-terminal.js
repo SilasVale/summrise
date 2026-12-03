@@ -2,16 +2,10 @@
 // else on the page is server-rendered, so this file only moves bytes between xterm and
 // /api/terminal/*; the token in the page's meta tag is what proves the requests came from it.
 (function () {
-  // Read the device-local sheet; ANSI color roles stay on the shared product tokens. The S5
-  // light/dark tokens are scoped to body.local-workspace: reading only :root saw the older dark
-  // palette and painted it on the forced-white canvas (green 1.54:1). Body tokens win; the root
-  // and the hard-coded fallbacks are both AA on that white canvas (>=4.5:1).
+  // Read the device-local sheet; ANSI color roles stay on the shared product tokens.
   function panelTerminalTheme() {
-    const rootCss = getComputedStyle(document.documentElement);
-    const css = document.body ? getComputedStyle(document.body) : rootCss;
-    const token = (name, fallback) => (
-      css.getPropertyValue(name).trim() || rootCss.getPropertyValue(name).trim() || fallback
-    );
+    const css = getComputedStyle(document.documentElement);
+    const token = (name, fallback) => (css.getPropertyValue(name).trim() || fallback);
     const ink = token("--ink", "#22312c");
     const canvas = token("--term-canvas", token("--surface", "#ffffff"));
     return {
@@ -21,21 +15,21 @@
       cursorAccent: canvas,
       selectionBackground: token("--term-selection", "rgba(51,95,81,.18)"),
       black: ink,
-      red: token("--term-red", "#c0392b"),
-      green: token("--term-green", "#1a7f37"),
-      yellow: token("--term-yellow", "#8a5a00"),
-      blue: token("--term-blue", "#0b62c4"),
-      magenta: token("--term-magenta", "#8331a0"),
+      red: token("--term-red", "#b3261e"),
+      green: token("--term-green", "#1d7a3c"),
+      yellow: token("--term-yellow", "#a8620a"),
+      blue: token("--term-blue", "#1f5fbf"),
+      magenta: token("--term-magenta", "#8a3ffc"),
       cyan: token("--term-cyan", "#0e7490"),
-      white: token("--muted", "#6e6e73"),
-      brightBlack: token("--term-bright-black", "#737378"),
-      brightRed: token("--term-bright-red", "#a52a22"),
-      brightGreen: token("--term-bright-green", "#146c34"),
-      brightYellow: token("--term-bright-yellow", "#7a4b00"),
-      brightBlue: token("--term-bright-blue", "#1d4ed8"),
-      brightMagenta: token("--term-bright-magenta", "#7e22ce"),
-      brightCyan: token("--term-bright-cyan", "#0e7490"),
-      brightWhite: token("--term-bright-white", "#1d1d1f")
+      white: token("--muted", "#465750"),
+      brightBlack: token("--faint", "#5c6f65"),
+      brightRed: token("--error", "#934f3b"),
+      brightGreen: token("--ok", "#335f51"),
+      brightYellow: token("--warn", "#934f3b"),
+      brightBlue: "#2563eb",
+      brightMagenta: "#a855f7",
+      brightCyan: "#0891b2",
+      brightWhite: ink
     };
   }
 
@@ -45,10 +39,6 @@
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace",
     scrollback: 5000,
     theme: panelTerminalTheme(),
-  });
-  // A scheme change after load re-reads the same tokens; no palette is baked into the terminal.
-  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
-    term.setOption("theme", panelTerminalTheme());
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);

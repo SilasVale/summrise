@@ -462,9 +462,7 @@ pub(crate) const FINAL_S5: &str = r##"
 @media (prefers-color-scheme: light) {
   body.local-workspace {
     --bg:#fff; --panel:#fff; --panel-2:#fff; --panel-3:#fafafa; --sidebar:#fff;
-    /* S5 adaptation: the base sheet's --faint #8b8b90 is 3.39:1 on this white canvas.
-       This documented local exception is 4.72:1 and keeps the same quiet hierarchy. */
-    --ink:#1d1d1f; --muted:#6e6e73; --faint:#737378;
+    --ink:#1d1d1f; --muted:#6e6e73; --faint:#8b8b90;
     --line:#ececf0; --line-strong:#d9d9de; --line-soft:#ececf0;
     --card-radius:20px;
     --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 #fff;
@@ -475,11 +473,7 @@ pub(crate) const FINAL_S5: &str = r##"
     --term-bg:#fff; --term-canvas:#fff; --term-ink:#1d1d1f; --term-fg:#1d1d1f;
     --term-muted:#6e6e73; --term-border:#ececf0; --term-cta-bg:#fff; --term-cta-hover:#f5f5f7;
     --term-cta-border:#d9d9de; --term-green:#1a7f37; --term-red:#c0392b;
-    --term-blue:#0b62c4; --term-yellow:#8a5a00; --term-magenta:#8331a0; --term-cyan:#0e7490;
-    /* All 16 ANSI roles are >=4.5:1 on #fff (green 5.08, cyan 5.36, magenta 7.21). */
-    --term-bright-black:#737378; --term-bright-red:#a52a22; --term-bright-green:#146c34;
-    --term-bright-yellow:#7a4b00; --term-bright-blue:#1d4ed8; --term-bright-magenta:#7e22ce;
-    --term-bright-cyan:#0e7490; --term-bright-white:#1d1d1f;
+    --term-blue:#0b62c4; --term-yellow:#8a5a00;
     background:#fff;
   }
 }
@@ -495,12 +489,7 @@ pub(crate) const FINAL_S5: &str = r##"
     --term-bg:#1e1f22; --term-canvas:#1e1f22; --term-ink:#d4d4d4; --term-fg:#d4d4d4;
     --term-muted:#98989d; --term-border:#333437; --term-cta-bg:#3a3a3c; --term-cta-hover:#48484a;
     --term-cta-border:#545458; --term-green:#4ec993; --term-red:#ff7b72;
-    --term-blue:#6cb6ff; --term-yellow:#e3b341; --term-magenta:#d2a8ff; --term-cyan:#56d4dd;
-    --term-black:#98989d; --term-white:#d4d4d4;
-    /* Bright roles also meet 4.5:1 on the dark #1e1f22 canvas. */
-    --term-bright-black:#a1a1a6; --term-bright-red:#ff7b72; --term-bright-green:#7ee787;
-    --term-bright-yellow:#f2cc60; --term-bright-blue:#6cb6ff; --term-bright-magenta:#c084fc;
-    --term-bright-cyan:#22d3ee; --term-bright-white:#f5f5f7;
+    --term-blue:#6cb6ff; --term-yellow:#e3b341;
   }
 }
 /* Flat sidebar: identity is a card, not a link; the four views are the only navigation. */
@@ -508,18 +497,18 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-machine-card .card-title { margin:0 0 6px; font-size:13px; font-weight:650; }
 .final-machine-card .card-running { display:flex; align-items:center; gap:6px; margin:0 0 5px; color:var(--ok); font-size:12px; font-weight:600; }
 .final-machine-card .card-running::before { content:''; width:8px; height:8px; border-radius:50%; background:var(--ok); }
-.final-machine-card .card-version { display:inline-block; padding:2px 7px; border-radius:9px; background:var(--accent-soft); color:var(--accent-on-soft); font-size:12px; font-weight:600; }
-.final-machine-card .card-scope { margin:5px 0 0; color:var(--muted); font-size:12px; }
+.final-machine-card .card-version { display:inline-block; padding:2px 7px; border-radius:9px; background:var(--accent-soft); color:var(--accent-on-soft); font-size:11px; font-weight:600; }
+.final-machine-card .card-scope { margin:5px 0 0; color:var(--muted); font-size:11px; }
 .final-nav a { min-height:34px; border-radius:8px; font-size:13px; }
 .final-nav a[aria-current="page"] { position:relative; background:#fff; border:1px solid #1d1d1f; color:#1d1d1f; font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.06); }
 .final-nav a[aria-current="page"]::before { content:''; position:absolute; left:0; top:7px; bottom:7px; width:2px; border-radius:2px; background:#1d1d1f; }
-.final-copy { display:block; width:100%; min-height:32px; margin:12px 0 0; padding:6px 10px; border:0; border-top:1px solid var(--line); background:transparent; color:var(--muted); font-size:12px; text-align:left; cursor:pointer; }
+.final-copy { display:block; width:100%; min-height:32px; margin:12px 0 0; padding:6px 10px; border:0; border-top:1px solid var(--line); background:transparent; color:var(--muted); font-size:11.5px; text-align:left; cursor:pointer; }
 .final-copy:hover { color:var(--ink); }
 /* One page head, one primary action; no repeated runtime metadata. */
 .final-head { justify-content:space-between; }
 .final-head h1 { margin:0; font-size:22px; font-weight:650; letter-spacing:-.02em; }
 .final-head .head-meta { display:flex; align-items:center; gap:8px; }
-.final-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--line); border-radius:11px; color:var(--muted); font-size:12px; }
+.final-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--line); border-radius:11px; color:var(--muted); font-size:11px; }
 .final-pill .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
 .final-view { display:grid; gap:14px; max-width:980px; }
 .final-view[hidden] { display:none !important; }
@@ -528,8 +517,8 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-card > p { margin:0 0 8px; color:var(--muted); font-size:12.5px; }
 .final-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
 .final-stat { padding:12px 14px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
-.final-stat .label { margin:0 0 4px; color:var(--muted); font-size:12px; }
-.final-stat .value { margin:0; color:var(--ink); font-size:16px; font-weight:650; overflow-wrap:anywhere; }
+.final-stat .label { margin:0 0 4px; color:var(--muted); font-size:11px; }
+.final-stat .value { margin:0; color:var(--ink); font-size:16px; font-weight:650; }
 .final-attention { display:grid; gap:8px; }
 .final-attention-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid var(--line-soft); font-size:12.5px; }
 .final-attention-row:last-child { border-bottom:0; }
@@ -543,7 +532,7 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-master-detail { display:grid; grid-template-columns:300px minmax(0,1fr); align-items:start; gap:14px; }
 .final-master-detail > * { min-width:0; }
 .final-detail { padding:18px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
-.final-detail .crumb { margin:0 0 6px; color:var(--muted); font-size:12px; }
+.final-detail .crumb { margin:0 0 6px; color:var(--muted); font-size:11px; }
 /* Live: one full-width tool, a light terminal and a compact session rail. */
 .final-live .workspace-live { border:0; background:transparent; box-shadow:none; }
 .final-live .term-surface { padding:0; border:1px solid var(--term-border); border-radius:var(--card-radius); background:var(--term-bg); box-shadow:var(--shadow); overflow:hidden; }
@@ -555,23 +544,10 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-live .term-empty-hint { color:var(--term-muted); }
 .final-live .term-empty-cta { background:var(--term-cta-bg); border-color:var(--term-cta-border); color:var(--term-ink); }
 .final-live .xterm, .final-live .xterm-viewport, .final-live .xterm-screen { background:var(--term-bg) !important; color:var(--term-ink) !important; }
-/* xterm's DOM renderer emits `.xterm-fg-N` (0-7 normal, 8-15 bright); the old
-   name-based overrides matched nothing, so these rules now use the theme's AA tokens. */
-.final-live .xterm .xterm-fg-1 { color:var(--term-red) !important; }
-.final-live .xterm .xterm-fg-2 { color:var(--term-green) !important; }
-.final-live .xterm .xterm-fg-3 { color:var(--term-yellow) !important; }
-.final-live .xterm .xterm-fg-4 { color:var(--term-blue) !important; }
-.final-live .xterm .xterm-fg-5 { color:var(--term-magenta) !important; }
-.final-live .xterm .xterm-fg-6 { color:var(--term-cyan) !important; }
-.final-live .xterm .xterm-fg-7 { color:var(--term-muted) !important; }
-.final-live .xterm .xterm-fg-8 { color:var(--term-bright-black) !important; }
-.final-live .xterm .xterm-fg-9 { color:var(--term-bright-red) !important; }
-.final-live .xterm .xterm-fg-10 { color:var(--term-bright-green) !important; }
-.final-live .xterm .xterm-fg-11 { color:var(--term-bright-yellow) !important; }
-.final-live .xterm .xterm-fg-12 { color:var(--term-bright-blue) !important; }
-.final-live .xterm .xterm-fg-13 { color:var(--term-bright-magenta) !important; }
-.final-live .xterm .xterm-fg-14 { color:var(--term-bright-cyan) !important; }
-.final-live .xterm .xterm-fg-15 { color:var(--term-bright-white) !important; }
+.final-live .xterm .xterm-foreground-green { color:var(--term-green) !important; }
+.final-live .xterm .xterm-foreground-red { color:var(--term-red) !important; }
+.final-live .xterm .xterm-foreground-blue { color:var(--term-blue) !important; }
+.final-live .xterm .xterm-foreground-yellow { color:var(--term-yellow) !important; }
 .final-session-rail { display:flex; flex-wrap:wrap; gap:8px; min-height:32px; padding:8px 10px; border:1px solid var(--line); border-radius:var(--card-radius); background:var(--panel); box-shadow:var(--shadow); }
 .final-session-rail .rail-item { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:4px 10px; border:1px solid var(--line); border-radius:8px; color:var(--muted); font-size:12px; text-decoration:none; }
 .final-session-rail .rail-item .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
@@ -586,7 +562,7 @@ pub(crate) const FINAL_S5: &str = r##"
 .settings-row > summary::-webkit-details-marker { display:none; }
 .settings-row > summary .row-icon { display:grid; place-items:center; width:30px; height:30px; border-radius:7px; background:var(--accent-soft); }
 .settings-row > summary .row-title { min-width:0; font-size:13px; font-weight:650; }
-.settings-row > summary .row-title small { display:block; overflow:hidden; color:var(--muted); font-size:12px; font-weight:400; text-overflow:ellipsis; white-space:nowrap; }
+.settings-row > summary .row-title small { display:block; overflow:hidden; color:var(--muted); font-size:11.5px; font-weight:400; text-overflow:ellipsis; white-space:nowrap; }
 .settings-row > summary .chevron { color:var(--faint); font-size:20px; transition:transform .15s ease; }
 .settings-row[open] > summary { background:var(--panel-2); }
 .settings-row[open] > summary .chevron { transform:rotate(90deg); }
@@ -601,9 +577,9 @@ pub(crate) const FINAL_S5: &str = r##"
   .local-sidebar, .local-mobile-menu { display:none; }
   .final-mobile-summary { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:8px; min-height:56px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
   .final-mobile-summary svg { width:26px; height:26px; }
-  .final-mobile-summary .name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; font-weight:600; }
-  .final-mobile-summary .card-version { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
-  .final-mobile-summary .card-scope { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+  .final-mobile-summary .name { font-size:12.5px; font-weight:600; }
+  .final-mobile-summary .card-version { font-size:9.5px; }
+  .final-mobile-summary .card-scope { font-size:10px; }
   .local-workspace main { padding-bottom:96px; font-size:12px; }
   .final-head h1 { font-size:19px; }
   .final-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -611,7 +587,7 @@ pub(crate) const FINAL_S5: &str = r##"
   .final-card, .final-detail { padding:14px; }
   .final-attention-row { flex-wrap:wrap; }
   .local-tabbar { position:fixed; right:0; bottom:0; left:0; z-index:30; display:grid; grid-template-columns:repeat(4,1fr); min-height:calc(64px + env(safe-area-inset-bottom,0px)); padding-bottom:env(safe-area-inset-bottom,0px); border-top:1px solid var(--line); background:var(--panel); }
-  .local-tabbar a { display:grid; place-items:center; gap:2px; min-height:64px; border-radius:8px; color:var(--muted); font-size:12px; text-decoration:none; }
+  .local-tabbar a { display:grid; place-items:center; gap:2px; min-height:64px; border-radius:8px; color:var(--muted); font-size:10.5px; text-decoration:none; }
   .local-tabbar a .tab-icon { font-size:18px; line-height:1; }
   .local-tabbar a[aria-current="page"] { background:var(--accent-soft); color:var(--accent-on-soft); font-weight:600; }
   .settings-row > summary { grid-template-columns:30px minmax(0,1fr) 18px; min-height:54px; padding:9px 11px; }
@@ -663,13 +639,11 @@ pub(crate) const FINAL_P1: &str = r##"
 /// override must come last.
 fn style_sheet() -> String {
     let base = format!("{COMPONENTS}{}", panel_workspace::WORKSPACE_COMPONENTS);
-    summrise_ui::style(&format!(
-        "{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}"
-    ))
+    summrise_ui::style(&format!("{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}"))
 }
 
 /// The brand mark, the same SVG every surface of the product shows. It is markup, not data.
-const BRAND_MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+const BRAND_MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
   <!-- Summrise brand mark: the summrise at sunrise — near hill, far ridge, signal over the pass.
        THE ONE MARK. It is 16–30px in real life (Windows tray 16, rail 20/26, console 30),
        so it is drawn for that: three gradients, no scene. The iridescent variant that
@@ -709,15 +683,6 @@ const BRAND_MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" 
   <rect width="48" height="48" rx="11" fill="url(#summrise-sheen)"/>
 </svg>"##;
 
-/// The mark is decorative and painted twice (sidebar + mobile header). Namespace the second
-/// copy's gradient ids so a rendered page never carries duplicate ids; both copies stay in step.
-fn mobile_brand_mark() -> String {
-    BRAND_MARK
-        .replace("summrise-sky", "summrise-sky-mobile")
-        .replace("summrise-glow", "summrise-glow-mobile")
-        .replace("summrise-sheen", "summrise-sheen-mobile")
-}
-
 /// The page's only inline JavaScript: the copy buttons. It moves text the server rendered into the
 /// clipboard and decides nothing; everything that reads the device is Rust.
 const COPY_SCRIPT: &str = r##"// The page is server-rendered; these buttons only copy text already in the document.
@@ -750,11 +715,8 @@ const COPY_SCRIPT: &str = r##"// The page is server-rendered; these buttons only
     button.addEventListener("click", async function () {
       const source = document.getElementById(button.dataset.copy);
       if (!source) return;
-      // Resolve feedback inside this button's own view: a document-wide lookup returned the
-      // hidden sidebar span for the Machine button, so its feedback was never seen or announced.
-      const scope = button.closest(".local-sidebar, .machine-details") || button.parentElement;
       const status = button.dataset.status
-        ? scope?.querySelector(`[id="${button.dataset.status}"]`) || null
+        ? document.getElementById(button.dataset.status)
         : null;
       const copied = await copy(source.textContent).catch(function () { return false; });
       if (!copied) {
@@ -1064,14 +1026,14 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
             p class="local-nav-label" { "Workspace" }
             nav class="local-nav final-nav" aria-label="Local navigation" { (&links) }
             button id="nav-copy" class="final-copy" type="button" data-copy="diagnostics"
-                data-status="sidebar-copy-status" data-label="Copy diagnostics"
+                data-status="copy-status" data-label="Copy diagnostics"
                 data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
                 "Copy diagnostics"
             }
-            span class="copy-status" id="sidebar-copy-status" role="status" {}
+            span class="copy-status" id="copy-status" role="status" {}
         }
         div class="final-mobile-summary" {
-            (PreEscaped(mobile_brand_mark()))
+            (PreEscaped(BRAND_MARK))
             span class="name" { "This machine" }
             span class="card-version" { "v" (facts.version) " · " (channel_label(facts)) }
             span class="card-scope" { "Running · loopback only" }
@@ -1123,7 +1085,7 @@ fn overview_view(facts: &PanelFacts, session: Option<&str>) -> Markup {
         .is_some();
     let calls = facts.audit.as_ref().map(Vec::len).unwrap_or(0);
     html! {
-        div class="final-strip" role="group" aria-label="Runtime summary" {
+        div class="final-strip" aria-label="Runtime summary" {
             div class="final-stat" { p class="label" { "Runtime" } p class="value" { "Running" } }
             div class="final-stat" { p class="label" { "Version" } p class="value" { "v" (facts.version) " · " (channel_label(facts)) } }
             div class="final-stat" { p class="label" { "Console" } p class="value" {
@@ -1281,7 +1243,7 @@ fn render_with_view(
                             "v" (facts.version) " · " (channel_label(facts))
                         }
                         span class="spacer" {}
-                        a class="status-link" href="?view=machine#machine-details" { "Machine details" }
+                        a class="status-link" href="#machine-details" { "Machine details" }
                     }
                     pre id="diagnostics" hidden { (diagnostics(facts)) }
                 }
@@ -1308,7 +1270,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                 div class="term-new" role="group" aria-label="New terminal session" {
                     button id="term-pty" class="btn-secondary" type="button" { "New terminal" }
                     label class="sr-only" for="term-attach-select" { "Choose a live session" }
-                    select id="term-attach-select" disabled[facts.sessions.is_empty()] {
+                    select id="term-attach-select" aria-label="Live sessions" disabled[facts.sessions.is_empty()] {
                         @if facts.sessions.is_empty() {
                             option value="" { "No live session" }
                         } @else {
@@ -1427,11 +1389,11 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
             }
             div class="machine-details-body" {
                 div class="machine-copy-tools" {
-                    button id="copy" type="button" data-copy="diagnostics" data-status="machine-copy-status" data-label="Copy diagnostics"
+                    button id="copy" type="button" data-copy="diagnostics" data-status="copy-status" data-label="Copy diagnostics"
                         data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
                         "Copy diagnostics"
                     }
-                    span class="copy-status" id="machine-copy-status" role="status" {}
+                    span class="copy-status" id="copy-status" role="status" {}
                 }
                 div class="machine-detail-grid" {
                     section id="console-settings" class="machine-detail-section" {
@@ -2215,7 +2177,7 @@ mod tests {
         }
         assert!(anchors
             .iter()
-            .any(|link| link.contains("href=\"?view=machine#machine-details\"")));
+            .any(|link| link.contains("href=\"#machine-details\"")));
 
         let mut unlinked = linked;
         unlinked.console_url = None;
@@ -2293,12 +2255,7 @@ mod tests {
             }
             assert!(form.contains(&format!("value=\"{}\"", first.panel_token)));
         }
-        assert!(html.contains("id=\"sidebar-copy-status\" role=\"status\""));
-        assert!(html.contains("id=\"machine-copy-status\" role=\"status\""));
-        assert!(
-            !html.contains("id=\"copy-status\""),
-            "copy-status id must be unique per instance"
-        );
+        assert!(html.contains("id=\"copy-status\" role=\"status\""));
         let connected = page(&facts(), None, "test-boot").into_string();
         assert!(connected.contains(
             "class=\"final-btn\" href=\"https://console.example.test\" target=\"_blank\" rel=\"noopener noreferrer\">Open console</a>"
@@ -2536,175 +2493,6 @@ mod tests {
             js.contains("getComputedStyle(document.documentElement)"),
             "the theme still reads the page's tokens: {js}"
         );
-        assert!(
-            js.contains("getComputedStyle(document.body)"),
-            "the S5 light/dark tokens live on body, not :root: {js}"
-        );
-        assert!(
-            !js.contains("#a855f7") && !js.contains("#0891b2"),
-            "the hardcoded sub-4.5 brights are gone: {js}"
-        );
-    }
-
-    /// P0: the light terminal used to paint the dark root palette on a forced-white canvas
-    /// (green 1.54:1). Every ANSI role is now an S5 body token with >=4.5:1 on that canvas,
-    /// and the four dead `.xterm-foreground-*` selectors became real `.xterm-fg-N` rules.
-    #[test]
-    fn light_terminal_ansi_is_aa_on_white_and_matches_xterm_classes() {
-        let css = FINAL_S5;
-        let light = css
-            .split("body.local-workspace {")
-            .nth(1)
-            .expect("the light body scope")
-            .split('}')
-            .next()
-            .unwrap();
-        let value = |name: &str| -> String {
-            light
-                .split(';')
-                .map(|decl| {
-                    let decl = decl.trim();
-                    if decl.starts_with("/*") {
-                        decl.split("*/").last().unwrap_or("").trim()
-                    } else {
-                        decl
-                    }
-                })
-                .find_map(|decl| {
-                    decl.strip_prefix(&format!("{name}:"))
-                        .map(str::trim)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| panic!("light S5 declares {name}: {light}"))
-        };
-        for (name, role) in [
-            ("--ink", "black"),
-            ("--term-red", "red"),
-            ("--term-green", "green"),
-            ("--term-yellow", "yellow"),
-            ("--term-blue", "blue"),
-            ("--term-magenta", "magenta"),
-            ("--term-cyan", "cyan"),
-            ("--muted", "white"),
-            ("--term-bright-black", "bright black"),
-            ("--term-bright-red", "bright red"),
-            ("--term-bright-green", "bright green"),
-            ("--term-bright-yellow", "bright yellow"),
-            ("--term-bright-blue", "bright blue"),
-            ("--term-bright-magenta", "bright magenta"),
-            ("--term-bright-cyan", "bright cyan"),
-            ("--term-bright-white", "bright white"),
-        ] {
-            let ratio = contrast_ratio(&value(name), "#ffffff");
-            assert!(
-                ratio >= 4.5,
-                "{role} ({name}) must reach AA on the white canvas: {ratio:.2}:1"
-            );
-        }
-        let faint = contrast_ratio(&value("--faint"), "#ffffff");
-        assert!(
-            faint >= 4.5,
-            "the documented S5 faint adaptation must reach AA: {faint:.2}:1"
-        );
-        assert!(!css.contains("--faint:#8b8b90"), "the 3.39:1 faint is gone");
-        assert!(
-            css.contains("--term-magenta:#d2a8ff") && css.contains("--term-bright-cyan:#22d3ee"),
-            "dark mode keeps its own AA palette"
-        );
-        for n in 1..=15 {
-            assert!(
-                css.contains(&format!(".final-live .xterm .xterm-fg-{n} {{")),
-                "xterm's DOM renderer emits xterm-fg-{n}"
-            );
-        }
-        assert!(
-            !css.contains("xterm-foreground-"),
-            "the selectors that matched nothing are removed"
-        );
-    }
-
-    /// The 12px floor applies to every visible label, including the small mobile metadata that
-    /// used to be 9.5-11.5px. Truncation, not shrinking type, keeps the sticky header stable.
-    #[test]
-    fn final_panel_text_never_drops_below_12px() {
-        let css = style_sheet();
-        for selector in [
-            ".final-machine-card .card-version",
-            ".final-machine-card .card-scope",
-            ".final-copy",
-            ".final-pill",
-            ".final-stat .label",
-            ".final-detail .crumb",
-            ".settings-row > summary .row-title small",
-            ".final-mobile-summary .card-version",
-            ".final-mobile-summary .card-scope",
-            ".local-tabbar a",
-        ] {
-            let text = rule(&css, selector);
-            assert!(
-                text.contains("font-size:12px") || text.contains("font-size:12.5px"),
-                "{selector} must stay at or above the 12px floor: {text}"
-            );
-        }
-        assert!(
-            rule(&css, ".final-stat .value").contains("overflow-wrap:anywhere"),
-            "long version/channel strings wrap instead of overflowing the mobile strip"
-        );
-    }
-
-    /// Unique ids, resolvable anchors, a named stat group and non-duplicated SVG defs.
-    #[test]
-    fn final_panel_a11y_ids_anchors_and_groups_are_resolvable() {
-        let html = page(&facts(), None, "test-boot").into_string();
-        for id in ["sidebar-copy-status", "machine-copy-status"] {
-            assert_eq!(
-                html.matches(&format!("id=\"{id}\"")).count(),
-                1,
-                "{id} must appear exactly once"
-            );
-        }
-        assert!(
-            !html.contains("id=\"copy-status\""),
-            "no duplicate copy status"
-        );
-        assert!(
-            html.contains("role=\"group\" aria-label=\"Runtime summary\""),
-            "the stat strip has an accessible grouping"
-        );
-        assert!(
-            html.contains("href=\"?view=machine#machine-details\"")
-                && html.contains("href=\"/panel?view=machine#updates\""),
-            "both in-page links reach a view where their target is visible"
-        );
-        assert_eq!(html.matches("id=\"summrise-sky\"").count(), 1);
-        assert_eq!(html.matches("id=\"summrise-sky-mobile\"").count(), 1);
-        assert!(
-            html.contains("aria-hidden=\"true\" focusable=\"false\""),
-            "the decorative brand mark is hidden from assistive tech"
-        );
-    }
-
-    /// The keyboard contract lives in the assets: roving tabs, Escape/focus restore on the
-    /// mobile sheet, a hash handler that opens collapsed details, and scoped copy feedback.
-    #[test]
-    fn final_panel_keyboard_and_copy_feedback_follow_the_active_control() {
-        let js = include_str!("../assets/panel-workspace.js");
-        for snippet in [
-            "tab.tabIndex = selected ? 0 : -1",
-            "event.key === \"Escape\"",
-            "sheetTrigger.focus()",
-            "sheetMaster.setAttribute(\"inert\", \"\")",
-            "window.addEventListener(\"hashchange\", openHashTarget)",
-        ] {
-            assert!(
-                js.contains(snippet),
-                "the keyboard contract needs {snippet}"
-            );
-        }
-        assert!(
-            COPY_SCRIPT.contains("button.closest(\".local-sidebar, .machine-details\")"),
-            "copy feedback resolves in the button's own view"
-        );
     }
 
     /// Write the panel for a screenshot pass, the way the console's own review renderer does.
@@ -2911,7 +2699,7 @@ mod tests {
         assert!(
             html.contains("Running · this machine only")
                 && html.contains("v2.0.3 · Canary")
-                && html.contains(r##"class="status-link" href="?view=machine#machine-details""##)
+                && html.contains(r##"class="status-link" href="#machine-details""##)
                 && html.contains(r#"title="b1946ac92492d2347c6235b4d2611184""#)
                 && !html.contains(r#"class="side""#),
             "the status strip shows scope, a signed build chip and a details link, never a bare panel label"

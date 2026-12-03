@@ -742,7 +742,7 @@ pub(crate) fn activity(
                     h3 { (session.id) }
                     p class="hint" {
                         (session.state) " · " (session.holder)
-                        " · started " (if session.started_at_ms == 0 { "just now".to_owned() } else { panel::local_at(session.started_at_ms).map(|at| at.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| "time unavailable".to_owned()) })
+                        " · started " (if session.started_at_ms == 0 { "start time unavailable".to_owned() } else { panel::local_at(session.started_at_ms).map(|at| at.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| "time unavailable".to_owned()) })
                     }
                     @if !session.shell.is_empty() {
                         p class="hint mono" { (session.shell) }
@@ -794,15 +794,15 @@ pub(crate) fn live_view(
             }
             div id="live-tabs" role="tablist" aria-label="Live resource" {
                 button id="terminal-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "terminal" { "true" } else { "false" }) tabindex=(if initial_view == "terminal" { "0" } else { "-1" }) aria-controls="terminal-pane" data-view="terminal" { "Terminal" }
+                    aria-selected=(if initial_view == "terminal" { "true" } else { "false" }) aria-controls="terminal-pane" data-view="terminal" { "Terminal" }
                 button id="browser-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "browser" { "true" } else { "false" }) tabindex=(if initial_view == "browser" { "0" } else { "-1" }) aria-controls="browser-pane" data-view="browser" { "Browser" }
+                    aria-selected=(if initial_view == "browser" { "true" } else { "false" }) aria-controls="browser-pane" data-view="browser" { "Browser" }
                 button id="files-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "files" { "true" } else { "false" }) tabindex=(if initial_view == "files" { "0" } else { "-1" }) aria-controls="files-pane" data-view="files" {
+                    aria-selected=(if initial_view == "files" { "true" } else { "false" }) aria-controls="files-pane" data-view="files" {
                     "Files"
                 }
                 button id="ops-tab" class="live-tab" type="button" role="tab"
-                    aria-selected=(if initial_view == "operations" { "true" } else { "false" }) tabindex=(if initial_view == "operations" { "0" } else { "-1" }) aria-controls="ops-pane" data-view="operations" {
+                    aria-selected=(if initial_view == "operations" { "true" } else { "false" }) aria-controls="ops-pane" data-view="operations" {
                     "Operations"
                 }
             }
@@ -817,7 +817,7 @@ pub(crate) fn live_view(
                     select id="browser-targets" aria-label="Browser tab" {}
                     div class="browser-address-row" {
                         label for="browser-address" { "Address" }
-                        input id="browser-address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.test" aria-describedby="browser-address-hint";
+                        input id="browser-address" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.test" aria-label="Browser address" aria-describedby="browser-address-hint";
                         span id="browser-address-hint" class="browser-address-hint" aria-live="polite" {}
                         button id="browser-open" type="button" { "Open new tab" }
                     }
@@ -1673,11 +1673,11 @@ mod tests {
     }
 
     #[test]
-    fn workspace_created_session_with_zero_start_time_says_just_now_not_1970() {
+    fn workspace_created_session_with_zero_start_time_is_unknown_not_1970() {
         let mut facts = facts();
         facts.sessions = vec![session("session-created", true, None)];
         let html = panel::page(&facts, Some("session-created"), TEST_BOOT).into_string();
-        assert!(html.contains("started just now"), "{html}");
+        assert!(html.contains("start time unavailable"), "{html}");
         assert!(!html.contains("1970"), "{html}");
     }
 

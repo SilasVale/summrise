@@ -1321,8 +1321,7 @@
     for (const tab of tabs) {
       const selected = tab.dataset.view === view;
       tab.setAttribute("aria-selected", String(selected));
-      // ARIA tabs pattern: one tab stop, the selected tab. Arrow keys move between the rest.
-      if (!tab.disabled) tab.tabIndex = selected ? 0 : -1;
+      if (!tab.disabled) tab.tabIndex = 0;
     }
     if (terminalPane) terminalPane.hidden = view !== "terminal";
     if (browserPane) browserPane.hidden = view !== "browser";
@@ -1390,24 +1389,6 @@
     });
   }
 
-  // Roving focus inside the live tablist: only the selected tab is a tab stop, and arrows move
-  // focus and activate. Without this the four tabs add three extra stops to the keyboard path.
-  byId("live-tabs")?.addEventListener("keydown", (event) => {
-    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-    if (!keys.includes(event.key)) return;
-    const enabled = tabs.filter((tab) => !tab.disabled);
-    if (!enabled.length) return;
-    const at = Math.max(0, enabled.indexOf(document.activeElement));
-    let next = at;
-    if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = enabled.length - 1;
-    else if (event.key === "ArrowRight") next = (at + 1) % enabled.length;
-    else next = (at - 1 + enabled.length) % enabled.length;
-    event.preventDefault();
-    enabled[next]?.focus();
-    if (enabled[next]) showView(enabled[next].dataset.view);
-  });
-
   // Flat sidebar / bottom tab bar: links are real navigations (no JS required); the key handler
   // only adds roving focus so a keyboard user can move between the four first-class views.
   const viewLinks = [...document.querySelectorAll(".final-nav [data-machine-view], .local-tabbar [data-machine-view]")];
@@ -1431,65 +1412,14 @@
   // On desktop the same nodes stay side by side; no state is hidden from the DOM either way.
   const masterDetail = document.querySelector(".final-master-detail");
   const sheetBack = masterDetail?.querySelector(".sheet-back");
-  const sheetDetail = masterDetail?.querySelector(".final-detail");
-  const sheetMaster = masterDetail?.firstElementChild;
-  let sheetTrigger = null;
-  let triggerTabIndex = null;
-
-  function closeSheet() {
-    if (!masterDetail?.classList.contains("sheet-open")) return;
-    masterDetail.classList.remove("sheet-open");
-    sheetDetail?.removeAttribute("role");
-    sheetDetail?.removeAttribute("aria-modal");
-    sheetDetail?.removeAttribute("aria-label");
-    if (sheetMaster) sheetMaster.removeAttribute("inert");
-    // Focus returns to the row that opened the sheet, never to a hidden/detached node.
-    if (sheetTrigger) {
-      if (triggerTabIndex === null) sheetTrigger.removeAttribute("tabindex");
-      sheetTrigger.focus();
-      sheetTrigger = null;
-      triggerTabIndex = null;
-    }
-  }
-
   masterDetail?.querySelector("#workspace-events")?.addEventListener("click", (event) => {
-    if (window.innerWidth > 700) return;
-    const row = event.target.closest(".workspace-event-row, .workspace-session-link");
-    if (!row) return;
-    sheetTrigger = row.closest("a[href], button, [tabindex]") || row;
-    triggerTabIndex = sheetTrigger?.getAttribute("tabindex") ?? null;
-    if (triggerTabIndex === null) sheetTrigger.tabIndex = -1;
+    if (window.innerWidth > 700 || !event.target.closest(".workspace-event-row, .workspace-session-link")) return;
     masterDetail.classList.add("sheet-open");
-    if (sheetMaster) sheetMaster.setAttribute("inert", "");
-    if (sheetDetail) {
-      sheetDetail.setAttribute("role", "dialog");
-      sheetDetail.setAttribute("aria-modal", "true");
-      sheetDetail.setAttribute("aria-label", "Selected work");
-    }
     sheetBack?.focus();
   });
-  sheetBack?.addEventListener("click", closeSheet);
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && masterDetail?.classList.contains("sheet-open")) {
-      event.preventDefault();
-      closeSheet();
-    }
+  sheetBack?.addEventListener("click", () => {
+    masterDetail?.classList.remove("sheet-open");
   });
-
-  // An in-page link can point at a node inside a collapsed <details>; open it before scrolling,
-  // otherwise the browser scrolls to a hidden node and reveals nothing (Overview -> #updates).
-  function openHashTarget() {
-    const hash = window.location.hash.slice(1);
-    if (!hash) return;
-    let target = null;
-    try { target = document.getElementById(decodeURIComponent(hash)); } catch (_) { return; }
-    if (!target) return;
-    const details = target.tagName === "DETAILS" ? target : target.closest("details");
-    if (details) details.open = true;
-    target.scrollIntoView?.({ block: "start" });
-  }
-  window.addEventListener("hashchange", openHashTarget);
-  openHashTarget();
 
   // Attach session: the dropdown lists each live session with its opener; with no session the
   // control is disabled by the server, so there is no empty-state click to handle.
