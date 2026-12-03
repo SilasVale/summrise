@@ -102,17 +102,28 @@ pub const COMPONENTS: &str = r#"
 .topbar .context .dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--ok); }
 .topbar .context.offline .dot { background:var(--faint); }
 .topbar .spacer { flex:1; }
-.statusbar { flex:none; display:flex; align-items:center; gap:var(--sp-2); min-height:32px; padding:0 var(--sp-4); background:var(--panel); border-top:1px solid var(--line); color:var(--faint); font-size:var(--fs-base); white-space:nowrap; }
-.statusbar .middle { min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+/* A real bottom bar: scope on the left, one build chip in the middle, a route to details on the
+   right. Light is the primary palette; the tokens keep dark readable without extra rules here. */
+.statusbar { flex:none; display:flex; align-items:center; gap:var(--sp-3); min-height:40px; padding:var(--sp-2) var(--sp-4); padding-bottom:calc(var(--sp-2) + env(safe-area-inset-bottom, 0px)); background:var(--panel); border-top:1px solid var(--line); color:var(--muted); font-size:var(--fs-sm); white-space:nowrap; }
+.statusbar .conn { display:inline-flex; align-items:center; gap:var(--sp-2); color:var(--muted); }
+.statusbar .conn-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--ok); }
+.statusbar .build-chip { min-width:0; color:var(--ink); font-weight:600; }
+.statusbar .status-link { color:var(--accent); text-decoration:none; }
+.statusbar .status-link:hover { text-decoration:underline; }
 .statusbar .spacer { flex:1; }
 .statusbar .sep { color:var(--line-strong); }
-.statusbar .side { color:var(--faint); font-size:var(--fs-sm); }
+@media (max-width:800px) {
+  .statusbar { flex-wrap:wrap; white-space:normal; gap:var(--sp-2); }
+  .statusbar .spacer { display:none; }
+  .statusbar .build-chip { order:3; width:100%; }
+  .statusbar .status-link { margin-left:auto; }
+}
 /* Device SSR: a local workspace, scoped away from the Console frame. */
 .local-workspace { --device-gutter:32px; --device-content-max:1440px; --fs-goal:28px; --fs-purpose:18px; }
 body.local-workspace { display:grid; grid-template-columns:232px minmax(0,1fr); margin:0; min-height:100vh; background:var(--bg); color:var(--ink); font:var(--fs-md)/var(--lh-body) var(--font); overflow-wrap:anywhere; }
 .local-workspace *, .local-workspace *::before, .local-workspace *::after { box-sizing:border-box; }
 .local-workspace [hidden] { display:none !important; }
-.local-workspace-body { min-width:0; display:flex; flex-direction:column; }
+.local-workspace-body { min-width:0; display:flex; flex-direction:column; min-height:100vh; }
 .local-sidebar { position:sticky; top:0; align-self:start; min-height:100vh; padding:var(--sp-5) var(--sp-4); background:var(--sidebar); color:var(--sidebar-ink); border-right:1px solid var(--line); }
 .local-brand { display:flex; align-items:center; gap:var(--sp-3); margin-bottom:var(--sp-6); font-size:var(--fs-lg); font-weight:var(--fw-display); }
 .local-brand svg { width:28px; height:28px; flex:none; }
@@ -131,7 +142,7 @@ body.local-workspace { display:grid; grid-template-columns:232px minmax(0,1fr); 
 .local-workspace .local-topbar { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-3); min-height:64px; padding:var(--sp-3) var(--device-gutter); border-bottom:1px solid var(--line); background:var(--panel); }
 .local-breadcrumb { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center; color:var(--muted); font-size:var(--fs-base); }
 .local-breadcrumb strong { color:var(--ink); font-weight:var(--fw-semi); }
-.local-workspace main { width:100%; min-width:0; max-width:calc(var(--device-content-max) + 2 * var(--device-gutter)); margin:0 auto; padding:var(--sp-6) var(--device-gutter); }
+.local-workspace main { flex:1 0 auto; width:100%; min-width:0; max-width:calc(var(--device-content-max) + 2 * var(--device-gutter)); margin:0 auto; padding:var(--sp-6) var(--device-gutter); }
 .local-workspace .page-head { display:flex; align-items:start; justify-content:space-between; flex-wrap:wrap; gap:var(--sp-5); margin-bottom:var(--sp-6); }
 .local-workspace h1 { font-size:var(--fs-xl); line-height:var(--lh-page); font-weight:var(--fw-display); letter-spacing:var(--tracking-display); }
 .local-workspace h2 { font-size:var(--fs-lg); line-height:var(--lh-section); }
@@ -311,6 +322,40 @@ mod tests {
             "--term-canvas",
         ] {
             assert!(TOKENS.contains(token), "{token} is declared");
+        }
+    }
+
+    /// Short pages end at the viewport: the column owns the height and the main region grows.
+    #[test]
+    fn workspace_shell_anchors_its_status_bar() {
+        let shell = COMPONENTS
+            .lines()
+            .find(|line| line.starts_with(".local-workspace-body {"))
+            .expect("the workspace column is styled");
+        for rule in ["display:flex", "flex-direction:column", "min-height:100vh"] {
+            assert!(shell.contains(rule), "{rule} anchors the column: {shell}");
+        }
+        let main = COMPONENTS
+            .lines()
+            .find(|line| line.starts_with(".local-workspace main {"))
+            .expect("the workspace main region is styled");
+        assert!(
+            main.contains("flex:1 0 auto"),
+            "main grows to the bottom: {main}"
+        );
+        let bar = COMPONENTS
+            .lines()
+            .find(|line| line.starts_with(".statusbar {"))
+            .expect("the bottom bar is styled");
+        for rule in [
+            "min-height:40px",
+            "border-top:1px solid var(--line)",
+            "env(safe-area-inset-bottom",
+        ] {
+            assert!(
+                bar.contains(rule),
+                "{rule} belongs to the bottom bar: {bar}"
+            );
         }
     }
 

@@ -125,15 +125,19 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   th { color: var(--faint); font-size: var(--fs-sm); font-weight: 600; }
   th:first-child { width: 35%; }
   tr:last-child td { border-bottom: 0; }
-  .statusbar { height: auto; min-height: 32px; padding: var(--sp-2) var(--device-gutter); white-space: normal; }
-  .statusbar .sep { color: var(--muted); opacity: 1; }
-  .statusbar .side { font-size: var(--fs-sm); }
+  .statusbar { height: auto; min-height: 40px; padding: var(--sp-2) var(--device-gutter); padding-bottom: calc(var(--sp-2) + env(safe-area-inset-bottom, 0px)); white-space: normal; }
+  .statusbar .sep { color: var(--line-strong); opacity: 1; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (forced-colors: active) { :focus-visible { outline: 2px solid CanvasText; } }
   @media (max-width: 800px) {
     .hero { flex-direction: column; align-items: start; }
     .connection-grid, .maintenance-grid { grid-template-columns: minmax(0, 1fr); }
     dl { grid-template-columns: minmax(7rem, .35fr) minmax(0, 1fr); }
+  }
+  /* The mobile primary action is a fixed ~59px strip at the viewport bottom. Reserve its room
+     inside the bar so the status text keeps a full 40px row directly above it, never under it. */
+  @media (max-width: 640px) {
+    .statusbar { min-height: calc(112px + env(safe-area-inset-bottom, 0px)); padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
   }
   @media (max-width: 600px) {
     header.topbar { gap: var(--sp-2); padding: var(--sp-3) var(--device-gutter); }
@@ -321,7 +325,10 @@ body.local-workspace {
 /* --- 390px: stacked cards, collapsible rail, sticky menu, no overflow --------------------- */
 @media (max-width:700px) {
   .local-workspace { --device-gutter:16px; }
-  body.local-workspace { display:block; }
+  /* The menu is a sibling above the column. Both need one definite-height flex parent or a
+     min-height:100vh column starts below the menu and pushes the status bar off the viewport. */
+  body.local-workspace { display:flex; flex-direction:column; height:100vh; }
+  .local-workspace-body { flex:1 0 auto; min-height:0; }
   .local-sidebar { display:none; }
   .local-mobile-menu { display:block; position:sticky; top:0; z-index:20; padding:0 16px; min-height:52px; background:var(--mobile-menu-bg); -webkit-backdrop-filter:saturate(180%) blur(18px); backdrop-filter:saturate(180%) blur(18px); border-bottom:1px solid var(--line); }
   .local-mobile-menu > summary { display:flex; align-items:center; min-height:52px; padding:0; list-style:none; font-size:14px; font-weight:600; color:var(--ink); cursor:pointer; }
@@ -727,6 +734,30 @@ pub(crate) fn enroll_result(
     render(facts, Some(&outcome), requested_session, source_boot)
 }
 
+/// The status-bar channel is a proper term for a signed build; an unsigned checkout is never
+/// presented as a release channel.
+fn channel_label(facts: &PanelFacts) -> String {
+    if facts.sha256.is_empty() {
+        "dev build".to_owned()
+    } else {
+        match facts.channel.as_str() {
+            "canary" => "Canary".to_owned(),
+            "stable" => "Stable".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+}
+
+/// Hover text for the build chip: the digest is still available, but a dev binary says why it has
+/// no release facts instead of borrowing a channel it did not earn.
+fn build_title(facts: &PanelFacts) -> String {
+    if facts.sha256.is_empty() {
+        "No signed release facts; built from this checkout".to_owned()
+    } else {
+        facts.sha256.clone()
+    }
+}
+
 fn render(
     facts: &PanelFacts,
     outcome: Option<&EnrollOutcome>,
@@ -782,11 +813,16 @@ fn render(
                         }
                     }
                     footer class="statusbar" {
-                        span { "v" (facts.version) }
-                        span class="sep" { "·" }
-                        span class="middle" { (facts.channel) }
+                        span class="conn" {
+                            span class="conn-dot" aria-hidden="true" {}
+                            "Running · this machine only"
+                        }
                         span class="spacer" {}
-                        span class="side" { "panel" }
+                        span class="build-chip" title=(build_title(facts)) {
+                            "v" (facts.version) " · " (channel_label(facts))
+                        }
+                        span class="spacer" {}
+                        a class="status-link" href="#machine-details" { "Machine details" }
                     }
                     pre id="diagnostics" hidden { (diagnostics(facts)) }
                 }
@@ -2223,8 +2259,66 @@ mod tests {
             "the page shell is the console's: a top bar and a status strip"
         );
         assert!(
+            html.contains("Running · this machine only")
+                && html.contains("v2.0.3 · Canary")
+                && html.contains(r##"class="status-link" href="#machine-details""##)
+                && html.contains(r#"title="b1946ac92492d2347c6235b4d2611184""#)
+                && !html.contains(r#"class="side""#),
+            "the status strip shows scope, a signed build chip and a details link, never a bare panel label"
+        );
+        assert!(
             html.contains("&lt;contents of /var/lib/summrise/token&gt;"),
             "the config block shows the placeholder where the token goes"
+        );
+    }
+
+    #[test]
+    fn the_status_strip_labels_a_dev_build_instead_of_borrowing_a_channel() {
+        let mut dev = facts();
+        dev.sha256.clear();
+        dev.version = "0.1.0".to_owned();
+        dev.channel = "stable".to_owned();
+        let html = page(&dev, None, "test-boot").into_string();
+        assert!(
+            html.contains("v0.1.0 · dev build"),
+            "an unsigned checkout carries its version with a truthful label: {html}"
+        );
+        assert!(
+            html.contains(r#"title="No signed release facts; built from this checkout""#),
+            "the chip explains why there is no digest"
+        );
+        assert!(
+            !html.contains("v0.1.0 · Stable"),
+            "a dev binary is never presented as a signed Stable release"
+        );
+    }
+
+    #[test]
+    fn the_workspace_shell_anchors_the_status_strip_at_the_viewport_bottom() {
+        let css = style_sheet();
+        let column = rule(&css, ".local-workspace-body");
+        assert!(column.contains("min-height:100vh"), "{column}");
+        assert!(column.contains("flex-direction:column"), "{column}");
+        let main = rule(&css, ".local-workspace main");
+        assert!(
+            main.contains("flex:1 0 auto"),
+            "main grows so the footer falls: {main}"
+        );
+        let bar = rule(&css, ".statusbar");
+        assert!(bar.contains("min-height:40px"), "{bar}");
+        assert!(bar.contains("border-top:1px solid var(--line)"), "{bar}");
+        assert!(bar.contains("env(safe-area-inset-bottom"), "{bar}");
+        assert!(
+            css.contains(
+                ".statusbar { min-height: calc(112px + env(safe-area-inset-bottom, 0px));"
+            ),
+            "the mobile fixed action gets its own row below the status text"
+        );
+        assert!(
+            css.contains(
+                "body.local-workspace { display:flex; flex-direction:column; height:100vh; }"
+            ),
+            "on mobile the menu and the column share one viewport-height flex parent"
         );
     }
 
