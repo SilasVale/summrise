@@ -1529,9 +1529,9 @@
   fileDiffClose?.addEventListener("click", () => {
     closeDiff();
   });
-  // Diff buttons are rendered per write row with a duplicated id, so select by data-path via a
-  // delegated listener on the activity region; the id is never used to find the originating button.
-  activity.addEventListener("click", (event) => {
+  // The flat IA puts the Work write row and the Files trigger in separate views, so delegate from
+  // the document: select by data-path and never by the shared id.
+  document.addEventListener("click", (event) => {
     const button = event.target?.closest?.(".files-diff-button");
     if (!button) return;
     const path = button.dataset.path;
