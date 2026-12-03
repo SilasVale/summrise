@@ -210,6 +210,86 @@ export function captureDeviceUiSnapshot(options = {}) {
   }
 }
 
+/**
+ * Extra a11y evidence the main snapshot does not carry: xterm theme tokens, disabled paint,
+ * card radius and interactive hit boxes. Serialized by the driver like captureDeviceUiSnapshot:
+ * every DOM helper stays inside this function, and no text, URL or attribute value is returned.
+ * The driver captures it once per colour scheme (CDP `Emulation.setEmulatedMedia`) and passes the
+ * `{ light, dark }` pair to the node-side extension checks.
+ */
+export function captureA11yExtensionSnapshot(options = {}) {
+  try {
+    const rootStyle = getComputedStyle(document.documentElement);
+    // A scheme may scope its palette to body.local-workspace: prefer body tokens, fall back to
+    // :root exactly as the panel's own xterm theme does.
+    const bodyStyle = document.body ? getComputedStyle(document.body) : rootStyle;
+    const token = name => bodyStyle.getPropertyValue(name).trim() || rootStyle.getPropertyValue(name).trim();
+    const selector = el => {
+      const parts = [];
+      for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+        const tag = node.localName;
+        const siblings = node.parentElement ? [...node.parentElement.children].filter(s => s.localName === tag) : [node];
+        parts.unshift(`${tag}:nth-of-type(${siblings.indexOf(node) + 1})`);
+      }
+      return parts.join('>');
+    };
+    const size = el => { const r = el.getBoundingClientRect(); return { width: r.width, height: r.height }; };
+    const visible = el => {
+      const cs = getComputedStyle(el), r = size(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0
+        && el.getClientRects().length > 0 && r.width > 0 && r.height > 0;
+    };
+    const layers = el => {
+      const result = [];
+      for (let node = el; node; node = node.parentElement) {
+        const cs = getComputedStyle(node);
+        result.unshift({ backgroundColor: cs.backgroundColor, backgroundImage: cs.backgroundImage === 'none' ? 'none' : 'present', opacity: Number(cs.opacity) });
+      }
+      return result;
+    };
+    // The same 16 roles panel-terminal.js hands xterm, read from the computed theme tokens.
+    // The first token is authoritative; later ones are the older sheet's equivalent so a
+    // palette without dedicated bright tokens is still measured, never silently skipped.
+    const ansiTokens = {
+      black: ['--ink'], red: ['--term-red'], green: ['--term-green'], yellow: ['--term-yellow'],
+      blue: ['--term-blue'], magenta: ['--term-magenta'], cyan: ['--term-cyan'], white: ['--muted'],
+      brightBlack: ['--term-bright-black', '--faint', '--ink'],
+      brightRed: ['--term-bright-red', '--error', '--term-red'],
+      brightGreen: ['--term-bright-green', '--ok', '--term-green'],
+      brightYellow: ['--term-bright-yellow', '--warn', '--term-yellow'],
+      brightBlue: ['--term-bright-blue', '--term-blue'],
+      brightMagenta: ['--term-bright-magenta', '--term-magenta'],
+      brightCyan: ['--term-bright-cyan', '--term-cyan'],
+      brightWhite: ['--term-bright-white', '--ink'],
+    };
+    const ansi = {};
+    for (const [role, properties] of Object.entries(ansiTokens)) {
+      for (const property of properties) {
+        const value = token(property);
+        if (value) { ansi[role] = value; break; }
+      }
+    }
+    const disabledText = [...document.querySelectorAll(':disabled')].filter(visible)
+      .filter(el => [...el.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()))
+      .map(el => ({ selector: selector(el), color: getComputedStyle(el).color, layers: layers(el) }));
+    const cardRadii = [...document.querySelectorAll('.card,.metric-card,.panel,.final-card,.final-stat,.final-detail,.final-settings,.final-session-rail')]
+      .filter(visible).map(el => ({ selector: selector(el), radius: getComputedStyle(el).borderTopLeftRadius }));
+    const hitAreas = [...document.querySelectorAll('button,a[href],input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"]')]
+      // The skip link is intentionally clipped to 1x1 until focused; it is measured by the
+      // main gate's keyboard contract, not by painted pointer-target size.
+      .filter(el => visible(el) && !el.matches('a.device-skip'))
+      .map(el => ({ selector: selector(el), ...size(el) }));
+    return {
+      schemaVersion: 1,
+      scheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      terminal: { canvas: token('--term-bg') || token('--term-canvas') || token('--surface') || '#ffffff', ansi },
+      disabledText, cardRadii, hitAreas,
+    };
+  } catch {
+    return { schemaVersion: 1, captureError: 'a11y-extension-capture-failed' };
+  }
+}
+
 function rgba(value) {
   if (typeof value !== 'string') return null;
   if (value === 'transparent') return [0, 0, 0, 0];
@@ -363,5 +443,148 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
     }
   }
   if (s.media.reducedMotion) for (const m of s.motions) if (m.transitionDurations.some(v => v > 0) || m.animationDurations.some(v => v > 0) || m.scrollBehavior === 'smooth') fail('motion', `${diagnostic(m.selector)} retains motion under reduced-motion`);
+  if (s.a11yExtension !== undefined) {
+    const extension = checkA11yExtension(s.a11yExtension);
+    failures.push(...extension.failures);
+    metrics.a11yExtension = extension.metrics;
+  }
   return result();
+}
+
+// ---- Reusable a11y gate extension -------------------------------------------------------
+// A pair of captureA11yExtensionSnapshot() results, keyed by colour scheme. Every check fails
+// closed on missing or malformed facts; diagnostics are selectors or fixed words, never input text.
+const ANSI_ROLES = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+  'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
+const A11Y_DEFAULTS = Object.freeze({ minContrast: 4.5, minHit: 32, lightBackground: '#ffffff', darkBackground: '#1e1f22' });
+const a11yObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const a11yString = v => typeof v === 'string';
+const a11yNumber = v => typeof v === 'number' && Number.isFinite(v);
+const a11yList = (v, predicate) => Array.isArray(v) && v.every(item => a11yObject(item) && predicate(item));
+const a11yDiagnostic = v => a11yString(v) && /^[a-z][a-z0-9-]*:nth-of-type\([1-9]\d*\)(>[a-z][a-z0-9-]*:nth-of-type\([1-9]\d*\))*$/.test(v) ? v : 'element';
+const backgroundLayers = color => [{ backgroundColor: color, backgroundImage: 'none', opacity: 1 }];
+const a11yPaint = v => Array.isArray(v) && v.length > 0 && v.every(layer => a11yObject(layer)
+  && a11yString(layer.backgroundColor) && a11yString(layer.backgroundImage) && a11yNumber(layer.opacity)
+  && layer.opacity >= 0 && layer.opacity <= 1);
+
+function a11yEvidence(pair) {
+  if (!a11yObject(pair) || !a11yObject(pair.light) || !a11yObject(pair.dark)) return null;
+  for (const scheme of ['light', 'dark']) {
+    const s = pair[scheme];
+    if (s.captureError !== undefined || s.schemaVersion !== 1 || s.scheme !== scheme
+      || !a11yObject(s.terminal) || !a11yString(s.terminal.canvas) || !a11yObject(s.terminal.ansi)
+      || !a11yList(s.disabledText, e => a11yString(e.selector) && a11yString(e.color) && a11yPaint(e.layers))
+      || !a11yList(s.cardRadii, e => a11yString(e.selector) && a11yString(e.radius))
+      || !a11yList(s.hitAreas, e => a11yString(e.selector) && a11yNumber(e.width) && a11yNumber(e.height))) return null;
+  }
+  return pair;
+}
+function a11yOptions(options) {
+  if (!a11yObject(options)) return null;
+  const settings = { ...A11Y_DEFAULTS, ...options };
+  if (Object.keys(options).some(key => !(key in A11Y_DEFAULTS))) return null;
+  if (!(a11yNumber(settings.minContrast) && settings.minContrast >= 1 && settings.minContrast <= 21)
+    || !(a11yNumber(settings.minHit) && settings.minHit > 0)
+    || !a11yString(settings.lightBackground) || !rgba(settings.lightBackground)
+    || !a11yString(settings.darkBackground) || !rgba(settings.darkBackground)) return null;
+  return settings;
+}
+function a11yGate(pair, options) {
+  const failures = [], metrics = {};
+  const fail = (check, detail) => failures.push({ check, detail });
+  const settings = a11yOptions(options);
+  if (!settings) fail('options', 'Invalid a11y extension options');
+  else if (!a11yEvidence(pair)) fail('a11y-extension-snapshot', 'Missing or malformed light/dark a11y evidence');
+  else return { failures, metrics, settings, evidence: pair, fail };
+  return { failures, metrics, settings: null, evidence: null, fail };
+}
+
+/** Every captured xterm ANSI role must reach minContrast on its scheme's terminal background. */
+export function checkTerminalAnsiContrast(pair, options = {}) {
+  const gate = a11yGate(pair, options);
+  if (!gate.evidence) return { failures: gate.failures, metrics: gate.metrics };
+  const ratios = [];
+  for (const scheme of ['light', 'dark']) {
+    const layers = backgroundLayers(scheme === 'light' ? gate.settings.lightBackground : gate.settings.darkBackground);
+    const schemeRatios = [];
+    for (const role of ANSI_ROLES) {
+      const color = gate.evidence[scheme].terminal.ansi[role];
+      const ratio = a11yString(color) ? contrast(color, layers) : null;
+      if (ratio === null) { gate.fail('terminal-ansi-paint', `${scheme} ${role} has unsupported ANSI paint`); continue; }
+      schemeRatios.push(ratio);
+      if (ratio < gate.settings.minContrast) gate.fail('terminal-ansi-contrast', `${scheme} ${role} contrast ${ratio.toFixed(3)} is below ${gate.settings.minContrast}`);
+    }
+    gate.metrics[scheme === 'light' ? 'minAnsiContrastLight' : 'minAnsiContrastDark'] = schemeRatios.length ? Math.min(...schemeRatios) : null;
+    ratios.push(...schemeRatios);
+  }
+  gate.metrics.minAnsiContrast = ratios.length ? Math.min(...ratios) : null;
+  return { failures: gate.failures, metrics: gate.metrics };
+}
+
+/** Visible disabled text must reach minContrast without relying on inherited opacity assumptions. */
+export function checkDisabledTextContrast(pair, options = {}) {
+  const gate = a11yGate(pair, options);
+  if (!gate.evidence) return { failures: gate.failures, metrics: gate.metrics };
+  const ratios = [];
+  for (const scheme of ['light', 'dark']) {
+    // A page with no visible disabled text is vacuous, not a failure; any sample that is
+    // present must still meet the threshold.
+    const samples = gate.evidence[scheme].disabledText;
+    for (const sample of samples) {
+      const ratio = contrast(sample.color, sample.layers);
+      if (ratio === null) gate.fail('disabled-text-contrast-unmeasured', `${scheme} ${a11yDiagnostic(sample.selector)} disabled paint needs visual review`);
+      else {
+        ratios.push(ratio);
+        if (ratio < gate.settings.minContrast) gate.fail('disabled-text-contrast', `${scheme} ${a11yDiagnostic(sample.selector)} disabled contrast ${ratio.toFixed(3)} is below ${gate.settings.minContrast}`);
+      }
+    }
+  }
+  gate.metrics.minDisabledTextContrast = ratios.length ? Math.min(...ratios) : null;
+  return { failures: gate.failures, metrics: gate.metrics };
+}
+
+/** The same cards must carry the same corner radius in both colour schemes. */
+export function checkCardRadiusParity(pair, options = {}) {
+  const gate = a11yGate(pair, options);
+  if (!gate.evidence) return { failures: gate.failures, metrics: gate.metrics };
+  for (const scheme of ['light', 'dark']) if (!gate.evidence[scheme].cardRadii.length) gate.fail('card-radius-evidence', `${scheme} has no measurable card radius`);
+  const light = new Map(gate.evidence.light.cardRadii.map(card => [card.selector, card.radius]));
+  const dark = new Map(gate.evidence.dark.cardRadii.map(card => [card.selector, card.radius]));
+  for (const [selector, radius] of light) {
+    if (!dark.has(selector)) gate.fail('card-radius-parity', `${a11yDiagnostic(selector)} has no dark-scheme radius`);
+    else if (dark.get(selector) !== radius) gate.fail('card-radius-parity', `${a11yDiagnostic(selector)} radius ${radius} differs across colour schemes`);
+  }
+  for (const [selector] of dark) if (!light.has(selector)) gate.fail('card-radius-parity', `${a11yDiagnostic(selector)} has no light-scheme radius`);
+  gate.metrics.cardRadiusCount = Math.max(light.size, dark.size);
+  return { failures: gate.failures, metrics: gate.metrics };
+}
+
+/** Every visible control, link, summary or ARIA button needs a minHit x minHit hit area. */
+export function checkHitAreas(pair, options = {}) {
+  const gate = a11yGate(pair, options);
+  if (!gate.evidence) return { failures: gate.failures, metrics: gate.metrics };
+  const dimensions = [];
+  for (const scheme of ['light', 'dark']) {
+    const areas = gate.evidence[scheme].hitAreas;
+    if (!areas.length) gate.fail('hit-area-evidence', `${scheme} has no measurable interactive hit area`);
+    for (const area of areas) {
+      dimensions.push(area.width, area.height);
+      if (area.width < gate.settings.minHit || area.height < gate.settings.minHit) {
+        gate.fail('hit-area', `${scheme} ${a11yDiagnostic(area.selector)} hit area ${area.width.toFixed(1)}x${area.height.toFixed(1)} is below ${gate.settings.minHit}px`);
+      }
+    }
+  }
+  gate.metrics.minHitDimension = dimensions.length ? Math.min(...dimensions) : null;
+  return { failures: gate.failures, metrics: gate.metrics };
+}
+
+/** Reusable aggregate: the four checks over one light/dark capture pair. */
+export function checkA11yExtension(pair, options = {}) {
+  const failures = [], metrics = {};
+  for (const check of [checkTerminalAnsiContrast, checkDisabledTextContrast, checkCardRadiusParity, checkHitAreas]) {
+    const result = check(pair, options);
+    failures.push(...result.failures);
+    Object.assign(metrics, result.metrics);
+  }
+  return { failures, metrics };
 }

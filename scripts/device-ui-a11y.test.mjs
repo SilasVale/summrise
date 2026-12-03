@@ -10,7 +10,7 @@ import { join } from 'node:path';
 
 // Actual Chromium and a data URL exercise serialized capture, without a server or product fixture.
 // The owned output root is supplied by the caller; temporary profiles are retained for inspection.
-async function captureInChrome(markup, { loopback = false } = {}) {
+async function captureInChrome(markup, { loopback = false, expression = `(${audit.captureDeviceUiSnapshot.toString()})()` } = {}) {
   const chrome = [process.env.CHROME, 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
     .find(command => command && spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 5000 }).status === 0);
   assert.ok(chrome, 'Chromium is required for serialized DOM capture regression');
@@ -83,7 +83,7 @@ async function captureInChrome(markup, { loopback = false } = {}) {
       await delay(20);
     }
     assert.ok(ready, 'Owned capture document must finish loading');
-    const response = await send('Runtime.evaluate', { expression: `(${audit.captureDeviceUiSnapshot.toString()})()`, returnByValue: true });
+    const response = await send('Runtime.evaluate', { expression, returnByValue: true });
     assert.equal(response.exceptionDetails, undefined, 'Serialized capture must evaluate without module closure dependencies');
     return response.result.value;
   } finally {
@@ -340,4 +340,108 @@ test('requires real emulation facts and visible solid keyboard focus when reques
 
 test('rejects invalid options instead of weakening checks', () => {
   for (const options of [null, { expectedH1Count: -1 }, { viewportWidth: Infinity }, { checkFocus: 'yes' }, { zoom: 0 }]) assert.equal(has(check(snapshot(), options), 'options'), true);
+});
+
+// ---- A11y gate extension: xterm ANSI contrast, disabled text, card radius, hit areas ----
+// Raw checker inputs. These are fixtures, never a DOM substitute or a rendered-page claim.
+const extLayer = backgroundColor => ({ backgroundColor, backgroundImage: 'none', opacity: 1 });
+function extensionFixture() {
+  const lightAnsi = {
+    black: '#1d1d1f', red: '#a52a22', green: '#146c34', yellow: '#7a4b00',
+    blue: '#1d4ed8', magenta: '#7e22ce', cyan: '#0e7490', white: '#4a4a4f',
+    brightBlack: '#737378', brightRed: '#a52a22', brightGreen: '#146c34', brightYellow: '#7a4b00',
+    brightBlue: '#1d4ed8', brightMagenta: '#7e22ce', brightCyan: '#0e7490', brightWhite: '#1d1d1f',
+  };
+  const darkAnsi = {
+    black: '#98989d', red: '#ff7b72', green: '#7ee787', yellow: '#f2cc60',
+    blue: '#6cb6ff', magenta: '#c084fc', cyan: '#22d3ee', white: '#d4d4d4',
+    brightBlack: '#a1a1a6', brightRed: '#ff7b72', brightGreen: '#7ee787', brightYellow: '#f2cc60',
+    brightBlue: '#6cb6ff', brightMagenta: '#c084fc', brightCyan: '#22d3ee', brightWhite: '#f5f5f7',
+  };
+  const one = (scheme, ansi, fg, bg) => ({
+    schemaVersion: 1, scheme,
+    terminal: { canvas: scheme === 'light' ? '#ffffff' : '#1e1f22', ansi },
+    disabledText: [{ selector: 'button:nth-of-type(1)', color: fg, layers: [extLayer(bg)] }],
+    cardRadii: [{ selector: 'div:nth-of-type(1)', radius: '20px' }],
+    hitAreas: [{ selector: 'button:nth-of-type(1)', width: 80, height: 34 }],
+  });
+  return { light: one('light', lightAnsi, '#737378', '#ffffff'), dark: one('dark', darkAnsi, '#aaaab0', '#3a3a3c') };
+}
+const EXT_CHECKS = ['checkTerminalAnsiContrast', 'checkDisabledTextContrast', 'checkCardRadiusParity', 'checkHitAreas'];
+
+test('a11y extension accepts a well-formed light/dark fixture and reports metrics', () => {
+  for (const name of EXT_CHECKS) assert.equal(typeof audit[name], 'function', `${name} export must exist`);
+  assert.equal(typeof audit.checkA11yExtension, 'function', 'aggregate export must exist');
+  const pair = extensionFixture();
+  for (const name of EXT_CHECKS) assert.deepEqual(audit[name](pair).failures, [], name);
+  const all = audit.checkA11yExtension(pair);
+  assert.deepEqual(all.failures, []);
+  assert.ok(all.metrics.minAnsiContrast >= 4.5);
+  assert.ok(all.metrics.minDisabledTextContrast >= 4.5);
+  assert.equal(all.metrics.cardRadiusCount, 1);
+  assert.equal(all.metrics.minHitDimension, 34);
+});
+
+test('terminal ANSI check fails on unreadable colors in either scheme and on missing paint', () => {
+  const light = extensionFixture(); light.light.terminal.ansi.red = '#ffff00';
+  assert.equal(has(audit.checkTerminalAnsiContrast(light), 'terminal-ansi-contrast'), true);
+  const dark = extensionFixture(); dark.dark.terminal.ansi.brightBlue = '#1d1d1f';
+  assert.equal(has(audit.checkTerminalAnsiContrast(dark), 'terminal-ansi-contrast'), true);
+  const missing = extensionFixture(); delete missing.light.terminal.ansi.green;
+  assert.equal(has(audit.checkTerminalAnsiContrast(missing), 'terminal-ansi-paint'), true);
+  const bad = extensionFixture(); bad.dark.terminal.ansi.cyan = 'secret-value';
+  assert.equal(has(audit.checkTerminalAnsiContrast(bad), 'terminal-ansi-paint'), true);
+  assert.equal(JSON.stringify(audit.checkTerminalAnsiContrast(bad)).includes('secret-value'), false);
+});
+
+test('disabled text check fails below 4.5 and on unsupported paint without echoing diagnostics', () => {
+  const low = extensionFixture(); low.dark.disabledText[0].color = '#3a3a3c';
+  assert.equal(has(audit.checkDisabledTextContrast(low), 'disabled-text-contrast'), true);
+  const unmeasured = extensionFixture(); unmeasured.light.disabledText[0].color = 'secret-value';
+  const result = audit.checkDisabledTextContrast(unmeasured);
+  assert.equal(has(result, 'disabled-text-contrast-unmeasured'), true);
+  assert.equal(JSON.stringify(result).includes('secret-value'), false);
+  const absent = extensionFixture(); absent.dark.disabledText = [];
+  assert.deepEqual(audit.checkDisabledTextContrast(absent).failures, [], 'absent disabled text is vacuous, not a failure');
+});
+
+test('card radius parity fails when schemes disagree or one scheme has no evidence', () => {
+  const mismatch = extensionFixture(); mismatch.dark.cardRadii[0].radius = '12px';
+  assert.equal(has(audit.checkCardRadiusParity(mismatch), 'card-radius-parity'), true);
+  const absent = extensionFixture(); absent.light.cardRadii = [];
+  assert.equal(has(audit.checkCardRadiusParity(absent), 'card-radius-evidence'), true);
+});
+
+test('hit area check fails below 32px in either dimension', () => {
+  const short = extensionFixture(); short.dark.hitAreas[0].height = 20;
+  assert.equal(has(audit.checkHitAreas(short), 'hit-area'), true);
+  const narrow = extensionFixture(); narrow.light.hitAreas[0].width = 31;
+  assert.equal(has(audit.checkHitAreas(narrow), 'hit-area'), true);
+  const absent = extensionFixture(); absent.dark.hitAreas = [];
+  assert.equal(has(audit.checkHitAreas(absent), 'hit-area-evidence'), true);
+});
+
+test('extension checks fail closed on malformed evidence and invalid options', () => {
+  const good = extensionFixture();
+  const bad = [null, {}, { light: null }, { ...good, dark: { ...good.dark, captureError: 'failed' } },
+    { ...good, light: { ...good.light, terminal: { canvas: '#fff', ansi: [] } } }];
+  for (const name of EXT_CHECKS) for (const input of bad) {
+    assert.equal(has(audit[name](input), 'a11y-extension-snapshot'), true, name);
+  }
+  for (const options of [null, { minContrast: 0 }, { minContrast: Infinity }, { minHit: null }, { lightBackground: 'secret-value' }]) {
+    assert.equal(has(audit.checkA11yExtension(good, options), 'options'), true);
+  }
+});
+
+test('extension capture serializes into Chromium and reads computed theme facts', async () => {
+  const snap = await captureInChrome(
+    '<style>:root{--term-red:#a52a22;--term-bg:#fff}</style><button disabled>Close</button><div class="card">Card</div>',
+    { expression: `(${audit.captureA11yExtensionSnapshot.toString()})()` });
+  assert.equal(snap.schemaVersion, 1);
+  assert.equal(snap.scheme, 'light');
+  assert.equal(snap.terminal.canvas, '#fff');
+  assert.equal(snap.terminal.ansi.red, '#a52a22');
+  assert.equal(snap.disabledText.length, 1);
+  assert.equal(snap.cardRadii.length, 1);
+  assert.equal(snap.hitAreas.length, 1);
 });
