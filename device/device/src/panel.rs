@@ -147,10 +147,298 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   }
 "##;
 
-/// Canonical UI prefix, shared device presentation, then this surface's components.
+/// V2 — the macOS-native visual language with modern texture.
+///
+/// Appended last by [`style_sheet`], so its `:root` overrides this surface's palette while the
+/// shared token block stays the console's. The accent remains the product's terracotta; the
+/// system-blue alternative is a documented token swap (`--accent`, `--accent-solid`,
+/// `--accent-hover`, `--accent-soft`, `--accent-on-soft`, `--focus-ring` → `#007aff`, `#007aff`,
+/// `#0062cc`, `#e8f1ff`, `#005bbb`, `#007aff`), not a second palette. Dark mode is a token swap
+/// under `prefers-color-scheme`, never a duplicate stylesheet: the terminal is the only genuinely
+/// dark surface, so its 16-colour palette is adjusted with it.
+pub(crate) const MACOS_V2: &str = r##"
+/* --- V2 tokens: system font stack, 13px/1.38, compact rhythm ------------------------------- */
+html { -webkit-text-size-adjust:100%; }
+:root {
+  color-scheme: light;
+  --bg:#f2f2f5; --panel:#fff; --panel-2:#f6f6f8; --panel-3:#ededf0;
+  --ink:#1d1d1f; --muted:#6e6e73; --faint:#6f6f74;
+  --line:#e6e6ea; --line-strong:#cfcfd6; --line-soft:#e6e6ea;
+  --accent:#b4451f; --accent-solid:#b4451f; --accent-hover:#9b3a18;
+  --accent-soft:#fbeee8; --accent-on-soft:#8f3618; --accent-fg:#fff; --focus-ring:#b4451f;
+  /* System-blue alternative, one token swap: --accent/#007aff, --accent-solid/#007aff,
+     --accent-hover/#0062cc, --accent-soft/#e8f1ff, --accent-on-soft/#005bbb,
+     --focus-ring/#007aff (dark #0a84ff). No component rule needs to change. */
+  --ok:#1a7138; --warn:#7d5800; --danger:#a52a22;
+  --ok-soft:#e7f5ec; --warn-soft:#fdf3e0; --danger-soft:#fdecea;
+  --sidebar:rgba(247,247,249,.82); --sidebar-ink:#1d1d1f; --sidebar-muted:#6e6e73;
+  --sidebar-selected:#f4e6df; --sidebar-focus:#b4451f;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable",system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --font-serif:var(--font);
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; --font-mono:var(--mono);
+  --fs-2xs:11px; --fs-xs:12px; --fs-sm:12px; --fs-base:13px; --fs-md:13px;
+  --fs-lg:17px; --fs-xl:29px; --fs-metric:29px;
+  --lh-body:1.38; --lh-tight:1.3; --lh-page:1.1; --lh-section:1.3;
+  --control-h:30px; --control-pad-y:5px;
+  --radius:10px; --radius-sm:10px; --radius-sm2:7px; --radius-xs:7px;
+  --radius-lg:10px; --radius-pill:999px;
+  --shadow:0 1px 2px rgba(0,0,0,.05),0 8px 18px -12px rgba(0,0,0,.10);
+  --shadow-1:var(--shadow); --shadow-pop:0 16px 36px -14px rgba(0,0,0,.20); --shadow-2:var(--shadow-pop);
+  --elev-segment:0 1px 2px rgba(0,0,0,.12); --elev-2:var(--shadow-pop);
+  --dur-interaction:150ms;
+  /* The terminal is dark in both schemes; these tokens drive xterm's canvas and palette. */
+  --term-canvas:#1e1f22; --term-selection:rgba(180,69,31,.35);
+  --term-ink:#d4d4d4; --term-muted:#a1a1a6;
+  --term-black:#5a5a5e; --term-red:#ff6b6b; --term-green:#7ee787; --term-yellow:#e3b341;
+  --term-blue:#79c0ff; --term-magenta:#d2a8ff; --term-cyan:#56d4dd; --term-white:#d4d4d4;
+  --term-cta-border:#48484a; --term-cta-bg:#2c2d31; --term-cta-hover:#3a3a3c;
+  --segment-track:#ebebee; --segment-thumb:#fff; --segment-ink:#1d1d1f;
+  --control-bg:#fff; --input-bg:#fff;
+  --topbar-bg:rgba(255,255,255,.78); --mobile-menu-bg:rgba(250,250,252,.86);
+  --nav-hover:rgba(0,0,0,.05);
+  --surface:var(--panel); --surface-chip:var(--panel-3); --hover:var(--panel-2);
+  --surface-recessed:var(--panel-2);
+  --device-gutter:20px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg:#1c1c1e; --panel:#2c2c2e; --panel-2:#3a3a3c; --panel-3:#333335;
+    --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
+    --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
+    --accent:#ff9d73; --accent-solid:#ff9d73; --accent-hover:#ffb28e;
+    --accent-soft:rgba(255,157,115,.16); --accent-on-soft:#ffb28e; --accent-fg:#fff; --focus-ring:#ff9d73;
+    --ok:#6ee7a0; --warn:#ffd60a; --danger:#ff9a8f;
+    --ok-soft:rgba(48,209,88,.16); --warn-soft:rgba(255,214,10,.14); --danger-soft:rgba(255,105,97,.16);
+    --sidebar:rgba(42,42,44,.80); --sidebar-ink:#f5f5f7; --sidebar-muted:#a1a1a6;
+    --sidebar-selected:#4a3a33; --sidebar-focus:#ff9d73;
+    --shadow:0 1px 2px rgba(0,0,0,.24),0 8px 18px -12px rgba(0,0,0,.5);
+    --shadow-pop:0 16px 36px -14px rgba(0,0,0,.55);
+    --term-canvas:#161618; --term-selection:rgba(255,157,115,.35);
+    --term-cta-border:#545458; --term-cta-bg:#3a3a3c; --term-cta-hover:#4a4a4c;
+    --segment-track:#1f1f21; --segment-thumb:#3a3a3c; --segment-ink:#f5f5f7;
+    --control-bg:#3a3a3c; --input-bg:#1f1f21;
+    --topbar-bg:rgba(40,40,42,.78); --mobile-menu-bg:rgba(40,40,42,.86);
+    --nav-hover:rgba(255,255,255,.07);
+    --surface-recessed:#1f1f21;
+  }
+}
+/* --- shell: frosted rail, icon rows, warm selection pill --------------------------------- */
+body.local-workspace {
+  grid-template-columns:232px minmax(0,1fr);
+  background:var(--bg); color:var(--ink);
+  font:var(--fs-base)/var(--lh-body) var(--font);
+  -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+}
+.local-sidebar {
+  padding:20px 12px; background:var(--sidebar);
+  -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px);
+  border-right:1px solid var(--line);
+}
+.local-brand { margin-bottom:26px; font-size:17px; font-weight:650; letter-spacing:-.012em; }
+.local-brand svg { width:27px; height:27px; flex:none; border-radius:6px; box-shadow:0 1px 2px rgba(0,0,0,.16); }
+.local-nav-label { padding:0 10px; margin:0 0 8px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+.local-nav { gap:2px; }
+.local-nav a { min-height:30px; padding:0 10px; border-radius:9px; color:var(--muted); font-size:var(--fs-base); font-weight:500; }
+.local-nav a:hover { background:var(--nav-hover); color:var(--ink); }
+.local-nav a[aria-current="page"] { background:var(--sidebar-selected); color:var(--accent-on-soft); font-weight:600; }
+.local-nav-icon { width:18px; height:18px; font-size:0; background-repeat:no-repeat; background-position:center; background-size:16px 16px; }
+.local-nav a[href="/panel"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%236e6e73%27%20stroke-width%3D%271.4%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272%27%20y%3D%272.5%27%20width%3D%2712%27%20height%3D%279%27%20rx%3D%271.7%27%2F%3E%3Cpath%20d%3D%27M5.5%2014h5M8%2011.5V14%27%2F%3E%3C%2Fsvg%3E"); }
+.local-nav a[href="/activity"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%236e6e73%27%20stroke-width%3D%271.4%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M2%208.5h2.4l1.7-4.2%202.6%208%201.8-3.8H14%27%2F%3E%3C%2Fsvg%3E"); }
+.local-scope { margin:20px 10px 0; font-size:11.5px; line-height:1.45; color:var(--faint); }
+/* --- toolbar and page header -------------------------------------------------------------- */
+.topbar { min-height:46px; padding:0 20px; background:var(--topbar-bg); -webkit-backdrop-filter:saturate(180%) blur(18px); backdrop-filter:saturate(180%) blur(18px); border-bottom:1px solid var(--line); }
+.local-breadcrumb { font-size:12px; color:var(--muted); gap:6px; }
+.local-breadcrumb strong { color:var(--ink); font-weight:600; }
+.local-workspace main { padding:18px 20px 24px; }
+.workspace-hero { gap:16px; padding:0 0 15px; margin-bottom:16px; border-bottom:1px solid var(--line); }
+.hero .eyebrow { margin:0; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); }
+.hero h1 { margin:6px 0 0; font-size:28px; line-height:1.1; font-weight:650; letter-spacing:-.022em; }
+.hero .meta { margin:6px 0 0; font-size:12px; color:var(--muted); }
+.hero .lede { margin:6px 0 0; font-size:12.5px; color:var(--muted); }
+.hero .actions { margin-left:auto; align-self:center; gap:8px; }
+/* --- one button system, semantic chips, focus --------------------------------------------- */
+.button, header button, #copy-local, #term-pty, #term-serial, #term-close, #follow-current {
+  min-height:30px; padding:5px 11px; border:1px solid var(--line-strong); border-radius:8px;
+  background:var(--control-bg); color:var(--ink); font-family:var(--font);
+  font-size:var(--fs-base); font-weight:500; box-shadow:0 1px 2px rgba(0,0,0,.06);
+}
+.button.primary { background:var(--accent-solid) !important; color:var(--accent-fg) !important; border-color:transparent !important; font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.16); }
+.button.primary:hover { background:var(--accent-hover) !important; }
+.workspace-session-form button { border-radius:8px; font-size:var(--fs-base); font-weight:600; }
+.local-workspace select, .local-workspace input[type="text"], .local-workspace input[type="number"] { border:1px solid var(--line-strong); border-radius:7px; background:var(--input-bg); color:var(--ink); font-size:var(--fs-base); }
+.chip, .claim-badge { border-radius:999px !important; }
+.chip { min-height:22px; padding:1px 8px; font-size:11.5px; font-weight:500; }
+.chip.ok, .chip.online { background:var(--ok-soft); color:var(--ok); }
+.chip.warn { background:var(--warn-soft); color:var(--warn); }
+.chip.fail, .chip.alert, .chip.failed { background:var(--danger-soft); color:var(--danger); }
+.local-workspace :focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+.local-workspace a, .local-workspace button, .local-workspace select {
+  transition:background-color var(--dur-interaction), color var(--dur-interaction),
+             border-color var(--dur-interaction), box-shadow var(--dur-interaction);
+}
+/* --- cards: 10px radius, a double light shadow, compact pane rhythm ----------------------- */
+.workspace-shell { gap:14px; }
+.workspace-layout { grid-template-columns:minmax(230px,260px) minmax(0,1.6fr); gap:14px; }
+.workspace-activity, .workspace-live { border:1px solid var(--line); border-radius:10px; background:var(--panel); box-shadow:var(--shadow); overflow:hidden; }
+.workspace-pane-head { padding:11px 13px; border-bottom:1px solid var(--line); }
+.workspace-pane-head h2 { font-size:14px; font-weight:600; }
+.workspace-session-bar { padding:11px 13px; gap:8px; }
+.workspace-session-form label { font-size:12px; color:var(--muted); }
+.workspace-counts { padding:8px 13px; gap:6px; }
+.workspace-counts .chip, .workspace-event-time, .ops-time { font-variant-numeric:tabular-nums; }
+.workspace-note { padding:10px 13px; font-size:12px; color:var(--muted); }
+.workspace-session-summary { padding:0 13px 12px; }
+.workspace-session-summary h3 { margin:0 0 4px; font-size:13px; }
+.workspace-event { grid-template-columns:auto minmax(0,1fr) auto; padding:8px 13px; gap:2px 8px; }
+.workspace-event-time { font-size:11.5px; }
+.ops-row { padding:8px 13px; }
+.workspace-note.none::before { content:''; display:inline-block; width:16px; height:16px; margin-right:7px; vertical-align:-3px; background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%236e6e73%27%20stroke-width%3D%271.4%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M3%203.5h10v9H3zM5.5%206.5h5M5.5%209.5h3%27%2F%3E%3C%2Fsvg%3E") center/16px 16px no-repeat; opacity:.75; }
+/* The bounded list is the only other code surface; keep its text on paper, not on the terminal. */
+.files-preview-text, .files-diff-text, #browser-frame { background:var(--panel-2); color:var(--ink); }
+/* --- segmented control: 26px cells on a recessed track ------------------------------------ */
+#live-tabs { display:inline-flex; flex-wrap:nowrap; gap:2px; padding:2px; margin:8px 13px 0; background:var(--segment-track); border:1px solid var(--line); border-radius:9px; }
+.live-tab { min-height:26px; padding:4px 10px; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:12px; font-weight:500; }
+.live-tab[aria-selected="true"] { background:var(--segment-thumb); color:var(--segment-ink); box-shadow:0 1px 3px rgba(0,0,0,.14); }
+/* --- recessed terminal: dark canvas, icon + text empty state ------------------------------ */
+.workspace-view-pane { padding:12px 13px 14px; }
+.term-panel-heading h3 { margin:0; font-size:13px; font-weight:600; }
+.term-panel-heading .hint, #term-status, .term-sessions { font-size:12px; color:var(--muted); }
+.term-controls { gap:8px; }
+.term-surface { padding:6px; border-radius:10px; background:var(--term-canvas); box-shadow:inset 0 1px 5px rgba(0,0,0,.30); }
+.term-host { box-sizing:border-box !important; height:190px !important; min-height:190px; border:0 !important; border-radius:7px; padding:12px; background:var(--term-canvas); color:var(--term-ink); }
+.term-host:empty, .term-host:empty::before { height:190px !important; }
+.term-host:empty::before { content:none; }
+.term-empty { gap:8px; color:var(--term-ink); }
+.term-empty-label { margin:0; color:#f5f5f7; font-size:13px; font-weight:600; }
+.term-empty-label::before { content:''; display:block; width:30px; height:30px; margin:0 auto 2px; background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2722%27%20height%3D%2722%27%20viewBox%3D%270%200%2022%2022%27%20fill%3D%27none%27%20stroke%3D%27%23d4d4d4%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272.5%27%20y%3D%273.5%27%20width%3D%2717%27%20height%3D%2715%27%20rx%3D%273%27%2F%3E%3Cpath%20d%3D%27M6.5%208.5l3%202.8-3%202.8M11.5%2014.2h3.2%27%2F%3E%3C%2Fsvg%3E") center/contain no-repeat; opacity:.9; }
+.term-empty-hint { margin:0; color:var(--term-muted); font-size:12px; }
+.term-empty-cta { min-height:28px; padding:5px 12px; border:1px solid var(--term-cta-border); border-radius:7px; background:var(--term-cta-bg); color:#f5f5f7; font-size:12px; font-weight:500; }
+.term-empty-cta:hover { background:var(--term-cta-hover); }
+.machine-details > summary { min-height:44px; padding:10px 13px; font-size:13px; font-weight:600; color:var(--ink); }
+.machine-details-body { padding:0 13px 14px; }
+/* --- 390px: stacked cards, collapsible rail, sticky menu, no overflow --------------------- */
+@media (max-width:700px) {
+  .local-workspace { --device-gutter:16px; }
+  body.local-workspace { display:block; }
+  .local-sidebar { display:none; }
+  .local-mobile-menu { display:block; position:sticky; top:0; z-index:20; padding:0 16px; min-height:52px; background:var(--mobile-menu-bg); -webkit-backdrop-filter:saturate(180%) blur(18px); backdrop-filter:saturate(180%) blur(18px); border-bottom:1px solid var(--line); }
+  .local-mobile-menu > summary { display:flex; align-items:center; min-height:52px; padding:0; list-style:none; font-size:14px; font-weight:600; color:var(--ink); cursor:pointer; }
+  .local-mobile-menu > summary::-webkit-details-marker { display:none; }
+  .local-mobile-menu > summary::before { content:""; width:24px; height:24px; margin-right:8px; border-radius:6px; background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2724%27%20height%3D%2724%27%20viewBox%3D%270%200%2024%2024%27%3E%3Crect%20width%3D%2724%27%20height%3D%2724%27%20rx%3D%276%27%20fill%3D%27%23b4451f%27%2F%3E%3Cpath%20d%3D%27M7%208.5h10v7H7z%27%20fill%3D%27none%27%20stroke%3D%27white%27%20stroke-width%3D%271.6%27%20stroke-linejoin%3D%27round%27%2F%3E%3Ccircle%20cx%3D%2712%27%20cy%3D%2712%27%20r%3D%272%27%20fill%3D%27white%27%2F%3E%3C%2Fsvg%3E") center/24px 24px no-repeat; }
+  .local-mobile-menu > summary::after { content:"\203A"; margin-left:auto; font-size:24px; line-height:1; color:var(--muted); }
+  .local-workspace main { padding:16px; }
+  .topbar { min-height:36px; padding:0 16px; }
+  .workspace-hero { flex-direction:column; align-items:stretch; gap:8px; padding:0 0 12px; margin-bottom:12px; }
+  .hero h1 { margin-top:3px; font-size:23px; }
+  .hero .meta, .hero .lede { margin-top:3px; font-size:11.5px; }
+  .hero .actions { margin-left:0; width:100%; display:grid; grid-template-columns:1fr; gap:6px; }
+  .hero .actions .button { justify-content:center; padding:5px 8px; font-size:12px; text-align:center; }
+  .term-empty { gap:5px; }
+  .term-empty-label::before { width:22px; height:22px; margin-bottom:0; }
+  .workspace-layout { grid-template-columns:minmax(0,1fr); gap:14px; }
+  /* One row, never a 2x2 block: the tablist scrolls in place when four labels cannot fit. */
+  #live-tabs { display:flex; flex-wrap:nowrap; overflow-x:auto; max-width:100%; margin:8px 13px 0; scrollbar-width:none; }
+  #live-tabs::-webkit-scrollbar { display:none; }
+  .live-tab { flex:0 0 auto; justify-content:center; padding:4px 10px; font-size:12px; white-space:nowrap; }
+  .term-host, .term-host:empty, .term-host:empty::before { height:130px !important; }
+  .workspace-pane-head { padding:10px 12px; }
+  .workspace-view-pane { padding:12px; }
+  .workspace-session-bar, .workspace-counts { padding-left:12px; padding-right:12px; }
+}
+"##;
+
+/// The layout recommendation from `.superpowers/sdd/round36-release/layout-variants.md`: Desktop B
+/// (one vertical app flow) + Mobile M2 (compact hero, activity first, thumb-reachable sticky CTA).
+/// Only geometry changes; every colour, type and control token stays in [`MACOS_V2`]. It is appended
+/// after V2 so its breakpoints win without editing the visual language.
+pub(crate) const MACOS_V2_LAYOUT: &str = r##"
+/* --- Desktop B: one vertical app flow, not a split ----------------------------------------- */
+@media (min-width:901px) {
+  .local-workspace main { width:100%; max-width:1080px; margin-inline:auto; padding:16px 24px 24px; }
+  .workspace-shell { gap:20px; }
+  .workspace-hero { display:flex; flex-direction:row; align-items:center; gap:16px; padding:0 0 12px; margin-bottom:14px; }
+  .workspace-hero .hero-identity { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 10px; min-width:0; }
+  .workspace-hero .eyebrow, .workspace-hero .lede { display:none; }
+  .workspace-hero h1 { margin:0; white-space:nowrap; }
+  .workspace-hero .meta { margin:0; white-space:nowrap; }
+  .workspace-hero .actions { margin-left:auto; flex:0 0 auto; gap:8px; }
+  .workspace-hero .actions .btn-secondary { display:none; }
+  .workspace-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; align-items:stretch; }
+  .workspace-activity { order:1; display:grid; grid-template-columns:minmax(0,1fr) auto; align-content:start; }
+  .workspace-live { order:2; }
+  /* Counts sit on the card header's right, so the header row is one aligned strip. */
+  .workspace-activity > .workspace-pane-head { grid-column:1; grid-row:1; min-height:46px; padding:10px 16px; }
+  .workspace-activity > .workspace-counts { grid-column:2; grid-row:1; display:flex; flex-wrap:nowrap; align-items:center; justify-content:flex-end; gap:6px; margin:0; padding:0 16px; border-bottom:1px solid var(--line); }
+  .workspace-activity > .workspace-session-bar { grid-column:1 / -1; grid-row:2; display:flex; align-items:center; gap:12px; padding:10px 16px; }
+  .workspace-activity .workspace-session-form { grid-template-columns:minmax(0,320px) auto; align-items:center; }
+  .workspace-activity .workspace-session-links { margin-left:auto; }
+  .workspace-activity > .workspace-note.none { grid-column:1; grid-row:4; }
+  /* The machine-work `<p>` is repaired by the parser into sibling h3/p.hint nodes; a selected
+     Session is a `<div>` that keeps its own children. Style both, never hide either. */
+  .workspace-activity > h3, .workspace-activity > .workspace-session-summary { grid-column:2; grid-row:4; margin:0; align-self:end; }
+  .workspace-activity > p.hint { grid-column:2; grid-row:5; margin:0; padding-right:16px; white-space:normal; overflow-wrap:anywhere; }
+  .workspace-activity .workspace-session-summary { display:grid; align-content:end; gap:2px; padding:0; border:0; }
+  .workspace-activity > .workspace-session-end { grid-column:1 / -1; grid-row:6; justify-self:start; }
+  #live-tabs { flex-wrap:nowrap; white-space:nowrap; overflow-x:auto; margin:10px 16px 0; }
+  .live-tab { flex:0 0 auto; white-space:nowrap; }
+  .workspace-view-pane { padding:12px 16px 16px; }
+  .term-host, .term-host:empty, .term-host:empty::before { height:180px !important; min-height:180px !important; }
+  .machine-details { margin-top:20px; }
+}
+/* --- Mobile M2: compact hero, activity first, thumb-reachable primary action --------------- */
+@media (max-width:640px) {
+  .local-workspace { scroll-padding-bottom:84px; }
+  .local-workspace main { padding:12px 16px 84px; }
+  .local-mobile-menu { min-height:44px; }
+  .local-mobile-menu > summary { min-height:44px; }
+  .topbar { min-height:32px; }
+  .workspace-shell { gap:12px; }
+  .workspace-hero { display:flex; flex-direction:column; gap:5px; padding:0 0 8px; margin-bottom:12px; }
+  .workspace-hero .eyebrow, .workspace-hero .lede { display:none; }
+  .hero h1 { margin:0; font-size:20px; line-height:1.15; }
+  .hero .meta { display:flex; align-items:center; gap:6px; margin:0; font-size:11.5px; white-space:nowrap; }
+  .hero .meta .chip { flex:0 0 auto; min-height:20px; padding:0 7px; font-size:11px; }
+  .hero .actions { position:fixed;left:0;right:0;bottom:0;z-index:30; display:flex; width:auto; margin:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); background:var(--mobile-menu-bg); -webkit-backdrop-filter:saturate(180%) blur(18px); backdrop-filter:saturate(180%) blur(18px); border-top:1px solid var(--line); box-shadow:0 -2px 12px rgba(0,0,0,.06); }
+  .hero .actions .button.primary { display:flex; width:100%; min-height:38px; align-items:center; justify-content:center; padding:5px 8px; font-size:12px; }
+  .hero .actions .btn-secondary { display:none; }
+  .hero .actions .button.primary:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
+  .workspace-layout { grid-template-columns:minmax(0,1fr); gap:12px; }
+  .workspace-activity { order:1; display:flex; flex-direction:column; }
+  .workspace-live { order:2; }
+  .workspace-activity > .workspace-pane-head { order:0; padding:10px 12px; }
+  .workspace-activity > .workspace-counts { order:1; display:flex; flex-wrap:nowrap; gap:6px; margin:0; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .workspace-activity > .workspace-session-bar { order:2; display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:9px 12px; }
+  .workspace-activity .workspace-session-form { display:flex; flex:1 1 100%; align-items:center; gap:6px; min-width:0; }
+  .workspace-activity .workspace-session-form label { display:none; }
+  .workspace-activity .workspace-session-form select { flex:1 1 auto; width:auto; min-width:0; min-height:30px; }
+  .workspace-activity .workspace-session-form button { flex:0 0 auto; min-height:30px; padding:4px 10px; font-size:12px; }
+  .workspace-activity .workspace-session-links { flex:0 1 auto; min-width:0; }
+  .workspace-activity > .workspace-note.none, .workspace-activity > h3, .workspace-activity > p.hint, .workspace-activity > .workspace-session-summary { order:3; }
+  .workspace-activity > h3, .workspace-activity > .workspace-session-summary h3 { margin:8px 0 0; font-size:13px; }
+  /* No ellipsis on the explanation: wrap it so no operator loses the "does not guess an owner" half. */
+  .workspace-activity > p.hint, .workspace-activity > .workspace-session-summary p { margin:3px 0 0; font-size:11.5px; line-height:1.3; white-space:normal; overflow-wrap:anywhere; }
+  .workspace-activity > .workspace-session-summary { display:grid; gap:2px; margin:0; padding:0; border:0; }
+  .workspace-activity > .workspace-note.none { margin:8px 0 0; }
+  .workspace-activity > .workspace-session-end { order:4; align-self:flex-start; min-height:30px; padding:4px 10px; font-size:12px; }
+  /* One scrollable row, with a thin painted thumb as the affordance (never a hidden 2x2 grid). */
+  #live-tabs { display:flex; flex-wrap:nowrap; gap:2px; padding:2px; margin:8px 12px 0; overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
+  #live-tabs::-webkit-scrollbar { display:block; height:6px; }
+  #live-tabs::-webkit-scrollbar-thumb { background:var(--line-strong); border-radius:var(--radius-pill); }
+  .live-tab { flex:0 0 auto; min-height:26px; padding:4px 10px; white-space:nowrap; font-size:12px; }
+  .workspace-view-pane { padding:10px 12px 12px; }
+  .term-host, .term-host:empty, .term-host:empty::before { height:112px !important; min-height:112px !important; }
+  .term-empty { gap:4px; }
+  .term-empty-label::before { width:20px; height:20px; margin-bottom:0; }
+  .workspace-live, .machine-details { scroll-margin-bottom:84px; }
+}
+"##;
+
+/// Canonical UI prefix, shared device presentation, this surface's components, V2 tokens, then
+/// the recommended layout. Cascade order is part of the contract: every override must come last.
 fn style_sheet() -> String {
     summrise_ui::style(&format!(
-        "{COMPONENTS}{}",
+        "{COMPONENTS}{}{MACOS_V2}{MACOS_V2_LAYOUT}",
         panel_workspace::WORKSPACE_COMPONENTS
     ))
 }
@@ -2490,5 +2778,158 @@ mod tests {
         let html = page(&facts, Some("machine"), "test-boot").into_string();
         assert!(html.contains("data-group=\"other\""));
         assert!(html.contains("mystery.tool"));
+    }
+
+    /// V2 is a token override, not a second stylesheet: it must be the last thing in the cascade and
+    /// must keep the shared sheet's reduced-motion escape hatch. The blue alternative is documented
+    /// as a token swap, so changing the accent never means editing component rules.
+    #[test]
+    fn the_v2_tokens_are_the_last_word_in_the_sheet() {
+        let css = style_sheet();
+        assert!(
+            css.ends_with(MACOS_V2_LAYOUT),
+            "the recommended layout is the last rule set in the sheet"
+        );
+        let v2_at = css.find(MACOS_V2).expect("the visual override is present");
+        let layout_at = css
+            .find(MACOS_V2_LAYOUT)
+            .expect("the layout override is present");
+        assert!(
+            v2_at < layout_at,
+            "layout follows the V2 tokens in the cascade"
+        );
+        assert_eq!(css.matches(MACOS_V2).count(), 1, "V2 is injected once");
+        assert_eq!(
+            css.matches(MACOS_V2_LAYOUT).count(),
+            1,
+            "the layout is injected once"
+        );
+        assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
+        for token in [
+            "-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"Segoe UI Variable\",system-ui",
+            "--fs-base:13px",
+            "--lh-body:1.38",
+            "--accent:#b4451f",
+            "--faint:#6f6f74",
+            "--dur-interaction:150ms",
+            "#0062cc",
+        ] {
+            assert!(MACOS_V2.contains(token), "{token} is the V2 language");
+        }
+    }
+
+    /// The measured pairs behind the visual language: a frosted 232px rail with a warm selection,
+    /// 10px cards with a double shadow, 26px segmented cells, a recessed dark terminal with an icon
+    /// empty state, semantic outcome chips, and a dark token swap. The narrow strip is one row and
+    /// the AI activity stays above Live view in DOM order — no `order` reversal to desync reading.
+    #[test]
+    fn the_v2_shell_and_dark_tokens_keep_their_measured_pairs() {
+        for pair in [
+            "grid-template-columns:232px minmax(0,1fr)",
+            "backdrop-filter:saturate(180%) blur(20px)",
+            "--sidebar-selected:#f4e6df",
+            "border-radius:10px; background:var(--panel); box-shadow:var(--shadow)",
+            "--shadow:0 1px 2px rgba(0,0,0,.05),0 8px 18px -12px rgba(0,0,0,.10)",
+            "min-height:26px",
+            "--term-canvas:#1e1f22",
+            "--term-ink:#d4d4d4",
+            "term-empty-label::before",
+            "--ok-soft:#e7f5ec",
+            "--warn-soft:#fdf3e0",
+            "--danger-soft:#fdecea",
+            "@media (prefers-color-scheme: dark)",
+            "--accent:#ff9d73",
+            "--faint:#98989f",
+            "--term-canvas:#161618",
+            "position:sticky; top:0",
+            "flex-wrap:nowrap; overflow-x:auto",
+            "height:190px !important",
+            ".hero h1 { margin-top:3px; font-size:23px; }",
+        ] {
+            assert!(MACOS_V2.contains(pair), "{pair} is in the V2 language");
+        }
+        assert!(
+            !MACOS_V2.contains("height:230px"),
+            "the empty terminal is no longer 230px tall"
+        );
+        assert!(
+            !MACOS_V2.contains("order:-1"),
+            "visual order never diverges from the DOM"
+        );
+        let html = page(&facts(), Some("machine"), "test-boot").into_string();
+        for hook in [
+            "id=\"workspace-events\"",
+            "id=\"workspace-event-list\"",
+            "id=\"live-tabs\"",
+            "role=\"tablist\"",
+            "id=\"term-host\"",
+            "class=\"term-empty\"",
+            "id=\"follow-current\"",
+            "aria-live=\"polite\"",
+        ] {
+            assert!(
+                html.contains(hook),
+                "{hook} is preserved for the browser script"
+            );
+        }
+        let activity = html.find("id=\"workspace-events\"").expect("activity pane");
+        let live = html.find("aria-label=\"Live view\"").expect("live pane");
+        assert!(
+            activity < live,
+            "AI activity precedes Live view in the document"
+        );
+    }
+
+    /// The shipped layout is the evidence's Desktop B + Mobile M2 recommendation, not the mock's
+    /// split rail. It keeps one vertical flow, a compact mobile hero, one scrollable tab row and a
+    /// thumb-reachable primary action that never covers the last card or clips an explanation.
+    #[test]
+    fn the_recommended_layout_is_desktop_b_and_mobile_m2() {
+        for rule in [
+            "@media (min-width:901px)",
+            "max-width:1080px",
+            "grid-template-columns:minmax(0,1fr)",
+            "grid-column:2; grid-row:1",
+            "height:180px !important",
+            "@media (max-width:640px)",
+            "font-size:20px",
+            "order:1; display:flex; flex-direction:column",
+            "order:2;",
+            "flex-wrap:nowrap; gap:2px",
+            "overflow-x:auto",
+            "height:112px !important",
+            "position:fixed;left:0;right:0;bottom:0",
+            "padding:12px 16px 84px",
+            "env(safe-area-inset-bottom)",
+            "scroll-padding-bottom:84px",
+            "scroll-margin-bottom:84px",
+        ] {
+            assert!(
+                MACOS_V2_LAYOUT.contains(rule),
+                "{rule} is the recommended layout: {MACOS_V2_LAYOUT}"
+            );
+        }
+        assert!(
+            !MACOS_V2_LAYOUT.contains("text-overflow:ellipsis"),
+            "no explanation is clipped away; the hint wraps"
+        );
+        assert!(
+            !MACOS_V2_LAYOUT.contains("workspace-session-summary { display:none"),
+            "a session summary is restyled, never hidden"
+        );
+        assert!(
+            MACOS_V2_LAYOUT.contains(
+                ".workspace-activity > p.hint, .workspace-activity > .workspace-session-summary p"
+            ),
+            "both repaired machine-work and real session summaries are laid out"
+        );
+        let html = page(&facts(), Some("machine"), "test-boot").into_string();
+        for hook in [
+            "id=\"session-end\"",
+            "class=\"workspace-counts\"",
+            "id=\"enroll-form\"",
+        ] {
+            assert!(html.contains(hook), "{hook} survives the layout change");
+        }
     }
 }

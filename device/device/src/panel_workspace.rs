@@ -2102,11 +2102,11 @@ mod tests {
         );
     }
 
-    /// **OPERATIONS IS A REAL FOURTH TAB, AND THE NARROW STRIP IS A DELIBERATE 2×2 GRID.** Terminal
-    /// and Browser share the first row; Files and Operations share the second. No tab spans a full
-    /// row any more, so the narrow tablist never reads as a ragged wrap.
+    /// **OPERATIONS IS A REAL FOURTH TAB, AND THE NARROW STRIP IS ONE SCROLLABLE ROW.** The shared
+    /// component's old 2×2 fallback is replaced by the panel's V2 rule: all four tabs stay in a
+    /// single row that scrolls in place rather than wrapping into a ragged block.
     #[test]
-    fn the_operations_tab_joins_a_four_cell_narrow_grid() {
+    fn the_operations_tab_stays_in_one_narrow_row() {
         let html = panel::page(&facts(), None, TEST_BOOT).into_string();
         for (view, id) in [
             ("files", "id=\"files-breadcrumbs\""),
@@ -2148,11 +2148,16 @@ mod tests {
             strip.contains("display:flex"),
             "the wide strip stays a flex row: {strip}"
         );
+        // The shared component still carries the pre-V2 two-cell fallback for any other consumer;
+        // the panel's V2 sheet replaces it with one scrollable row, never a 2x2 block.
+        let v2 = crate::panel::MACOS_V2;
         assert!(
-            WORKSPACE_COMPONENTS.contains(
-                "#live-tabs { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); }"
-            ),
-            "the narrow strip is a two-column grid"
+            v2.contains("#live-tabs { display:flex; flex-wrap:nowrap; overflow-x:auto;"),
+            "the V2 narrow strip is one scrollable row: {v2}"
+        );
+        assert!(
+            !v2.contains("grid-template-columns:repeat(2,minmax(0,1fr))"),
+            "V2 does not reintroduce a two-column tab block: {v2}"
         );
         assert!(
             !WORKSPACE_COMPONENTS.contains("#files-tab { grid-column:1 / -1;"),
