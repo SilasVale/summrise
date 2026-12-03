@@ -79,7 +79,10 @@ export function adaptPanelSemanticExpectation(expectation, { selection = 'curren
   // In the flat IA the machine-scope fact is owned by the Work/Overview presets (the Activity
   // filter's selected "Unattributed work" option), not injected into every view: Live has no
   // session combobox. Presets that own it flip required/forbidden with the selected scope.
-  const ownsMachineFact = [...expectation.required, ...expectation.forbidden].some(isMachineSelectedFact);
+  // Only the Work/Overview presets own the Activity-filter scope fact. A Live view has no session
+  // combobox, so a generic terminal interaction must not inherit it.
+  const ownsMachineFact = expectation.required.some(fact => fact.role === 'region' && fact.name === 'AI activity')
+    && [...expectation.required, ...expectation.forbidden].some(isMachineSelectedFact);
   let required = expectation.required.filter(fact => !isMachineSelectedFact(fact));
   let forbidden = expectation.forbidden.filter(fact => !isMachineSelectedFact(fact));
   if (ownsMachineFact) {

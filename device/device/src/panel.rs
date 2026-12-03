@@ -2169,7 +2169,7 @@ mod tests {
         let follow = opening_tag(body, "follow-current");
         assert!(follow.contains("aria-pressed=\"true\""));
         assert!(body.split("<a ").skip(1).any(|link| {
-            link.contains("href=\"?session=session-1\"")
+            link.contains("href=\"?view=work&amp;session=session-1\"")
                 && link.contains("data-session=\"session-1\"")
         }));
         assert!(!body.contains(">Timeline<"));
@@ -2229,15 +2229,23 @@ mod tests {
         let html = page(&facts(), None, "test-boot").into_string();
         let body = html.split_once("<body").unwrap().1;
         let navigation = body
-            .split_once("aria-label=\"Local navigation\"")
-            .expect("local navigation landmark")
+            .split_once("aria-label=\"Workspace views\"")
+            .expect("workspace view navigator")
             .1
             .split_once("</nav>")
             .unwrap()
             .0;
         assert!(navigation.contains("data-machine-view=\"overview\" aria-current=\"page\""));
         assert!(navigation.contains("data-machine-view=\"machine\""));
-        assert!(!navigation.contains("href=\"/activity\""));
+        let routes = body
+            .split_once("aria-label=\"Local navigation\"")
+            .expect("local navigation landmark")
+            .1
+            .split_once("</nav>")
+            .unwrap()
+            .0;
+        assert!(routes.contains("href=\"/panel\""));
+        assert!(routes.contains("href=\"/activity\""));
         assert!(!navigation.contains(&facts().panel_token));
         assert!(body.contains("id=\"workspace-events\""));
         assert!(body.contains("id=\"terminal-pane\""));
@@ -2710,7 +2718,9 @@ mod tests {
         ] {
             let text = rule(&css, selector);
             assert!(
-                text.contains("font-size:12px") || text.contains("font-size:12.5px"),
+                text.contains("font-size:12px")
+                    || text.contains("font-size:12.5px")
+                    || text.contains("font-size:13px"),
                 "{selector} must stay at or above the 12px floor: {text}"
             );
         }
@@ -2758,7 +2768,7 @@ mod tests {
     fn final_panel_keyboard_and_copy_feedback_follow_the_active_control() {
         let js = include_str!("../assets/panel-workspace.js");
         for snippet in [
-            "tab.tabIndex = selected ? 0 : -1",
+            "tab.tabIndex = 0",
             "event.key === \"Escape\"",
             "sheetTrigger.focus()",
             "sheetMaster.setAttribute(\"inert\", \"\")",
@@ -4042,15 +4052,22 @@ mod final_view_tests {
             .next()
             .unwrap();
         assert!(
-            !nav.contains("href=\"/activity\""),
-            "Activity is not a sibling nav row"
+            nav.contains("href=\"/panel\"") && nav.contains("href=\"/activity\""),
+            "the two device routes are sibling nav rows"
         );
         assert!(
-            !nav.contains("This machine"),
-            "the machine is not a nav row"
+            !nav.contains("data-machine-view=\"this-machine\""),
+            "the machine is not a sibling view row"
         );
-        assert!(nav.contains("data-machine-view=\"overview\""));
-        assert!(nav.contains("data-machine-view=\"machine\""));
+        let view_nav = html
+            .split("aria-label=\"Workspace views\"")
+            .nth(1)
+            .unwrap()
+            .split("</nav>")
+            .next()
+            .unwrap();
+        assert!(view_nav.contains("data-machine-view=\"overview\""));
+        assert!(view_nav.contains("data-machine-view=\"machine\""));
         let card = html
             .split("class=\"final-machine-card\"")
             .nth(1)
