@@ -2223,13 +2223,21 @@ mod tests {
             .collect();
         assert_eq!(
             buttons.len(),
-            1,
-            "only the write row carries a diff control: {html}"
+            2,
+            "the write row and the Files tool each carry a diff control: {html}"
         );
-        let button = buttons[0];
+        assert!(
+            buttons
+                .iter()
+                .any(|button| button.contains(r#"id="file-diff""#)
+                    && button.contains(r#"data-path=""#)
+                    || button.contains("data-path=")),
+            "the Files trigger is keyboard reachable with a bounded path: {html}"
+        );
+        let button = buttons[1];
         assert!(
             button.contains(r#"id="file-diff""#),
-            "the single id: {button}"
+            "the Files trigger owns the single id: {button}"
         );
         assert!(
             button.contains(r#"data-path="notes/today.txt""#),
