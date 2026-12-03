@@ -199,6 +199,19 @@ function todayStart(now = Date.now()): number {
   return date.getTime();
 }
 
+/**
+ * A fixed local noon for the day-summary tests below. Their only client row is written at
+ * `now - 60_000`; with the real clock, a run in the first minute after local midnight puts that
+ * row on the previous day, so the page (which cuts "today" at local midnight) drops it. Freezing
+ * `Date` alone keeps Testing Library's `waitFor` on real timers, and local-noon fields make the
+ * fixture stay inside "today" in every runner timezone.
+ */
+const PINNED_NOON = new Date(2026, 5, 15, 12, 0, 0, 0).getTime();
+function pinDayClock(): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(PINNED_NOON);
+}
+
 /** The day summary the mocked `/audit/day` answers when a test does not name one. */
 function dayFromLines(lines: readonly AuditLine[]) {
   const start = todayStart();
@@ -405,6 +418,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // A day-boundary test may have pinned `Date`; never leak that clock into the next one.
+  vi.useRealTimers();
 });
 
 /** Render the page and wait for the signed-out boot to settle on the login form. */
@@ -2297,6 +2312,7 @@ describe("App", () => {
   });
 
   it("counts the machine's own day into the day sentence, and names its share", async () => {
+    pinDayClock();
     const now = Date.now();
     mocks.audit.mockResolvedValue([
       {
@@ -2345,6 +2361,7 @@ describe("App", () => {
   });
 
   it("says the machine's day was not counted instead of counting it as zero", async () => {
+    pinDayClock();
     mocks.audit.mockResolvedValue([
       { ...tokenCall, ts_ms: Date.now() - 60_000, caller: "client", tool: "files.read", sentence: "files.read ran on workshop" }
     ]);
@@ -2376,6 +2393,7 @@ describe("App", () => {
   });
 
   it("does not count a paused page's new scope into the frozen day", async () => {
+    pinDayClock();
     const now = Date.now();
     mocks.audit.mockResolvedValue([
       { ...tokenCall, ts_ms: now - 60_000, caller: "client", tool: "files.read", sentence: "files.read ran on workshop" }
