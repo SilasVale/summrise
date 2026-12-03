@@ -27,7 +27,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::monitor::MIN_INTERVAL_MS;
 use super::ssh::{self, Auth, KnownHosts};
 
 /// The file, under `<data>`, the rule table is persisted to.
@@ -48,6 +50,21 @@ pub const RULES_MAX: usize = 4;
 /// The bind ladder, in milliseconds. An immediate first attempt, then backoff, then give up: a
 /// permanent conflict must leave the row VISIBLE with its error instead of spinning.
 pub const BIND_RETRY_MS: [u64; 4] = [0, 1_000, 5_000, 15_000];
+
+/// The default (and floor) probe interval: the same value the monitor capability enforces.
+pub const DEFAULT_PROBE_INTERVAL_MS: u64 = MIN_INTERVAL_MS;
+
+/// The longest a single probe may hold a task. A dead `via` must bound the probe, not the process.
+pub const MAX_PROBE_TIMEOUT_MS: u64 = 30_000;
+
+/// The longest a single bounded-restart delay may be: the ladder's own last step.
+pub const MAX_BACKOFF_MS: u64 = 15_000;
+
+/// The restart cap. A spent budget leaves a visible row; it never becomes an infinite loop.
+pub const MAX_RESTARTS: u8 = 4;
+
+/// How much of an HTTP probe body is read before judging `expect` — the monitor's own cap.
+const PROBE_BODY_CAP: usize = 256 * 1024;
 
 /// Whether a bind failure cannot change by waiting.
 ///
@@ -96,6 +113,202 @@ pub struct Rule {
     /// until somebody looks. `terminal.create` already takes `host_key` for exactly that reason; a
     /// rule that could not was the gap this field closes.
     pub host_key: Option<String>,
+    /// Optional supervision. `None` is a legacy rule: no probe, no restart, byte-identical to the
+    /// row this struct wrote before supervision existed. Every new field inside has a serde default,
+    /// so a file written by an older build — or one carrying a future field — still loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervise: Option<SuperviseConfig>,
+}
+
+/// The health a supervisor last OBSERVED for a rule. `starting` is the honest initial value: a
+/// boot that has not probed yet must not claim `healthy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardHealth {
+    /// Supervision is configured, but no probe verdict exists yet.
+    #[default]
+    Starting,
+    /// The last probe reached the far side through the tunnel.
+    Healthy,
+    /// Two consecutive probes failed. With `restart_on_half_dead: false` the listener stays bound.
+    Degraded,
+    /// The bounded restart budget is spent; the row stays visible until a human edits the rule.
+    Failed,
+}
+
+/// The probe half of a [`SuperviseConfig`]. Fields stay optional in the persisted row so a partial
+/// future config cannot make an entire `forwards.json` unreadable; [`SuperviseConfig::validate`]
+/// fills the defaults into the row and refuses values outside the bounds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HealthConfig {
+    /// `tcp` or `http`; required when a `supervise` block is present.
+    pub kind: Option<String>,
+    /// The far-side endpoint the tunnel is expected to reach; defaults to the rule's `target`.
+    /// Phase A probes through the rule's own pipe, so the default endpoint is the one dialed; a
+    /// divergent value is validated and persisted but is not separately dialed in this phase.
+    pub target: Option<String>,
+    /// A literal path starting with `/`; http only.
+    pub path: Option<String>,
+    /// A body marker; http only, absent means status `< 500` alone.
+    pub expect: Option<String>,
+    /// Probe period in milliseconds; defaults to [`DEFAULT_PROBE_INTERVAL_MS`].
+    pub interval_ms: Option<u64>,
+    /// One probe's bound in milliseconds; defaults by kind, capped at [`MAX_PROBE_TIMEOUT_MS`].
+    pub timeout_ms: Option<u64>,
+}
+
+/// The rotation cap for a supervised rule's event lines. One generation, like the audit's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogConfig {
+    pub max_bytes: u64,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            max_bytes: EVENTS_MAX_BYTES,
+        }
+    }
+}
+
+/// An opt-in supervisor for one product-owned rule. Absent = legacy behaviour.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuperviseConfig {
+    pub health: HealthConfig,
+    pub backoff_ms: Vec<u64>,
+    pub max_restarts: u8,
+    pub restart_on_half_dead: bool,
+    pub log: LogConfig,
+    /// Only `product` rows are supervised. An unknown future value is displayed but unsupervised.
+    pub origin: String,
+}
+
+impl Default for SuperviseConfig {
+    fn default() -> Self {
+        Self {
+            health: HealthConfig::default(),
+            backoff_ms: BIND_RETRY_MS.to_vec(),
+            max_restarts: 3,
+            restart_on_half_dead: true,
+            log: LogConfig::default(),
+            origin: "product".to_owned(),
+        }
+    }
+}
+
+impl SuperviseConfig {
+    /// Whether this row belongs to the product. Operator-created tunnels are never adopted.
+    pub fn is_product(&self) -> bool {
+        self.origin == "product"
+    }
+
+    /// A config with no usable probe kind cannot start a supervisor — including a future config
+    /// that a new build wrote fields into which this build does not understand.
+    pub fn is_supervised(&self) -> bool {
+        self.is_product() && matches!(self.health.kind.as_deref(), Some("tcp" | "http"))
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_millis(self.health.interval_ms.unwrap_or(DEFAULT_PROBE_INTERVAL_MS))
+    }
+
+    pub fn timeout(&self) -> Duration {
+        let default = match self.health.kind.as_deref() {
+            Some("http") => super::monitor::HTTP_TIMEOUT_MS,
+            _ => super::monitor::TCP_TIMEOUT_MS,
+        };
+        Duration::from_millis(self.health.timeout_ms.unwrap_or(default))
+    }
+
+    /// Validate once, at parse, and normalise the defaults into the row that is persisted. A
+    /// refusal here is a sentence the caller can act on; nothing is written until this succeeds.
+    pub fn validate(&mut self, default_target: &str) -> Result<(), String> {
+        let kind = self.health.kind.as_deref().ok_or_else(|| {
+            "supervise.health.kind is required when supervise is present: choose tcp or http"
+                .to_owned()
+        })?;
+        if !matches!(kind, "tcp" | "http") {
+            return Err(format!(
+                "supervise.health.kind \"{kind}\" is not tcp or http: there is no fourth probe kind"
+            ));
+        }
+        let target = self
+            .health
+            .target
+            .clone()
+            .unwrap_or_else(|| default_target.to_owned());
+        let parts = hostport(&target).ok_or_else(|| {
+            format!("supervise.health.target \"{target}\" is not host:port (IPv6 is bracketed)")
+        })?;
+        if is_wildcard_host(&parts.0) {
+            return Err(format!(
+                "supervise.health.target \"{target}\" is a wildcard: a probe must name one far endpoint"
+            ));
+        }
+        self.health.target = Some(target);
+        if let Some(path) = self.health.path.as_deref() {
+            if kind != "http" {
+                return Err("supervise.health.path is http-only: a tcp probe has no path".into());
+            }
+            if !path.starts_with('/') || path.chars().any(char::is_whitespace) {
+                return Err(format!(
+                    "supervise.health.path \"{path}\" must be a literal path starting with / and no whitespace"
+                ));
+            }
+        }
+        if self.health.expect.is_some() && kind != "http" {
+            return Err("supervise.health.expect is http-only: a tcp probe has no body".into());
+        }
+        let interval = self.health.interval_ms.unwrap_or(DEFAULT_PROBE_INTERVAL_MS);
+        if interval < MIN_INTERVAL_MS {
+            return Err(format!(
+                "supervise.health.interval_ms {interval} is below the {MIN_INTERVAL_MS} ms floor"
+            ));
+        }
+        self.health.interval_ms = Some(interval);
+        let timeout = self.health.timeout_ms.unwrap_or_else(|| {
+            if kind == "http" {
+                super::monitor::HTTP_TIMEOUT_MS
+            } else {
+                super::monitor::TCP_TIMEOUT_MS
+            }
+        });
+        self.health.timeout_ms = Some(timeout.min(MAX_PROBE_TIMEOUT_MS));
+        if self.backoff_ms.is_empty() || self.backoff_ms.len() > BIND_RETRY_MS.len() {
+            return Err(format!(
+                "supervise.backoff_ms must carry 1 to {} delays",
+                BIND_RETRY_MS.len()
+            ));
+        }
+        if let Some(ms) = self.backoff_ms.iter().find(|ms| **ms > MAX_BACKOFF_MS) {
+            return Err(format!(
+                "supervise.backoff_ms {ms} exceeds the {MAX_BACKOFF_MS} ms bound"
+            ));
+        }
+        if self.max_restarts > MAX_RESTARTS {
+            return Err(format!(
+                "supervise.max_restarts {} exceeds the cap of {MAX_RESTARTS}",
+                self.max_restarts
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The delay before restart number `restarts`; never indexes past the bounded ladder.
+fn backoff_delay(config: &SuperviseConfig, restarts: u64) -> Duration {
+    let last = config.backoff_ms.len().saturating_sub(1);
+    let index = (restarts as usize).min(last);
+    Duration::from_millis(config.backoff_ms.get(index).copied().unwrap_or(0))
+}
+
+/// Whether one more restart may be spent. The budget is inclusive: `max_restarts` restarts are
+/// allowed, and the next failure leaves the row `failed` instead of looping.
+fn restart_allowed(config: &SuperviseConfig, restarts_after: u64) -> bool {
+    restarts_after <= u64::from(config.max_restarts)
 }
 
 /// A rule that has been through [`RuleSpec::parse`]: the executor's inputs must come from something
@@ -108,6 +321,7 @@ pub struct RuleSpec {
     via: ViaSpec,
     auth: Auth,
     host_key: Option<String>,
+    supervise: Option<SuperviseConfig>,
 }
 
 /// A parsed `via`: the SSH connection's three values.
@@ -215,11 +429,12 @@ impl RuleSpec {
             via: self.via.to_string(),
             auth: self.auth.clone(),
             host_key: self.host_key.clone(),
+            supervise: self.supervise.clone(),
         }
     }
 
-    /// Validate a rule. The refusals are ordered so the sentence a caller reads is about the FIRST
-    /// thing that is wrong, not the last one a loop happened to reach.
+    /// Validate a legacy rule. Every old caller — and `forward.add` clients that send no
+    /// `supervise` — reaches this exact path, unchanged.
     pub fn parse(
         name: &str,
         listen: &str,
@@ -274,7 +489,28 @@ impl RuleSpec {
             via: ViaSpec::parse(via)?,
             auth,
             host_key,
+            supervise: None,
         })
+    }
+
+    /// Validate a rule with an optional supervisor block. The legacy path stays the single source
+    /// of the base refusals; supervision is validated once, here, before anything is persisted.
+    pub fn parse_supervised(
+        name: &str,
+        listen: &str,
+        target: &str,
+        via: &str,
+        auth: Auth,
+        host_key: Option<&str>,
+        supervise: Option<SuperviseConfig>,
+    ) -> Result<RuleSpec, String> {
+        let mut spec = Self::parse(name, listen, target, via, auth, host_key)?;
+        if let Some(mut config) = supervise {
+            let default_target = format!("{}:{}", spec.target.0, spec.target.1);
+            config.validate(&default_target)?;
+            spec.supervise = Some(config);
+        }
+        Ok(spec)
     }
 }
 
@@ -299,6 +535,11 @@ impl Cancel {
     /// Stop the executor waiting on this token.
     fn cancel(&self) {
         let _ = self.tx.send(true);
+    }
+
+    /// Whether stop has already been signalled. A probe that starts after a cancel must not run.
+    fn is_cancelled(&self) -> bool {
+        *self.tx.borrow()
     }
 
     /// Resolve when the token is cancelled.
@@ -394,6 +635,16 @@ pub struct ForwardState {
     /// refused is a log line (D6), not a count, or the field means "arrived" while its name and the
     /// panel read "worked".
     pub connections: u64,
+}
+
+/// The supervisor's in-memory view of one rule. It deliberately is NOT a `ForwardState` field:
+/// phase A adds no wire row, no panel field and no state migration, so `forward.list` keeps the
+/// exact shape the console already reads. A legacy rule has no entry here at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SupervisionState {
+    health: ForwardHealth,
+    restarts: u64,
+    last_error: Option<String>,
 }
 
 #[cfg(test)]
@@ -974,6 +1225,7 @@ mod tests {
                 "from": "127.0.0.1:3",
                 "reason": "the line that crosses the cap",
             }),
+            EVENTS_MAX_BYTES,
         );
 
         let after = std::fs::metadata(&events)
@@ -1016,6 +1268,7 @@ mod tests {
         record_event_async(
             events.clone(),
             json!({ "ts_ms": 1u64, "event": "forward.refused", "rule": "late" }),
+            EVENTS_MAX_BYTES,
         );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1643,6 +1896,259 @@ mod tests {
         handset.read_to_end(&mut answer).await.expect("the answer");
         assert_eq!(String::from_utf8_lossy(&answer), "the answer");
     }
+
+    // ---- Phase A: supervised product forwards (written before the implementation) ----
+
+    fn supervise(kind: &str) -> SuperviseConfig {
+        let mut config = SuperviseConfig::default();
+        config.health.kind = Some(kind.to_owned());
+        config
+    }
+
+    #[test]
+    fn supervise_defaults_are_bounded_and_restarts_stop_at_the_cap() {
+        let config = SuperviseConfig::default();
+        assert_eq!(config.max_restarts, 3);
+        assert!(config.max_restarts <= MAX_RESTARTS);
+        assert_eq!(config.backoff_ms, BIND_RETRY_MS.to_vec());
+        assert_eq!(
+            config
+                .health
+                .interval_ms
+                .unwrap_or(DEFAULT_PROBE_INTERVAL_MS),
+            MIN_INTERVAL_MS
+        );
+        assert!(config.health.timeout_ms.unwrap_or(MAX_PROBE_TIMEOUT_MS) <= MAX_PROBE_TIMEOUT_MS);
+        assert_eq!(backoff_delay(&config, 0), Duration::ZERO);
+        assert_eq!(backoff_delay(&config, 3), Duration::from_millis(15_000));
+        assert_eq!(backoff_delay(&config, 99), Duration::from_millis(15_000));
+        assert!(restart_allowed(&config, 1));
+        assert!(restart_allowed(&config, 3));
+        assert!(!restart_allowed(&config, 4));
+    }
+
+    #[test]
+    fn a_legacy_rule_round_trips_without_a_supervise_field() {
+        let rule = spec("legacy", "127.0.0.1:18080", "127.0.0.1:8080", "u@h:22").to_rule();
+        let bytes = serde_json::to_string(&rule).expect("serialize");
+        assert!(!bytes.contains("supervise"), "{bytes}");
+        let loaded: Rule = serde_json::from_str(&bytes).expect("deserialize");
+        assert_eq!(loaded, rule);
+
+        // A future field inside an absent-in-memory config must not break a load, and an
+        // unsupervised shape must never start a probe loop.
+        let future = bytes.replace(
+            "\"host_key\":null",
+            "\"host_key\":null,\"supervise\":{\"future_field\":true}",
+        );
+        let unknown: Rule = serde_json::from_str(&future).expect("unknown config is tolerated");
+        assert!(unknown.supervise.is_some());
+        assert!(!unknown.supervise.as_ref().expect("config").is_supervised());
+    }
+
+    #[test]
+    fn supervise_validation_refuses_bad_values_and_caps_the_probe_timeout() {
+        let mut bad = supervise("udp");
+        assert!(bad.validate("127.0.0.1:8080").is_err(), "bad kind");
+        let mut bad = supervise("tcp");
+        bad.health.interval_ms = Some(MIN_INTERVAL_MS - 1);
+        assert!(bad.validate("127.0.0.1:8080").is_err(), "short interval");
+        let mut bad = supervise("tcp");
+        bad.backoff_ms = vec![0, 1_000, 5_000, 15_000, 15_000];
+        assert!(
+            bad.validate("127.0.0.1:8080").is_err(),
+            "five backoff steps"
+        );
+        let mut bad = supervise("tcp");
+        bad.max_restarts = MAX_RESTARTS + 1;
+        assert!(bad.validate("127.0.0.1:8080").is_err(), "too many restarts");
+        let mut bad = supervise("tcp");
+        bad.health.path = Some("/has space".into());
+        assert!(
+            bad.validate("127.0.0.1:8080").is_err(),
+            "tcp cannot take a path"
+        );
+        let mut bad = supervise("http");
+        bad.health.path = Some("/has space".into());
+        assert!(bad.validate("127.0.0.1:8080").is_err(), "whitespace path");
+        let mut bad = supervise("tcp");
+        bad.health.expect = Some("ok".into());
+        assert!(
+            bad.validate("127.0.0.1:8080").is_err(),
+            "tcp cannot take expect"
+        );
+
+        let mut good = supervise("http");
+        good.health.path = Some("/health".into());
+        good.health.expect = Some("ok".into());
+        good.health.timeout_ms = Some(60_000);
+        good.validate("127.0.0.1:8080").expect("valid config");
+        assert!(good.health.timeout_ms.expect("cap applied") <= MAX_PROBE_TIMEOUT_MS);
+        assert_eq!(good.health.target.as_deref(), Some("127.0.0.1:8080"));
+    }
+
+    #[tokio::test]
+    async fn a_probe_is_time_bounded_and_cancellation_is_immediate() {
+        use std::time::Instant;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        // Accept but never answer: the exact shape that would hold a probe forever without a bound.
+        let held = tokio::spawn(async move {
+            loop {
+                let _ = listener.accept().await;
+            }
+        });
+        let mut config = supervise("http");
+        config.health.path = Some("/health".into());
+        config.health.timeout_ms = Some(150);
+        config.health.target = Some(address.to_string());
+        let cancel = Cancel::new();
+
+        let started = Instant::now();
+        assert!(!probe_through_tunnel(&config, &address.to_string(), &cancel).await);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout is bounded"
+        );
+
+        cancel.cancel();
+        let started = Instant::now();
+        assert!(!probe_through_tunnel(&config, &address.to_string(), &cancel).await);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "cancel is immediate"
+        );
+        held.abort();
+    }
+
+    #[tokio::test]
+    async fn half_dead_restart_is_bounded_and_a_legacy_rule_gets_no_supervisor() {
+        let fixture = Fixture::new("supervise-loop");
+        let listen = format!("127.0.0.1:{}", free_port());
+        let legacy_listen = format!("127.0.0.1:{}", free_port());
+        // A via that refuses immediately: the executor drops the carried stream, which is exactly
+        // the half-dead signal the probe must observe (no slow DNS in this test).
+        let plain = spec("legacy", &legacy_listen, "127.0.0.1:8080", "u@127.0.0.1:1");
+        let mut rule = plain.to_rule();
+        rule.name = "s".to_owned();
+        rule.listen = listen.clone();
+        let mut config = supervise("tcp");
+        config.health.interval_ms = Some(30);
+        config.health.timeout_ms = Some(250);
+        config.backoff_ms = vec![0];
+        config.max_restarts = 1;
+        config.health.target = Some("127.0.0.1:8080".into());
+        rule.supervise = Some(config);
+
+        // A legacy rule loads, reconciles, and has no supervisor task at all.
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.rules.push(plain.to_rule());
+        }
+        fixture.registry.start();
+        assert!(
+            !lock(&fixture.registry.inner)
+                .supervisors
+                .contains_key("legacy"),
+            "legacy is displayed but never supervised"
+        );
+
+        // A half-dead supervised rule: `reconcile` spawns exactly one executor and one prober.
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.rules.push(rule.clone());
+        }
+        fixture.registry.reconcile();
+        let stop = lock(&fixture.registry.inner)
+            .supervisors
+            .get("s")
+            .cloned()
+            .expect("one supervisor for the supervised rule");
+        assert_eq!(lock(&fixture.registry.inner).supervisors.len(), 1);
+
+        let mut observed = false;
+        for _ in 0..300 {
+            let view = fixture.registry.supervision("s");
+            if view.health == ForwardHealth::Failed && view.restarts == 1 {
+                observed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            observed,
+            "half-dead rule must stop at max_restarts with a visible failed row: {:?}",
+            fixture.registry.supervision("s")
+        );
+        stop.cancel();
+    }
+}
+
+/// One bounded probe through a rule's own tunnel.
+///
+/// Both kinds connect to `listen` (the listener the executor owns) rather than to the far host
+/// directly: a bound listener with a dead SSH hop is exactly the half-dead case this feature
+/// exists for. An http probe sends a literal GET and judges status plus the optional body marker;
+/// a tcp probe requires the carried connection not to close from the far end. The whole thing is
+/// inside ONE `timeout` and ONE cancellation `select!`, so a dead `via` cannot hold the task past
+/// `timeout_ms` and a stop is immediate. Nothing here reads a credential or writes a log line.
+async fn probe_through_tunnel(config: &SuperviseConfig, listen: &str, cancel: &Cancel) -> bool {
+    if cancel.is_cancelled() {
+        return false;
+    }
+    let work = async {
+        let mut stream = tokio::net::TcpStream::connect(listen).await.ok()?;
+        match config.health.kind.as_deref() {
+            Some("http") => {
+                let path = config.health.path.as_deref().unwrap_or("/");
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.ok()?;
+                let mut body = Vec::new();
+                while body.len() < PROBE_BODY_CAP {
+                    let mut chunk = [0u8; 2048];
+                    let read = stream.read(&mut chunk).await.ok()?;
+                    if read == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..read]);
+                }
+                let text = String::from_utf8_lossy(&body);
+                let status = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .and_then(|code| code.parse::<u16>().ok())
+                    .unwrap_or(500);
+                let expect_ok = config
+                    .health
+                    .expect
+                    .as_deref()
+                    .map(|needle| text.contains(needle))
+                    .unwrap_or(true);
+                Some(status < 500 && expect_ok)
+            }
+            _ => {
+                // A carried connection can stay open with a silent service; a dead SSH hop closes
+                // it from the other end, which is the signal this probe is here to observe.
+                let _ = stream.write_all(b"\n").await;
+                let mut byte = [0u8; 1];
+                match tokio::time::timeout(Duration::from_millis(250), stream.read(&mut byte)).await
+                {
+                    Ok(Ok(0)) | Ok(Err(_)) => Some(false),
+                    Ok(Ok(_)) | Err(_) => Some(true),
+                }
+            }
+        }
+    };
+    tokio::select! {
+        () = cancel.cancelled() => false,
+        verdict = tokio::time::timeout(config.timeout(), work) => {
+            matches!(verdict, Ok(Some(true)))
+        }
+    }
 }
 
 /// The device's one forward registry: rules, their executors, and the listeners they own.
@@ -1677,7 +2183,156 @@ impl ForwardRegistry {
     /// Start one executor per loaded rule. Called once at boot; [`ForwardRegistry::reconcile`] is the
     /// same function, so a later call is not a second mechanism.
     pub fn start(self: &Arc<Self>) {
+        // Compose into the ONE restart pre-exit slot. The runs registry arms its step later, from
+        // `http::serve`; priority 0 makes the supervisors stop before any run is touched. No second
+        // `OnceLock` — `restart::add_before_exit` appends to the same one.
+        let first = {
+            let mut inner = lock(&self.inner);
+            if inner.supervisor_registered {
+                false
+            } else {
+                inner.supervisor_registered = true;
+                true
+            }
+        };
+        if first {
+            let weak = Arc::downgrade(self);
+            crate::restart::add_before_exit(
+                0,
+                Arc::new(move || {
+                    if let Some(registry) = weak.upgrade() {
+                        registry.stop_all();
+                    }
+                }),
+            );
+        }
         self.reconcile();
+    }
+
+    /// Cancel every executor and every supervisor. Called from the composed pre-exit step on the
+    /// abrupt restart path and from the graceful drain; idempotent and bounded — no joins, no
+    /// fabricated run exit, and no exit code of this module's own.
+    pub fn stop_all(self: &Arc<Self>) {
+        let tokens: Vec<Cancel> = {
+            let mut inner = lock(&self.inner);
+            let mut all: Vec<Cancel> = inner.cancels.drain().map(|(_, cancel)| cancel).collect();
+            all.extend(inner.supervisors.drain().map(|(_, cancel)| cancel));
+            all
+        };
+        for token in tokens {
+            token.cancel();
+        }
+    }
+
+    /// The one spawn point for bind/accept executors. `reconcile` and a supervisor's bounded
+    /// restart both come through here, so there is never a second lifecycle to keep in step.
+    fn spawn_executor(self: &Arc<Self>, rule: &Rule, cancel: Cancel, ladder: Vec<u64>) {
+        let registry = Arc::clone(self);
+        let spawned = rule.clone();
+        tokio::spawn(async move {
+            registry.run_executor(spawned, cancel, ladder).await;
+        });
+    }
+
+    fn is_listening(&self, name: &str) -> bool {
+        lock(&self.inner)
+            .states
+            .get(name)
+            .map(|state| state.listening)
+            .unwrap_or(false)
+    }
+
+    /// One rule's in-memory health view. A legacy rule has no entry and reads as `starting` with
+    /// zero restarts — the honest "never observed" answer.
+    fn supervision(&self, name: &str) -> SupervisionState {
+        lock(&self.inner)
+            .supervision
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn update_supervision(&self, name: &str, f: impl FnOnce(&mut SupervisionState)) {
+        let mut inner = lock(&self.inner);
+        f(inner.supervision.entry(name.to_owned()).or_default());
+    }
+
+    /// One probe loop per supervised product rule. Two consecutive failed probes mark the rule
+    /// `degraded`; with `restart_on_half_dead` the executor is cancelled, the bounded ladder is
+    /// slept through with cancellation, and one fresh executor is spawned. A spent budget leaves
+    /// a visible `failed` row and ends the loop — no restart until a human edits the row or the
+    /// device boots again. No credential is read, logged or put in a state field here.
+    async fn run_supervisor(self: Arc<Self>, rule: Rule, stop: Cancel, mut executor: Cancel) {
+        let Some(config) = rule.supervise.clone() else {
+            return;
+        };
+        if !config.is_supervised() {
+            return;
+        }
+        let mut failures = 0u8;
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(config.interval()) => {}
+            }
+            // No verdict before the listener is bound: a bind-ladder delay is not a dead tunnel.
+            if !self.is_listening(&rule.name) {
+                continue;
+            }
+            if probe_through_tunnel(&config, &rule.listen, &stop).await {
+                failures = 0;
+                self.update_supervision(&rule.name, |view| {
+                    view.health = ForwardHealth::Healthy;
+                    view.last_error = None;
+                });
+                continue;
+            }
+            failures += 1;
+            if failures < 2 {
+                continue;
+            }
+            self.update_supervision(&rule.name, |view| {
+                view.health = ForwardHealth::Degraded;
+                view.last_error = Some(format!(
+                    "two consecutive health probes failed for rule \"{}\"",
+                    rule.name
+                ));
+            });
+            if !config.restart_on_half_dead {
+                failures = 0; // report again only after two more failures
+                continue;
+            }
+            let after = self.supervision(&rule.name).restarts + 1;
+            if !restart_allowed(&config, after) {
+                self.update_supervision(&rule.name, |view| view.health = ForwardHealth::Failed);
+                return;
+            }
+            self.update_supervision(&rule.name, |view| view.restarts = after);
+            self.update(&rule.name, |state| {
+                state.listening = false;
+                state.since_ms = None;
+            });
+            executor.cancel();
+            let delay = backoff_delay(&config, after - 1);
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+            if stop.is_cancelled() {
+                return;
+            }
+            let fresh = Cancel::new();
+            {
+                let mut inner = lock(&self.inner);
+                inner.cancels.insert(rule.name.clone(), fresh.clone());
+                if let Some(state) = inner.states.get_mut(&rule.name) {
+                    state.attempts = 0;
+                }
+            }
+            self.spawn_executor(&rule, fresh.clone(), config.backoff_ms.clone());
+            executor = fresh;
+            failures = 0;
+        }
     }
 
     /// The configured rules, in configuration order.
@@ -1737,6 +2392,9 @@ impl ForwardRegistry {
                 Some(existing) => *existing = rule.clone(),
                 None => inner.rules.push(rule.clone()),
             }
+            // A new row is a new generation: its restart budget and health start over.
+            inner.states.remove(&rule.name);
+            inner.supervision.remove(&rule.name);
             // THE EXECUTOR IS REPLACED WHEN THE ROW CHANGED, not only when the name is new. An
             // edited rule whose executor was left alone would keep serving the OLD port while the
             // table showed the new one.
@@ -1759,7 +2417,11 @@ impl ForwardRegistry {
             if let Some(cancel) = inner.cancels.remove(name) {
                 cancel.cancel();
             }
+            if let Some(cancel) = inner.supervisors.remove(name) {
+                cancel.cancel();
+            }
             inner.states.remove(name);
+            inner.supervision.remove(name);
             inner.needs_rebuild.remove(name);
             true
         };
@@ -1789,6 +2451,11 @@ impl ForwardRegistry {
                 if let Some(cancel) = inner.cancels.remove(name) {
                     cancel.cancel();
                 }
+                // The executor and its prober are one generation; rebuilding only one would leave
+                // a prober watching a listener a different task now owns.
+                if let Some(stop) = inner.supervisors.remove(name) {
+                    stop.cancel();
+                }
             }
             inner
                 .rules
@@ -1799,8 +2466,15 @@ impl ForwardRegistry {
         };
         for rule in todo {
             let cancel = Cancel::new();
+            let stop = rule
+                .supervise
+                .as_ref()
+                .is_some_and(|config| config.is_supervised())
+                .then(Cancel::new);
             {
                 let mut inner = lock(&self.inner);
+                // `supervision` is deliberately NOT reset here: an internal rebuild keeps the
+                // spent restart budget, so a half-dead tunnel cannot renew it by being rebuilt.
                 inner.states.insert(
                     rule.name.clone(),
                     ForwardState {
@@ -1812,16 +2486,21 @@ impl ForwardRegistry {
                     },
                 );
                 inner.cancels.insert(rule.name.clone(), cancel.clone());
+                if let Some(stop) = &stop {
+                    inner.supervisors.insert(rule.name.clone(), stop.clone());
+                }
             }
-            let registry = Arc::clone(self);
-            let spawned = rule.clone();
-            // NOTHING JOINS THIS TASK, AND THAT IS DELIBERATE: its executor is stopped by its
-            // `Cancel`, which is stored in `cancels` and taken out when a rule is removed or
-            // replaced. Keeping a `JoinHandle` in a second table would be a handle for a task
-            // nobody waits for — a map that only grows, holding finished tasks.
-            tokio::spawn(async move {
-                registry.run_executor(spawned, cancel).await;
-            });
+            // NOTHING JOINS THESE TASKS, AND THAT IS DELIBERATE: each is stopped by its `Cancel`,
+            // stored in `cancels`/`supervisors` and taken out when a rule is removed or replaced.
+            // A `JoinHandle` table would only grow, holding tasks nobody waits for.
+            self.spawn_executor(&rule, cancel.clone(), BIND_RETRY_MS.to_vec());
+            if let Some(stop) = stop {
+                let registry = Arc::clone(self);
+                let spawned = rule.clone();
+                tokio::spawn(async move {
+                    registry.run_supervisor(spawned, stop, cancel).await;
+                });
+            }
         }
     }
 }
@@ -1831,6 +2510,13 @@ struct Inner {
     rules: Vec<Rule>,
     states: HashMap<String, ForwardState>,
     cancels: HashMap<String, Cancel>,
+    /// One stop token per supervised rule's probe loop. Kept apart from `cancels` so an executor
+    /// rebuild never silently leaves a second prober behind.
+    supervisors: HashMap<String, Cancel>,
+    /// Health verdicts and the spent restart budget; in memory only, one entry per supervised row.
+    supervision: HashMap<String, SupervisionState>,
+    /// The pre-exit hook is composed once per process, not once per `start()`.
+    supervisor_registered: bool,
     /// Rules whose executor no longer matches their row.
     needs_rebuild: HashMap<String, bool>,
 }
@@ -1933,18 +2619,18 @@ fn load(path: &Path) -> Vec<Rule> {
 /// is written on a blocking worker and a slow disk delays a rule's log rather than every other
 /// rule's connections. The line is not awaited: a caller must not fail because its audit line was
 /// slow, and D6's record is best-effort by design.
-fn record_event_async(path: PathBuf, event: serde_json::Value) {
+fn record_event_async(path: PathBuf, event: serde_json::Value, max_bytes: u64) {
     match tokio::runtime::Handle::try_current() {
         Ok(_) => {
-            tokio::task::spawn_blocking(move || record_event(&path, event));
+            tokio::task::spawn_blocking(move || record_event(&path, event, max_bytes));
         }
         // No reactor: the write happens here, on this thread, because there is no worker to borrow
         // and dropping the line would be the one failure D6 must not have.
-        Err(_) => record_event(&path, event),
+        Err(_) => record_event(&path, event, max_bytes),
     }
 }
 
-fn record_event(path: &Path, event: serde_json::Value) {
+fn record_event(path: &Path, event: serde_json::Value, max_bytes: u64) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1952,7 +2638,7 @@ fn record_event(path: &Path, event: serde_json::Value) {
     line.push('\n');
     let rotated = path.with_extension("1.jsonl");
     let needs_rotation = std::fs::metadata(path)
-        .map(|meta| meta.len() + line.len() as u64 > EVENTS_MAX_BYTES)
+        .map(|meta| meta.len() + line.len() as u64 > max_bytes)
         .unwrap_or(false);
     if needs_rotation {
         // A rotation that fails leaves the append below to grow the file rather than lose the fact:
@@ -1975,10 +2661,12 @@ impl ForwardRegistry {
     /// **THE LADDER IS BOUNDED, AND THAT IS THE POINT.** A permanent conflict (something else owns
     /// the port, the address does not exist on this machine) must leave the row VISIBLE with its
     /// error after four attempts rather than retry forever behind a table that looks merely quiet.
-    async fn run_executor(self: Arc<Self>, rule: Rule, cancel: Cancel) {
+    async fn run_executor(self: Arc<Self>, rule: Rule, cancel: Cancel, ladder: Vec<u64>) {
         let address = rule.listen.clone();
         let mut listener: Option<tokio::net::TcpListener> = None;
-        for (attempt, delay_ms) in BIND_RETRY_MS.iter().enumerate() {
+        // A supervised rule re-runs this ladder with its own bounded `backoff_ms`; a legacy rule
+        // keeps the original four steps byte for byte.
+        for (attempt, delay_ms) in ladder.iter().enumerate() {
             if *delay_ms > 0 {
                 let slept = tokio::select! {
                     () = cancel.cancelled() => false,
@@ -1997,6 +2685,11 @@ impl ForwardRegistry {
                         st.since_ms = Some(now_ms());
                         st.last_error = None;
                     });
+                    let max_bytes = rule
+                        .supervise
+                        .as_ref()
+                        .map(|config| config.log.max_bytes)
+                        .unwrap_or(EVENTS_MAX_BYTES);
                     record_event_async(
                         self.events.clone(),
                         json!({
@@ -2005,6 +2698,7 @@ impl ForwardRegistry {
                             "rule": rule.name,
                             "listen": rule.listen,
                         }),
+                        max_bytes,
                     );
                     break;
                 }
@@ -2024,7 +2718,7 @@ impl ForwardRegistry {
                     if is_permanent_bind(&error) {
                         return;
                     }
-                    if attempt + 1 == BIND_RETRY_MS.len() {
+                    if attempt + 1 == ladder.len() {
                         // The ladder is spent. The row stays, with its error.
                         return;
                     }
@@ -2188,6 +2882,7 @@ impl ForwardRegistry {
                 "from": peer.to_string(),
                 "reason": reason,
             }),
+            EVENTS_MAX_BYTES,
         );
     }
 }
@@ -2249,13 +2944,14 @@ pub fn call(
     match tool {
         "forward.add" => {
             let arguments: ForwardAddArgs = parse(arguments, tool)?;
-            let spec = RuleSpec::parse(
+            let spec = RuleSpec::parse_supervised(
                 &arguments.name,
                 &arguments.listen,
                 &arguments.target,
                 &arguments.via,
                 arguments.auth,
                 arguments.host_key.as_deref(),
+                arguments.supervise,
             )
             .map_err(|message| refused(tool, ForwardError::Refused { message }))?;
             let rule = forwards.add(&spec).map_err(|error| refused(tool, error))?;
@@ -2312,6 +3008,11 @@ struct ForwardAddArgs {
     /// The fingerprint `via`'s key must match. Absent leaves it to the device's `known_hosts`.
     #[serde(default)]
     host_key: Option<String>,
+    /// Opt-in supervisor. Absent keeps the legacy rule and its byte-identical behaviour; the
+    /// field is defaulted so an old client's argument list still parses under
+    /// `deny_unknown_fields`.
+    #[serde(default)]
+    supervise: Option<SuperviseConfig>,
 }
 
 /// The arguments `forward.remove` takes.

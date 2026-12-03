@@ -68,6 +68,41 @@ fn add_schema() -> Value {
                 "host_key": {
                     "type": "string",
                     "description": "Optional SHA-256 fingerprint `via`'s key must match, e.g. SHA256:abc…. A rule is the one thing that connects with NOBODY PRESENT, so it is the one that least wants to decide a host's identity by itself; without this the device's known_hosts decides (first trust on use, refusal on a change)."
+                },
+                "supervise": {
+                    "type": "object",
+                    "description": "Optional opt-in supervision. Absent is a legacy rule: no probe, no restart, byte-identical behaviour. Only origin:product rows are ever supervised.",
+                    "properties": {
+                        "health": {
+                            "type": "object",
+                            "description": "The probe: tcp through the tunnel, or an http GET of a literal path with status and optional body assertion.",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["tcp", "http"] },
+                                "target": { "type": "string", "description": "host:port reached through the tunnel; defaults to the rule's target." },
+                                "path": { "type": "string", "description": "Literal path starting with /, http only." },
+                                "expect": { "type": "string", "description": "Body marker, http only." },
+                                "interval_ms": { "type": "integer", "minimum": crate::capabilities::monitor::MIN_INTERVAL_MS },
+                                "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 30000 }
+                            },
+                            "required": ["kind"],
+                            "additionalProperties": false
+                        },
+                        "backoff_ms": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 0, "maximum": 15000 },
+                            "maxItems": 4
+                        },
+                        "max_restarts": { "type": "integer", "minimum": 0, "maximum": 4 },
+                        "restart_on_half_dead": { "type": "boolean" },
+                        "log": {
+                            "type": "object",
+                            "properties": { "max_bytes": { "type": "integer", "minimum": 1 } },
+                            "additionalProperties": false
+                        },
+                        "origin": { "type": "string", "enum": ["product", "legacy"] }
+                    },
+                    "required": ["health"],
+                    "additionalProperties": false
                 }
             },
             "required": ["name", "listen", "target", "via", "auth"],

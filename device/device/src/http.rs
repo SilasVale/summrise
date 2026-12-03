@@ -461,6 +461,9 @@ pub async fn serve(
     // Accepted workers are the last thing this process owns. The bounded drain closes any still-live
     // pending row `interrupted` before the listener's result is returned; no shutdown waits forever.
     let _summary = shutdown_drain(&runs);
+    // Supervisors are device-owned probe loops. The graceful path stops them through the SAME
+    // composed pre-exit slot the abrupt path uses; the run registry is not closed a second time.
+    restart::stop_supervisors();
 
     served
 }
