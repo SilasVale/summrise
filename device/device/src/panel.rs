@@ -67,7 +67,7 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   /* A disabled action must look disabled at rest, not only refuse the click. */
   /* Disabled keeps its own paint (muted fill and border) instead of fading the text with opacity:
      opacity lowers the text contrast below the 4.5:1 floor the browser gate measures. */
-  .btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--faint); background: var(--panel-2); border-color: var(--line); cursor: not-allowed; }
+  .btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--disabled-fg); background: var(--disabled-bg); border-color: var(--line); cursor: not-allowed; }
   .btn-toggle[aria-pressed="true"] { background: var(--panel-2); color: var(--accent); border-color: var(--accent); }
   header button.copied, #copy-local.copied { border-color: var(--ok); color: var(--ok); }
   /* Chips keep the shared pill radius; the panel no longer squares them off. */
@@ -86,7 +86,7 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   form .check input { flex: none; margin: var(--sp-1) 0 0; }
   form .hint { margin: 0; color: var(--muted); font-size: var(--fs-base); }
   form button { justify-self: start; min-height: var(--control-h); font: inherit; font-size: var(--fs-base); font-weight: 600; padding: var(--sp-2) var(--sp-3); border: 1px solid transparent; border-radius: var(--radius-xs); cursor: pointer; }
-  form button:disabled { background: var(--panel-2); color: var(--faint); border-color: var(--line); cursor: progress; }
+  form button:disabled { background: var(--disabled-bg); color: var(--disabled-fg); border-color: var(--line); cursor: progress; }
   .enroll-status { margin: 0; min-height: 1.35em; font-size: var(--fs-base); color: var(--muted); }
   .enroll-status.ok { color: var(--ok); }
   .enroll-status.error { color: var(--error); }
@@ -170,6 +170,8 @@ html { -webkit-text-size-adjust:100%; }
   color-scheme: light;
   --bg:#f2f2f5; --panel:#fff; --panel-2:#f6f6f8; --panel-3:#ededf0;
   --ink:#1d1d1f; --muted:#5d5d63; --faint:#6f6f74;
+  /* Disabled text gets its own measured pair instead of borrowing the visible-text faint. */
+  --disabled-fg:#737378; --disabled-bg:#fff;
   --line:#e6e6ea; --line-strong:#cfcfd6; --line-soft:#e6e6ea;
   --accent:#b4451f; --accent-solid:#b4451f; --accent-hover:#9b3a18;
   --accent-soft:#fbeee8; --accent-on-soft:#8f3618; --accent-fg:#fff; --focus-ring:#b4451f;
@@ -212,6 +214,7 @@ html { -webkit-text-size-adjust:100%; }
     color-scheme: dark;
     --bg:#1c1c1e; --panel:#2c2c2e; --panel-2:#3a3a3c; --panel-3:#333335;
     --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
+    --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
     --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
     --accent:#ff9d73; --accent-solid:#ff9d73; --accent-hover:#ffb28e;
     --accent-soft:rgba(255,157,115,.16); --accent-on-soft:#ffb28e; --accent-fg:#2c2c2e; --focus-ring:#ff9d73;
@@ -251,8 +254,12 @@ body.local-workspace {
 .local-nav a[aria-current="page"] { background:var(--sidebar-selected); color:var(--accent-on-soft); font-weight:600; }
 /* The letter behind the painted icon is aria-hidden decoration, not page text. */
 .local-nav-icon { width:18px; height:18px; font-size:0; background-repeat:no-repeat; background-position:center; background-size:16px 16px; }
-.local-nav a[href="/panel"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%236e6e73%27%20stroke-width%3D%271.4%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272%27%20y%3D%272.5%27%20width%3D%2712%27%20height%3D%279%27%20rx%3D%271.7%27%2F%3E%3Cpath%20d%3D%27M5.5%2014h5M8%2011.5V14%27%2F%3E%3C%2Fsvg%3E"); }
-.local-nav a[href="/activity"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%236e6e73%27%20stroke-width%3D%271.4%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M2%208.5h2.4l1.7-4.2%202.6%208%201.8-3.8H14%27%2F%3E%3C%2Fsvg%3E"); }
+/* Flat-nav icons are keyed to the view, not the retired /panel and /activity hrefs. Each is a
+   16px line glyph with a 1.5px ink stroke and aria-hidden letter behind it; no brand artwork. */
+.local-nav a[data-machine-view="overview"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%231d1d1f%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Ccircle%20cx%3D%278%27%20cy%3D%278%27%20r%3D%275.2%27%2F%3E%3Cpath%20d%3D%27M8%202.8v10.4M2.8%208h10.4%27%2F%3E%3C%2Fsvg%3E"); }
+.local-nav a[data-machine-view="work"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%231d1d1f%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272.5%27%20y%3D%273.5%27%20width%3D%2711%27%20height%3D%279%27%20rx%3D%271.6%27%2F%3E%3Cpath%20d%3D%27M5.5%203.5V2.8h5v.7M2.5%207.5h11%27%2F%3E%3C%2Fsvg%3E"); }
+.local-nav a[data-machine-view="live"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%231d1d1f%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272%27%20y%3D%272.5%27%20width%3D%2712%27%20height%3D%2711%27%20rx%3D%271.6%27%2F%3E%3Cpath%20d%3D%27M5%206.5l2%201.8-2%201.8M8.5%2010.2h2.7%27%2F%3E%3C%2Fsvg%3E"); }
+.local-nav a[data-machine-view="machine"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%231d1d1f%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272.5%27%20y%3D%272.5%27%20width%3D%2711%27%20height%3D%274.5%27%20rx%3D%271.2%27%2F%3E%3Crect%20x%3D%272.5%27%20y%3D%279%27%20width%3D%2711%27%20height%3D%274.5%27%20rx%3D%271.2%27%2F%3E%3Cpath%20d%3D%27M5%204.8h.01M5%2011.2h.01%27%2F%3E%3C%2Fsvg%3E"); }
 .local-scope { margin:20px 10px 0; font-size:12px; line-height:1.45; color:var(--faint); }
 /* --- toolbar and page header -------------------------------------------------------------- */
 .topbar { min-height:46px; padding:0 20px; background:var(--topbar-bg); -webkit-backdrop-filter:saturate(180%) blur(18px); backdrop-filter:saturate(180%) blur(18px); border-bottom:1px solid var(--line); }
@@ -465,6 +472,7 @@ pub(crate) const FINAL_S5: &str = r##"
     /* S5 adaptation: the base sheet's --faint #8b8b90 is 3.39:1 on this white canvas.
        This documented local exception is 4.72:1 and keeps the same quiet hierarchy. */
     --ink:#1d1d1f; --muted:#6e6e73; --faint:#737378;
+    --disabled-fg:#737378; --disabled-bg:#fff;
     --line:#ececf0; --line-strong:#d9d9de; --line-soft:#ececf0;
     --card-radius:20px;
     --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 #fff;
@@ -487,7 +495,10 @@ pub(crate) const FINAL_S5: &str = r##"
   body.local-workspace {
     --bg:#1c1c1e; --panel:#2c2c2e; --panel-2:#3a3a3c; --panel-3:#333335; --sidebar:#1c1c1e;
     --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
+    --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
     --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
+    /* Every S5 surface keeps the same radius in both schemes; dark must not reset the token. */
+    --card-radius:20px;
     --shadow:0 8px 30px rgba(0,0,0,.34), 0 2px 8px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.05);
     --accent:#f5f5f7; --accent-hover:#f5f5f7; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
     --accent-soft:#3a3a3c; --accent-on-soft:#f5f5f7; --focus-ring:#f5f5f7;
@@ -630,6 +641,10 @@ pub(crate) const FINAL_P1: &str = r##"
 }
 .final-btn:hover { box-shadow:0 4px 14px rgba(17,17,26,.12); }
 .final-btn.secondary:hover { background:#f5f5f7; }
+/* One New terminal action at a time: the empty canvas owns it until a session attaches. */
+.term-panel-body:has(.term-host:empty) #term-pty { display:none; }
+/* The footer link is a real 32px target; its 12px text size is inherited, not changed. */
+.statusbar .status-link { display:inline-flex; align-items:center; min-height:32px; padding:0 6px; }
 .final-nav a:focus-visible, .local-tabbar a:focus-visible {
   outline:2px solid var(--focus-ring); outline-offset:-2px;
 }
@@ -640,6 +655,10 @@ pub(crate) const FINAL_P1: &str = r##"
   .final-btn, .local-workspace .final-btn { background:#3a3a3c; border-color:#3a3a3c; color:#f5f5f7; }
   .final-btn.secondary, .local-workspace .final-btn.secondary { background:#2c2c2e; border-color:#545458; color:#f5f5f7; }
   .final-stat, .final-card, .final-detail, .final-session-rail, .final-machine-card { border-color:#3a3a3c; }
+  .local-nav a[data-machine-view="overview"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Ccircle%20cx%3D%278%27%20cy%3D%278%27%20r%3D%275.2%27%2F%3E%3Cpath%20d%3D%27M8%202.8v10.4M2.8%208h10.4%27%2F%3E%3C%2Fsvg%3E"); }
+  .local-nav a[data-machine-view="work"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272.5%27%20y%3D%273.5%27%20width%3D%2711%27%20height%3D%279%27%20rx%3D%271.6%27%2F%3E%3Cpath%20d%3D%27M5.5%203.5V2.8h5v.7M2.5%207.5h11%27%2F%3E%3C%2Fsvg%3E"); }
+  .local-nav a[data-machine-view="live"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272%27%20y%3D%272.5%27%20width%3D%2712%27%20height%3D%2711%27%20rx%3D%271.6%27%2F%3E%3Cpath%20d%3D%27M5%206.5l2%201.8-2%201.8M8.5%2010.2h2.7%27%2F%3E%3C%2Fsvg%3E"); }
+  .local-nav a[data-machine-view="machine"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%23f5f5f7%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%272.5%27%20y%3D%272.5%27%20width%3D%2711%27%20height%3D%274.5%27%20rx%3D%271.2%27%2F%3E%3Crect%20x%3D%272.5%27%20y%3D%279%27%20width%3D%2711%27%20height%3D%274.5%27%20rx%3D%271.2%27%2F%3E%3Cpath%20d%3D%27M5%204.8h.01M5%2011.2h.01%27%2F%3E%3C%2Fsvg%3E"); }
 }
 @media (max-width:700px) {
   .final-master-detail.sheet-open > .final-detail {
@@ -1122,6 +1141,13 @@ fn overview_view(facts: &PanelFacts, session: Option<&str>) -> Markup {
         .filter(|url| !url.is_empty())
         .is_some();
     let calls = facts.audit.as_ref().map(Vec::len).unwrap_or(0);
+    // The strip and the card below it must agree: an empty claim next to a non-zero count was a
+    // fixture-driven contradiction in the review screenshots.
+    let running_copy = if calls == 0 {
+        "No call has been recorded on this machine yet."
+    } else {
+        "The newest calls are listed in Work; open Live to watch new ones."
+    };
     html! {
         div class="final-strip" role="group" aria-label="Runtime summary" {
             div class="final-stat" { p class="label" { "Runtime" } p class="value" { "Running" } }
@@ -1154,7 +1180,7 @@ fn overview_view(facts: &PanelFacts, session: Option<&str>) -> Markup {
         section class="final-card" aria-labelledby="overview-running" {
             h2 id="overview-running" { "What's running now" }
             div class="final-empty" {
-                p { "No call has been recorded on this machine yet." }
+                p { (running_copy) }
                 a class="final-btn" href=(view_href("live", session)) { "Open Live view" }
             }
         }
@@ -1167,17 +1193,34 @@ fn work_view(
     projected: &panel_workspace::WorkspaceView,
     requested: Option<&str>,
 ) -> Markup {
+    // The detail is the same projection as the master list. A selected Session must be named and
+    // counted here too; the old static "No Session selected / Evidence · 0 items" contradicted it.
+    let (heading, empty_copy) = match projected.selected_session.as_deref() {
+        Some(id) => (
+            format!("Session {id}"),
+            format!("Calls and evidence recorded for {id}."),
+        ),
+        None if projected.machine_work => (
+            "Unattributed work".to_owned(),
+            "Calls with no Session are listed here.".to_owned(),
+        ),
+        None => (
+            "No Session selected".to_owned(),
+            "Choose a Session on the left to see its calls and evidence.".to_owned(),
+        ),
+    };
+    let evidence = projected.counts.calls;
     html! {
         div class="final-master-detail" {
             (panel_workspace::activity(facts, projected, requested))
             section class="final-detail" aria-label="Selected work" {
                 button class="sheet-back" type="button" aria-label="Back to sessions" { "‹ Sessions" }
                 p class="crumb" { "Work / Sessions" }
-                h2 { "No Session selected" }
+                h2 { (heading) }
                 div class="final-empty" {
-                    p { "Choose a Session on the left to see its calls and evidence." }
+                    p { (empty_copy) }
                 }
-                h3 { "Evidence · 0 items" }
+                h3 { "Evidence · " (evidence) " items" }
                 p class="hint" { "The full ledger stays at " a href="/activity" { "/activity" } "." }
             }
         }
@@ -1926,7 +1969,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn facts() -> PanelFacts {
+    pub(super) fn facts() -> PanelFacts {
         let audit = vec![
             json!({
                 "id": 1,
@@ -2449,7 +2492,7 @@ mod tests {
     }
 
     /// One rule by its exact opening selector, out of the panel's own sheet.
-    fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
+    pub(super) fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
         let needle = format!("{selector} {{");
         let at = css
             .find(&needle)
@@ -3459,7 +3502,7 @@ mod tests {
         );
         assert!(
             COMPONENTS.contains(
-                ".btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--faint)"
+                ".btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--disabled-fg)"
             ),
             "a disabled Close also reads as disabled at rest, not only on click"
         );
@@ -3635,7 +3678,7 @@ mod tests {
     }
 
     /// WCAG 2.1 relative luminance and contrast ratio for two opaque sRGB hex colours.
-    fn contrast_ratio(foreground: &str, background: &str) -> f64 {
+    pub(super) fn contrast_ratio(foreground: &str, background: &str) -> f64 {
         fn luminance(color: &str) -> f64 {
             let hex = if color.len() == 4 && color.starts_with('#') {
                 format!(
@@ -3849,6 +3892,7 @@ mod tests {
 
 #[cfg(test)]
 mod final_view_tests {
+    use super::tests::{contrast_ratio, facts, rule};
     use super::*;
     use serde_json::json;
 
@@ -4002,6 +4046,166 @@ mod final_view_tests {
         assert!(css.contains("@media (max-width:700px)"));
         assert!(
             css.contains("min-height:64px") || css.contains("64px + env(safe-area-inset-bottom")
+        );
+    }
+
+    /// The empty canvas already carries a "New terminal" action. The toolbar copy must yield to it
+    /// while the host is empty, so a user never sees two identical primary actions at once.
+    #[test]
+    fn polish_p1_live_empty_state_has_one_new_terminal_cta() {
+        let html = page_with_view(&empty_facts(), None, Some("live"), "test-boot").into_string();
+        assert_eq!(
+            html.matches(">New terminal</button>").count(),
+            2,
+            "both actions exist in the DOM; CSS decides which one is visible"
+        );
+        let css = style_sheet();
+        assert!(
+            css.contains(".term-panel-body:has(.term-host:empty) #term-pty { display:none; }"),
+            "the toolbar CTA is hidden while the empty-state CTA owns the canvas"
+        );
+        assert!(
+            css.contains(".term-host:empty + .term-empty { display:grid; }"),
+            "the empty-state CTA is displayed exactly while the host is empty"
+        );
+    }
+
+    #[test]
+    fn polish_p1_dark_scheme_keeps_the_s5_card_radius() {
+        let dark = FINAL_S5
+            .split("@media (prefers-color-scheme: dark)")
+            .nth(1)
+            .expect("the final dark block")
+            .split("body.local-workspace {")
+            .nth(1)
+            .expect("the dark workspace scope")
+            .split('}')
+            .next()
+            .unwrap();
+        assert!(
+            dark.contains("--card-radius:20px"),
+            "dark cards must keep the light 20px radius: {dark}"
+        );
+    }
+
+    #[test]
+    fn polish_p1_disabled_controls_use_explicit_aa_tokens() {
+        for scope in [
+            FINAL_S5
+                .split("body.local-workspace {")
+                .nth(1)
+                .expect("the light workspace scope")
+                .split('}')
+                .next()
+                .unwrap(),
+            FINAL_S5
+                .split("@media (prefers-color-scheme: dark)")
+                .nth(1)
+                .expect("the final dark block")
+                .split("body.local-workspace {")
+                .nth(1)
+                .expect("the dark workspace scope")
+                .split('}')
+                .next()
+                .unwrap(),
+        ] {
+            let value = |name: &str| -> String {
+                scope
+                    .split(';')
+                    .find_map(|decl| {
+                        decl.trim()
+                            .strip_prefix(&format!("{name}:"))
+                            .map(str::trim)
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| panic!("{name} is declared in {scope}"))
+            };
+            let (fg, bg) = (value("--disabled-fg"), value("--disabled-bg"));
+            let ratio = contrast_ratio(&fg, &bg);
+            assert!(
+                ratio >= 4.5,
+                "disabled text must reach AA: {fg} on {bg} = {ratio:.2}:1"
+            );
+        }
+        assert!(
+            COMPONENTS.contains(
+                ".btn-tone-danger:disabled, .btn-secondary:disabled, .term-close:disabled { color: var(--disabled-fg); background: var(--disabled-bg)"
+            ),
+            "disabled controls read the explicit tokens instead of the visible-text faint"
+        );
+    }
+
+    #[test]
+    fn polish_p1_footer_machine_details_hit_area() {
+        let link = rule(FINAL_P1, ".statusbar .status-link");
+        assert!(link.contains("display:inline-flex"), "{link}");
+        assert!(link.contains("min-height:32px"), "{link}");
+        assert!(
+            !link.contains("font-size:"),
+            "the 12px footer text size is inherited, not grown: {link}"
+        );
+    }
+
+    #[test]
+    fn polish_p1_flat_nav_icons_match_the_view_links() {
+        let sheets = format!("{FINAL_S5}{FINAL_P1}");
+        let dark_at = sheets
+            .find("@media (prefers-color-scheme: dark)")
+            .expect("the final dark block");
+        let dark = &sheets[dark_at..];
+        for view in ["overview", "work", "live", "machine"] {
+            let selector = format!(r#".local-nav a[data-machine-view="{view}"] .local-nav-icon"#);
+            let light_rule = rule(MACOS_V2, &selector);
+            assert!(
+                light_rule.contains("background-image:url(\"data:image/svg+xml"),
+                "{selector} paints an icon: {light_rule}"
+            );
+            assert!(
+                light_rule.contains("stroke-width%3D%271.5%27"),
+                "{selector} uses the 1.5px ink stroke: {light_rule}"
+            );
+            assert!(
+                light_rule.contains("stroke-linejoin%3D%27round%27%3E"),
+                "{selector} carries a well-formed closing SVG attribute: {light_rule}"
+            );
+            assert!(
+                dark.contains(&selector) && dark.contains("stroke%3D%27%23f5f5f7%27"),
+                "dark nav icons use the dark ink token"
+            );
+        }
+        assert!(
+            !MACOS_V2.contains("a[href=\"/panel\"] .local-nav-icon"),
+            "the pre-flat-nav href selectors are gone"
+        );
+        let html =
+            page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
+        assert!(html.contains("data-machine-view=\"overview\""));
+        assert!(html.contains("data-machine-view=\"machine\""));
+    }
+
+    #[test]
+    fn polish_p1_summary_copy_matches_the_counts_it_renders() {
+        let populated = page_with_view(&facts(), None, Some("overview"), "test-boot").into_string();
+        assert!(
+            populated.contains(">5 recorded<"),
+            "the strip counts the five recorded calls"
+        );
+        assert!(
+            !populated.contains("No call has been recorded on this machine yet."),
+            "a non-empty count must not claim the machine is empty"
+        );
+        let empty =
+            page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
+        assert!(empty.contains("No call has been recorded on this machine yet."));
+        let work =
+            page_with_view(&facts(), Some("session-1"), Some("work"), "test-boot").into_string();
+        assert!(
+            work.contains("Session session-1"),
+            "the detail names the selected session: {work}"
+        );
+        assert!(
+            !work.contains("No Session selected"),
+            "a selected session must not read as unselected"
         );
     }
 }
