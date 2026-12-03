@@ -20,6 +20,12 @@
   var enTitle = document.title;
   var description = document.querySelector('meta[name="description"]');
   var enDescription = description ? description.content : "";
+  var ogTitle = document.querySelector('meta[property="og:title"]');
+  var ogDescription = document.querySelector('meta[property="og:description"]');
+  var ogImageAlt = document.querySelector('meta[property="og:image:alt"]');
+  var enOgTitle = ogTitle ? ogTitle.content : "";
+  var enOgDescription = ogDescription ? ogDescription.content : "";
+  var enOgImageAlt = ogImageAlt ? ogImageAlt.content : "";
   var storeKey = "summrise.lang";
   var query = new URLSearchParams(location.search).get("lang");
   var lang = query === "zh" || query === "en" ? query : "en";
@@ -77,6 +83,9 @@
     document.documentElement.lang = zh ? "zh-CN" : "en";
     document.title = zh ? ZH["meta.title"] || enTitle : enTitle;
     if (description) description.content = zh ? ZH["meta.description"] || enDescription : enDescription;
+    if (ogTitle) ogTitle.content = zh ? ZH["og.title"] || enOgTitle : enOgTitle;
+    if (ogDescription) ogDescription.content = zh ? ZH["og.description"] || enOgDescription : enOgDescription;
+    if (ogImageAlt) ogImageAlt.content = zh ? ZH["og.imageAlt"] || enOgImageAlt : enOgImageAlt;
     for (var j = 0; j < nodes.length; j++) {
       var key = nodes[j].getAttribute("data-i18n");
       nodes[j].innerHTML = zh && ZH[key] ? ZH[key] : en[key];
