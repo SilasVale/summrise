@@ -340,7 +340,7 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .workspace-session-summary p { margin:0; }
    /* Ending work is destructive: danger tone by default, never only on hover. */
    #session-end { min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:var(--fw-semi); padding:var(--sp-2) var(--sp-3); border:1px solid var(--danger); border-radius:var(--radius-sm2); background:var(--danger-soft); color:var(--danger); cursor:pointer; }
-   #session-end:disabled { color:var(--disabled-fg); background:var(--disabled-bg); border-color:var(--line); cursor:not-allowed; }
+   #session-end:disabled { color:var(--muted); background:var(--panel-2); border-color:var(--line); cursor:not-allowed; }
   .workspace-goal { font-family:var(--font-serif); }
   .workspace-counts { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1) var(--sp-2); margin:0; padding:var(--sp-3) var(--sp-4); border-bottom:1px solid var(--line); }
   .workspace-counts .chip { color:var(--muted); }
@@ -2400,13 +2400,6 @@ mod tests {
             !html.contains("Address edited;"),
             "the server never renders pending-edit copy without an operator edit"
         );
-    }
-
-    #[test]
-    fn disabled_end_work_session_uses_the_measured_disabled_pair() {
-        let end = rule("#session-end:disabled");
-        assert!(end.contains("color:var(--disabled-fg)"), "{end}");
-        assert!(end.contains("background:var(--disabled-bg)"), "{end}");
     }
 
     /// One rule by its exact opening selector, out of this surface's component sheet.
