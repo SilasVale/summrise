@@ -132,6 +132,50 @@ impl Fixture {
             stderr_path: logs.join(format!("{label}.err")),
         }
     }
+
+    /// A supervised start: the release facts make `host.restart` legal, so the real `serve()` hook
+    /// (`restart::exit_soon`) is the one under test rather than a library seam.
+    fn start_supervised(&self, label: &str) -> Device {
+        let install = self.path("install");
+        let data = self.data();
+        let logs = self.path("logs");
+        for path in [&install, &data, &logs] {
+            fs::create_dir_all(path).expect("the fixture directory is creatable");
+        }
+        fs::write(data.join("token"), format!("{}\n", token_hex()))
+            .expect("the install token is minted");
+
+        let stdout =
+            File::create(logs.join(format!("{label}.out"))).expect("the stdout log is created");
+        let stderr =
+            File::create(logs.join(format!("{label}.err"))).expect("the stderr log is created");
+        let port = free_port();
+        let child = Command::new(env!("CARGO_BIN_EXE_summrise-device"))
+            .arg("--install")
+            .arg(&install)
+            .arg("--data")
+            .arg(&data)
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--release-version")
+            .arg("2.0.4")
+            .arg("--release-sha")
+            .arg("ab".repeat(32))
+            .arg("--release-channel")
+            .arg("canary")
+            .env("SUMMRISE_SUPERVISED", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr))
+            .spawn()
+            .unwrap_or_else(|error| panic!("cannot start the supervised device binary: {error}"));
+
+        Device {
+            child,
+            port,
+            stderr_path: logs.join(format!("{label}.err")),
+        }
+    }
 }
 
 /// One running device process. Dropping it sends SIGTERM so the production drain runs and no
@@ -333,6 +377,24 @@ fn pending_lines(data: &Path) -> Vec<Value> {
         }
     }
     lines
+}
+
+/// Structured `update.*` rows in the same event journal the panel and `state.get` read.
+fn update_event_rows(data: &Path) -> Vec<Value> {
+    let mut rows = Vec::new();
+    if let Ok(text) = fs::read_to_string(data.join("events.jsonl")) {
+        for line in text.lines() {
+            if let Ok(row) = serde_json::from_str::<Value>(line) {
+                if row["event"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("update."))
+                {
+                    rows.push(row);
+                }
+            }
+        }
+    }
+    rows
 }
 
 fn close_lines<'a>(lines: &'a [Value], id: &str) -> Vec<&'a Value> {
@@ -851,6 +913,110 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
                     || row["exit_code"] != json!(0))
         }),
         "no fabricated success rows: {rows:?}"
+    );
+    client.close().await.expect("the MCP client closes");
+}
+
+/// **THE `serve()` ARMING PATH, NOT AN INJECTED SEAM.** `restart.rs:73` and
+/// `capabilities/runs.rs:4602` inject the hook or call `close_open_pending` directly; neither can
+/// catch a missing or misordered `restart::set_before_exit` at `http.rs:424`. This witness starts a
+/// supervised binary, keeps an accepted `wait: false` run open, asks for the real `host.restart`,
+/// and lets the production two-second thread exit the process. Only the armed pre-exit step can
+/// close the row before `process::exit(0)` — delete that call and `last_disposition` stays `None`.
+#[tokio::test]
+async fn a_supervised_restart_closes_the_open_run_before_the_hook_exits() {
+    let fixture = Fixture::new("runs-exit-supervised-restart");
+    let mut first = fixture.start_supervised("first");
+    let mut client = first.connect().await;
+    let txn = begin_txn(&client).await;
+    // Fifteen seconds is comfortably alive at restart and does not leave a long orphan: the
+    // pre-exit step closes the row honestly without killing the child.
+    let id = accept_long(&client, &txn, 15).await;
+
+    // The same served process also produces a real `update.*` row: the production swap watcher
+    // folds a supervisor result and appends it before any restart is requested. This is the
+    // check/apply half of the wiring the review asks to witness, driven through the real binary.
+    fs::write(
+        fixture.path("install/swap.result.json"),
+        json!({ "outcome": "applied", "version": "2.0.4", "at_ms": 1_000 }).to_string(),
+    )
+    .expect("the swap result is written");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(row) = update_event_rows(&fixture.data())
+            .into_iter()
+            .find(|row| row["event"] == "update.applied")
+        {
+            assert_eq!(row["to"], "2.0.4", "the apply names its release: {row}");
+            assert_eq!(row["reason_kind"], "none");
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("the served process never recorded an update.applied row");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let answer = call(&client, "host.restart", json!({ "txn": &txn })).await;
+    assert_eq!(
+        answer.is_error,
+        Some(false),
+        "a supervised restart is allowed: {}",
+        text_of(&answer)
+    );
+    assert_eq!(
+        json_of(&answer)["restarting"],
+        true,
+        "the answer precedes the exit"
+    );
+    client.close().await.expect("the MCP client closes");
+
+    // No SIGTERM: only the armed pre-exit step runs, then `process::exit(0)`.
+    let status = first.wait_exit();
+    assert!(
+        status.success(),
+        "the supervised hook exits cleanly: {status}"
+    );
+
+    let lines = pending_lines(&fixture.data());
+    assert_eq!(
+        last_disposition(&lines, &id),
+        Some("interrupted"),
+        "the armed step closed the live row before exit: {lines:?}"
+    );
+    let closes = close_lines(&lines, &id);
+    assert_eq!(
+        closes.len(),
+        1,
+        "exactly one close, no duplicate: {lines:?}"
+    );
+    assert_eq!(
+        closes[0].as_object().expect("an object row").len(),
+        3,
+        "the close carries no exit code or output: {}",
+        closes[0]
+    );
+    assert!(!is_open(&lines, &id), "the row is no longer open");
+    let history = fs::read_to_string(fixture.data().join("runs.jsonl")).unwrap_or_default();
+    assert!(
+        !history.contains(&id),
+        "a restarted run has no fabricated terminal history row: {history}"
+    );
+
+    // A fresh registry over the same data dir must not invent a terminal state.
+    let second = fixture.start("second");
+    let mut client = second.connect().await;
+    let got = call(&client, "runs.get", json!({ "id": &id })).await;
+    if got.is_error != Some(true) {
+        let row = json_of(&got);
+        assert!(row["exit_code"].is_null(), "no fabricated exit code: {row}");
+    }
+    let status = call(&client, "runs.status", json!({ "id": &id, "cursor": 0 })).await;
+    assert_eq!(
+        status.is_error,
+        Some(true),
+        "no live terminal state after the restart: {}",
+        text_of(&status)
     );
     client.close().await.expect("the MCP client closes");
 }

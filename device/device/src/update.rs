@@ -578,9 +578,11 @@ impl SwapOutcome {
 /// The closed set of machine-readable reason kinds the device will put in an audit row.
 ///
 /// This mirrors the launcher's vocabulary by spelling, not by type: the device cannot depend on the
-/// launcher in production. An unrecognised code in a result is a parse error for this field alone,
-/// so the audit can never carry a kind outside the set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+/// launcher in production. Deserialisation is deliberately lossy at the boundary — a code this
+/// build does not know (a newer launcher's, or a legacy hand-written one) becomes [`Self::Unspecified`]
+/// instead of failing the whole `swap.result.json`, so a forward-compatible reason cannot hide an
+/// apply from the audit. The row still carries a value inside the closed set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasonKind {
     None,
@@ -592,6 +594,29 @@ pub enum ReasonKind {
     Policy,
     Rollback,
     Unspecified,
+}
+
+impl<'de> Deserialize<'de> for ReasonKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let code = String::deserialize(deserializer)?;
+        Ok(match code.as_str() {
+            "none" => Self::None,
+            "request" => Self::Request,
+            "signature" => Self::Signature,
+            "digest" => Self::Digest,
+            "version" => Self::Version,
+            "health" => Self::Health,
+            "policy" => Self::Policy,
+            "rollback" => Self::Rollback,
+            // Unknown/legacy codes are tolerated: the audit's closed set stays closed, and the rest
+            // of the result still folds into state. This is the `#[serde(default)]` spirit extended
+            // to a value that is present but not understood by this build.
+            _ => Self::Unspecified,
+        })
+    }
 }
 
 impl ReasonKind {
@@ -2181,6 +2206,36 @@ mod tests {
                 "a result the launcher never writes must not parse: {document}"
             );
         }
+    }
+
+    #[test]
+    fn reason_kind_maps_unknown_and_legacy_codes_to_unspecified() {
+        // Every spelling this build knows still round-trips, so the closed set is unchanged.
+        for kind in ReasonKind::ALL {
+            let document = format!("\"{}\"", kind.as_str());
+            assert_eq!(
+                serde_json::from_str::<ReasonKind>(&document).expect("a known code parses"),
+                kind,
+                "{document}"
+            );
+        }
+        // A future launcher's code, an empty string and an old free-text value are all tolerated:
+        // they collapse to the one in-set value rather than failing the whole result parse.
+        for document in [
+            r#""a_future_launcher_code""#,
+            r#""""#,
+            r#""signature verification failed""#,
+        ] {
+            assert_eq!(
+                serde_json::from_str::<ReasonKind>(document).expect("an unknown code still parses"),
+                ReasonKind::Unspecified,
+                "{document}"
+            );
+        }
+        // Absent stays absent at the field level (the `#[serde(default)]` on the reader), so an
+        // older result without `reason_kind` is unaffected by this boundary change.
+        let absent = r#"{"outcome":"applied","at_ms":200}"#;
+        assert!(serde_json::from_str::<SwapResult>(absent).is_ok());
     }
 
     #[test]
