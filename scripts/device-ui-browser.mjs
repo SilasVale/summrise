@@ -1971,7 +1971,8 @@ async function workspaceInteractions({ cdp, baseUrl, record, network, runDir, he
       if (url.pathname === '/api/panel/browser') { await fulfill(cdp, request, { targets: [] }); return true; }
       if (url.pathname !== '/api/panel/workspace') return false;
       await fulfill(cdp, request, boundedWindow
-        ? { ...view(workspaceRows(40)), truncated: true }
+        // More calls in the window than rows drawn, so the note must state both numbers.
+        ? { ...view(workspaceRows(40)), counts: { calls: 55, failures: 0, refusals: 0 }, truncated: true }
         : view(workspaceRows(2)));
       return true;
     };
@@ -1993,7 +1994,7 @@ async function workspaceInteractions({ cdp, baseUrl, record, network, runDir, he
         return list.scrollHeight > list.clientHeight + 1
           && list.getAttribute('aria-label') === 'AI activity events'
           && list.getAttribute('aria-describedby') === 'workspace-bounded'
-          && !!note && !note.hidden && /Showing the newest/.test(note.textContent);
+          && !!note && !note.hidden && /Newest \\d+ of \\d+ calls in this window/.test(note.textContent);
       })()`), 'the clipped region must be named, actually clipped, and described by its readable bounds note');
 
       // Tab itself must land on the region: no script focus, the natural keyboard order decides.

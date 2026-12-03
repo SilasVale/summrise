@@ -2139,7 +2139,7 @@ mod tests {
         facts.audit = Some(calls_on_one_day(60, noon));
         let html = page(&facts, Some("machine"), "test-boot").into_string();
         assert_eq!(html.matches("class=\"workspace-event\"").count(), 50);
-        assert!(html.contains("Showing the newest 50 calls in this view."));
+        assert!(html.contains("Newest 50 of 60 calls in this window."));
         assert!(!html.contains("<li class=\"timeline-row"));
     }
 
