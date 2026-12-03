@@ -1568,8 +1568,12 @@ test('live audit expectations require no note but keep the wrong scope forbidden
 
 test('Files semantic adaptation keeps the enabled tab selected and other live panes forbidden', () => {
   const expectation = adaptPanelSemanticExpectation(semantic.panelFilesExpectation, { selection: 'machine' });
+  // On the flat Live view selection belongs to the view's tab fact and enabled state to the
+  // Live tablist's tab fact; both remain required, as two facts rather than one merged fact.
   assert.ok(expectation.required.some(fact => fact.role === 'tab' && fact.name === 'Files'
-    && fact.selected === true && fact.disabled === false));
+    && fact.selected === true && fact.hidden === false), 'the Files tab is selected and visible');
+  assert.ok(expectation.required.some(fact => fact.role === 'tab' && fact.name === 'Files'
+    && fact.disabled === false && fact.hidden === false), 'the Files tab is enabled and visible');
   assert.ok(expectation.required.some(fact => fact.role === 'tabpanel' && fact.name === 'Files' && fact.hidden === false));
   assert.ok(expectation.forbidden.some(fact => fact.role === 'tabpanel' && fact.name === 'Terminal'));
   assert.ok(expectation.forbidden.some(fact => fact.role === 'tabpanel' && fact.name === 'Browser'));
@@ -1578,12 +1582,19 @@ test('Files semantic adaptation keeps the enabled tab selected and other live pa
 test('Operations semantic fixture names the fourth tab and its tabpanel without weakening the other views', () => {
   const operations = adaptPanelSemanticExpectation(panelOperationsExpectation, { selection: 'machine' });
   assert.ok(operations.required.some(fact => fact.role === 'tab' && fact.name === 'Operations'
-    && fact.selected === true && fact.disabled === false && fact.hidden === false), 'the fourth tab is named');
+    && fact.selected === true && fact.hidden === false), 'the fourth tab is named and selected');
+  assert.ok(operations.required.some(fact => fact.role === 'tab' && fact.name === 'Operations'
+    && fact.disabled === false && fact.hidden === false), 'the fourth tab is enabled and visible');
   assert.ok(operations.required.some(fact => fact.role === 'tabpanel' && fact.name === 'Operations' && fact.hidden === false));
   assert.ok(operations.forbidden.some(fact => fact.role === 'tabpanel' && fact.name === 'Files'));
 
+  // Another Live view still names the fourth tab but leaves it unselected. The shared shell preset
+  // deliberately owns no Live tab facts, so it must not gain them to satisfy this check.
+  const files = adaptPanelSemanticExpectation(semantic.panelFilesExpectation, { selection: 'current' });
+  assert.ok(files.required.some(fact => fact.role === 'tab' && fact.name === 'Operations'
+    && fact.selected === false && fact.disabled === false && fact.hidden === false), 'other Live views keep the tab unselected');
   const normal = adaptPanelSemanticExpectation(panelNormalExpectation, { selection: 'current' });
-  assert.ok(normal.required.some(fact => fact.role === 'tab' && fact.name === 'Operations' && fact.selected === false));
+  assert.equal(normal.required.some(fact => fact.role === 'tab'), false, 'the shared shell owns no Live tab facts');
 });
 
 test('Operations tab polls only while visible and stops when the pane is left', async () => {
