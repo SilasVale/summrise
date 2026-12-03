@@ -20,10 +20,13 @@ public/
   assets/site.js     the language switch, the newest-release lookup, the sticky-nav hairline
   assets/lang-zh.js  the Chinese strings, one dictionary
   assets/console-home.png  the console's Home, captured from the screenshot harness
-  assets/og.png      1200x630 social card, rendered from og.html
+  assets/panel-hero-redacted.png  the hero's real panel render, redacted (capture-hero.sh)
+  assets/og.png      1200x630 social card, rendered from og.html (S5, same hero copy)
   _headers           cache policy: the page revalidates, the assets may sit for an hour
 check.mjs            the gate: translations, anchors, assets, contrast, social card
 render-og.sh         re-renders public/assets/og.png from og.html
+capture-hero.sh      regenerates the hero image from the real panel, offline
+redact-panel.mjs     redaction + S5 skin; refuses to emit a credential-shaped capture
 wrangler.jsonc       the Worker: static assets only, plus the custom domain
 ```
 
@@ -82,6 +85,27 @@ releases that are older than the product.
 ```bash
 ./render-og.sh          # needs Chrome/Chromium; writes public/assets/og.png
 ```
+
+`og.html` carries the page's S5 tokens and the current hero copy, with the logo unchanged. The
+meta block in `index.html` points at `/assets/og.png` and declares 1200x630 plus an image alt.
+
+## Capture the hero image
+
+```bash
+./capture-hero.sh       # writes public/assets/panel-hero-redacted.png
+```
+
+The hero no longer uses an illustrative mock. The script renders the **real device panel** from
+the product's own `render_panel_for_review` test (the same renderer `scripts/panel-preview.sh`
+uses), so it needs no device, console login or network beyond loopback; it needs the Rust
+toolchain, Node, Python and Chrome/Chromium (`CHROME=/path/to/chrome` overrides discovery).
+`redact-panel.mjs` then removes the fixture console token, binary digest, loopback port, token
+file path and bearer placeholder, injects the S5 preview skin so the capture matches the page's
+tokens, and **fails closed** if anything credential-shaped survives. Headless Chrome screenshots
+the redacted page at the hero's native 1155x778.
+
+If the toolchain or Chrome is unavailable, keep the labelled capture already committed rather
+than substituting a mock; the label and the caption state exactly what the image is.
 
 ## Deploy
 
