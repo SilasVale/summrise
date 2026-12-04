@@ -18,6 +18,24 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.40 (2026-12-04) — PUBLISHED
+
+The release that the 2.0.38/2.0.39 cycles could not complete. A reviewed trusted-signer revision
+bump removed the old 128 MiB cap, a 512 MiB-capable release/console verifier accepted the first
+pack-carrying setup, and finalize published the 16-asset draft to the canary pointer. Full account,
+including what was and was not inside the tag tree, is in the
+[2.0.40 release notes](release-notes-2026-12-04-2.0.40.md).
+
+| item | value |
+|---|---|
+| source / tag | `main` `3e126e389096da182228b6687ef72cf06af5b3b2`; annotated `v2.0.40` object `8bae35c0d09d1ed3024d061cfae5e0a8e61228fb` → `3e126e38` |
+| CI / installer | `47299621966` (attempt 1 success) / `47302032380` (attempt 1 success, browser pack + 186,863,273 B setup accepted) |
+| draft / release | `468925293`, 16/16 assets; setup sha `92abbcd9…`; device exe `53d355a5…`; console exe `170a60f9…` |
+| finalize | `release-2.0.40-finalize.md`: `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last=true`; config sha `9089ecb5…`; one draft phase + one finalize phase |
+| public pointer | `2.0.40`, 605 B, sha256 `5e09d2a07a69ca6af4d6d797b75219c4a291a97f0556e971d47fd80aac912951`, issuedAtMs `1796375893791`; 16/16 leaves verified |
+| deployment | console 9VH92BJ deployed & verified; both devices auto-upgraded to 2.0.40 but `<install>\browser\current\chrome-headless-shell.exe` missing ⇒ **STOP** (first managed-pack check not passed). See the release notes |
+| retained failures | `v2.0.38` and `v2.0.39` tags retained; both cycles' NO-GO records preserved |
+
 ## Release 2.0.39 (2026-12-04) — NOT PUBLISHED / BLOCKED
 
 The 2.0.39 cycle reached a 16-asset draft but **stopped at the finalize HOLD gate**: the frozen trusted
