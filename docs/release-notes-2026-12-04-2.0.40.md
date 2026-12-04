@@ -75,7 +75,7 @@ tag 均保留、未重写；本版是冻结绿 main 上的新 cycle，不是对�
 - **CPH4KB2 离线**：2.0.0，约 19 天未连接，MCP `device not connected`；本轮未连接、未升级，不记为已验证。
 - **browse P1 未入 2.0.40**：Rust broker/adapter 的安全 P1（脱敏、session 归属、下载/剪贴板拒绝、URL/重定向复核、7 MiB 截图上限、Unix cgroup fail-closed）不在 tag 树；`SUMMRISE_BROWSE_BROKER` 默认 `off`，legacy 路径不变。
 - **§4 所列的在途工作不在本版二进制内**：panel 390、a11y rendered gate、Forward B2、authority precheck 均已在发布后合入新 main（10:20Z 起 main tip `aa8f3bd9…`），但晚于 v2.0.40 tag。
-- **managed pack 未落地（部署 STOP）**：两台设备虽已到 2.0.40，`browser\current\chrome-headless-shell.exe` 均缺失（递归搜索 0 命中），首轮 managed-pack 验证**未通过**，`browser.*` L1 冒烟与 pack size/sha/版本读取未执行；console 则已成功部署并核验。详见 §6。
+- **managed pack 未落地（部署 STOP；发布后验证 4/6 PASS，item 4 FAILED）**：两台设备虽已到 2.0.40，`browser\current\chrome-headless-shell.exe` 均缺失（递归搜索 0 命中），首轮 managed-pack 验证**未通过**，`browser.*` L1 冒烟与 pack size/sha/版本读取未执行；console 侧已核验（2.0.40，`/installer` 提供 `92abbcd9…` / 186,863,273 B），指针/16 leaves/tag 等项通过。详见 §6。根因与处置（lead 原话）：first setup installs the managed pack; in-place auto-update 2.0.37→2.0.40 does not carry it — operational recovery in progress (pinned CfT 158.0.8120.0, sha 1bdd1b02…), product fix tracked (update must deliver/install the pack), target 2.0.41。
 - 已发布构建的 `/api/health` 没有 `browse` / `browser_pack_missing` 字段；managed-pack 偏好须由进程路径与真实 `browser.*` 调用证明，不声称未发布字段。
 - 受信签名器为本地重建并按 sha+字节 pin 的副本；跨主机/工具链的逐字节可复现未被证明（见 `review-trusted-signer-bump.md`）。
 - 本机 IO 压力下的本地超时不是产品失败，也不作为 CI-green 证据；门禁以最终 SHA 的 attempt-1 CI run 为准。
