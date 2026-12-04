@@ -23,7 +23,9 @@ export function Timeline({
   more = false,
   decisionPending,
   onTakeover,
-  takeoverWired = false
+  takeoverWired = false,
+  m1Mounted = false,
+  availableFrameIds
 }: {
   rows: readonly OpsRow[];
   counts?: OpsGroupCounts;
@@ -39,6 +41,9 @@ export function Timeline({
   decisionPending?: ReadonlySet<string>;
   onTakeover?: (request: OpsTakeoverRequest) => void;
   takeoverWired?: boolean;
+  /** M1 flag-only mount; default false preserves the legacy timeline DOM. */
+  m1Mounted?: boolean;
+  availableFrameIds?: readonly string[] | ReadonlySet<string>;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const heights = useRef<OpsRowHeights>({});
@@ -154,6 +159,7 @@ export function Timeline({
                   onToggle={onToggleCard} onOpenFrame={onOpenFrame} onDecision={onDecision}
                   decisionPending={Boolean(decisionPending?.has(id))}
                   onTakeover={onTakeover} takeoverWired={takeoverWired}
+                  m1Mounted={m1Mounted} availableFrameIds={availableFrameIds}
                   activeFrameId={activeFrameId} />
               </li>
             );

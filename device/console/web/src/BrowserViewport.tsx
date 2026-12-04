@@ -12,7 +12,7 @@ import { EmptyStateKit } from "./EmptyStateKit";
 import { StallHint } from "./StallHint";
 import type { OpsFrame } from "./opsTypes";
 
-export type ViewportState = "connecting" | "live" | "stalled" | "polling" | "no-pack";
+export type ViewportState = "connecting" | "live" | "stalled" | "polling" | "no-pack" | "not-wired";
 
 /** Normalised frame shape; `src` is a caller-created object URL from real encoded bytes only. */
 export interface ViewportFrame {
@@ -117,7 +117,9 @@ export function BrowserViewport({
       data-fps-cap="none" aria-label="Live browser viewport">
       <style data-m1t2-viewport-style>{VIEWPORT_CSS}</style>
       <h2 className="ops-artifacts-heading">Live browser viewport</h2>
-      {state === "no-pack" ? (
+      {state === "not-wired" ? (
+        <p className="m1t2-not-wired">Frame channel not wired · no live frames</p>
+      ) : state === "no-pack" ? (
         <EmptyStateKit emptyKey="E6"
           onAction={onHowToInstall ? () => onHowToInstall("E6") : undefined} />
       ) : (

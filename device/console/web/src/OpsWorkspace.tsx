@@ -7,11 +7,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArtifactPane } from "./ArtifactPane";
 import { ArtifactSheet } from "./ArtifactSheet";
+import { BrowserViewport } from "./BrowserViewport";
 import { EmptyStateKit, OpsBanner } from "./EmptyStateKit";
+import { FrameAnchorTarget } from "./FrameAnchor";
+import { opsStreamEnabled } from "./opsFlag";
 import { groupOpsEvents, selectOpsEmptyKey } from "./opsMerge";
 import { OpsRail } from "./OpsRail";
 import { OpsStatusBar, type OpsMode } from "./OpsStatusBar";
 import { Timeline } from "./Timeline";
+import { useFrameStream } from "./useFrameStream";
 import type {
   OpsArtifact, OpsBannerKey, OpsDecision, OpsEventView, OpsGap, OpsGroupCounts,
   OpsReceipt, OpsSourceStates, OpsTakeoverRequest, OpsUiCard
@@ -60,6 +64,8 @@ export interface OpsWorkspaceProps {
   reportedOnly?: boolean;
   capReached?: boolean;
   managedChrome?: boolean;
+  /** Real retained frame ids from the backend; absent means availability is unknown, not "evicted". */
+  retainedFrameIds?: readonly string[] | ReadonlySet<string>;
   banners?: readonly OpsBannerKey[];
   receipts?: Readonly<Record<string, OpsReceipt>>;
   /** `/ops/query` slots (master §6). Absent means the source has not been wired yet. */
@@ -78,7 +84,7 @@ export interface OpsWorkspaceProps {
 export function OpsWorkspace({
   machine, session, run, version, mode: initialMode = "live",
   events = [], counts, readable = true, reportedOnly = false,
-  capReached = false, managedChrome = true, banners = [], receipts,
+  capReached = false, managedChrome = true, retainedFrameIds, banners = [], receipts,
   wired = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
   onDecision, onTakeover, onAction
 }: OpsWorkspaceProps) {
@@ -119,6 +125,32 @@ export function OpsWorkspace({
 
   const selected = events.find((event) => event.id === selectedId);
   const artifact = artifactFor(selected);
+
+  // M1 mount gate. Only an explicit on (or a host/test override) mounts the new components; the
+  // legacy off tree above is untouched. A real target exists only when a wired caller owns it.
+  const streamMounted = opsStreamEnabled();
+  const streamTarget = wired ? (session ?? selected?.session) : undefined;
+  const stream = useFrameStream(streamTarget, streamMounted && wired && Boolean(streamTarget));
+  const viewportNode = streamMounted ? (
+    <BrowserViewport
+      state={stream.state}
+      frame={stream.frame}
+      stats={stream.stats}
+      lastFrameAtMs={stream.lastFrameAtMs}
+      onRefreshFrame={stream.state === "stalled"
+        ? () => setLiveMessage("Frame refresh requested · no confirmation yet") : undefined}
+      onHowToInstall={(key) => { setLiveMessage(`${key} · install guidance requested`); onAction?.(key); }} />
+  ) : undefined;
+  const anchorNode = streamMounted && artifact?.frame ? (
+    <FrameAnchorTarget
+      frame={artifact.frame}
+      step={selected?.step}
+      availableFrameIds={retainedFrameIds}
+      onJumpStep={selected ? (step) => {
+        setSelectedId(selected.id);
+        setLiveMessage(`Jumped to step ${step}`);
+      } : undefined} />
+  ) : undefined;
 
   const decide = useCallback((requestId: string, value: OpsDecision) => {
     setSentDecisions((current) => new Set([...current, requestId]));
@@ -204,6 +236,7 @@ export function OpsWorkspace({
                   expandedIds={expanded} onToggleCard={toggleCard} onOpenFrame={openFrame}
                   onDecision={decide} decisionPending={sentDecisions}
                   onTakeover={takeover} takeoverWired={Boolean(wired && onTakeover)}
+                  m1Mounted={streamMounted} availableFrameIds={retainedFrameIds}
                   activeFrameId={selected?.frame?.id}
                   pausedMessage={mode === "paused" ? "Paused · new steps waiting" : undefined}
                   onJumpToNow={() => { setMode("live"); setLiveMessage("Jumped to now"); }} />
@@ -212,7 +245,7 @@ export function OpsWorkspace({
           )}
         </main>
 
-        <ArtifactPane artifact={artifact} />
+        <ArtifactPane artifact={artifact} viewport={viewportNode} anchor={anchorNode} />
       </div>
 
       <nav className="ops-appbar" aria-label="Ops quick navigation">
@@ -224,7 +257,8 @@ export function OpsWorkspace({
       </nav>
 
       <div id="ops-artifact-sheet">
-        <ArtifactSheet artifact={artifact} open={sheetOpen} onClose={() => setSheetOpen(false)} />
+        <ArtifactSheet artifact={artifact} open={sheetOpen} onClose={() => setSheetOpen(false)}
+          viewport={viewportNode} anchor={anchorNode} />
       </div>
     </div>
   );

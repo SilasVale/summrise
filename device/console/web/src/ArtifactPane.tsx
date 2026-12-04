@@ -2,6 +2,7 @@
  * The only place payloads are shown. Cards carry links and a thumbnail summary; the pane carries
  * viewport / screenshot / diff / log artifacts. One kind at a time, with a frame number when known.
  */
+import type { ReactNode } from "react";
 import type { OpsArtifact } from "./opsTypes";
 
 export function ArtifactBody({ artifact }: { artifact?: OpsArtifact }) {
@@ -23,11 +24,20 @@ export function ArtifactBody({ artifact }: { artifact?: OpsArtifact }) {
   );
 }
 
-export function ArtifactPane({ artifact }: { artifact?: OpsArtifact }) {
+export function ArtifactPane({
+  artifact, viewport, anchor
+}: {
+  artifact?: OpsArtifact;
+  /** M1 flag-only slots. Absent means the legacy pane tree is rendered byte-for-byte. */
+  viewport?: ReactNode;
+  anchor?: ReactNode;
+}) {
   return (
     <aside className="ops-artifacts ops-artifact-pane" aria-label="Artifacts">
       <h2 className="ops-artifacts-heading">Artifacts</h2>
+      {viewport}
       <ArtifactBody artifact={artifact} />
+      {anchor}
     </aside>
   );
 }

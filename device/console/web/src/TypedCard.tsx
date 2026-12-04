@@ -5,7 +5,9 @@
  * Frame selection uses `aria-selected` + `data-active-frame` — never `aria-current`.
  */
 import { useEffect, useState, type ReactNode } from "react";
+import { FrameAnchor } from "./FrameAnchor";
 import { InteractiveCard, type InteractiveRequest } from "./InteractiveCard";
+import { TakeoverActions } from "./TakeoverActions";
 import type { OpsDecision, OpsEventView, OpsTakeoverRequest } from "./opsTypes";
 
 function clock(event: OpsEventView): string {
@@ -143,7 +145,9 @@ export function TypedCard({
   activeFrameId,
   decisionPending = false,
   onTakeover,
-  takeoverWired = false
+  takeoverWired = false,
+  m1Mounted = false,
+  availableFrameIds
 }: {
   event: OpsEventView;
   expanded?: boolean;
@@ -155,6 +159,9 @@ export function TypedCard({
   /** M1 seam: takeover request shape is fixed here; inert until a backend is wired. */
   onTakeover?: (request: OpsTakeoverRequest) => void;
   takeoverWired?: boolean;
+  /** M1 flag gate. Off/absent keeps the legacy card tree byte-for-byte. */
+  m1Mounted?: boolean;
+  availableFrameIds?: readonly string[] | ReadonlySet<string>;
 }) {
   const bodyId = `ops-card-body-${event.id}`;
   // Controlled when a parent owns expansion (the Timeline); locally toggleable when used alone.
@@ -170,7 +177,10 @@ export function TypedCard({
           onClick={() => onToggle ? onToggle(event.id) : setOwnExpanded((value) => !value)}>
           <CardSummaryLine event={event} />
         </button>
-        {event.frame ? (
+        {m1Mounted ? (
+          <FrameAnchor frame={event.frame} step={event.step} availableFrameIds={availableFrameIds}
+            active={active} onJump={() => onOpenFrame?.(event)} />
+        ) : event.frame ? (
           <button type="button" className="ops-frame-link" data-active-frame={active ? "true" : undefined}
             aria-selected={active} aria-label={`Open frame ${event.frame.id}`}
             onClick={() => onOpenFrame?.(event)}>▸ {event.frame.id}</button>
@@ -183,7 +193,13 @@ export function TypedCard({
           <p className="ops-card-result">{event.result_summary || "No result recorded"}</p>
           {event.error_kind && <p className="ops-card-error" data-error-kind={event.error_kind}>{event.error_kind}</p>}
           {variantFields(event)}
-          {event.ui_card === "browser" && (
+          {event.ui_card === "browser" && (m1Mounted ? (
+            <TakeoverActions
+              request={{ target: event.frame_id ?? event.id }}
+              wired={Boolean(takeoverWired && onTakeover)}
+              receipt={event.receipt}
+              onTakeover={(attempt) => onTakeover?.(attempt.request)} />
+          ) : (
             <div className="ops-takeover" data-takeover-seam="true">
               <button type="button" className="ops-takeover-btn" disabled={!takeoverWired}
                 title={takeoverWired ? "Take over the managed browser" : "Takeover not wired in M0"}
@@ -192,7 +208,7 @@ export function TypedCard({
               </button>
               {!takeoverWired && <span className="ops-takeover-note">Takeover seam only · not wired in M0</span>}
             </div>
-          )}
+          ))}
           {event.links && Object.keys(event.links).length > 0 && (
             <ul className="ops-card-links" aria-label="Artifacts and audit links">
               {Object.entries(event.links).map(([name, href]) => href && (
