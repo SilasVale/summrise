@@ -1,0 +1,107 @@
+/**
+ * Browser takeover action set (ui-design §5.1, master §8.3). The switch reuses the operator
+ * session — no second login — and a receipt is displayed ONLY when a wired caller supplies a real
+ * audited OpsReceipt. Nothing here invents an audit id, an ownership claim or a timing number.
+ */
+import { useState } from "react";
+import type { OpsReceipt, OpsTakeoverRequest } from "./opsTypes";
+
+export interface TakeoverAttempt {
+  request: OpsTakeoverRequest;
+  startedAtMs: number;
+}
+
+const DECISION_LABEL: Record<OpsReceipt["value"], string> = {
+  allow: "Allowed", deny: "Denied", cancel: "Cancelled"
+};
+
+function clock(ms: number): string {
+  return new Date(ms).toISOString().slice(11, 19);
+}
+
+export function TakeoverActions({
+  request,
+  wired = false,
+  receipt,
+  pending = false,
+  onTakeover,
+  onRelease,
+  nowMs
+}: {
+  request: OpsTakeoverRequest;
+  /** A backend seam must exist before the button can do anything. */
+  wired?: boolean;
+  /** Real, audited receipt supplied by the backend; never synthesised here. */
+  receipt?: OpsReceipt;
+  /** The caller knows a request was sent and no receipt has come back. */
+  pending?: boolean;
+  onTakeover?: (attempt: TakeoverAttempt) => void;
+  onRelease?: () => void;
+  /** Clock seam for a caller that already recorded the attempt; defaults to Date.now(). */
+  nowMs?: () => number;
+}) {
+  const [startedAt, setStartedAt] = useState<number | undefined>(undefined);
+  const canTakeover = wired && Boolean(onTakeover);
+  const take = () => {
+    const at = nowMs?.() ?? Date.now();
+    setStartedAt(at);
+    onTakeover?.({ request, startedAtMs: at });
+  };
+  // A receipt without a local click can still be timed when the caller supplies its clock seam;
+  // with no clock at all the switch duration stays unmeasured rather than guessed.
+  const reference = startedAt ?? (receipt ? nowMs?.() : undefined);
+  const switchMs = receipt && reference !== undefined && receipt.at_ms >= reference
+    ? receipt.at_ms - reference
+    : undefined;
+
+  return (
+    <div className="ops-interactive ops-takeover-card" data-takeover-target={request.target}
+      data-wired={wired ? "true" : "false"}>
+      <p className="ops-interactive-title">Browser takeover · {request.target}</p>
+      <p className="ops-interactive-scope">
+        Lease {request.lease_ms ?? 30_000} ms · No re-auth · existing operator session
+      </p>
+      {receipt ? (
+        <>
+          {receipt.value === "allow" ? (
+            <p className="m1t2-controlled" data-controlled="true">You control the browser</p>
+          ) : (
+            <p className="m1t2-takeover-denied">
+              {receipt.value === "deny" ? "Takeover denied" : "Takeover cancelled"}
+            </p>
+          )}
+          <p className="ops-interactive-receipt" data-decision={receipt.value} data-audit={receipt.audit}>
+            <span aria-hidden="true">{receipt.value === "allow" ? "✓" : "⊗"}</span>{" "}
+            {DECISION_LABEL[receipt.value]} by {receipt.by} · {clock(receipt.at_ms)} · audit {receipt.audit}
+          </p>
+          {switchMs !== undefined && (
+            <p className="m1t2-switch-ms" data-switch-ms={switchMs}>
+              {switchMs <= 300
+                ? `Target switched within 300 ms (${switchMs} ms measured)`
+                : `Switch took ${switchMs} ms · exceeded 300 ms target`}
+            </p>
+          )}
+          {receipt.value === "allow" && (onRelease
+            ? <button type="button" className="ops-takeover-btn m1t2-release" onClick={onRelease}>Release</button>
+            : <span className="ops-takeover-note">Release not wired</span>)}
+        </>
+      ) : (
+        <>
+          {(pending || startedAt !== undefined) && (
+            <p className="ops-receipt-pending" data-receipt-pending="true" role="status">
+              Receipt pending · not wired
+            </p>
+          )}
+          <div className="ops-takeover" role="group" aria-label="Takeover actions">
+            <button type="button" className="ops-takeover-btn" disabled={!canTakeover}
+              title={canTakeover ? "Take over the managed browser" : "Takeover seam only · not wired"}
+              onClick={take}>
+              Take over
+            </button>
+            {!canTakeover && <span className="ops-takeover-note">Takeover seam only · not wired</span>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
