@@ -21,9 +21,14 @@ MAX_BYTES=512*1024*1024
 E=Path('/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696')
 TRUSTED_HELPER=E/'release-bundle-prep/revision-8/helper/stage-release-bundle.py'
 TRUSTED_HELPER_SHA='6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab30590282'
-TRUSTED_CLI=E/'trusted-cli-copy-1/summrise-release'
-TRUSTED_CLI_SHA='c9d5a844a258ff19bf1d27ddfef0e9f7429368ebdc71429e11b0c0b70dafb951'
-TRUSTED_CLI_BYTES=3019024
+# Trusted signer revision bump for 2.0.39: the old pin was E/'trusted-cli-copy-1/summrise-release',
+# sha256 c9d5a844a258ff19bf1d27ddfef0e9f7429368ebdc71429e11b0c0b70dafb951, 3019024 bytes.
+# That CLI enforces the obsolete 128 MiB artifact cap and refused the 186837260-byte
+# SummriseSetup-2.0.39-canary.exe. copy-2 is built from released tag v2.0.39 (27cb4839),
+# whose MAX_ARTIFACT_BYTES is 512 MiB; copy-1 stays untouched as read-only historical evidence.
+TRUSTED_CLI=E/'trusted-cli-copy-2/summrise-release'
+TRUSTED_CLI_SHA='5188ef9832a28474e181962c235d6ffb6e493edf31f63eeed39af5b37c6117f3'
+TRUSTED_CLI_BYTES=1229752
 ADAPTER_MODULE=E/'release-bundle-prep/revision-8/adapter/mirror_adapter.py'
 ADAPTER_MODULE_SHA='8d1014eec130856a1cec361b87f1844f3f8411f7f2163e8b525ce202acae4ed5'
 FROZEN_ADAPTER_SHA='b1e0fa1ac3bafda474cd2712b36eb65d5dea7a1ec1f2270909688da38ba4dc97'
