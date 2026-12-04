@@ -614,6 +614,9 @@ impl AppState {
 /// the answer recovers the moment an operator replaces the document, without a restart or a flag
 /// that a successful read would have to remember to clear.
 async fn health(State(app): State<AppState>) -> Response {
+    // Read the broker before the store: this await is bounded (400 ms for a live broker, 2 s for a
+    // cold start) and its failure is data, not an error. The store still decides readiness below.
+    let browse = app.browser.broker_health().await;
     match app.store.load() {
         Ok(_) => Json(Health {
             status: "ok",
@@ -622,6 +625,7 @@ async fn health(State(app): State<AppState>) -> Response {
             pid: std::process::id(),
             txns_working: app.txns.working_count(),
             txns_max: MAX_OPEN_TXNS,
+            browse,
         })
         .into_response(),
         Err(error) => {
@@ -3632,6 +3636,9 @@ struct Health {
     /// Count-only capacity: purposes, sessions and authors are not public health data.
     txns_working: usize,
     txns_max: usize,
+    /// The browse broker's mode and health. An unreachable broker is reported as `unavailable`
+    /// here; it never changes this endpoint's status or the fields above.
+    browse: crate::capabilities::browser::BrowseHealth,
 }
 
 /// `GET /api/status`: the lifecycle facts the desktop tray's 30 s poll parses.
@@ -9138,6 +9145,41 @@ mod tests {
             Some(u64::from(std::process::id())),
             "health names the process the operator would restart"
         );
+    }
+
+    #[tokio::test]
+    async fn health_carries_the_browse_field_without_failing() {
+        let fixture = fixture("health-browse-field", None);
+
+        let (status, body) = send(fixture.app(), get("/api/health", None)).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        let browse = &body["browse"];
+        assert!(browse.is_object(), "browse is an object, not a string");
+        for field in [
+            "mode",
+            "state",
+            "pid",
+            "rss_mb",
+            "contexts",
+            "pages",
+            "last_error",
+        ] {
+            assert!(
+                browse.get(field).is_some(),
+                "the browse health shape names `{field}`"
+            );
+        }
+        assert!(browse["mode"].is_string());
+        assert!(browse["state"].is_string());
+        assert!(browse["contexts"].is_u64());
+        assert!(browse["pages"].is_u64());
+        // `pid`, `rss_mb` and `last_error` are nullable: an unreachable broker reports nulls and a
+        // reason instead of making this endpoint fail.
+        assert!(browse["pid"].is_null() || browse["pid"].is_u64());
+        assert!(browse["rss_mb"].is_null() || browse["rss_mb"].is_f64());
+        assert!(browse["last_error"].is_null() || browse["last_error"].is_string());
     }
 
     #[tokio::test]
