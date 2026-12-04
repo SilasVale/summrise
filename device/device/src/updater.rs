@@ -64,6 +64,11 @@ pub struct UpdateConfig {
     /// WireGuard, an SSH forward) is the transport underneath. It widens the scheme and nothing
     /// else — the document's signature is what makes the bytes trustworthy, not the scheme.
     pub allow_plaintext: bool,
+    /// Deliver the pinned managed browser pack when the update leaves `browser/current` missing.
+    ///
+    /// Off by default so explicit-key and mock-server paths never reach the pack host; the device's
+    /// production update paths turn it on explicitly.
+    pub deliver_browser_pack: bool,
 }
 
 impl Default for UpdateConfig {
@@ -75,6 +80,7 @@ impl Default for UpdateConfig {
             total_timeout: DEFAULT_TOTAL_TIMEOUT,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             allow_plaintext: false,
+            deliver_browser_pack: false,
         }
     }
 }
@@ -127,6 +133,8 @@ pub enum UpdateError {
     DocumentTooLarge(u64),
     /// The artifact was larger than [`UpdateConfig::max_artifact_bytes`].
     ArtifactTooLarge(u64),
+    /// The managed browser pack was larger than its pinned size.
+    BrowserPackTooLarge(u64),
     /// The document is not JSON this build can read.
     Parse(serde_json::Error),
     /// The document's signature, or a signed fact's shape, is invalid.
@@ -200,6 +208,12 @@ impl fmt::Display for UpdateError {
                 write!(
                     f,
                     "the release artifact is larger than the {limit}-byte cap"
+                )
+            }
+            UpdateError::BrowserPackTooLarge(limit) => {
+                write!(
+                    f,
+                    "the browser pack is larger than its pinned {limit} bytes"
                 )
             }
             UpdateError::Parse(error) => write!(f, "the release document is not readable: {error}"),
@@ -495,9 +509,35 @@ pub(crate) async fn check_update_with(
         });
     }
 
-    update::stage(&artifact, &manifest_of(&document), pubkey, install)
-        .map(CheckOutcome::Staged)
-        .map_err(UpdateError::Stage)
+    let staged = update::stage(&artifact, &manifest_of(&document), pubkey, install)
+        .map_err(UpdateError::Stage)?;
+
+    // Option B: the exe/json swap cannot create a browser. Only a device whose pinned pack is
+    // absent or wrong downloads it, verifies the pinned size + sha256, and swaps it in atomically.
+    // A failure is reported, never hidden, and never makes the staged exe/install a lie.
+    if cfg.deliver_browser_pack {
+        let pin = update::BrowserPackPin::default();
+        let pack_client = client.clone();
+        let state = update::ensure_browser_pack(install, pin, move |pin| {
+            let client = pack_client.clone();
+            async move {
+                let url = Url::parse(&pin.url)
+                    .map_err(|error| format!("invalid pinned pack URL: {error}"))?;
+                get_body(
+                    &client,
+                    &url,
+                    pin.zip_bytes,
+                    UpdateError::BrowserPackTooLarge,
+                )
+                .await
+                .map_err(|error| error.to_string())
+            }
+        })
+        .await;
+        eprintln!("summrise-device: managed browser pack: {state:?}");
+    }
+
+    Ok(CheckOutcome::Staged(staged))
 }
 
 /// The stager's view of a verified document.

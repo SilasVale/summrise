@@ -105,6 +105,40 @@ pack is simply the extracted directory placed at `<install>\browser\current`.
 A setup built by hand without `BROWSER_SOURCE` is still small and still works, but it falls back to a
 system browser (§4–§7). That is a developer's own-machine path, not a supported clean-machine install.
 
+### Auto-update delivery of the pack
+
+The update payload itself is unchanged: it still carries only the signed device exe and sidecar. Since
+2.0.40 the **setup** bundles the pack, but a 2.0.37→2.0.40 **auto-update** only replaced exe/json, so
+`<install>\browser\current` never appeared and the device reported `browser_pack_missing`. The device
+now heals that state itself (option B, chosen over putting a 129 MB zip in every update payload):
+
+1. After a release is verified and staged, the device checks `<install>/browser/current`. It hashes
+   the installed executable and compares both size and SHA-256 with the pin. A match means
+   `Present` — **no download**, including packs that a setup installed years ago.
+2. Only when the pack is missing or wrong does the device fetch the pack as its own asset. The URL,
+   zip SHA-256, zip size, executable name, executable SHA-256 and executable size are compile-time
+   pins in [`update.rs`](../../device/device/src/update.rs), kept identical to the `BROWSER_PACK_*`
+   pins in [`installer.yml`](../../.github/workflows/installer.yml) and the rehearsal script. The GET
+   is bounded by the pinned zip size; an overlong body is refused while it is read.
+3. The device refuses the whole pack on a size or SHA-256 mismatch, unpacks it under a temporary
+   sibling (rejecting path traversal), re-verifies the extracted executable's digest, and renames it
+   into `browser/current`. An existing `current` is moved aside first and moved back if the new tree
+   cannot be put in place. There is no half-installed pack at any point.
+4. A download or disk failure is reported as `Missing(<reason>)`, not silently as success. The
+   staged/updated device executable is still installed, and the previous browser tree is preserved.
+   An offline device with a correct pack is unaffected; an offline device with no pack keeps working
+   with whatever system browser discovery finds (§4), and the reason says the download failed.
+
+The attempt is logged as `summrise-device: managed browser pack: Present`, `Installed`, or
+`Missing(<reason>)`. This is **not** a `/api/health` field (§5); it is an update-path diagnostic.
+
+Operating constraints: the write stays under the install root, so it needs the same ACL as exe
+staging — no elevation, no user profile, no registry. Peak transient disk use is the pinned 129 MB
+zip plus the unpacked tree (~326 MB) while the old `current` is still present; a full disk is a
+fail-closed write error with the old tree intact. `UpdateConfig::deliver_browser_pack` gates the
+fetch so explicit-key/mock update paths do not contact the pack host; the device's production paths
+enable it.
+
 ## 4. Discovery order
 
 `discover_chrome` picks exactly one executable, in this order:

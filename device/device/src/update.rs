@@ -1116,6 +1116,288 @@ fn hex_encode(bytes: &[u8]) -> String {
 ///
 /// `--stage`'s tests need the same fixtures as the stager's, and a second hand-rolled signer would
 /// be a second spelling of the signed message — exactly the thing this module exists to keep single.
+/// The managed browser pack is pinned here, exactly as `installer.yml:248-253` pins it for setup.
+/// The zip digest is the download gate; the executable digest is what proves an already-installed
+/// pack is the right one without downloading it again, including packs a setup installed.
+pub const BROWSER_PACK_VERSION: &str = "158.0.8120.0";
+pub const BROWSER_PACK_URL: &str = "https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8120.0/win64/chrome-headless-shell-win64.zip";
+pub const BROWSER_PACK_ZIP_SHA256: &str =
+    "1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736";
+pub const BROWSER_PACK_ZIP_BYTES: u64 = 129_166_143;
+pub const BROWSER_PACK_ROOT: &str = "chrome-headless-shell-win64";
+pub const BROWSER_PACK_EXE: &str = "chrome-headless-shell.exe";
+pub const BROWSER_PACK_EXE_BYTES: u64 = 224_965_632;
+pub const BROWSER_PACK_EXE_SHA256: &str =
+    "b61a280fd7c690eb5d1d7f28bde3473ea1286c4657e96c5696aabafda94be665";
+
+/// `<install>/browser`, and the pack directory the device's discovery reads.
+pub const BROWSER_DIR: &str = "browser";
+pub const BROWSER_CURRENT: &str = "current";
+pub const PACK_STAGE_PREFIX: &str = ".stage-";
+pub const PACK_OLD_PREFIX: &str = ".old-";
+
+/// The verified facts that decide whether a managed pack must be downloaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserPackPin {
+    pub version: String,
+    pub url: String,
+    pub root: String,
+    pub exe: String,
+    pub zip_sha256: String,
+    pub zip_bytes: u64,
+    pub exe_sha256: String,
+    pub exe_bytes: u64,
+}
+
+impl Default for BrowserPackPin {
+    fn default() -> Self {
+        Self {
+            version: BROWSER_PACK_VERSION.to_owned(),
+            url: BROWSER_PACK_URL.to_owned(),
+            root: BROWSER_PACK_ROOT.to_owned(),
+            exe: BROWSER_PACK_EXE.to_owned(),
+            zip_sha256: BROWSER_PACK_ZIP_SHA256.to_owned(),
+            zip_bytes: BROWSER_PACK_ZIP_BYTES,
+            exe_sha256: BROWSER_PACK_EXE_SHA256.to_owned(),
+            exe_bytes: BROWSER_PACK_EXE_BYTES,
+        }
+    }
+}
+
+/// The honest outcome of one pack-delivery attempt. `Missing` carries the reason: a failed pack
+/// never turns into a silent "installed", and an update still succeeds without a browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserPackState {
+    /// The pack on disk already hashes to the pin; nothing was downloaded.
+    Present,
+    /// A downloaded, verified pack was installed at `browser/current`.
+    Installed,
+    /// No verified pack is installed; `reason` says why, and the previous tree was left alone.
+    Missing(String),
+}
+
+/// Why a candidate pack could not be verified or installed.
+#[derive(Debug)]
+pub enum BrowserPackError {
+    WrongSize { expected: u64, actual: u64 },
+    WrongSha { expected: String, actual: String },
+    MissingExecutable(PathBuf),
+    Archive(String),
+    Io(io::Error),
+}
+
+impl fmt::Display for BrowserPackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongSize { expected, actual } => write!(
+                f,
+                "the browser pack zip size is {actual} bytes, expected {expected} bytes"
+            ),
+            Self::WrongSha { expected, actual } => write!(
+                f,
+                "the browser pack zip sha256 is {actual}, expected {expected}"
+            ),
+            Self::MissingExecutable(path) => {
+                write!(f, "the verified pack has no {}", path.display())
+            }
+            Self::Archive(detail) => write!(f, "the browser pack zip is unreadable: {detail}"),
+            Self::Io(error) => write!(f, "could not write the browser pack to disk: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for BrowserPackError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for BrowserPackError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// `<install>/browser/current` — the directory the device's `discover_chrome` reads.
+pub fn browser_current(install: &Path) -> PathBuf {
+    install.join(BROWSER_DIR).join(BROWSER_CURRENT)
+}
+
+/// True only when the installed executable's size **and** digest match the pin.
+///
+/// Size is checked first so a different file of the same length is still caught by the digest.
+/// A pack a setup installed years ago is recognized the same way as one this module installed;
+/// there is no marker to go stale and no re-download of a pack that is already correct.
+pub fn browser_pack_matches(current: &Path, pin: &BrowserPackPin) -> bool {
+    let exe = current.join(&pin.exe);
+    let Ok(meta) = fs::metadata(&exe) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != pin.exe_bytes {
+        return false;
+    }
+    let Ok(bytes) = fs::read(&exe) else {
+        return false;
+    };
+    sha256_hex(&bytes).eq_ignore_ascii_case(&pin.exe_sha256)
+}
+
+/// Install a verified zip into `browser/current` without ever exposing a partial pack.
+///
+/// The order is: verify the whole zip (size, then sha256), extract under a temporary sibling,
+/// verify the extracted executable, then rename. An existing `current` is moved aside first and
+/// moved back if the rename in fails, so both a bad download and a full disk preserve the old tree.
+fn install_browser_pack(
+    install: &Path,
+    pin: &BrowserPackPin,
+    zip: &[u8],
+) -> Result<(), BrowserPackError> {
+    let actual_size = zip.len() as u64;
+    if actual_size != pin.zip_bytes {
+        return Err(BrowserPackError::WrongSize {
+            expected: pin.zip_bytes,
+            actual: actual_size,
+        });
+    }
+    let actual_sha = sha256_hex(zip);
+    if !actual_sha.eq_ignore_ascii_case(&pin.zip_sha256) {
+        return Err(BrowserPackError::WrongSha {
+            expected: pin.zip_sha256.clone(),
+            actual: actual_sha,
+        });
+    }
+
+    let browser = install.join(BROWSER_DIR);
+    fs::create_dir_all(&browser)?;
+    let staging = browser.join(format!(
+        "{}{}-{}",
+        PACK_STAGE_PREFIX,
+        std::process::id(),
+        now_ms()
+    ));
+    let result = extract_pack(&staging, pin, zip);
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    let current = browser.join(BROWSER_CURRENT);
+    if !current.exists() {
+        if let Err(error) = fs::rename(&staging, &current) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+
+    // Windows cannot rename over a non-empty directory. Move the old tree aside, move the new one
+    // in, and put the old one back if that fails. Only then is the old tree deleted.
+    let old = browser.join(format!(
+        "{}{}-{}",
+        PACK_OLD_PREFIX,
+        std::process::id(),
+        now_ms()
+    ));
+    fs::rename(&current, &old)?;
+    if let Err(error) = fs::rename(&staging, &current) {
+        let _ = fs::rename(&old, &current);
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error.into());
+    }
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Unpack a verified zip under `staging`, stripping the archive's single top-level directory.
+fn extract_pack(staging: &Path, pin: &BrowserPackPin, zip: &[u8]) -> Result<(), BrowserPackError> {
+    let mut archive = zip::ZipArchive::new(io::Cursor::new(zip))
+        .map_err(|error| BrowserPackError::Archive(error.to_string()))?;
+    fs::create_dir_all(staging)?;
+
+    let strip = archive
+        .file_names()
+        .filter_map(|name| name.split('/').next())
+        .find(|first| {
+            !first.is_empty()
+                && archive
+                    .file_names()
+                    .all(|name| name.starts_with(&format!("{first}/")))
+        })
+        .map(str::to_owned);
+
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| BrowserPackError::Archive(error.to_string()))?;
+        let name = entry.name().replace('\\', "/");
+        let relative = match &strip {
+            Some(prefix) => name.strip_prefix(&format!("{prefix}/")).unwrap_or(&name),
+            None => name.as_str(),
+        };
+        let parts: Vec<&str> = relative
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts
+            .iter()
+            .any(|part| *part == ".." || part.starts_with('/'))
+        {
+            return Err(BrowserPackError::Archive(format!("unsafe path {relative}")));
+        }
+        let destination = parts
+            .iter()
+            .fold(staging.to_path_buf(), |path, part| path.join(part));
+        if entry.is_dir() {
+            fs::create_dir_all(&destination)?;
+        } else {
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = fs::File::create(&destination)?;
+            io::copy(&mut entry, &mut file)?;
+        }
+    }
+
+    let exe = staging.join(&pin.exe);
+    if !browser_pack_matches(staging, pin) {
+        return Err(BrowserPackError::MissingExecutable(exe));
+    }
+    Ok(())
+}
+
+/// Check the pinned pack, download it only when missing, and report what happened.
+///
+/// The fetcher is injected so the verification and atomic-install rules are testable without a
+/// 129 MB network body. In production it is the release HTTP client reading `pin.url`.
+pub async fn ensure_browser_pack<F, Fut>(
+    install: &Path,
+    pin: BrowserPackPin,
+    fetch: F,
+) -> BrowserPackState
+where
+    F: FnOnce(BrowserPackPin) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let current = browser_current(install);
+    if browser_pack_matches(&current, &pin) {
+        return BrowserPackState::Present;
+    }
+
+    let zip = match fetch(pin.clone()).await {
+        Ok(zip) => zip,
+        Err(reason) => {
+            return BrowserPackState::Missing(format!("browser pack download failed: {reason}"))
+        }
+    };
+    match install_browser_pack(install, &pin, &zip) {
+        Ok(()) => BrowserPackState::Installed,
+        Err(error) => BrowserPackState::Missing(format!("browser pack install failed: {error}")),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::{hex_encode, sha256_hex, Manifest};
@@ -2423,5 +2705,296 @@ mod tests {
                 assert_eq!(release_pubkey(), Err(KeyError::Placeholder));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_pack_tests {
+    use super::*;
+
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use crate::test_support::TempDir;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    fn pack_zip(dir: &str, exe: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut zip = ZipWriter::new(Cursor::new(&mut out));
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file(format!("{dir}/{exe}"), options).unwrap();
+            zip.write_all(bytes).unwrap();
+            zip.finish().unwrap();
+        }
+        out
+    }
+
+    fn pin_for(zip: &[u8], exe: &[u8], dir: &str, name: &str) -> BrowserPackPin {
+        BrowserPackPin {
+            version: "158.0.8120.0".to_owned(),
+            url: "https://example.invalid/pack.zip".to_owned(),
+            zip_sha256: sha256_hex(zip),
+            zip_bytes: zip.len() as u64,
+            exe: name.to_owned(),
+            exe_bytes: exe.len() as u64,
+            exe_sha256: sha256_hex(exe),
+            root: dir.to_owned(),
+        }
+    }
+
+    /// Seed a pack that a previous, trusted install already put at `browser/current`.
+    fn seed_pack(install: &Path, pin: &BrowserPackPin, exe: &[u8]) {
+        let current = browser_current(install);
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join(&pin.exe), exe).unwrap();
+    }
+
+    fn staged_dirs(install: &Path) -> Vec<String> {
+        let browser = install.join(BROWSER_DIR);
+        if !browser.is_dir() {
+            return Vec::new();
+        }
+        fs::read_dir(browser)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(PACK_STAGE_PREFIX) || name.starts_with(PACK_OLD_PREFIX))
+            .collect()
+    }
+
+    fn fake_fetch(
+        body: Result<Vec<u8>, String>,
+    ) -> impl FnOnce(BrowserPackPin) -> std::future::Ready<Result<Vec<u8>, String>> {
+        move |_| std::future::ready(body)
+    }
+
+    #[tokio::test]
+    async fn missing_pack_after_update_is_installed_and_verified() {
+        let dir = TempDir::new("pack-missing-installed");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        let exe = vec![b'A'; 4096];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+
+        let state = ensure_browser_pack(&install, pin.clone(), move |pin| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let zip = zip.clone();
+            let pin = pin.clone();
+            async move {
+                assert_eq!(pin.zip_bytes, zip.len() as u64);
+                Ok(zip)
+            }
+        })
+        .await;
+
+        assert_eq!(state, BrowserPackState::Installed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fs::read(browser_current(&install).join(&pin.exe)).unwrap(),
+            exe
+        );
+        assert!(browser_pack_matches(&browser_current(&install), &pin));
+        assert!(staged_dirs(&install).is_empty());
+    }
+
+    #[tokio::test]
+    async fn pack_already_at_the_right_sha_is_not_downloaded_again() {
+        let dir = TempDir::new("pack-present");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        let exe = vec![b'B'; 1024];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &exe);
+
+        let state = ensure_browser_pack(&install, pin, |_| async {
+            panic!("a verified pack already on disk must not be downloaded again")
+        })
+        .await;
+
+        assert_eq!(state, BrowserPackState::Present);
+        assert_eq!(
+            fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
+            exe
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_sha_fails_closed_and_keeps_the_old_tree() {
+        let dir = TempDir::new("pack-wrong-sha");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        let old_exe = vec![b'O'; 512];
+        let good_exe = vec![b'N'; 512];
+        let good_zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &good_exe,
+        );
+        let mut pin = pin_for(
+            &good_zip,
+            &good_exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &old_exe);
+        pin.zip_sha256 = "0".repeat(64);
+
+        let state = ensure_browser_pack(&install, pin, fake_fetch(Ok(good_zip))).await;
+
+        match &state {
+            BrowserPackState::Missing(reason) => {
+                assert!(reason.contains("sha256"), "clear reason: {reason}");
+            }
+            other => panic!("a wrong digest must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
+            old_exe
+        );
+        assert!(staged_dirs(&install).is_empty());
+    }
+
+    #[tokio::test]
+    async fn wrong_size_fails_closed_and_keeps_the_old_tree() {
+        let dir = TempDir::new("pack-wrong-size");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        let old_exe = vec![b'O'; 512];
+        let good_exe = vec![b'N'; 512];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &good_exe,
+        );
+        let mut pin = pin_for(
+            &zip,
+            &good_exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &old_exe);
+        pin.zip_bytes = zip.len() as u64 + 1;
+
+        let state = ensure_browser_pack(&install, pin, fake_fetch(Ok(zip))).await;
+
+        match &state {
+            BrowserPackState::Missing(reason) => {
+                assert!(reason.contains("size"), "clear reason: {reason}");
+            }
+            other => panic!("a wrong size must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
+            old_exe
+        );
+        assert!(staged_dirs(&install).is_empty());
+    }
+
+    #[tokio::test]
+    async fn download_failure_reports_missing_and_keeps_the_old_tree() {
+        let dir = TempDir::new("pack-download-failure");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        let old_exe = vec![b'O'; 512];
+        let good_exe = vec![b'N'; 512];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &good_exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &good_exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &old_exe);
+
+        let state = ensure_browser_pack(&install, pin, fake_fetch(Err("offline".to_owned()))).await;
+
+        match &state {
+            BrowserPackState::Missing(reason) => {
+                assert!(reason.contains("offline"), "honest reason: {reason}");
+            }
+            other => panic!("a failed download must report missing, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
+            old_exe
+        );
+        assert!(staged_dirs(&install).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disk_failure_reports_missing_and_keeps_the_old_tree() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("pack-disk-failure");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        let old_exe = vec![b'O'; 512];
+        let good_exe = vec![b'N'; 512];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &good_exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &good_exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &old_exe);
+
+        let browser = install.join(BROWSER_DIR);
+        let mode = fs::metadata(&browser).unwrap().permissions().mode();
+        fs::set_permissions(&browser, fs::Permissions::from_mode(0o500)).unwrap();
+        let state = ensure_browser_pack(&install, pin, fake_fetch(Ok(zip))).await;
+        fs::set_permissions(&browser, fs::Permissions::from_mode(mode)).unwrap();
+
+        match &state {
+            BrowserPackState::Missing(reason) => {
+                assert!(reason.contains("disk"), "honest reason: {reason}");
+            }
+            other => panic!("a failed write must report missing, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
+            old_exe
+        );
     }
 }

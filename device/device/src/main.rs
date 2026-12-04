@@ -922,6 +922,7 @@ async fn check_update_from_args_with_key(
         .map_err(|error| CheckUpdateModeError::Failed(format!("refusing the update: {error}")))?;
     let cfg = updater::UpdateConfig {
         allow_plaintext: invocation.allow_plaintext,
+        deliver_browser_pack: true,
         ..updater::UpdateConfig::default()
     };
     let policy = updater::ReinstallPolicy {
@@ -1124,6 +1125,7 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         // `--allow-plaintext`, and every interval would log the same refusal.
         let update_config = updater::UpdateConfig {
             allow_plaintext: source.allow_plaintext,
+            deliver_browser_pack: true,
             ..updater::UpdateConfig::default()
         };
         let checker = std::sync::Arc::new(update_check::UpdateChecker::production(
