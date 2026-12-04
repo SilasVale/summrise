@@ -14,8 +14,12 @@ use sha2::{Digest, Sha256};
 use crate::sign::hex_decode;
 use crate::{version_is_plain, ArtifactSidecar, Channel, ReleaseDocument, ReleaseError};
 
-/// The largest artifact accepted by the offline verifier: 128 MiB.
-pub const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
+/// The largest artifact accepted by the offline verifier: 512 MiB.
+///
+/// Setup binaries grew past the old 128 MiB ceiling when the installer began bundling the
+/// headless-shell browser pack (the 2.0.38 canary setup is 186,867,464 B, up from 93,484,808 B).
+/// 512 MiB keeps that pack-carrying installer verifiable and leaves headroom for future packs.
+pub const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 /// The largest sidecar accepted by the offline verifier: 64 KiB.
 pub const MAX_SIDECAR_BYTES: u64 = 64 * 1024;
 /// The native updater's default document bound, also used for offline document verification.

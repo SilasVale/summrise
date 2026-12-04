@@ -120,13 +120,13 @@ check_installer() {
         fail "installer bounded downloads require curl 8.4.0 or newer; unsupported or unknown curl version"
         return
     fi
-    if ! fetch_installer_file "$mirror/$installer" "$tmpdir/installer.exe" 134217728 300; then
+    if ! fetch_installer_file "$mirror/$installer" "$tmpdir/installer.exe" 536870912 300; then
         fail "cannot download $installer (transport or size limit failure)"
         return
     fi
     if [[ "$download_status" == 404 ]]; then
         installer="SummriseSetup-$version.exe"
-        if ! fetch_installer_file "$mirror/$installer" "$tmpdir/installer.exe" 134217728 300; then
+        if ! fetch_installer_file "$mirror/$installer" "$tmpdir/installer.exe" 536870912 300; then
             fail "cannot download $installer (transport or size limit failure)"
             return
         fi

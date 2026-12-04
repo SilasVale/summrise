@@ -11,7 +11,7 @@ use summrise_release::{verify_artifact_file, ArtifactVerificationError, Channel}
 
 const VERSION: &str = "2.0.987";
 const ARTIFACT: &[u8] = b"a disposable signed artifact, not an installer format fixture";
-const MAX_ARTIFACT: u64 = 128 * 1024 * 1024;
+const MAX_ARTIFACT: u64 = 512 * 1024 * 1024;
 const MAX_SIDECAR: usize = 64 * 1024;
 
 struct Fixture {
@@ -442,13 +442,43 @@ fn symlinks_are_rejected_as_non_regular_inputs() {
 }
 
 #[test]
-fn artifact_at_the_exact_128_mib_limit_verifies() {
+fn artifact_at_the_exact_512_mib_limit_verifies() {
     let fixture = Fixture::new();
     File::options()
         .write(true)
         .open(&fixture.artifact)
         .unwrap()
         .set_len(MAX_ARTIFACT)
+        .unwrap();
+    fixture.sign(VERSION, "canary");
+    assert_exit(&run(&mut fixture.verify()), 0);
+}
+
+#[test]
+fn artifact_one_byte_under_the_512_mib_limit_verifies() {
+    let fixture = Fixture::new();
+    File::options()
+        .write(true)
+        .open(&fixture.artifact)
+        .unwrap()
+        .set_len(MAX_ARTIFACT - 1)
+        .unwrap();
+    fixture.sign(VERSION, "canary");
+    assert_exit(&run(&mut fixture.verify()), 0);
+}
+
+/// The real 2.0.38 canary setup grew from 93,484,808 B to 186,867,464 B once the
+/// headless-shell browser pack was bundled. That exact size must verify. The file
+/// is sparse: `set_len` reserves the length without writing the bytes.
+#[test]
+fn installer_sized_2_0_38_artifact_verifies() {
+    const SETUP_2_0_38_BYTES: u64 = 186_867_464;
+    let fixture = Fixture::new();
+    File::options()
+        .write(true)
+        .open(&fixture.artifact)
+        .unwrap()
+        .set_len(SETUP_2_0_38_BYTES)
         .unwrap();
     fixture.sign(VERSION, "canary");
     assert_exit(&run(&mut fixture.verify()), 0);
@@ -475,7 +505,8 @@ fn a_file_truncated_during_the_actual_cli_read_is_rejected_as_changed_length() {
         .unwrap();
     let descriptors = PathBuf::from(format!("/proc/{}/fd", child.id()));
     let deadline = Instant::now() + Duration::from_secs(10);
-    // Observe the real reader's handle, then change the same file while it hashes 128 MiB.
+    // Observe the real reader's handle, then change the same file while it hashes the
+    // full bounded artifact.
     loop {
         let opened = fs::read_dir(&descriptors)
             .map(|entries| {

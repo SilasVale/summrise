@@ -16,7 +16,8 @@ from urllib.error import HTTPError
 
 ORIGIN='https://console.saisi.online/installers/releases'
 DEVICE='4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687'
-MAX_BYTES=128*1024*1024
+# Match the release verifier's 512 MiB artifact ceiling: pack-carrying setups exceed 128 MiB.
+MAX_BYTES=512*1024*1024
 E=Path('/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696')
 TRUSTED_HELPER=E/'release-bundle-prep/revision-8/helper/stage-release-bundle.py'
 TRUSTED_HELPER_SHA='6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab30590282'

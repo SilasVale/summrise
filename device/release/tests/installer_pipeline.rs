@@ -571,7 +571,7 @@ fn qualified_corruption_and_untrusted_metadata_never_select_legacy() {
 #[test]
 fn incomplete_or_oversized_downloads_fail_without_fallback() {
     for (is_sidecar, declared, body) in [
-        (false, 128 * 1024 * 1024 + 1, Vec::new()),
+        (false, 512 * 1024 * 1024 + 1, Vec::new()),
         (false, SETUP.len() + 30, SETUP.to_vec()),
         (true, 64 * 1024 + 1, vec![b' '; 64 * 1024 + 1]),
         (true, 2000, b"truncated sidecar".to_vec()),
