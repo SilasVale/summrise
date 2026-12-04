@@ -86,6 +86,19 @@ pub struct EvalValue {
     pub kind: String,
 }
 
+/// What `Page.navigate` reported. A page that turns into a download is a refusal, not a success.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigateResult {
+    pub error: Option<String>,
+    pub download: bool,
+}
+
+impl NavigateResult {
+    pub fn refused(&self) -> bool {
+        self.download || self.error.as_deref().is_some_and(|text| !text.is_empty())
+    }
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// A minimal, deadline-bounded CDP client.
@@ -126,6 +139,15 @@ impl CdpClient {
         session: Option<&str>,
         timeout: Duration,
     ) -> Result<Value, CdpError> {
+        // Clipboard access and permission grants are not part of this capability, and are refused
+        // here rather than left to a future caller to remember. The browser never sees the frame.
+        if method.starts_with("Clipboard.") || method == "Browser.grantPermissions" {
+            return Err(CdpError::Protocol {
+                method: method.to_owned(),
+                message: "clipboard_refused: clipboard is not available to the browse broker"
+                    .to_owned(),
+            });
+        }
         let id = self.next_id;
         self.next_id += 1;
         let mut payload = json!({ "id": id, "method": method, "params": params });
@@ -268,20 +290,55 @@ impl CdpClient {
             .map(|_| ())
     }
 
-    /// Navigate a flattened session. An `errorText` is reported by the caller, not thrown.
+    /// Deny downloads for one page before it ever sees a navigation. With `behavior: deny` Chrome
+    /// refuses the download instead of writing a file into the broker's profile.
+    pub async fn deny_downloads(&mut self, session: &str, t: Duration) -> Result<(), CdpError> {
+        self.command(
+            "Page.setDownloadBehavior",
+            json!({ "behavior": "deny" }),
+            Some(session),
+            t,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// True when a download-begin event arrived while CDP commands were in flight.
+    pub fn download_seen(&self) -> bool {
+        self.events.iter().any(|event| {
+            matches!(
+                event.get("method").and_then(Value::as_str),
+                Some(
+                    "Browser.downloadWillBegin"
+                        | "Page.downloadWillBegin"
+                        | "Browser.downloadProgress"
+                )
+            )
+        })
+    }
+
+    /// Navigate a flattened session. An `errorText` or a download is reported, not thrown.
     pub async fn navigate(
         &mut self,
         session: &str,
         url: &str,
         t: Duration,
-    ) -> Result<Option<String>, CdpError> {
+    ) -> Result<NavigateResult, CdpError> {
         let result = self
             .command("Page.navigate", json!({ "url": url }), Some(session), t)
             .await?;
-        Ok(result
-            .get("errorText")
-            .and_then(Value::as_str)
-            .map(str::to_owned))
+        Ok(NavigateResult {
+            error: result
+                .get("errorText")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            download: result
+                .get("isDownload")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || self.download_seen(),
+        })
     }
 
     /// `Page.stopLoading`, the first half of the deadline recovery in design §4.
@@ -585,6 +642,7 @@ mod tests {
             json!({ "result": { "browserContextId": "ctx-1" } }),
             json!({ "result": { "targetId": "tab-1" } }),
             json!({ "result": { "sessionId": "ses-1" } }),
+            json!({ "result": {} }),
             json!({ "result": { "frameId": "f1" } }),
             json!({ "result": { "nodes": [{ "nodeId": 1, "backendDOMNodeId": 42, "role": { "value": "button" }, "name": { "value": "Go" } }] } }),
             json!({ "result": { "result": { "type": "string", "value": "hello" } } }),
@@ -610,11 +668,15 @@ mod tests {
             .await
             .expect("the target attaches");
         assert_eq!(session, "ses-1");
+        client
+            .deny_downloads(&session, timeout)
+            .await
+            .expect("downloads are denied before any navigation");
         let error = client
             .navigate(&session, "https://example.test", timeout)
             .await
             .expect("the page navigates");
-        assert_eq!(error, None);
+        assert!(!error.refused());
         let nodes = client
             .ax_tree(&session, timeout)
             .await
@@ -636,13 +698,60 @@ mod tests {
         assert_eq!(png, "aGVsbG8=");
 
         let seen = server.await.expect("the fake server finishes");
-        assert_eq!(seen.len(), 7);
+        assert_eq!(seen.len(), 8);
         assert_eq!(seen[0]["method"], "Target.createBrowserContext");
         assert_eq!(seen[1]["params"]["browserContextId"], "ctx-1");
-        assert_eq!(seen[3]["method"], "Page.navigate");
-        assert_eq!(seen[3]["sessionId"], "ses-1");
-        assert_eq!(seen[4]["method"], "Accessibility.getFullAXTree");
-        assert_eq!(seen[6]["method"], "Page.captureScreenshot");
+        assert_eq!(seen[3]["method"], "Page.setDownloadBehavior");
+        assert_eq!(seen[3]["params"]["behavior"], "deny");
+        assert_eq!(seen[4]["method"], "Page.navigate");
+        assert_eq!(seen[4]["sessionId"], "ses-1");
+        assert_eq!(seen[5]["method"], "Accessibility.getFullAXTree");
+        assert_eq!(seen[7]["method"], "Page.captureScreenshot");
+    }
+
+    #[tokio::test]
+    async fn browse_cdp_client_marks_a_download_as_a_refusal_and_blocks_clipboard() {
+        let (url, server) = fake_server(vec![json!({
+            "result": { "errorText": "download started", "isDownload": true }
+        })])
+        .await;
+        let mut client = CdpClient::connect(&url, Duration::from_secs(2))
+            .await
+            .expect("the client connects");
+        let outcome = client
+            .navigate(
+                "ses-1",
+                "https://example.test/file.zip",
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("the CDP reply arrives");
+        assert!(outcome.download);
+        assert!(outcome.refused());
+
+        let error = client
+            .command(
+                "Clipboard.readText",
+                json!({}),
+                Some("ses-1"),
+                Duration::from_millis(200),
+            )
+            .await
+            .expect_err("clipboard reads are refused locally");
+        assert!(error.to_string().contains("clipboard_refused"));
+        let error = client
+            .command(
+                "Browser.grantPermissions",
+                json!({ "permissions": ["clipboardReadWrite"] }),
+                None,
+                Duration::from_millis(200),
+            )
+            .await
+            .expect_err("clipboard permission grants are refused locally");
+        assert!(error.to_string().contains("clipboard_refused"));
+        let seen = server.await.expect("the fake server finishes");
+        assert_eq!(seen.len(), 1, "no clipboard frame ever reached the browser");
+        assert_eq!(seen[0]["method"], "Page.navigate");
     }
 
     #[tokio::test]

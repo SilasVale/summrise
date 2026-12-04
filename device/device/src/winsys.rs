@@ -16,6 +16,28 @@ use std::process::{Child, Command, Stdio};
 
 use crate::browse::limits::MEMORY_LIMIT_BYTES;
 
+#[cfg(unix)]
+use nix::sys::signal::{kill, Signal};
+#[cfg(unix)]
+use nix::unistd::Pid;
+
+/// The dev escape hatch: never set in a shipped service, and only an explicit opt-in may accept
+/// an unmeasured browser tree.
+const ALLOW_UNLIMITED_ENV: &str = "SUMMRISE_BROWSE_ALLOW_UNLIMITED";
+const MEMORY_LIMIT_UNAVAILABLE: &str = "browse memory limit unavailable";
+
+/// A typed-enough predicate for the broker's 503 `browser_memory_limit` mapping.
+pub fn is_memory_limit_error(error: &io::Error) -> bool {
+    error.to_string().contains(MEMORY_LIMIT_UNAVAILABLE)
+}
+
+fn memory_limit_error(reason: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{MEMORY_LIMIT_UNAVAILABLE}: {reason}"),
+    )
+}
+
 /// The OS handle (or cgroup directory) whose lifetime bounds the browser tree.
 pub enum ProcessGuard {
     #[cfg(windows)]
@@ -77,26 +99,49 @@ pub fn spawn_limited(
 
     #[cfg(unix)]
     {
-        let group = prepare_cgroup(data);
-        let mut command = if group.is_some() {
-            direct_command(exe, args, stderr(log_path)?)
-        } else {
-            rlimit_command(exe, args, stderr(log_path)?)
-        };
-        let mut child = command.spawn()?;
-        if let Some(group) = group {
-            if fs::write(group.join("cgroup.procs"), child.id().to_string()).is_ok() {
-                return Ok((child, ProcessGuard::Cgroup(group)));
-            }
-            // cgroupfs is best-effort (often read-only for a service account). Kill the unguarded
-            // child and respawn under RLIMIT_AS rather than leaving a 1 GiB-unbounded tree behind.
-            let _ = child.kill();
-            let _ = fs::remove_dir(&group);
-        }
-        let mut command = rlimit_command(exe, args, stderr(log_path)?);
-        let child = command.spawn()?;
-        Ok((child, ProcessGuard::Rlimit))
+        let allow_unlimited = std::env::var(ALLOW_UNLIMITED_ENV).ok().as_deref() == Some("1");
+        spawn_limited_with(exe, args, data, log_path, allow_unlimited, prepare_cgroup)
     }
+}
+
+/// The seam the fail-closed test injects a cgroup failure through. `prepare` is never called on a
+/// machine that cannot enforce the ceiling unless the explicit dev flag is set.
+#[cfg(unix)]
+fn spawn_limited_with<F>(
+    exe: &Path,
+    args: &[OsString],
+    data: &Path,
+    log_path: &Path,
+    allow_unlimited: bool,
+    prepare: F,
+) -> io::Result<(Child, ProcessGuard)>
+where
+    F: FnOnce(&Path) -> io::Result<PathBuf>,
+{
+    let group = match prepare(data) {
+        Ok(group) => Some(group),
+        Err(error) if allow_unlimited => {
+            eprintln!("browse: cgroup unavailable ({error}); {ALLOW_UNLIMITED_ENV}=1 accepted");
+            None
+        }
+        Err(error) => return Err(memory_limit_error(&error.to_string())),
+    };
+    if group.is_some() {
+        let mut child = direct_command(exe, args, stderr(log_path)?).spawn()?;
+        let group = group.expect("the group was just checked");
+        if fs::write(group.join("cgroup.procs"), child.id().to_string()).is_ok() {
+            return Ok((child, ProcessGuard::Cgroup(group)));
+        }
+        // No unmeasured browser: kill the unguarded child. Only the explicit dev flag may fall
+        // back to the weaker RLIMIT_AS wrapper.
+        let _ = child.kill();
+        let _ = fs::remove_dir(&group);
+        if !allow_unlimited {
+            return Err(memory_limit_error("cgroup.procs could not be written"));
+        }
+    }
+    let child = rlimit_command(exe, args, stderr(log_path)?).spawn()?;
+    Ok((child, ProcessGuard::Rlimit))
 }
 
 fn stderr(path: &Path) -> io::Result<Stdio> {
@@ -134,32 +179,37 @@ fn rlimit_command(exe: &Path, args: &[OsString], stderr: Stdio) -> Command {
 
 /// Create a private cgroup v2 leaf under the current cgroup and set `memory.max`.
 ///
-/// Best-effort by design: the design record leaves cgroupfs writability as UNKNOWN for the target
-/// Linux builds, so any failure here returns `None` and the caller uses the rlimit fallback.
+/// Fail closed by design: a failure is an error the caller must either surface as 503 or, with an
+/// explicit dev flag, downgrade to the weaker RLIMIT_AS wrapper. It is never a silent fallback.
 #[cfg(unix)]
-fn prepare_cgroup(data: &Path) -> Option<PathBuf> {
-    let self_cgroup = fs::read_to_string("/proc/self/cgroup").ok()?;
+fn prepare_cgroup(data: &Path) -> io::Result<PathBuf> {
+    let self_cgroup = fs::read_to_string("/proc/self/cgroup")
+        .map_err(|error| memory_limit_error(&format!("cannot read /proc/self/cgroup: {error}")))?;
     let relative = self_cgroup
         .lines()
-        .find_map(|line| line.strip_prefix("0::"))?;
+        .find_map(|line| line.strip_prefix("0::"))
+        .ok_or_else(|| memory_limit_error("no cgroup v2 path in /proc/self/cgroup"))?;
     let root = PathBuf::from("/sys/fs/cgroup").join(relative.trim_start_matches('/'));
     if !root.is_dir() {
-        return None;
+        return Err(memory_limit_error("the cgroup v2 root is not a directory"));
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
+        .unwrap_or_default()
         .as_nanos();
     let group = root.join(format!("summrise-browse-{}-{stamp}", std::process::id()));
-    fs::create_dir(&group).ok()?;
-    if fs::write(group.join("memory.max"), MEMORY_LIMIT_BYTES.to_string()).is_err() {
+    fs::create_dir(&group)
+        .map_err(|error| memory_limit_error(&format!("cannot create cgroup: {error}")))?;
+    if let Err(error) = fs::write(group.join("memory.max"), MEMORY_LIMIT_BYTES.to_string()) {
         let _ = fs::remove_dir(&group);
-        return None;
+        return Err(memory_limit_error(&format!(
+            "cannot set memory.max: {error}"
+        )));
     }
     // Keep `data` in the signature: the broker's data directory is where a supervisor would look
     // for this cgroup's name when it has to clean up after a hard broker kill.
     let _ = data;
-    Some(group)
+    Ok(group)
 }
 
 #[cfg(all(test, unix))]
@@ -188,5 +238,73 @@ mod tests {
     #[test]
     fn browse_rlimit_limit_is_one_gib() {
         assert_eq!(MEMORY_LIMIT_BYTES, 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn browse_cgroup_failure_is_fail_closed_with_an_injected_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-cgroup-fail-closed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("the test data directory is created");
+        let log = dir.join("chrome.stderr");
+        let marker = dir.join("spawned");
+        let args = vec![
+            OsString::from("-c"),
+            OsString::from(format!("touch {}", marker.display())),
+        ];
+        let error = spawn_limited_with(Path::new("/bin/sh"), &args, &dir, &log, false, |_| {
+            Err(io::Error::other("injected cgroup failure"))
+        })
+        .err()
+        .expect("no unmeasured browser is spawned");
+        assert!(is_memory_limit_error(&error));
+        assert!(!marker.exists(), "the browser was never started");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browse_cgroup_failure_with_the_dev_flag_uses_the_rlimit_wrapper() {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-cgroup-dev-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("the test data directory is created");
+        let log = dir.join("chrome.stderr");
+        let (mut child, guard) =
+            spawn_limited_with(Path::new("/bin/true"), &[], &dir, &log, true, |_| {
+                Err(io::Error::other("injected cgroup failure"))
+            })
+            .expect("the explicit dev flag allows the weaker wrapper");
+        assert!(matches!(guard, ProcessGuard::Rlimit));
+        assert!(child.wait().expect("the child is reaped").success());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browse_cgroup_terminate_kills_the_whole_tree_before_removal() {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-cgroup-kill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("the fake cgroup is created");
+        kill_cgroup(&dir);
+        assert_eq!(
+            fs::read_to_string(dir.join("cgroup.kill")).expect("cgroup.kill was written"),
+            "1"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

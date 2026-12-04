@@ -8,13 +8,14 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as PathParam, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -30,13 +31,18 @@ use tokio::time::Instant;
 
 use super::cdp::{AxNode, CdpClient, CdpError};
 use super::limits::{
-    context_fits, page_fits, push_lru, request_timeout, truncate_str, CHROME_READY_MS,
+    cap_base64, context_fits, page_fits, push_lru, request_timeout, truncate_str, CHROME_READY_MS,
     CRASH_RETRIES, IDLE_TIMEOUT, MAX_CONTEXTS, MAX_RESPONSE_BYTES, MAX_SCREENSHOT_BYTES,
+    MAX_WIRE_BYTES,
 };
+use super::redact::{register_secret, scrub, scrub_value};
 
 const TOKEN_ENV: &str = "SUMMRISE_BROWSE_TOKEN";
 const ALLOW_SYSTEM_ENV: &str = "SUMMRISE_BROWSE_ALLOW_SYSTEM_BROWSER";
+const ALLOW_HOSTS_ENV: &str = "SUMMRISE_BROWSE_ALLOW_HOSTS";
 const TOKEN_HEADER: &str = "x-summrise-browse";
+const CAPABILITY_HEADER: &str = "x-summrise-browse-capability";
+const OWNER_HEADER: &str = "x-summrise-browse-owner";
 const READY_LINE: &str = "BROWSE_BROKER_READY";
 
 /// The lifecycle in design §4. `recovering` is the one-restart state between a crash and serving.
@@ -81,7 +87,7 @@ impl ApiError {
         Self {
             status,
             code,
-            message: message.into(),
+            message: scrub(&message.into()),
             detail: None,
         }
     }
@@ -119,19 +125,22 @@ impl ApiError {
     }
 
     fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
+        self.detail = Some(scrub(&detail.into()));
         self
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut error = json!({ "code": self.code, "message": self.message });
+        let mut error = json!({
+            "code": self.code,
+            "message": scrub(&self.message),
+        });
         if let Some(detail) = self.detail {
             error
                 .as_object_mut()
                 .expect("the error object is built as an object")
-                .insert("detail".to_owned(), Value::String(detail));
+                .insert("detail".to_owned(), Value::String(scrub(&detail)));
         }
         (self.status, Json(json!({ "error": error }))).into_response()
     }
@@ -146,6 +155,9 @@ impl From<CdpError> for ApiError {
             } => Self::timeout(method).with_detail(format!("{timeout_ms} ms")),
             CdpError::MessageTooLarge { bytes, max } => {
                 Self::limit(format!("a CDP message of {bytes} bytes exceeds {max}"))
+            }
+            CdpError::Protocol { ref message, .. } if message.contains("clipboard_refused") => {
+                Self::bad("clipboard_refused", "clipboard access is not available")
             }
             other => Self::unavailable("browser_crashed", other.to_string()),
         }
@@ -188,6 +200,8 @@ struct EvalRequest {
 }
 
 /// One MCP session's browser context. `pages` is the per-context tab count the ceiling checks.
+/// `capability` is the bearer proof returned at open; `owner` is the optional caller identity that
+/// the boot token alone cannot spoof.
 #[derive(Clone, Debug)]
 struct Session {
     id: String,
@@ -195,6 +209,44 @@ struct Session {
     target: String,
     connection: String,
     pages: usize,
+    capability: String,
+    owner: Option<String>,
+}
+
+/// What the HTTP layer knows about the caller of a session route.
+#[derive(Clone, Debug, Default)]
+struct Caller {
+    capability: Option<String>,
+    owner: Option<String>,
+}
+
+impl Caller {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        Self {
+            capability: headers
+                .get(CAPABILITY_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            owner: headers
+                .get(OWNER_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+        }
+    }
+}
+
+/// Constant-shape comparison: neither a token nor a capability becomes a prefix oracle.
+fn secret_eq(provided: Option<&str>, expected: &str) -> bool {
+    let Some(provided) = provided else {
+        return false;
+    };
+    let a = provided.as_bytes();
+    let b = expected.as_bytes();
+    let mut difference = a.len() ^ b.len();
+    for (left, right) in a.iter().zip(b) {
+        difference |= (left ^ right) as usize;
+    }
+    difference == 0
 }
 
 /// The browser process and the guard that kills its whole tree on drop.
@@ -222,6 +274,8 @@ struct Inner {
     /// A debugger endpoint supplied by a test double, or discovered from DevToolsActivePort.
     endpoint: Option<String>,
     sessions: VecDeque<Session>,
+    /// One-off `/read` pages share the same context ceiling as long-lived sessions.
+    oneoff: usize,
     inflight: usize,
     last_error: Option<Value>,
     crash_retries: u8,
@@ -242,6 +296,7 @@ impl Inner {
             cdp: None,
             endpoint: None,
             sessions: VecDeque::new(),
+            oneoff: 0,
             inflight: 0,
             last_error: None,
             crash_retries: 0,
@@ -253,7 +308,12 @@ impl Inner {
 
     /// No open context and no in-flight one-off operation: idle can start counting.
     fn idle(&self) -> bool {
-        self.sessions.is_empty() && self.inflight == 0
+        self.sessions.is_empty() && self.oneoff == 0 && self.inflight == 0
+    }
+
+    /// Browser contexts in use, including a one-off read that has not yet been disposed.
+    fn contexts_in_use(&self) -> usize {
+        self.sessions.len() + self.oneoff
     }
 
     /// Begin one tool call. The first call after startup moves `starting`/`ready` to `serving`.
@@ -283,7 +343,10 @@ impl Inner {
     }
 
     fn fail(&mut self, code: &'static str, message: impl Into<String>) {
-        self.last_error = Some(json!({ "code": code, "message": message.into() }));
+        self.last_error = Some(scrub_value(&json!({
+            "code": code,
+            "message": message.into(),
+        })));
         self.lifecycle = Lifecycle::Failed;
         self.cdp = None;
         self.chrome = None;
@@ -297,12 +360,31 @@ impl Inner {
         self.lifecycle = Lifecycle::Draining;
         self.cdp = None;
         self.chrome = None;
-        self.last_error = Some(json!({ "reason": reason }));
+        self.last_error = Some(scrub_value(&json!({ "reason": reason })));
         self.lifecycle = Lifecycle::Stopped;
     }
 
     fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// The boot token authenticates the socket; a session additionally needs the capability
+    /// returned at open. Both a missing capability and a foreign session look like "no such
+    /// session", so a caller cannot enumerate ids through different status codes.
+    fn authorized_session(&self, id: &str, caller: &Caller) -> Option<&Session> {
+        let session = self.session(id)?;
+        if !secret_eq(caller.capability.as_deref(), &session.capability) {
+            return None;
+        }
+        if caller.owner.is_some()
+            && !secret_eq(
+                caller.owner.as_deref(),
+                session.owner.as_deref().unwrap_or(""),
+            )
+        {
+            return None;
+        }
+        Some(session)
     }
 
     /// Start Chrome on the first real call. A pre-set `endpoint` (test double) skips the spawn.
@@ -356,7 +438,16 @@ impl Inner {
         let (child, guard) = crate::winsys::spawn_limited(&executable, &args, &self.data, &log)
             .map_err(|error| {
                 let _ = fs::remove_dir_all(&profile);
-                ApiError::unavailable("browser_launch_failed", error.to_string())
+                // No unmeasured browser: if the OS memory ceiling cannot be installed, serve a
+                // 503 rather than quietly degrading to an unbounded tree.
+                if crate::winsys::is_memory_limit_error(&error) {
+                    ApiError::unavailable(
+                        "browser_memory_limit",
+                        "the browser memory limit could not be enforced",
+                    )
+                } else {
+                    ApiError::unavailable("browser_launch_failed", error.to_string())
+                }
             })?;
         self.chrome = Some(ChromeProcess {
             child,
@@ -414,6 +505,7 @@ pub async fn run(port: u16, data: PathBuf) -> Result<(), String> {
     if token.is_empty() {
         return Err(format!("{TOKEN_ENV} must not be empty"));
     }
+    register_secret(&token);
     fs::create_dir_all(&data)
         .map_err(|error| format!("cannot create browse data directory: {error}"))?;
     let install = std::env::current_exe()
@@ -480,19 +572,13 @@ fn router(state: AppState) -> Router {
 /// The per-boot token is the only authority on this socket. A constant-shape comparison keeps the
 /// header check from becoming an oracle for the token's prefix.
 async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let provided = request
-        .headers()
-        .get(TOKEN_HEADER)
-        .and_then(|value| value.to_str().ok());
-    let matches = provided.is_some_and(|value| {
-        let a = value.as_bytes();
-        let b = state.token.as_bytes();
-        let mut difference = a.len() ^ b.len();
-        for (left, right) in a.iter().zip(b) {
-            difference |= (left ^ right) as usize;
-        }
-        difference == 0
-    });
+    let matches = secret_eq(
+        request
+            .headers()
+            .get(TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok()),
+        &state.token,
+    );
     if !matches {
         return ApiError::unauthorized().into_response();
     }
@@ -509,7 +595,8 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "pages": inner.sessions.iter().map(|session| session.pages).sum::<usize>(),
         "started_at_ms": inner.started_at_ms,
         "idle_deadline_ms": inner.idle_deadline.map(instant_ms).unwrap_or(0),
-        "last_error": inner.last_error.clone().unwrap_or(Value::Null),
+        // Health is reachable without a caller identity at the HTTP layer; never echo raw CDP text.
+        "last_error": scrub_value(&inner.last_error.clone().unwrap_or(Value::Null)),
     })))
 }
 
@@ -526,10 +613,11 @@ async fn read(
     result
 }
 
-async fn session_open(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+async fn session_open(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = open_session(&mut inner).await;
+    let result = open_session(&mut inner, caller.owner.as_deref()).await;
     inner.release();
     result
 }
@@ -537,13 +625,15 @@ async fn session_open(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 async fn session_navigate(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
     Json(request): Json<NavigateRequest>,
 ) -> ApiResult<Json<Value>> {
     validate_url(&request.url)?;
     let timeout = request_timeout(request.timeout_ms);
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = navigate_session(&mut inner, &sid, &request.url, timeout).await;
+    let result = navigate_session(&mut inner, &sid, &caller, &request.url, timeout).await;
     inner.release();
     result
 }
@@ -551,11 +641,13 @@ async fn session_navigate(
 async fn session_snapshot(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     let timeout = request_timeout(None);
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = snapshot_session(&mut inner, &sid, timeout).await;
+    let result = snapshot_session(&mut inner, &sid, &caller, timeout).await;
     inner.release();
     result
 }
@@ -563,12 +655,14 @@ async fn session_snapshot(
 async fn session_click(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
     Json(request): Json<RefRequest>,
 ) -> ApiResult<Json<Value>> {
     let timeout = request_timeout(None);
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = click_session(&mut inner, &sid, &request.reference, timeout).await;
+    let result = click_session(&mut inner, &sid, &caller, &request.reference, timeout).await;
     inner.release();
     result
 }
@@ -576,12 +670,14 @@ async fn session_click(
 async fn session_type(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
     Json(request): Json<TypeRequest>,
 ) -> ApiResult<Json<Value>> {
     let timeout = request_timeout(None);
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = type_session(&mut inner, &sid, &request, timeout).await;
+    let result = type_session(&mut inner, &sid, &caller, &request, timeout).await;
     inner.release();
     result
 }
@@ -589,12 +685,14 @@ async fn session_type(
 async fn session_eval(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
     Json(request): Json<EvalRequest>,
 ) -> ApiResult<Json<Value>> {
     let timeout = request_timeout(None);
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = eval_session(&mut inner, &sid, &request.expr, timeout).await;
+    let result = eval_session(&mut inner, &sid, &caller, &request.expr, timeout).await;
     inner.release();
     result
 }
@@ -602,11 +700,13 @@ async fn session_eval(
 async fn session_screenshot(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     let timeout = request_timeout(None);
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     inner.acquire();
-    let result = screenshot_session(&mut inner, &sid, timeout).await;
+    let result = screenshot_session(&mut inner, &sid, &caller, timeout).await;
     inner.release();
     result
 }
@@ -614,12 +714,22 @@ async fn session_screenshot(
 async fn session_close(
     State(state): State<AppState>,
     PathParam(sid): PathParam<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
+    let caller = Caller::from_headers(&headers);
     let mut inner = state.inner.lock().await;
     let position = inner
         .sessions
         .iter()
-        .position(|session| session.id == sid)
+        .position(|session| {
+            session.id == sid
+                && secret_eq(caller.capability.as_deref(), &session.capability)
+                && (caller.owner.is_none()
+                    || secret_eq(
+                        caller.owner.as_deref(),
+                        session.owner.as_deref().unwrap_or(""),
+                    ))
+        })
         .ok_or_else(|| ApiError::not_found("session_not_found", "no such session"))?;
     let session = inner
         .sessions
@@ -642,66 +752,141 @@ async fn shutdown(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({ "stopping": true })))
 }
 
-/// The L1 read: one throwaway context/page, captured, then disposed. No session survives the call.
+/// A navigation that becomes a download is a refusal. `Page.setDownloadBehavior(deny)` already
+/// stops the file from being written; this rejects the tool call as well.
+fn refuse_download(cdp: &CdpClient) -> ApiResult<()> {
+    if cdp.download_seen() {
+        Err(ApiError::bad(
+            "download_refused",
+            "the navigation turned into a download",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Re-check the final main-frame URL after every navigation: a redirect to `file:`, `data:`,
+/// `chrome:`, `devtools:` or `javascript:` must not reach a client as a successful read.
+async fn final_url(cdp: &mut CdpClient, session: &str, timeout: Duration) -> ApiResult<String> {
+    let raw = eval_string(cdp, session, "location.href", timeout).await?;
+    validate_url(&raw)?;
+    Ok(scrub(&raw))
+}
+
+/// Cap the serialized body so a base64 image plus page text can never cross the MCP 8 MiB cap.
+fn fit_wire(response: &mut Value) {
+    if response.to_string().len() <= MAX_WIRE_BYTES {
+        return;
+    }
+    if response.get("screenshot_b64").is_some() {
+        response["screenshot_b64"] = Value::Null;
+        response["screenshot_truncated"] = Value::Bool(true);
+    }
+    response["truncated"] = Value::Bool(true);
+}
+
+/// The L1 read: one bounded, throwaway context/page. Every post-`new_page` error path still
+/// disposes the target and context; a one-off counts against the same ceiling as sessions.
 async fn read_once(
     inner: &mut Inner,
     request: &ReadRequest,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = new_page(inner, timeout).await?;
-    let cdp = inner
-        .cdp
-        .as_mut()
-        .expect("ensure_chrome establishes a CDP connection");
-    let error = cdp
-        .navigate(&session.connection, &request.url, timeout)
-        .await?;
-    wait_ready(
-        cdp,
-        &session.connection,
-        timeout,
-        request.wait_until.as_deref(),
-    )
-    .await?;
-    let title = eval_string(cdp, &session.connection, "document.title", timeout).await?;
-    let text = eval_string(
-        cdp,
-        &session.connection,
-        "document.body ? document.body.innerText : ''",
-        timeout,
-    )
-    .await?;
-    let nodes = cdp.ax_tree(&session.connection, timeout).await?;
-
-    let (text, text_cut) = truncate_str(&text, MAX_RESPONSE_BYTES);
-    let (nodes, nodes_cut) = truncate_nodes(nodes, MAX_RESPONSE_BYTES);
-    let mut response = json!({
-        "url": request.url,
-        "title": title,
-        "text": text,
-        "snapshot": nodes,
-        "truncated": text_cut || nodes_cut || error.is_some(),
-    });
-    if request.screenshot.unwrap_or(false) {
-        let png = cdp.screenshot(&session.connection, timeout).await?;
-        if png.len() > MAX_SCREENSHOT_BYTES {
-            return Err(ApiError::limit("the screenshot exceeded the 8 MiB cap"));
-        }
-        response["screenshot_b64"] = Value::String(png);
+    if !context_fits(inner.contexts_in_use()) {
+        return Err(ApiError::limit("the browser context ceiling is full"));
     }
-    dispose_page(inner, &session).await;
-    Ok(Json(response))
+    inner.oneoff += 1;
+    let mut lease: Option<Session> = None;
+    let result = async {
+        let session = new_page(inner, timeout, None).await?;
+        lease = Some(session.clone());
+        let cdp = inner
+            .cdp
+            .as_mut()
+            .expect("ensure_chrome establishes a CDP connection");
+        let navigation = cdp
+            .navigate(&session.connection, &request.url, timeout)
+            .await?;
+        if navigation.download || navigation.error.is_some() {
+            // A download (or a navigation error) is never a successful body.
+            return Err(ApiError::bad(
+                if navigation.download {
+                    "download_refused"
+                } else {
+                    "navigation_failed"
+                },
+                "navigation did not produce a page",
+            ));
+        }
+        wait_ready(
+            cdp,
+            &session.connection,
+            timeout,
+            request.wait_until.as_deref(),
+        )
+        .await?;
+        refuse_download(cdp)?;
+        let final_url = final_url(cdp, &session.connection, timeout).await?;
+        let title = scrub(&eval_string(cdp, &session.connection, "document.title", timeout).await?);
+        let text = scrub(
+            &eval_string(
+                cdp,
+                &session.connection,
+                "document.body ? document.body.innerText : ''",
+                timeout,
+            )
+            .await?,
+        );
+        let nodes = cdp.ax_tree(&session.connection, timeout).await?;
+
+        let (text, text_cut) = truncate_str(&text, MAX_RESPONSE_BYTES);
+        let (nodes, nodes_cut) = truncate_nodes(nodes, MAX_RESPONSE_BYTES);
+        let mut response = json!({
+            "url": final_url,
+            "title": title,
+            "text": text,
+            "snapshot": nodes,
+            "truncated": text_cut || nodes_cut,
+            "sensitive": true,
+            "untrusted": true,
+        });
+        if request.screenshot.unwrap_or(false) {
+            let png = cdp.screenshot(&session.connection, timeout).await?;
+            let (png, png_cut) = cap_base64(&png, MAX_SCREENSHOT_BYTES);
+            let cut = response["truncated"].as_bool().unwrap_or(false) || png_cut;
+            response["screenshot_b64"] = Value::String(png);
+            response["screenshot_truncated"] = Value::Bool(png_cut);
+            response["truncated"] = Value::Bool(cut);
+            response["sensitive"] = Value::Bool(true);
+        }
+        fit_wire(&mut response);
+        Ok(response)
+    }
+    .await;
+    if let Some(session) = lease.as_ref() {
+        dispose_page(inner, session).await;
+    }
+    inner.oneoff = inner.oneoff.saturating_sub(1);
+    result.map(Json)
 }
 
-async fn open_session(inner: &mut Inner) -> ApiResult<Json<Value>> {
+async fn open_session(inner: &mut Inner, owner: Option<&str>) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    // Contexts are LRU-bounded: the oldest is disposed, not the new one refused.
+    // Contexts are LRU-bounded: the oldest is disposed, not the new one refused. One-off reads
+    // share the ceiling, so they cannot push the browser past MAX_CONTEXTS.
+    // A one-off read cannot be evicted (its caller is still waiting), so refuse instead of
+    // exceeding the ceiling. Long-lived sessions are LRU-evicted below.
+    if inner.oneoff > 0 && !context_fits(inner.contexts_in_use()) {
+        return Err(ApiError::limit("the browser context ceiling is full"));
+    }
     let at_limit = !context_fits(inner.sessions.len());
     if at_limit {
         eprintln!("browse: context limit {MAX_CONTEXTS} reached; evicting the oldest session");
     }
-    let session = new_page(inner, request_timeout(None)).await?;
+    let session = new_page(inner, request_timeout(None), owner).await?;
+    let capability = session.capability.clone();
+    let id = session.id.clone();
     let evicted = push_lru(&mut inner.sessions, session, MAX_CONTEXTS);
     if let Some(old) = evicted {
         let cdp = inner
@@ -713,83 +898,95 @@ async fn open_session(inner: &mut Inner) -> ApiResult<Json<Value>> {
             .dispose_context(&old.context, Duration::from_secs(2))
             .await;
     }
-    let id = inner
-        .sessions
-        .back()
-        .expect("the new session was just pushed")
-        .id
-        .clone();
-    Ok(Json(json!({ "session": id })))
+    Ok(Json(json!({ "session": id, "capability": capability })))
 }
 
 async fn navigate_session(
     inner: &mut Inner,
     sid: &str,
+    caller: &Caller,
     url: &str,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = inner
-        .session(sid)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found("session_not_found", "no such session"))?;
+    let session = session_clone(inner, sid, caller)?;
     let cdp = inner
         .cdp
         .as_mut()
         .expect("ensure_chrome establishes a CDP connection");
-    let error = cdp.navigate(&session.connection, url, timeout).await?;
+    let navigation = cdp.navigate(&session.connection, url, timeout).await?;
+    if navigation.download {
+        return Err(ApiError::bad(
+            "download_refused",
+            "the navigation turned into a download",
+        ));
+    }
     wait_ready(cdp, &session.connection, timeout, None).await?;
-    let title = eval_string(cdp, &session.connection, "document.title", timeout).await?;
-    let status = if error.is_some() { 0 } else { 200 };
-    Ok(Json(
-        json!({ "url": url, "title": title, "status": status }),
-    ))
+    refuse_download(cdp)?;
+    // Use the post-navigation URL, not the requested one: redirects are policy-relevant too.
+    let final_url = final_url(cdp, &session.connection, timeout).await?;
+    let title = scrub(&eval_string(cdp, &session.connection, "document.title", timeout).await?);
+    let status = if navigation.error.is_some() { 0 } else { 200 };
+    Ok(Json(json!({
+        "url": final_url,
+        "title": title,
+        "status": status,
+        "untrusted": true,
+    })))
 }
 
 async fn snapshot_session(
     inner: &mut Inner,
     sid: &str,
+    caller: &Caller,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = session_clone(inner, sid)?;
+    let session = session_clone(inner, sid, caller)?;
     let cdp = inner.cdp.as_mut().expect("a CDP connection exists");
     let nodes = cdp.ax_tree(&session.connection, timeout).await?;
-    let url = eval_string(cdp, &session.connection, "location.href", timeout).await?;
-    let title = eval_string(cdp, &session.connection, "document.title", timeout).await?;
+    let url = final_url(cdp, &session.connection, timeout).await?;
+    let title = scrub(&eval_string(cdp, &session.connection, "document.title", timeout).await?);
     let (nodes, truncated) = truncate_nodes(nodes, MAX_RESPONSE_BYTES);
     Ok(Json(json!({
         "url": url,
         "title": title,
         "nodes": nodes,
         "truncated": truncated,
+        "sensitive": true,
+        "untrusted": true,
     })))
 }
 
 async fn click_session(
     inner: &mut Inner,
     sid: &str,
+    caller: &Caller,
     reference: &str,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = session_clone(inner, sid)?;
+    let session = session_clone(inner, sid, caller)?;
     let cdp = inner.cdp.as_mut().expect("a CDP connection exists");
     let spot = cdp
         .box_for_ref(&session.connection, reference, timeout)
         .await?;
     cdp.click(&session.connection, spot, timeout).await?;
+    refuse_download(cdp)?;
+    // A click can be a main-frame navigation; apply the same final-URL policy.
+    final_url(cdp, &session.connection, timeout).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn type_session(
     inner: &mut Inner,
     sid: &str,
+    caller: &Caller,
     request: &TypeRequest,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = session_clone(inner, sid)?;
+    let session = session_clone(inner, sid, caller)?;
     let cdp = inner.cdp.as_mut().expect("a CDP connection exists");
     cdp.type_text(
         &session.connection,
@@ -799,48 +996,66 @@ async fn type_session(
         timeout,
     )
     .await?;
+    refuse_download(cdp)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn eval_session(
     inner: &mut Inner,
     sid: &str,
+    caller: &Caller,
     expr: &str,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = session_clone(inner, sid)?;
+    let session = session_clone(inner, sid, caller)?;
     let cdp = inner.cdp.as_mut().expect("a CDP connection exists");
     let evaluated = cdp.evaluate(&session.connection, expr, timeout).await?;
-    Ok(Json(
-        json!({ "value": evaluated.value, "kind": evaluated.kind }),
-    ))
+    let mut value = scrub_value(&evaluated.value);
+    let mut truncated = false;
+    if value.to_string().len() > MAX_RESPONSE_BYTES {
+        let (text, cut) = truncate_str(&value.to_string(), MAX_RESPONSE_BYTES);
+        truncated = cut;
+        value = Value::String(text);
+    }
+    Ok(Json(json!({
+        "value": value,
+        "kind": evaluated.kind,
+        "truncated": truncated,
+        "sensitive": true,
+        "untrusted": true,
+    })))
 }
 
 async fn screenshot_session(
     inner: &mut Inner,
     sid: &str,
+    caller: &Caller,
     timeout: Duration,
 ) -> ApiResult<Json<Value>> {
     inner.ensure_chrome().await?;
-    let session = session_clone(inner, sid)?;
+    let session = session_clone(inner, sid, caller)?;
     let cdp = inner.cdp.as_mut().expect("a CDP connection exists");
     let png = cdp.screenshot(&session.connection, timeout).await?;
-    if png.len() > MAX_SCREENSHOT_BYTES {
-        return Err(ApiError::limit("the screenshot exceeded the 8 MiB cap"));
-    }
-    Ok(Json(json!({ "png_b64": png })))
+    let (png, png_cut) = cap_base64(&png, MAX_SCREENSHOT_BYTES);
+    let mut response = json!({
+        "png_b64": png,
+        "screenshot_truncated": png_cut,
+        "sensitive": true,
+    });
+    fit_wire(&mut response);
+    Ok(Json(response))
 }
 
-fn session_clone(inner: &Inner, sid: &str) -> ApiResult<Session> {
+fn session_clone(inner: &Inner, sid: &str, caller: &Caller) -> ApiResult<Session> {
     inner
-        .session(sid)
+        .authorized_session(sid, caller)
         .cloned()
         .ok_or_else(|| ApiError::not_found("session_not_found", "no such session"))
 }
 
 /// Create a context and its one page. A session can hold at most `MAX_PAGES_PER_CONTEXT` pages.
-async fn new_page(inner: &mut Inner, timeout: Duration) -> ApiResult<Session> {
+async fn new_page(inner: &mut Inner, timeout: Duration, owner: Option<&str>) -> ApiResult<Session> {
     let cdp = inner
         .cdp
         .as_mut()
@@ -850,6 +1065,8 @@ async fn new_page(inner: &mut Inner, timeout: Duration) -> ApiResult<Session> {
         .create_target("about:blank", Some(&context), timeout)
         .await?;
     let connection = cdp.attach(&target, timeout).await?;
+    // Deny before the first navigation. A download event can never be a legitimate tool result.
+    cdp.deny_downloads(&connection, timeout).await?;
     inner.next_session += 1;
     let pages = 1;
     if !page_fits(pages) {
@@ -859,12 +1076,20 @@ async fn new_page(inner: &mut Inner, timeout: Duration) -> ApiResult<Session> {
         let _ = cdp.dispose_context(&context, Duration::from_secs(2)).await;
         return Err(ApiError::limit("a context cannot hold more than 2 pages"));
     }
+    let mut entropy = [0u8; 32];
+    OsRng.fill_bytes(&mut entropy);
+    let capability = entropy
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     Ok(Session {
         id: format!("s-{}-{:016x}", std::process::id(), random_u64()),
         context,
         target,
         connection,
         pages,
+        capability,
+        owner: owner.map(str::to_owned),
     })
 }
 
@@ -1131,9 +1356,9 @@ fn truncate_nodes(nodes: Vec<AxNode>, max_bytes: usize) -> (Vec<Value>, bool) {
     let mut truncated = false;
     for node in nodes {
         let value = json!({
-            "role": node.role,
-            "name": node.name,
-            "value": node.value,
+            "role": scrub(&node.role),
+            "name": scrub(&node.name),
+            "value": node.value.as_deref().map(scrub),
             "ref": node.reference,
             "box": node.box_.map(|spot| json!({
                 "x": spot.x, "y": spot.y, "width": spot.width, "height": spot.height,
@@ -1191,6 +1416,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
+    use std::sync::Mutex as StdMutex;
     use tower::ServiceExt;
 
     fn test_state(token: &str) -> AppState {
@@ -1254,6 +1480,8 @@ mod tests {
                 target: "t-1".to_owned(),
                 connection: "ses-1".to_owned(),
                 pages: 1,
+                capability: "cap-1".to_owned(),
+                owner: Some("owner-1".to_owned()),
             });
         }
         let response = router(state)
@@ -1360,6 +1588,8 @@ mod tests {
                 target: "t".to_owned(),
                 connection: "ses".to_owned(),
                 pages: 1,
+                capability: "cap-open".to_owned(),
+                owner: None,
             });
         }
         tokio::time::advance(Duration::from_secs(9)).await;
@@ -1408,5 +1638,403 @@ mod tests {
         assert!(validate_url("https://example.test").is_ok());
         assert!(validate_url("data:text/html,hi").is_err());
         assert!(validate_url("file:///etc/passwd").is_err());
+    }
+
+    /// A scripted CDP endpoint that answers by method, so every broker test can assert both its
+    /// HTTP result and the frames the browser actually received.
+    #[derive(Clone)]
+    struct FakeCdp {
+        final_url: String,
+        navigate: Value,
+        screenshot: String,
+    }
+
+    impl Default for FakeCdp {
+        fn default() -> Self {
+            Self {
+                final_url: "https://example.test/".to_owned(),
+                navigate: json!({ "frameId": "f1" }),
+                screenshot: "aGVsbG8=".to_owned(),
+            }
+        }
+    }
+
+    async fn fake_cdp(
+        config: FakeCdp,
+    ) -> (
+        String,
+        Arc<StdMutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the fake CDP server binds");
+        let port = listener.local_addr().expect("bound").port();
+        let recorded = Arc::new(StdMutex::new(Vec::new()));
+        let writer = recorded.clone();
+        let handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("the broker connects");
+            let mut socket = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("the WebSocket handshake succeeds");
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(text.as_str()).expect("valid JSON-RPC");
+                writer
+                    .lock()
+                    .expect("the recorder is not poisoned")
+                    .push(request.clone());
+                let method = request["method"].as_str().unwrap_or("");
+                let expression = request["params"]["expression"].as_str().unwrap_or("");
+                let result = match method {
+                    "Target.createBrowserContext" => json!({ "browserContextId": "ctx-1" }),
+                    "Target.createTarget" => json!({ "targetId": "tab-1" }),
+                    "Target.attachToTarget" => json!({ "sessionId": "ses-1" }),
+                    "Page.navigate" => config.navigate.clone(),
+                    "Runtime.evaluate" => {
+                        let value = match expression {
+                            "document.readyState" => "complete".to_owned(),
+                            "location.href" => config.final_url.clone(),
+                            "document.title" => "a title".to_owned(),
+                            _ if expression.contains("innerText") => {
+                                "page text srm_leaked123".to_owned()
+                            }
+                            _ => String::new(),
+                        };
+                        json!({ "result": { "type": "string", "value": value } })
+                    }
+                    "Accessibility.getFullAXTree" => json!({ "nodes": [] }),
+                    "Page.captureScreenshot" => json!({ "data": config.screenshot }),
+                    _ => json!({}),
+                };
+                let reply = json!({ "id": request["id"], "result": result });
+                socket
+                    .send(Message::text(reply.to_string()))
+                    .await
+                    .expect("the reply is sent");
+            }
+        });
+        (format!("ws://127.0.0.1:{port}"), recorded, handle)
+    }
+
+    fn frames(recorded: &Arc<StdMutex<Vec<Value>>>) -> Vec<Value> {
+        recorded
+            .lock()
+            .expect("the recorder is not poisoned")
+            .clone()
+    }
+
+    fn post_session(
+        uri: &str,
+        capability: Option<&str>,
+        owner: Option<&str>,
+        body: &str,
+    ) -> HttpRequest<Body> {
+        let mut builder = HttpRequest::builder()
+            .method("POST")
+            .uri(uri)
+            .header(TOKEN_HEADER, "t")
+            .header("content-type", "application/json");
+        if let Some(capability) = capability {
+            builder = builder.header(CAPABILITY_HEADER, capability);
+        }
+        if let Some(owner) = owner {
+            builder = builder.header(OWNER_HEADER, owner);
+        }
+        builder
+            .body(Body::from(body.to_owned()))
+            .expect("the request is well formed")
+    }
+
+    async fn body_value(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .expect("the body is readable");
+        serde_json::from_slice(&bytes).expect("the body is JSON")
+    }
+
+    #[tokio::test]
+    async fn browse_errors_and_health_last_error_are_scrubbed() {
+        let error = ApiError::unavailable(
+            "browser_crashed",
+            "CDP srm_deadbeef Authorization: Bearer sk-1234 x-summrise-browse: srm_abc",
+        );
+        let wire = body_value(error.into_response()).await.to_string();
+        assert!(!wire.contains("srm_deadbeef"));
+        assert!(!wire.contains("srm_abc"));
+        assert!(!wire.contains("sk-1234"));
+
+        let state = test_state("t");
+        state.inner.lock().await.last_error = Some(json!({
+            "message": "open srm_deadbeef with Authorization: Bearer srm_abc",
+        }));
+        let health = body_value(
+            router(state)
+                .oneshot(authorized("t", "/health"))
+                .await
+                .expect("the router answers"),
+        )
+        .await;
+        let wire = health["last_error"].to_string();
+        assert!(!wire.contains("srm_deadbeef"));
+        assert!(!wire.contains("srm_abc"));
+    }
+
+    #[tokio::test]
+    async fn browse_session_capability_and_owner_block_foreign_callers() {
+        let (url, _recorded, server) = fake_cdp(FakeCdp::default()).await;
+        let state = test_state("t");
+        state.inner.lock().await.endpoint = Some(url);
+        let app = router(state);
+
+        let opened = body_value(
+            app.clone()
+                .oneshot(post_session("/session/open", None, Some("caller-a"), "{}"))
+                .await
+                .expect("the router answers"),
+        )
+        .await;
+        let sid = opened["session"].as_str().expect("a session id").to_owned();
+        let capability = opened["capability"]
+            .as_str()
+            .expect("a capability is returned at open")
+            .to_owned();
+
+        let uri = format!("/session/{sid}/snapshot");
+        for (label, cap, owner) in [
+            ("missing capability", None, Some("caller-a")),
+            ("wrong capability", Some("wrong"), Some("caller-a")),
+            ("foreign owner", Some(capability.as_str()), Some("caller-b")),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(post_session(&uri, cap, owner, ""))
+                .await
+                .expect("the router answers");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{label}");
+        }
+        let foreign = format!("/session/s-foreign-{sid}/snapshot");
+        let response = app
+            .clone()
+            .oneshot(post_session(
+                &foreign,
+                Some(&capability),
+                Some("caller-a"),
+                "",
+            ))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let response = app
+            .oneshot(post_session(&uri, Some(&capability), Some("caller-a"), ""))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_value(response).await;
+        assert_eq!(body["untrusted"], true);
+        assert_eq!(body["sensitive"], true);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browse_a_navigation_that_becomes_a_download_is_refused() {
+        let (url, recorded, server) = fake_cdp(FakeCdp {
+            navigate: json!({ "errorText": "download started", "isDownload": true }),
+            ..FakeCdp::default()
+        })
+        .await;
+        let state = test_state("t");
+        state.inner.lock().await.endpoint = Some(url);
+        let app = router(state);
+        let opened = body_value(
+            app.clone()
+                .oneshot(post_session("/session/open", None, None, "{}"))
+                .await
+                .expect("the router answers"),
+        )
+        .await;
+        let sid = opened["session"].as_str().expect("a session id");
+        let capability = opened["capability"].as_str().expect("a capability");
+        let response = app
+            .oneshot(post_session(
+                &format!("/session/{sid}/navigate"),
+                Some(capability),
+                None,
+                r#"{"url":"https://example.test/file.zip"}"#,
+            ))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_value(response).await["error"]["code"],
+            "download_refused"
+        );
+        let seen = frames(&recorded);
+        assert!(seen
+            .iter()
+            .any(|frame| frame["method"] == "Page.setDownloadBehavior"
+                && frame["params"]["behavior"] == "deny"));
+        server.abort();
+    }
+
+    #[test]
+    fn browse_url_policy_refuses_dangerous_schemes_and_private_hosts() {
+        for url in [
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "chrome://settings",
+            "devtools://devtools/bundled",
+            "javascript:alert(1)",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.9/",
+            "http://192.168.1.1/",
+            "http://127.0.0.2:18081/",
+            "http://user:srm_secret@example.test/",
+        ] {
+            assert!(
+                validate_url_with(url, &[]).is_err(),
+                "{url} must be refused"
+            );
+        }
+        assert!(validate_url_with("http://localhost:18081/", &[]).is_ok());
+        assert!(validate_url_with("https://example.test/", &[]).is_ok());
+        let allowed = vec!["corp.example.test".to_owned()];
+        assert!(validate_url_with("https://corp.example.test/", &allowed).is_ok());
+        assert!(validate_url_with("https://other.example.test/", &allowed).is_err());
+        assert!(validate_url_with("http://10.0.0.9/", &allowed).is_err());
+    }
+
+    #[tokio::test]
+    async fn browse_post_navigation_url_is_rechecked() {
+        let (url, recorded, server) = fake_cdp(FakeCdp {
+            final_url: "file:///etc/passwd".to_owned(),
+            ..FakeCdp::default()
+        })
+        .await;
+        let state = test_state("t");
+        state.inner.lock().await.endpoint = Some(url);
+        let response = router(state)
+            .oneshot(post_session(
+                "/read",
+                None,
+                None,
+                r#"{"url":"https://example.test/"}"#,
+            ))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_value(response).await["error"]["code"], "url_scheme");
+        let seen = frames(&recorded);
+        assert!(seen.iter().any(|frame| frame["method"] == "Page.navigate"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browse_failed_read_disposes_its_context_and_does_not_leak() {
+        let (url, recorded, server) = fake_cdp(FakeCdp {
+            navigate: json!({ "errorText": "net::ERR_FAILED" }),
+            ..FakeCdp::default()
+        })
+        .await;
+        let state = test_state("t");
+        state.inner.lock().await.endpoint = Some(url);
+        let response = router(state.clone())
+            .oneshot(post_session(
+                "/read",
+                None,
+                None,
+                r#"{"url":"https://example.test/"}"#,
+            ))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(state.inner.lock().await.oneoff, 0);
+        let seen = frames(&recorded);
+        assert!(seen
+            .iter()
+            .any(|frame| frame["method"] == "Target.closeTarget"));
+        assert!(seen
+            .iter()
+            .any(|frame| frame["method"] == "Target.disposeBrowserContext"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browse_screenshot_is_capped_below_the_mcp_body_cap_and_marked() {
+        let (url, _recorded, server) = fake_cdp(FakeCdp {
+            screenshot: "A".repeat(8 * 1024 * 1024),
+            ..FakeCdp::default()
+        })
+        .await;
+        let state = test_state("t");
+        state.inner.lock().await.endpoint = Some(url);
+        let response = router(state)
+            .oneshot(post_session(
+                "/read",
+                None,
+                None,
+                r#"{"url":"https://example.test/","screenshot":true}"#,
+            ))
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .expect("the body is readable");
+        assert!(bytes.len() < 8 * 1024 * 1024);
+        let body: Value = serde_json::from_slice(&bytes).expect("the body is JSON");
+        assert_eq!(body["screenshot_truncated"], true);
+        assert_eq!(body["sensitive"], true);
+        assert_eq!(
+            body["screenshot_b64"].as_str().expect("base64").len(),
+            MAX_SCREENSHOT_BYTES
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browse_endpoint_wait_is_bounded_when_the_port_never_answers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the silent endpoint binds");
+        let port = listener.local_addr().expect("bound").port();
+        let silent = tokio::spawn(async move {
+            let _stream = listener.accept().await.expect("a client arrives");
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let started = std::time::Instant::now();
+        let result = wait_for_endpoint(port, Duration::from_millis(200)).await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        silent.abort();
+    }
+
+    #[tokio::test]
+    async fn browse_crash_recovery_clears_sessions_and_rearms_idle() {
+        tokio::time::pause();
+        let state = test_state("t");
+        {
+            let mut inner = state.inner.lock().await;
+            inner.lifecycle = Lifecycle::Recovering;
+            inner.sessions.push_back(Session {
+                id: "s-stale".to_owned(),
+                context: "c-stale".to_owned(),
+                target: "t-stale".to_owned(),
+                connection: "ses-stale".to_owned(),
+                pages: 1,
+                capability: "cap-stale".to_owned(),
+                owner: None,
+            });
+            recover_browser(&mut inner);
+            assert!(inner.sessions.is_empty());
+            assert_eq!(inner.lifecycle, Lifecycle::Idle);
+            assert!(inner.idle_deadline.is_some());
+        }
+        tokio::time::advance(IDLE_TIMEOUT + Duration::from_secs(1)).await;
+        let inner = state.inner.lock().await;
+        assert_eq!(drain_reason(&inner, Instant::now()), Some("idle_timeout"));
     }
 }

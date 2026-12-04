@@ -8,5 +8,6 @@
 pub mod broker;
 pub mod cdp;
 pub mod limits;
+pub mod redact;
 
 pub use broker::from_args;

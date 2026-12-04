@@ -11,8 +11,11 @@ pub const MAX_CONTEXTS: usize = 4;
 pub const MAX_PAGES_PER_CONTEXT: usize = 2;
 /// Maximum snapshot/text body before `truncated` is set.
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-/// Maximum base64 screenshot body.
-pub const MAX_SCREENSHOT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum base64 screenshot body. The MCP request body cap is 8 MiB and JSON adds an envelope,
+/// so an 8 MiB base64 image could never be delivered; stay below it with room to spare.
+pub const MAX_SCREENSHOT_BYTES: usize = 7 * 1024 * 1024;
+/// One total JSON response budget, including every other field alongside a screenshot.
+pub const MAX_WIRE_BYTES: usize = 7 * 1024 * 1024 + 512 * 1024;
 /// The OS memory ceiling: 1 GiB for the whole browser process tree.
 pub const MEMORY_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 /// Idle exit delay, counted from the last released reference.
@@ -56,6 +59,16 @@ pub fn truncate_str(input: &str, max_bytes: usize) -> (String, bool) {
     while end > 0 && !input.is_char_boundary(end) {
         end -= 1;
     }
+    (input[..end].to_owned(), true)
+}
+
+/// Cap a base64 body, flagging the cut so no caller mistakes a prefix for a whole image.
+pub fn cap_base64(input: &str, max_bytes: usize) -> (String, bool) {
+    if input.len() <= max_bytes {
+        return (input.to_owned(), false);
+    }
+    // Base64 is ASCII; cutting on a 4-character boundary keeps the prefix a whole quantum.
+    let end = (max_bytes / 4) * 4;
     (input[..end].to_owned(), true)
 }
 
@@ -108,6 +121,17 @@ mod tests {
         let (body, cut) = truncate_str("short", 1024);
         assert_eq!(body, "short");
         assert!(!cut);
+    }
+
+    #[test]
+    fn browse_base64_cap_flags_the_cut_and_stays_below_the_mcp_body_cap() {
+        let full = "QUJD".repeat(4);
+        assert_eq!(cap_base64(&full, 16), (full.clone(), false));
+        let (cut, flagged) = cap_base64(&full, 10);
+        assert_eq!(cut, "QUJDQUJD");
+        assert!(flagged);
+        assert!(MAX_SCREENSHOT_BYTES + 1024 * 1024 < 8 * 1024 * 1024);
+        assert!(MAX_WIRE_BYTES < 8 * 1024 * 1024);
     }
 
     #[test]
