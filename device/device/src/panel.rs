@@ -689,13 +689,41 @@ pub(crate) const FINAL_P1: &str = r##"
 }
 "##;
 
+/// R10-259: phone widths get ONE bottom app bar, not a status strip stacked on a tab bar. The
+/// strip's facts already live in the top summary (scope, version) and in the Machine tab, so it is
+/// hidden at phone widths; the four tabs keep their labels but lose the single-letter decoration.
+/// The scroll column compensates for the one bar plus the safe area, so the last control — the
+/// "Open Live view" button in "What's running now" — is fully tappable instead of sitting under a
+/// fixed layer. Desktop keeps its footer and sidebar untouched: every rule here is phone-only.
+pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
+@media (max-width:700px) {
+  .statusbar { display:none; }
+  /* The bar is the last flex child, not a fixed sheet: the scrolling column ends ABOVE it, so no
+     control can sit under it at any phone height. Order moves it after the column in the DOM's
+     flex flow; the menu and summary keep their sticky gutter at the top. */
+  .local-workspace-body { order:1; scroll-padding-bottom:calc(16px + env(safe-area-inset-bottom,0px)); }
+  .local-tabbar { order:2; position:static; right:auto; bottom:auto; left:auto; flex:0 0 auto;
+    min-height:calc(56px + env(safe-area-inset-bottom,0px)); padding-bottom:env(safe-area-inset-bottom,0px); }
+  .local-tabbar a { min-height:56px; gap:0; }
+  /* The label is the control's accessible name; the letter beside it adds no meaning. */
+  .local-tabbar a .tab-icon { display:none; }
+  /* A little room after the last card; the bar's own padding carries the safe area. */
+  .local-workspace main { padding-bottom:calc(24px + env(safe-area-inset-bottom,0px)); }
+  /* Keep the top summary to two tight rows: at a 778px-high phone the last CTA would otherwise
+     land on the bar's top edge, and a tap there would be stolen by a tab. */
+  .final-mobile-summary { min-height:44px; padding:4px 16px; gap:4px 8px; }
+  /* Keep the menu chevron inside its gutter instead of riding the right edge. */
+  .local-mobile-menu > summary::after { margin-right:8px; }
+}
+"##;
+
 /// Canonical UI prefix, shared device presentation, this surface's components, V2 tokens, then
 /// the recommended layout and the final layers. Cascade order is part of the contract: every
 /// override must come last.
 fn style_sheet() -> String {
     let base = format!("{COMPONENTS}{}", panel_workspace::WORKSPACE_COMPONENTS);
     summrise_ui::style(&format!(
-        "{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}"
+        "{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}{FINAL_PHONE_APP_BAR}"
     ))
 }
 
@@ -3117,6 +3145,68 @@ mod tests {
         assert!(
             css.contains(".statusbar { position:sticky; bottom:0; z-index:10; }"),
             "the status strip stays pinned while the column scrolls"
+        );
+    }
+
+    #[test]
+    fn the_phone_has_one_bottom_app_bar_and_a_scroll_area_that_clears_it() {
+        let css = style_sheet();
+        assert_eq!(
+            css.split(FINAL_PHONE_APP_BAR).count(),
+            2,
+            "the phone fix is in the sheet exactly once"
+        );
+        assert_eq!(
+            css.split(FINAL_PHONE_APP_BAR).nth(1),
+            Some(""),
+            "the phone fix is the last cascade layer"
+        );
+        let phone = FINAL_PHONE_APP_BAR;
+        assert!(
+            phone.contains("@media (max-width:700px) {"),
+            "the fix is phone-only, so the 1280 layout is unchanged: {phone}"
+        );
+        assert!(
+            rule(phone, ".statusbar").contains("display:none"),
+            "the redundant strip is hidden, leaving one bottom app bar"
+        );
+        assert!(
+            rule(phone, ".local-tabbar a .tab-icon").contains("display:none"),
+            "the single-letter decoration is gone; the label is the name"
+        );
+        let bar = rule(phone, ".local-tabbar");
+        assert!(
+            bar.contains("order:2") && bar.contains("position:static"),
+            "the bar is a flex child at the viewport bottom, never an overlay: {bar}"
+        );
+        assert!(
+            bar.contains("env(safe-area-inset-bottom,0px)"),
+            "the bar carries its own safe area: {bar}"
+        );
+        assert!(
+            rule(phone, ".local-workspace-body").contains("order:1"),
+            "the scrolling column precedes the bar in the flex flow"
+        );
+        assert!(
+            rule(phone, ".local-workspace main")
+                .contains("padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))"),
+            "the last card has breathing room after it"
+        );
+        assert!(
+            rule(phone, ".final-mobile-summary").contains("padding:4px 16px"),
+            "the summary is compact so the CTA clears the bar at 778px too"
+        );
+        assert!(
+            rule(phone, ".local-mobile-menu > summary::after").contains("margin-right:8px"),
+            "the menu chevron stays inside its gutter"
+        );
+        // Hiding is a phone-only paint decision: the desktop footer keeps its markup and content.
+        let html = page(&facts(), None, "test-boot").into_string();
+        assert!(
+            html.contains(r#"<footer class="statusbar">"#)
+                && html.contains("Running · this machine only")
+                && html.contains("Machine details"),
+            "the strip is still rendered for the unchanged desktop layout"
         );
     }
 
