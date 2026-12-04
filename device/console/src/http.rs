@@ -71,11 +71,13 @@ const INSTALLER_DIR: &str = "installer";
 const INSTALLER_PREFIX: &str = "SummriseSetup-";
 const INSTALLER_SUFFIX: &str = ".exe";
 
-/// The largest installer these routes will serve: 128 MiB.
+/// The largest installer these routes will serve: 512 MiB.
 ///
 /// A console is a broker, not a file server. A file dropped under the right name is read into
-/// memory for its hash; anything larger than this is treated as no installer at all.
-const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
+/// memory for its hash; anything larger than this is treated as no installer at all. The ceiling
+/// has room for setups that carry the browser pack — a pack-carrying 2.0.38 setup is 186,867,464
+/// bytes, past the old 128 MiB cap — and matches the release verifier/finalize artifact ceiling.
+const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The header a trusted reverse proxy uses to name the operator it let in.
 ///
@@ -1930,7 +1932,7 @@ fn newest_installer(data: &std::path::Path) -> Option<InstallerFile> {
 /// modification time first, with the filename as the tie-break so two reads cannot disagree. A
 /// missing or unreadable directory, an unreadable entry and an over-cap file are all `None`; the
 /// routes then answer "no installer", never a 500. The cap is a parameter for the same reason the
-/// audit cap is one: a unit test can exercise it with six bytes instead of a 128 MiB fixture.
+/// audit cap is one: a unit test can exercise it with six bytes instead of a 512 MiB fixture.
 fn newest_installer_up_to(data: &std::path::Path, max_bytes: u64) -> Option<InstallerFile> {
     let entries = std::fs::read_dir(data.join(INSTALLER_DIR)).ok()?;
     let mut newest: Option<InstallerFile> = None;
@@ -8972,6 +8974,24 @@ mod tests {
             )
             .expect("the fixture's mtime is settable");
         }
+
+        /// A sparse fixture of an exact logical size: `set_len` states the length in metadata
+        /// without allocating the bytes, so a test can exercise a pack-carrying setup's size
+        /// without writing 186 MB to a disk nobody wants to fill.
+        fn put_sparse(&self, name: &str, len: u64, modified_s: u64) {
+            let directory = self.0.join(INSTALLER_DIR);
+            std::fs::create_dir_all(&directory).expect("the installer directory is creatable");
+            let path = directory.join(name);
+            let file =
+                std::fs::File::create(&path).expect("the sparse installer fixture is created");
+            file.set_len(len)
+                .expect("the sparse installer fixture length is set");
+            file.set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(UNIX_EPOCH + Duration::from_secs(modified_s)),
+            )
+            .expect("the fixture's mtime is settable");
+        }
     }
 
     impl Drop for InstallerDir {
@@ -9047,9 +9067,9 @@ mod tests {
         assert!(newest_installer_up_to(&dir.0, MAX_INSTALLER_BYTES).is_none());
     }
 
-    /// The cap is a parameter so a test can reach it with six bytes rather than a 128 MiB fixture;
+    /// The cap is a parameter so a test can reach it with six bytes rather than a 512 MiB fixture;
     /// the newest file over it is not served, the older file under it is, and with nothing under it
-    /// there is no installer. The production cap is the ruling's 128 MiB.
+    /// there is no installer. The production cap is 512 MiB, which admits a pack-carrying setup.
     #[test]
     fn a_candidate_over_the_cap_is_not_served() {
         let dir = InstallerDir::new("cap");
@@ -9063,6 +9083,42 @@ mod tests {
             newest_installer_up_to(&dir.0, 4).is_none(),
             "with every candidate over the cap there is no installer"
         );
-        assert_eq!(MAX_INSTALLER_BYTES, 128 * 1024 * 1024);
+        assert_eq!(MAX_INSTALLER_BYTES, 512 * 1024 * 1024);
+    }
+
+    /// A setup that carries the browser pack is 186,867,464 bytes: under the production ceiling it
+    /// is an installer, not an over-cap file. The fixture is sparse, so no 187 MB is ever written.
+    #[test]
+    fn a_pack_carrying_installer_is_under_the_production_cap() {
+        let dir = InstallerDir::new("pack-carrying");
+        const PACK_SETUP_BYTES: u64 = 186_867_464;
+        dir.put_sparse("SummriseSetup-2.0.38.exe", PACK_SETUP_BYTES, 3_000);
+        let chosen = newest_installer_up_to(&dir.0, MAX_INSTALLER_BYTES)
+            .expect("the pack-carrying setup is under 512 MiB");
+        assert_eq!(chosen.filename, "SummriseSetup-2.0.38.exe");
+        assert_eq!(chosen.version, "2.0.38");
+        assert_eq!(chosen.size_bytes, PACK_SETUP_BYTES);
+    }
+
+    /// The production boundary: exactly 512 MiB is served, one byte more is no installer at all.
+    /// Both fixtures are sparse, so neither allocates half a gigabyte.
+    #[test]
+    fn the_production_cap_accepts_512_mib_and_rejects_one_byte_more() {
+        let dir = InstallerDir::new("production-cap-boundary");
+        dir.put_sparse("SummriseSetup-9.9.9.exe", MAX_INSTALLER_BYTES, 3_000);
+        let exact = newest_installer_up_to(&dir.0, MAX_INSTALLER_BYTES)
+            .expect("exactly 512 MiB is within the cap");
+        assert_eq!(exact.size_bytes, MAX_INSTALLER_BYTES);
+
+        dir.put_sparse("SummriseSetup-0.0.1.exe", MAX_INSTALLER_BYTES + 1, 4_000);
+        let still_exact = newest_installer_up_to(&dir.0, MAX_INSTALLER_BYTES)
+            .expect("an over-cap file is skipped, not chosen");
+        assert_eq!(still_exact.filename, "SummriseSetup-9.9.9.exe");
+        std::fs::remove_file(dir.0.join(INSTALLER_DIR).join("SummriseSetup-9.9.9.exe"))
+            .expect("the exact-cap fixture is removable");
+        assert!(
+            newest_installer_up_to(&dir.0, MAX_INSTALLER_BYTES).is_none(),
+            "one byte over the cap is no installer"
+        );
     }
 }
