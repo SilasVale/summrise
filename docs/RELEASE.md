@@ -18,6 +18,24 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.41 (2026-12-04) — PUBLISHED
+
+A fresh cycle on frozen green main after the 2.0.40 pack-recovery work: browse P1, update-delivered
+managed pack (plan B), panel 390/menu fixes, a11y gates, finalize authority precheck, Forward B1/B2
+and the rebuilt console dist landed in the tag tree. Finalize succeeded after a fully documented,
+Lead-authorized recovery chain. Full record, including the one unverified item, is in the
+[2.0.41 release notes](release-notes-2026-12-04-2.0.41.md).
+
+| item | value |
+|---|---|
+| source / tag | `main` `67b7af8e9e3a8db19bf87d6ac4ef8d7ea0b34d86`; annotated `v2.0.41` object `9793dcf6726938f6d48507f82c4fc8395b0f9a49` → `67b7af8e` |
+| CI / installer | `47350024488` (attempt 1 success) / `47361050073` (attempt 1 success, setup `187,155,844` B) |
+| draft / release | `469346734`, 16/16 assets; setup sha `604708fa…`; device exe `d99d9f5f…`; console exe `a05c9e19…` |
+| finalize | `release-2.0.41-finalize.md`: `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last=true`; full recovery chronicle in `release-2.0.41-finalize-BLOCKED.md` |
+| public pointer | `2.0.41`, 605 B, sha256 `3cc8539f39852b69f3269ba97fc580f436776afa33417f3fb7b650bba08dd146`; 16/16 leaves verified |
+| deployment / verdict | console + both devices on 2.0.41 (previous 2.0.40); post-release **5 PASS / 0 FAIL / 1 UNVERIFIED** — pack-delivery-on-update not proven on a real device, deferred to 2.0.42 |
+| post-tag M0 | M0 (T1–T6) merged to main `d655c311` (CI initially red), CI fixed by `b107b8b3` with run `47398411739` attempt-1 success — now green; still post-tag, not in this release |
+
 ## Release 2.0.40 (2026-12-04) — PUBLISHED
 
 The release that the 2.0.38/2.0.39 cycles could not complete. A reviewed trusted-signer revision
