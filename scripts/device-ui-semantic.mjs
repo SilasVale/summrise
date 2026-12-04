@@ -503,9 +503,16 @@ const oneSelectedSessionOption = {
 };
 const machineSelected = { role: 'option', name: 'Unattributed work', selected: true, ...visible };
 const auditNotes = Object.freeze({
-  unreadable: "The device's audit could not be read.",
-  deviceEmpty: 'No call has been recorded on this device.',
-  sessionEmpty: 'No call has been recorded for this Session.',
+  // Approved E3 copy (panel_workspace.rs:296), with a "Retry" action appended to the accessible
+  // name; see review-m0-t6-panel-parity.md §1. Both presets below use a bounded name prefix so the
+  // action suffix does not fail an otherwise correct empty state.
+  unreadable: "The activity record could not be read. Nothing is shown until it is available.",
+  // Approved E1 copy (M0-T6 / review round36-release/review-m0-t6-panel-parity.md §1): the panel
+  // empty state says "on this machine yet". This preset scores the rendered panel, so it must track
+  // the shipped copy; the old "on this device" wording is gone from panel.rs.
+  deviceEmpty: 'No call has been recorded on this machine yet.',
+  // Approved E5 copy (panel_workspace.rs:302): a named Session with no rows is a filter result.
+  sessionEmpty: 'No steps match these filters.',
 });
 
 // Facts present on every flat-IA view: the two real device routes, the four workspace views, the
@@ -723,7 +730,7 @@ export const panelUnreadableAuditExpectation = Object.freeze({
     ...workRequired,
     machineSelected,
     oneSelectedSessionOption,
-    { role: 'status', name: auditNotes.unreadable, live: 'polite', ...visible },
+    { role: 'status', namePrefix: auditNotes.unreadable, live: 'polite', ...visible },
   ].map(Object.freeze)),
   forbidden: Object.freeze([
     ...workForbidden.filter(fact => fact.name !== auditNotes.unreadable),
@@ -736,7 +743,10 @@ export const panelEmptyAuditExpectation = Object.freeze({
     ...workRequired,
     machineSelected,
     oneSelectedSessionOption,
-    { role: 'status', name: auditNotes.deviceEmpty, live: 'polite', ...visible },
+    // Approved E1 copy has a trailing "Open Activity" action in the accessible name
+    // (panel_workspace.rs:307). Match the closed copy prefix plus role/live/visibility/count=1;
+    // exact equality would reject the shipped empty state for a cosmetic CTA suffix.
+    { role: 'status', namePrefix: auditNotes.deviceEmpty, live: 'polite', ...visible },
   ].map(Object.freeze)),
   forbidden: Object.freeze([
     ...workForbidden.filter(fact => fact.name !== auditNotes.deviceEmpty),

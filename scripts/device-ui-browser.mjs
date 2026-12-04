@@ -1441,7 +1441,10 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
       const select = document.querySelector('#session-select');
       return {
         value: select?.value || '',
-        current: [...document.querySelectorAll('.workspace-session-link[aria-current="page"]')].map(link => link.dataset.session),
+        // Approved T6 flat panel marks session choice with data-active-session; the two route navs
+        // own the only aria-current="page" tokens (review-m0-t6-panel-parity.md §1,
+        // panel_workspace.rs:694-712). Read the same fact the renderer now writes.
+        current: [...document.querySelectorAll('.workspace-session-link[data-active-session="true"]')].map(link => link.dataset.session),
         missing: [...(select?.options || [])].some(option => option.selected && option.textContent.startsWith('Missing session')),
       };
     })()`);

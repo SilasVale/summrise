@@ -1018,7 +1018,8 @@
       button.disabled = false;
       if (index === labels.length - 1) {
         button.disabled = true;
-        button.setAttribute("aria-current", "page");
+        // A breadcrumb names a location, never a page: the two route navs own the only page tokens.
+        button.setAttribute("aria-current", "location");
       } else {
         button.addEventListener("click", () => {
           setFollow(false);

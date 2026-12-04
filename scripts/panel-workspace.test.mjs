@@ -274,7 +274,7 @@ function ssrWorkspace({ alert = false, region = "unreadable" } = {}) {
   if (region === "unreadable" || region === "empty") {
     const id = region === "unreadable" ? "workspace-unreadable" : "workspace-empty";
     const text = region === "unreadable"
-      ? "The device's audit could not be read."
+      ? "The activity record could not be read. Nothing is shown until it is available."
       : "No call has been recorded on this device.";
     activity.append(noteElement(id, text));
   } else if (region === "scroll") {
@@ -415,8 +415,8 @@ test("valid event keys still reconcile updates, ordering, and removal", () => {
 });
 
 test("the empty note names the view's scope, not the whole device", () => {
-  const deviceCopy = "No call has been recorded on this device.";
-  const sessionCopy = "No call has been recorded for this Session.";
+  const deviceCopy = "No call has been recorded on this machine yet.";
+  const sessionCopy = "No steps match these filters.";
 
   // SSR may have rendered either wording; the poll must keep the note in step with the selection.
   const existing = workspace([noteElement("workspace-empty", deviceCopy)]);
@@ -438,11 +438,11 @@ test("the empty note names the view's scope, not the whole device", () => {
   assert.equal(machine.activity.children.find((child) => child.id === "workspace-empty").textContent, deviceCopy);
 
   // The audit-unreadable note is not scope-dependent and never rewritten by an empty poll.
-  const unreadable = workspace([noteElement("workspace-unreadable", "The device's audit could not be read.")]);
+  const unreadable = workspace([noteElement("workspace-unreadable", "The activity record could not be read. Nothing is shown until it is available.")]);
   unreadable.setEmptyState("workspace-empty", true);
   assert.equal(
     unreadable.activity.children.find((child) => child.id === "workspace-unreadable").textContent,
-    "The device's audit could not be read.",
+    "The activity record could not be read. Nothing is shown until it is available.",
   );
 });
 
@@ -465,7 +465,7 @@ test("a named-but-absent Session suppresses the empty note while a selected Sess
   const selected = workspace();
   selected.render(snapshot({ missing_session: false, selected_session: "session-a" }));
   const note = selected.activity.children.find((child) => child.id === "workspace-empty");
-  assert.equal(note.textContent, "No call has been recorded for this Session.");
+  assert.equal(note.textContent, "No steps match these filters.");
   assert.equal(note.hidden, false);
   assert.equal(selected.list.hidden, true);
 });
@@ -970,7 +970,7 @@ test("an empty note is shown only when the window recorded no calls", () => {
   }));
   const empty = page.activity.children.find((child) => child.id === "workspace-empty");
   assert.ok(empty && !empty.hidden, "a zero-call window still shows the empty note");
-  assert.equal(empty.textContent, "No call has been recorded for this Session.");
+  assert.equal(empty.textContent, "No steps match these filters.");
 });
 
 test("a live target-list render never overwrites an Address the operator has edited", () => {
@@ -1468,7 +1468,7 @@ test("Files opens through the tab and renders only the authenticated root listin
     { name: "docs", kind: "Directory", len: "—" },
     { name: "workspace-link", kind: "Other", len: "—" },
   ]);
-  assert.deepEqual(page.crumbs(), [{ label: "workspace", path: "", current: "page", disabled: true }]);
+  assert.deepEqual(page.crumbs(), [{ label: "workspace", path: "", current: "location", disabled: true }]);
   // One directory row navigates; the single file row exposes a Preview action. Other kinds expose no action.
   assert.equal(page.list.querySelectorAll("button").length, 2, "one directory action and one file preview action");
   assert.equal(page.list.querySelectorAll("button").find((button) => button.dataset.path === "docs").getAttribute("aria-label"), "Open directory docs");
@@ -1517,7 +1517,7 @@ test("Files loads subdirectories with encoded relative paths and breadcrumbs ret
   assert.equal(page.requests[1].path, "/api/panel/files?path=docs");
   assert.deepEqual(page.crumbs(), [
     { label: "workspace", path: "", current: null, disabled: false },
-    { label: "docs", path: "docs", current: "page", disabled: true },
+    { label: "docs", path: "docs", current: "location", disabled: true },
   ]);
 
   await page.directory("docs/nested");

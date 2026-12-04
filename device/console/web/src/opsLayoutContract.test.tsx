@@ -2,7 +2,8 @@
 // and rendered-markup assertions, NOT painted screenshots and NOT proof of occlusion or contrast.
 // Real geometry remains the browser gate's job.
 import { describe, expect, it } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -59,13 +60,20 @@ describe("Ops workspace 390 / 1280 static layout contract", () => {
     expect(markup).toContain('data-ops-stream="on"');
     expect(markup).toContain('data-wired="true"');
 
-    // Honest artifact: static server-rendered markup at two viewport declarations. These files are
-    // NOT screenshots — no Chrome/browser gate was run for this task.
-    const out = path.resolve(here, "../../../../../../sdd/round36-release");
-    for (const width of [390, 1280]) {
-      writeFileSync(path.join(out, `m0-t5-ops-static-${width}.html`),
-        `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=${width}, initial-scale=1">\n` +
-        `<!-- Static DOM render, NOT a painted screenshot (no Chrome dependency in M0-T5). -->\n</head><body>${markup}</body></html>\n`);
+    // Hermetic artifact: a private temp dir exists on this machine and on the CI runner. The old
+    // ../../../../../../sdd path only existed in the local worktree and failed on the runner with
+    // ENOENT. These files are NOT screenshots — no Chrome/browser gate was run for this task.
+    const out = mkdtempSync(path.join(tmpdir(), "m0-t5-ops-static-"));
+    try {
+      for (const width of [390, 1280]) {
+        const file = path.join(out, `m0-t5-ops-static-${width}.html`);
+        writeFileSync(file,
+          `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=${width}, initial-scale=1">\n` +
+          `<!-- Static DOM render, NOT a painted screenshot (no Chrome dependency in M0-T5). -->\n</head><body>${markup}</body></html>\n`);
+        expect(readFileSync(file, "utf8")).toContain(`width=${width}, initial-scale=1`);
+      }
+    } finally {
+      rmSync(out, { recursive: true, force: true });
     }
   });
 

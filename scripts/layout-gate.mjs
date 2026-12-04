@@ -249,6 +249,10 @@ const probe = `(() => {
     !el.closest('style,script,[hidden],.xterm') && painted(el)
     && [...el.childNodes].some(n => n.nodeType === 3 && /\\bv?\\d+\\.\\d+\\.\\d+/.test(n.textContent || '')));
   const ops = {
+    // Ops parity belongs to the device panel only (see device-ui-a11y.mjs). The landing page is
+    // measured by this gate too, but has no Ops workspace nav/strip/details; mark it so the node
+    // side keeps the original width/h1 contract there instead of imposing panel semantics on it.
+    isPanel: !!document.querySelector('[data-machine-view], .local-tabbar, .ops-status, #machine-details'),
     pageTokens: document.querySelectorAll('[aria-current="page"]').length,
     viewNavCurrents: document.querySelectorAll('.final-nav [aria-current="page"], .local-tabbar [aria-current="page"]').length,
     versionSites: versionNodes.length,
@@ -371,7 +375,7 @@ for (const width of widths) {
     // Ops-parity failures are first-class gate failures, not debug notes. The closed vocabularies
     // match the Rust renderer's E1–E7 and ten ui_card values; expectations are only ever tightened.
     const semanticNotes = [];
-    if (result.ops) {
+    if (result.ops && result.ops.isPanel) {
       const allowedEmpty = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
       const allowedCards = ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
         'screen_op', 'file_op', 'release_ci', 'approval', 'decision'];

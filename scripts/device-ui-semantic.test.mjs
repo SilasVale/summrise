@@ -708,8 +708,8 @@ function panelTree({ view = 'work', selection = 'current', audit = 'normal' } = 
       node('browser-status', 'status', 'No browser action yet.', { live: 'polite' }, 'browser-pane'),
     );
   }
-  if (audit === 'unreadable') nodes.push(node('workspace-unreadable', 'status', "The device's audit could not be read.", { live: 'polite' }));
-  if (audit === 'empty') nodes.push(node('workspace-empty', 'status', 'No call has been recorded on this device.', { live: 'polite' }));
+  if (audit === 'unreadable') nodes.push(node('workspace-unreadable', 'status', "The activity record could not be read. Nothing is shown until it is available.", { live: 'polite' }));
+  if (audit === 'empty') nodes.push(node('workspace-empty', 'status', 'No call has been recorded on this machine yet.', { live: 'polite' }));
   return { schemaVersion: 1, route: { path: '/panel' }, viewport: { width: 1280, height: 900 }, focus: null, nodes };
 }
 
@@ -910,7 +910,7 @@ test('missing, unreadable, and empty audit states remain semantically distinct',
   assert.ok(has(assertDeviceUiSemanticTree(panelTree({ selection: 'missing', audit: 'empty' }), panelMissingSessionExpectation), 'forbidden-semantic'));
 
   const both = panelTree({ selection: 'missing', audit: 'empty' });
-  both.nodes.push(node('workspace-unreadable', 'status', "The device's audit could not be read.", { live: 'polite' }));
+  both.nodes.push(node('workspace-unreadable', 'status', "The activity record could not be read. Nothing is shown until it is available.", { live: 'polite' }));
   assert.ok(has(assertDeviceUiSemanticTree(both, panelMissingSessionExpectation), 'forbidden-semantic'));
 });
 
@@ -923,10 +923,10 @@ test('SSR-shaped audit paragraphs capture as named live statuses for their prese
     document.elements.find(item => item.getAttribute('role') === 'alert').remove();
     document.getElementById('content').append(element('p', {
       id: `workspace-${audit}`, role: 'status', 'aria-live': 'polite',
-    }, text(audit === 'empty' ? 'No call has been recorded on this device.' : "The device's audit could not be read.")));
+    }, text(audit === 'empty' ? 'No call has been recorded on this machine yet.' : "The activity record could not be read. Nothing is shown until it is available.")));
     const tree = serializedCapture(document);
     assert.deepEqual(checkDeviceUiSemanticTree(tree), { failures: [] });
-    const note = audit === 'empty' ? 'No call has been recorded on this device.' : "The device's audit could not be read.";
+    const note = audit === 'empty' ? 'No call has been recorded on this machine yet.' : "The activity record could not be read. Nothing is shown until it is available.";
     assert.deepEqual(assertDeviceUiSemanticTree(tree, {
       required: [{ role: 'status', name: note, live: 'polite', hidden: false }], forbidden: [],
     }), { failures: [] }, audit);

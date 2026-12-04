@@ -439,7 +439,12 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
     && bool(ops.versionInMachine) && strings(ops.emptyKeys) && strings(ops.cardKinds)
     && strings(ops.appBarLabels) && int(ops.statusStrip) && bool(ops.actionHeading);
   if (options.opsParity && !opsShape) fail('ops-semantics-snapshot', 'Ops parity requires complete rendered semantics');
-  if (opsShape) {
+  // These are /panel Ops-workspace rules. The /activity page has its own approved semantics: a
+  // selected session owns `aria-current="page"` on the session rail (activity.rs:2221, :4227) and
+  // the release version lives in its header (activity.rs:2536), not in #machine-details. T6's parity
+  // rule must not be applied to that renderer (nor to the landing page via the shared layout gate).
+  const opsApplies = !!opsShape && options.expectedRoute !== '/activity';
+  if (opsApplies) {
     const emptyKeys = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
     const cardKinds = ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
       'screen_op', 'file_op', 'release_ci', 'approval', 'decision'];
