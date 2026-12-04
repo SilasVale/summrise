@@ -376,7 +376,12 @@ pub(crate) fn service_with_terminal_and_baselines(
     // whose still-live workers must be bounded at shutdown.
     let runs = Arc::clone(&server.runs);
     terminal.attach_txn_cleanup(Arc::clone(&txns), Arc::clone(&server.audit));
-    spawn_txn_reaper(Arc::clone(&txns), Arc::clone(&server.audit));
+    terminal.attach_browser_cleanup(Arc::clone(&browser));
+    spawn_txn_reaper(
+        Arc::clone(&txns),
+        Arc::clone(&server.audit),
+        Arc::clone(&browser),
+    );
     if let Some(bus) = &bus {
         terminal.attach_bus(Arc::clone(bus));
         server.plugins.attach_bus(Arc::clone(bus));
@@ -417,7 +422,11 @@ pub(crate) fn service_with_terminal_and_baselines(
 ///
 /// The task holds only a weak reference to the registry, so dropping the service and its returned
 /// registry ends the loop at the next tick. Audit I/O happens after the registry lock is released.
-fn spawn_txn_reaper(txns: Arc<TxnRegistry>, audit: Arc<Audit>) {
+fn spawn_txn_reaper(
+    txns: Arc<TxnRegistry>,
+    audit: Arc<Audit>,
+    browser: Arc<browser::BrowserRegistry>,
+) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         eprintln!(
             "summrise-device: no Tokio runtime; the transaction idle reaper is not running in this process"
@@ -434,16 +443,37 @@ fn spawn_txn_reaper(txns: Arc<TxnRegistry>, audit: Arc<Audit>) {
             let Some(txns) = weak.upgrade() else {
                 break;
             };
-            reap_idle(&txns, &audit, crate::http::now_ms()).await;
+            reap_idle(&txns, &audit, browser.as_ref(), crate::http::now_ms()).await;
         }
     });
 }
 
+/// Close a work session's broker contexts at the moment its session or transaction ends.
+///
+/// One helper for `txn.commit`/`txn.abort`, the idle reaper and terminal-session close, so no cleanup
+/// waits for a later `browser.*` call. Device-scope work has no session owner, and `off`/`shadow`
+/// modes have no broker contexts; both are harmless no-ops.
+pub(crate) async fn close_browser_session_on_end(
+    browser: &browser::BrowserRegistry,
+    session: Option<&str>,
+) {
+    if let Some(session) = session {
+        browser.close_broker_session(session).await;
+    }
+}
+
 /// One deterministic reaper pass: end idle records first, then best-effort audit each owner abort.
-async fn reap_idle(txns: &TxnRegistry, audit: &Audit, now_ms: i64) {
+async fn reap_idle(
+    txns: &TxnRegistry,
+    audit: &Audit,
+    browser: &browser::BrowserRegistry,
+    now_ms: i64,
+) {
     let cutoff_ms = now_ms.saturating_sub(TXN_IDLE_TIMEOUT_MS);
     let receipts = txns.expire_idle(cutoff_ms, now_ms, TXN_IDLE_REASON);
     for receipt in receipts {
+        close_browser_session_on_end(browser, receipt.session.as_ref().map(SessionRef::as_str))
+            .await;
         record_owner_abort(audit, &receipt, TXN_IDLE_REASON, now_ms).await;
     }
 }
@@ -1256,7 +1286,7 @@ impl DeviceServer {
             .and_then(|id| self.txns.get(id))
             .and_then(|txn| txn.work_session().map(|id| id.as_str().to_owned()));
         match self
-            .invoke(name, arguments, &holder, session, work_session)
+            .invoke(name, arguments, &holder, session.clone(), work_session)
             .await
         {
             Ok(text) => {
@@ -1284,6 +1314,11 @@ impl DeviceServer {
                     ended_txn.as_ref(),
                 )
                 .await;
+                // The real transaction end path: a session-bound `txn.commit`/`txn.abort` closes
+                // the broker contexts that session owns right here, not on a later browser call.
+                if matches!(name, "txn.commit" | "txn.abort") {
+                    close_browser_session_on_end(&self.browser, session.as_deref()).await;
+                }
                 let mut payload = json!({
                     "tool": name,
                     "door": arrival.as_str(),
@@ -6905,7 +6940,8 @@ mod tests {
             )
             .expect("the transaction begins");
 
-        super::reap_idle(&txns, &audit, 86_400_001).await;
+        let browser = browser::BrowserRegistry::new(&dir.join("data"), &dir.join("install"));
+        super::reap_idle(&txns, &audit, &browser, 86_400_001).await;
 
         assert_eq!(
             txns.get(txn.id()).map(|record| record.state()),
@@ -6963,7 +6999,8 @@ mod tests {
             )
             .expect("the transaction begins");
 
-        super::reap_idle(&txns, &audit, 86_400_001).await;
+        let browser = browser::BrowserRegistry::new(&dir.join("data"), &dir.join("install"));
+        super::reap_idle(&txns, &audit, &browser, 86_400_001).await;
 
         let ended = txns.get(txn.id()).expect("the record is retained");
         assert_eq!(ended.state(), TxnState::Aborted);

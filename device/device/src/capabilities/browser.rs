@@ -2234,6 +2234,12 @@ impl BrowserRegistry {
         self.broker.health().await
     }
 
+    /// End an MCP work session's broker contexts. This is the single method the transaction/session
+    /// end paths call; a device in `off`/`shadow` mode has no broker contexts, so it is a no-op there.
+    pub async fn close_broker_session(&self, session: &str) {
+        self.broker.close_session(session).await;
+    }
+
     /// Shutdown, and how many page targets were closed before the kill.
     ///
     /// The order is the commitment: every page is closed first (a page releases its own Web Serial
@@ -3882,6 +3888,20 @@ pub async fn call(
     {
         return browser.broker.call_tool(session, tool, arguments).await;
     }
+    // In `on` mode the broker owns the device's one browser. Cast has no §2 endpoint, so letting it
+    // fall through to the legacy CDP path would launch a second Chrome behind the broker's back and
+    // break the single-writer/limit rule. Refuse it loudly instead of doing that silently.
+    if browser.broker.mode == BrowseMode::On && tool == "browser.cast" {
+        eprintln!(
+            "summrise-device: browser.cast refused while SUMMRISE_BROWSE_BROKER=on: \
+             the broker owns the only browser"
+        );
+        return Err(ToolError::Refused(
+            "browser.cast: unavailable while the browse broker is `on`; set \
+             SUMMRISE_BROWSE_BROKER=off to use the legacy CDP path"
+                .to_owned(),
+        ));
+    }
     match tool {
         "browser.list" => {
             let targets = browser.list().await.map_err(|error| refused(tool, error))?;
@@ -4031,6 +4051,8 @@ pub const BROWSE_TOKEN_ENV: &str = "SUMMRISE_BROWSE_TOKEN";
 
 const BROKER_READY_PREFIX: &str = "BROWSE_BROKER_READY";
 const BROKER_HEADER: &str = "x-summrise-browse";
+/// `/session/open` mints a capability; every later `/session/:sid/*` call must present it.
+const BROKER_CAPABILITY_HEADER: &str = "x-summrise-browse-capability";
 const BROKER_READY_TIMEOUT: Duration = Duration::from_secs(2);
 const BROKER_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const BROKER_HEALTH_TIMEOUT: Duration = Duration::from_millis(400);
@@ -4175,6 +4197,9 @@ struct BrokerSupervisor {
     /// MCP transaction/session id → the broker sessions (and therefore target ids) it owns.
     sessions: Mutex<HashMap<String, Vec<String>>>,
     targets: Mutex<HashMap<String, BrokerTarget>>,
+    /// Broker session id → the capability `/session/open` minted for it. Every later request on
+    /// that session carries this value in `x-summrise-browse-capability`.
+    capabilities: Mutex<HashMap<String, String>>,
     /// One restart per device boot, as in the broker's crash policy.
     restarts: AtomicU64,
 }
@@ -4232,6 +4257,7 @@ impl BrokerSupervisor {
             status: Mutex::new(BrokerStatus::default()),
             sessions: Mutex::new(HashMap::new()),
             targets: Mutex::new(HashMap::new()),
+            capabilities: Mutex::new(HashMap::new()),
             restarts: AtomicU64::new(0),
         }
     }
@@ -4366,6 +4392,24 @@ impl BrokerSupervisor {
                 .client
                 .request(method.clone(), url)
                 .header(BROKER_HEADER, &instance.token);
+            // `/session/open` is the one route without a capability; every other session route is
+            // gated by the capability the broker minted for that exact session. Look it up by path
+            // so all callers (navigate, eval, screenshot, close, the end-path close) are covered.
+            if let Some(sid) = path
+                .strip_prefix("/session/")
+                .and_then(|rest| rest.split('/').next())
+                .filter(|sid| *sid != "open")
+            {
+                if let Some(capability) = self
+                    .capabilities
+                    .lock()
+                    .expect("the broker capability map")
+                    .get(sid)
+                    .cloned()
+                {
+                    request = request.header(BROKER_CAPABILITY_HEADER, capability);
+                }
+            }
             if let Some(body) = &body {
                 // reqwest is built without its `json` feature in this crate; the wire is still
                 // JSON, encoded here and parsed from `text()` below.
@@ -4564,6 +4608,10 @@ impl BrokerSupervisor {
             .expect("the broker session map")
             .clear();
         self.targets.lock().expect("the broker target map").clear();
+        self.capabilities
+            .lock()
+            .expect("the broker capability map")
+            .clear();
     }
 
     fn owner_key(session: Option<&str>) -> String {
@@ -4587,9 +4635,12 @@ impl BrokerSupervisor {
         }
     }
 
-    /// Close every broker session an MCP session owns. Public so a future transaction-end hook can
-    /// call it the moment a session disappears; today `browser.close`/`shutdown` and the stale-owner
-    /// prune above are the callers.
+    /// Close every broker context an MCP session owns.
+    ///
+    /// This is the session-end hook. The MCP service calls it from `txn.commit`/`txn.abort`, the
+    /// idle-transaction reaper and terminal-session close, so cleanup does not wait for a later
+    /// `browser.*` call (which, with the four-context cap, could be refused). `browser.shutdown`
+    /// and the stale-owner prune above remain additional callers.
     pub async fn close_session(&self, session: &str) {
         self.close_owner(session).await;
     }
@@ -4602,10 +4653,9 @@ impl BrokerSupervisor {
             .remove(owner)
             .unwrap_or_default();
         for target in targets {
-            self.targets
-                .lock()
-                .expect("the broker target map")
-                .remove(&target);
+            // Send the close while the capability is still on file: `/session/:sid/close` is gated
+            // by the capability minted at open, so forgetting it first would turn cleanup into a
+            // 404 and leak the broker context. Forget it only after the request is on the wire.
             let _ = self
                 .request(
                     reqwest::Method::POST,
@@ -4614,6 +4664,14 @@ impl BrokerSupervisor {
                     false,
                 )
                 .await;
+            self.targets
+                .lock()
+                .expect("the broker target map")
+                .remove(&target);
+            self.capabilities
+                .lock()
+                .expect("the broker capability map")
+                .remove(&target);
         }
     }
 
@@ -4641,8 +4699,8 @@ impl BrokerSupervisor {
     }
 
     /// Map one `browser.*` tool onto the §2 endpoints, preserving every response shape the legacy
-    /// path produced. `browser.cast` is intentionally absent: it is not in the routed set, so it
-    /// keeps its unchanged legacy behaviour in `on` mode as well.
+    /// path produced. `browser.cast` is intentionally absent (the broker has no cast endpoint); the
+    /// caller refuses it in `on` mode rather than starting a second, legacy Chrome.
     async fn call_tool(
         &self,
         session: Option<&str>,
@@ -4662,7 +4720,16 @@ impl BrokerSupervisor {
                 self.refresh_health()
                     .await
                     .map_err(|error| refused(tool, error))?;
-                let targets = self.targets.lock().expect("the broker target map").clone();
+                // The adapter's target map is a HashMap: pin the row order by target id so callers
+                // can compare `browser.list` arrays across processes and restarts.
+                let mut targets: Vec<(String, BrokerTarget)> = self
+                    .targets
+                    .lock()
+                    .expect("the broker target map")
+                    .iter()
+                    .map(|(id, target)| (id.clone(), target.clone()))
+                    .collect();
+                targets.sort_by(|a, b| a.0.cmp(&b.0));
                 let rows: Vec<Value> = targets
                     .iter()
                     .map(|(id, target)| {
@@ -4706,7 +4773,17 @@ impl BrokerSupervisor {
                     .ok_or_else(|| {
                         ToolError::Internal(format!("{tool}: broker omitted session"))
                     })?;
+                let capability = opened
+                    .get("capability")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ToolError::Internal(format!("{tool}: broker omitted capability"))
+                    })?;
                 self.remember(&owner, target, &arguments.url, "");
+                self.capabilities
+                    .lock()
+                    .expect("the broker capability map")
+                    .insert(target.to_owned(), capability.to_owned());
                 Ok(json!({ "target": target, "url": arguments.url }).to_string())
             }
             "browser.navigate" => {
@@ -4754,10 +4831,10 @@ impl BrokerSupervisor {
                     .await
                     .map_err(|error| refused(tool, error))?;
                 let mut value = json!({ "type": result.get("kind").and_then(Value::as_str).unwrap_or("undefined") });
+                // A present `value` is forwarded unchanged, including JSON null: the legacy path
+                // inserts `"value": null` for `Some(Null)`, and `on` must answer the same shape.
                 if let Some(result) = result.get("value") {
-                    if !result.is_null() {
-                        value["value"] = result.clone();
-                    }
+                    value["value"] = result.clone();
                 }
                 Ok(value.to_string())
             }
@@ -4806,6 +4883,10 @@ impl BrokerSupervisor {
                     .lock()
                     .expect("the broker target map")
                     .remove(&arguments.target);
+                self.capabilities
+                    .lock()
+                    .expect("the broker capability map")
+                    .remove(&arguments.target);
                 for targets in self
                     .sessions
                     .lock()
@@ -4846,6 +4927,7 @@ mod broker_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const TOKEN: &str = "mock-broker-token";
+    const MOCK_CAPABILITY: &str = "cap-mock";
 
     #[derive(Default)]
     struct MockState {
@@ -4867,6 +4949,22 @@ mod broker_tests {
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":{"code":"unauthorized","message":"bad token"}})),
         )
+    }
+
+    fn capability_not_found() -> impl IntoResponse {
+        (
+            StatusCode::NOT_FOUND,
+            Json(
+                json!({"error":{"code":"session_not_found","message":"wrong or missing capability"}}),
+            ),
+        )
+    }
+
+    fn capability_wrong(headers: &HeaderMap) -> bool {
+        headers
+            .get(BROKER_CAPABILITY_HEADER)
+            .and_then(|value| value.to_str().ok())
+            != Some(MOCK_CAPABILITY)
     }
 
     async fn health(State(_state): State<Arc<MockState>>, headers: HeaderMap) -> impl IntoResponse {
@@ -4891,7 +4989,11 @@ mod broker_tests {
             return unauthorized().into_response();
         }
         let sequence = state.sessions.fetch_add(1, Ordering::SeqCst) + 1;
-        Json(json!({ "session": format!("s-{sequence}") })).into_response()
+        Json(json!({
+            "session": format!("s-{sequence}"),
+            "capability": MOCK_CAPABILITY,
+        }))
+        .into_response()
     }
 
     async fn navigate(
@@ -4901,6 +5003,9 @@ mod broker_tests {
     ) -> impl IntoResponse {
         if !authorized(&headers) {
             return unauthorized().into_response();
+        }
+        if capability_wrong(&headers) {
+            return capability_not_found().into_response();
         }
         let url = body
             .get("url")
@@ -4923,18 +5028,33 @@ mod broker_tests {
         if !authorized(&headers) {
             return unauthorized().into_response();
         }
-        state.expressions.lock().expect("expressions").push(
-            body.get("expr")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-        );
-        Json(json!({ "value": 42, "kind": "number" })).into_response()
+        if capability_wrong(&headers) {
+            return capability_not_found().into_response();
+        }
+        let expression = body
+            .get("expr")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        state
+            .expressions
+            .lock()
+            .expect("expressions")
+            .push(expression.clone());
+        // A JSON null result is the shape regression the adapter must not flatten away.
+        if expression == "null" {
+            Json(json!({ "value": Value::Null, "kind": "object" })).into_response()
+        } else {
+            Json(json!({ "value": 42, "kind": "number" })).into_response()
+        }
     }
 
     async fn screenshot(headers: HeaderMap) -> impl IntoResponse {
         if !authorized(&headers) {
             return unauthorized().into_response();
+        }
+        if capability_wrong(&headers) {
+            return capability_not_found().into_response();
         }
         Json(json!({ "png_b64": "iVBORw0KGgo=" })).into_response()
     }
@@ -4946,6 +5066,9 @@ mod broker_tests {
     ) -> impl IntoResponse {
         if !authorized(&headers) {
             return unauthorized().into_response();
+        }
+        if capability_wrong(&headers) {
+            return capability_not_found().into_response();
         }
         state.closed.lock().expect("closed targets").push(path.0);
         Json(json!({ "closed": true })).into_response()
@@ -5179,6 +5302,252 @@ mod broker_tests {
             &["s-1".to_owned()],
             "the old MCP session's broker context is closed when the new one appears"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn on_path_sends_the_open_capability_and_404_is_reported_when_it_is_wrong() {
+        let (base, state, server) = mock_broker().await;
+        let data = std::env::temp_dir().join("browse-adapter-capability");
+        let supervisor =
+            BrokerSupervisor::external(&data, BrowseMode::On, vec![(base, TOKEN.into())]);
+        let registry = registry_with(&data, supervisor);
+
+        call(
+            &registry,
+            Some("mcp-cap"),
+            "browser.open",
+            args(&[("url", "https://cap.test")]),
+        )
+        .await
+        .ok()
+        .expect("open returns the capability");
+        assert_eq!(
+            registry
+                .broker
+                .capabilities
+                .lock()
+                .expect("the broker capability map")
+                .get("s-1")
+                .map(String::as_str),
+            Some(MOCK_CAPABILITY),
+            "the adapter stores the capability the broker minted"
+        );
+
+        // A working eval proves the header is attached: the mock returns 404 without it.
+        call(
+            &registry,
+            Some("mcp-cap"),
+            "browser.eval",
+            args(&[("target", "s-1"), ("expression", "1 + 1")]),
+        )
+        .await
+        .ok()
+        .expect("the stored capability is sent on the session route");
+
+        // Drop it, then present a foreign one: both are 404s, surfaced as typed refusals.
+        registry
+            .broker
+            .capabilities
+            .lock()
+            .expect("the broker capability map")
+            .remove("s-1");
+        let missing = call(
+            &registry,
+            Some("mcp-cap"),
+            "browser.eval",
+            args(&[("target", "s-1"), ("expression", "2")]),
+        )
+        .await
+        .expect_err("no capability header is a 404");
+        let ToolError::Refused(missing_message) = missing else {
+            panic!("no capability header must be a typed refusal");
+        };
+        assert!(
+            missing_message.contains("session_not_found"),
+            "{missing_message}"
+        );
+
+        registry
+            .broker
+            .capabilities
+            .lock()
+            .expect("the broker capability map")
+            .insert("s-1".to_owned(), "cap-foreign".to_owned());
+        let wrong = call(
+            &registry,
+            Some("mcp-cap"),
+            "browser.eval",
+            args(&[("target", "s-1"), ("expression", "3")]),
+        )
+        .await
+        .expect_err("a foreign capability is a 404");
+        let ToolError::Refused(wrong_message) = wrong else {
+            panic!("a foreign capability must be a typed refusal");
+        };
+        assert!(
+            wrong_message.contains("session_not_found"),
+            "{wrong_message}"
+        );
+        assert_eq!(
+            state.expressions.lock().expect("expressions").len(),
+            1,
+            "only the authorized eval reached the broker"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn session_end_closes_broker_contexts_without_a_following_browser_call() {
+        let (base, state, server) = mock_broker().await;
+        let data = std::env::temp_dir().join("browse-adapter-session-end-hook");
+        let supervisor =
+            BrokerSupervisor::external(&data, BrowseMode::On, vec![(base, TOKEN.into())]);
+        let registry = registry_with(&data, supervisor);
+
+        call(
+            &registry,
+            Some("mcp-ending"),
+            "browser.open",
+            args(&[("url", "https://end.test")]),
+        )
+        .await
+        .ok()
+        .expect("the session opens a broker context");
+
+        // This is the helper the real end paths use (txn.commit/abort, the idle reaper and terminal
+        // close). No browser tool is called after it: the close itself must drain the session.
+        crate::mcp::close_browser_session_on_end(&registry, Some("mcp-ending")).await;
+
+        assert_eq!(
+            state.closed.lock().expect("closed targets").as_slice(),
+            &["s-1".to_owned()],
+            "the end path sends /session/s-1/close on its own"
+        );
+        assert!(
+            registry
+                .broker
+                .targets
+                .lock()
+                .expect("the broker target map")
+                .is_empty(),
+            "the ended session's targets are forgotten"
+        );
+        assert!(
+            state.expressions.lock().expect("expressions").is_empty()
+                && state.navigated.lock().expect("navigated urls").is_empty(),
+            "no later browser call was needed to trigger the close"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn on_path_preserves_a_null_eval_value_shape() {
+        let (base, _state, server) = mock_broker().await;
+        let data = std::env::temp_dir().join("browse-adapter-eval-null");
+        let supervisor =
+            BrokerSupervisor::external(&data, BrowseMode::On, vec![(base, TOKEN.into())]);
+        let registry = registry_with(&data, supervisor);
+
+        call(
+            &registry,
+            Some("mcp-null"),
+            "browser.open",
+            args(&[("url", "https://null.test")]),
+        )
+        .await
+        .ok()
+        .expect("open before the null eval");
+        let evaluated = call(
+            &registry,
+            Some("mcp-null"),
+            "browser.eval",
+            args(&[("target", "s-1"), ("expression", "null")]),
+        )
+        .await
+        .ok()
+        .expect("eval through the broker");
+        assert_eq!(
+            serde_json::from_str::<Value>(&evaluated).expect("a JSON answer"),
+            json!({ "type": "object", "value": Value::Null }),
+            "on mode forwards a present null value exactly as off mode does"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn on_path_lists_targets_in_a_stable_order() {
+        let (base, _state, server) = mock_broker().await;
+        let data = std::env::temp_dir().join("browse-adapter-list-order");
+        let supervisor =
+            BrokerSupervisor::external(&data, BrowseMode::On, vec![(base, TOKEN.into())]);
+        let registry = registry_with(&data, supervisor);
+
+        // Insert in deliberately reverse order: the adapter's map is a HashMap, so without a sort
+        // the array this tool returns would not be comparable across runs.
+        {
+            let mut targets = registry
+                .broker
+                .targets
+                .lock()
+                .expect("the broker target map");
+            for (id, url) in [
+                ("z", "https://z.test"),
+                ("a", "https://a.test"),
+                ("m", "https://m.test"),
+            ] {
+                targets.insert(
+                    id.to_owned(),
+                    BrokerTarget {
+                        title: id.to_owned(),
+                        url: url.to_owned(),
+                    },
+                );
+            }
+        }
+        let listed = call(&registry, Some("mcp-list"), "browser.list", Map::new())
+            .await
+            .ok()
+            .expect("list from the broker-backed targets");
+        let rows = serde_json::from_str::<Value>(&listed).expect("a JSON array");
+        let ids: Vec<&str> = rows
+            .as_array()
+            .expect("an array of page rows")
+            .iter()
+            .map(|row| row["id"].as_str().expect("a row id"))
+            .collect();
+        assert_eq!(ids, vec!["a", "m", "z"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn on_path_refuses_cast_instead_of_starting_a_legacy_browser() {
+        let (base, _state, server) = mock_broker().await;
+        let data = std::env::temp_dir().join("browse-adapter-cast-refusal");
+        let supervisor =
+            BrokerSupervisor::external(&data, BrowseMode::On, vec![(base, TOKEN.into())]);
+        let registry = registry_with(&data, supervisor);
+
+        match call(
+            &registry,
+            Some("mcp-cast"),
+            "browser.cast",
+            args(&[("target", "s-1")]),
+        )
+        .await
+        {
+            Err(ToolError::Refused(message)) => assert!(
+                message.contains("SUMMRISE_BROWSE_BROKER=off"),
+                "the refusal says how to reach the legacy path: {message}"
+            ),
+            other => {
+                assert!(
+                    other.is_err(),
+                    "cast must be refused while the broker is on"
+                );
+                panic!("cast must be refused with a typed refusal");
+            }
+        }
         server.abort();
     }
 

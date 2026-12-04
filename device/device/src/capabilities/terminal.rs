@@ -1110,6 +1110,10 @@ pub struct PtyRegistry {
     /// The process's transaction registry and audit log, attached once by the MCP service. A
     /// standalone registry without them still closes sessions; it simply has no transactions to end.
     txn_cleanup: OnceLock<Arc<TxnCleanup>>,
+    /// The process's browser registry, attached once by the MCP service. A closed terminal session
+    /// is the end of the MCP work session that owns broker contexts, so it releases those contexts.
+    /// The reference is weak: this registry never keeps the browser (or a device) alive.
+    browser_cleanup: OnceLock<std::sync::Weak<crate::capabilities::browser::BrowserRegistry>>,
 }
 
 impl PtyRegistry {
@@ -1143,12 +1147,22 @@ impl PtyRegistry {
             limits,
             bus: OnceLock::new(),
             txn_cleanup: OnceLock::new(),
+            browser_cleanup: OnceLock::new(),
         }
     }
 
     /// Attach the process's transaction registry and audit log. The first attach wins.
     pub(crate) fn attach_txn_cleanup(&self, txns: Arc<TxnRegistry>, audit: Arc<Audit>) {
         let _ = self.txn_cleanup.set(Arc::new(TxnCleanup { txns, audit }));
+    }
+
+    /// Attach the process's browser registry so closing a terminal session also releases the broker
+    /// contexts that session owns. The first attach wins; the weak reference owns no browser.
+    pub(crate) fn attach_browser_cleanup(
+        &self,
+        browser: Arc<crate::capabilities::browser::BrowserRegistry>,
+    ) {
+        let _ = self.browser_cleanup.set(Arc::downgrade(&browser));
     }
 
     /// Attach the process's event bus. The first attach wins; a second is ignored.
@@ -1612,6 +1626,16 @@ impl PtyRegistry {
         drop(state_guard);
         drop(session);
         let aborted = self.abort_closed_session(id).await;
+        // The terminal session is the MCP work session that owns broker contexts. Release them at
+        // close, whether or not a transaction was working, so a later session cannot be refused by
+        // the broker's context cap.
+        if let Some(browser) = self
+            .browser_cleanup
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            browser.close_broker_session(id.as_str()).await;
+        }
         if result.is_ok() {
             self.publish("session.closed", serde_json::json!({ "id": id.as_str() }));
         }
