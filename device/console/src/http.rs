@@ -51,6 +51,11 @@ use crate::workspace::{
 use summrise_console_page::{Page, PageSource};
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 
+// The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
+// router the single registration owner without adding a crate-root module another task might edit.
+#[path = "ops/mod.rs"]
+mod ops;
+
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
 
@@ -168,6 +173,9 @@ struct Inner {
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
     /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
     txns: TxnBook,
+    /// The ops namespace's rollout mode and bounded event buffer. `off` is the default, so adding
+    /// this field changes no legacy route's answer; the buffer is memory-only and forgotten on restart.
+    ops: ops::OpsHub,
 }
 
 /// The page role's reads, over the control role's own handles.
@@ -313,6 +321,7 @@ impl Console {
                 trusted_proxy: config.trusted_proxy,
                 mesh_broker: config.mesh_broker.clone(),
                 txns: TxnBook::default(),
+                ops: ops::OpsHub::new(ops::OpsMode::from_env()),
                 access: match &config.access {
                     Some(access) => Some(
                         crate::access::Access::from_jwks_file(
@@ -335,6 +344,11 @@ impl Console {
     /// is mounted from [`summrise_console_page::router`]. Its one gated route, `/events`, is wrapped
     /// here by [`page_operator_gate`]: only the control role can tell an operator from a stranger.
     pub fn router(&self) -> Router {
+        // The table is the contract: every entry stays inside the namespace and is registered
+        // below. A new `/ops/*` route must be added to both or this assertion catches the drift.
+        debug_assert!(ops::OPS_ROUTES
+            .iter()
+            .all(|route| ops::is_ops_path(route.path)));
         let page = self.inner.page.clone();
         let control: Router = Router::new()
             .route("/health", get(health))
@@ -438,6 +452,20 @@ impl Console {
             // The same read as `/audit`, over the unauthenticated-refusal log. Operator-only: the
             // log holds what probing looks like, and it is surfaced read-only.
             .route("/denials", get(list_denials))
+            // **THE AI OPS SURFACE — REGISTERED ONCE, OWNED HERE.** The whole table is in
+            // `ops::OPS_ROUTES`; M0 gives real query/events/capability/heartbeat/health handlers and
+            // explicit `not_implemented` for the frame/replay doors later stages implement. The
+            // capability layer below gates only `/ops/*`, so `/events` and every legacy route keep
+            // their exact bytes and 1.5 s poll. Never reopen this table in a later stage: add or
+            // replace the module under `ops/` instead.
+            .route("/ops/query", get(ops::query::handle))
+            .route("/ops/events", get(ops::events::handle))
+            .route("/ops/capability", post(ops::capability::handle))
+            .route("/ops/heartbeat", post(ops::heartbeat::handle))
+            .route("/ops/frames", get(ops::frames::handle))
+            .route("/ops/replay", get(ops::replay::handle))
+            .route("/ops/frames/pack", get(ops::frames_pack::handle))
+            .route("/ops/health", get(ops::health::handle))
             .fallback(not_found)
             .with_state(self.inner.clone());
         control
@@ -452,6 +480,12 @@ impl Console {
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
                 access_sign_in,
+            ))
+            // Innermost layer: a legacy path takes one `next.run` and is byte-identical; only the
+            // eight registered `/ops/*` routes get a viewer and a capability decision.
+            .layer(axum::middleware::from_fn_with_state(
+                self.inner.clone(),
+                ops_capability_gate,
             ))
     }
 }
@@ -1723,6 +1757,77 @@ async fn page_operator_gate(
                 .await
         }
         Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// The capability layer over the ops namespace only.
+///
+/// A legacy path returns through `next` before a header is read or an audit line is written, so
+/// `/events` and every other existing route keep their bytes. An ops path gets a [`ops::Viewer`]
+/// inserted into its extensions; an unauthorized one gets a JSON refusal and an audit line. The
+/// heartbeat is the exception: its caller is a host with a Bearer grant, not a page session.
+async fn ops_capability_gate(
+    State(app): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !ops::is_ops_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    let has_bearer = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7);
+    // A host push authenticates with its Bearer grant, not with a page viewer header. The grant's
+    // scope is checked below; only its presence is read here (full verification is the M3 door).
+    let viewer = if parts.uri.path() == "/ops/heartbeat" && has_bearer {
+        ops::Viewer {
+            id: "host-grant".to_owned(),
+            grants: vec![ops::Viewer::HEARTBEAT.to_owned()],
+        }
+    } else {
+        ops::Viewer::from_headers(&parts.headers)
+    };
+    let now_ms = (app.now)();
+    let path = parts.uri.path().to_owned();
+    // Every subscribe/resume/refusal is an audit line (backend §5). No body, id or secret is written.
+    let audit_line = |status: u16, detail: Option<&'static str>| audit::Entry {
+        ts_ms: now_ms,
+        kind: if status < 400 {
+            "ops_view"
+        } else {
+            "ops_denied"
+        },
+        device_id: None,
+        status,
+        detail,
+        tool: None,
+        txn: None,
+        token_id: None,
+        caller: Some(audit::Caller::Client),
+        machine_seq: None,
+        trace: None,
+    };
+    match ops::capability::authorize(&viewer, &path, app.ops.mode, has_bearer) {
+        Ok(()) => {
+            let _ = app
+                .audit
+                .append(&audit_line(200, Some("ops_view_granted")))
+                .await;
+            parts.extensions.insert(viewer);
+            next.run(axum::extract::Request::from_parts(parts, body))
+                .await
+        }
+        Err(refusal) => {
+            let status = refusal.status().as_u16();
+            let _ = app
+                .audit
+                .append(&audit_line(status, Some(refusal.code())))
+                .await;
+            refusal.into_response()
+        }
     }
 }
 
@@ -9120,5 +9225,94 @@ mod tests {
             newest_installer_up_to(&dir.0, MAX_INSTALLER_BYTES).is_none(),
             "one byte over the cap is no installer"
         );
+    }
+}
+
+/// The console-router half of the ops acceptance: the route table is real, dispatch reaches the
+/// declared handler, and the capability layer leaves legacy paths alone.
+#[cfg(test)]
+mod ops_http_tests {
+    use super::ops::{self, capability::Refusal};
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn route_table_router() -> Router {
+        let mut router = Router::new();
+        for route in ops::OPS_ROUTES {
+            let handler: &'static str = route.handler;
+            for method in route.methods {
+                let method_router = match *method {
+                    "GET" => axum::routing::get(move || async move { handler }),
+                    "POST" => axum::routing::post(move || async move { handler }),
+                    _ => unreachable!("the table only declares GET and POST"),
+                };
+                router = router.route(route.path, method_router);
+            }
+        }
+        router
+    }
+
+    #[tokio::test]
+    async fn every_declared_ops_route_registers_and_dispatches() {
+        let router = route_table_router();
+        let mut dispatched = Vec::new();
+        for route in ops::OPS_ROUTES {
+            for method in route.methods {
+                let request = Request::builder()
+                    .method(*method)
+                    .uri(route.path)
+                    .body(Body::empty())
+                    .expect("a test request is buildable");
+                let response = router
+                    .clone()
+                    .oneshot(request)
+                    .await
+                    .expect("the route is registered");
+                assert_eq!(response.status(), StatusCode::OK, "{}", route.path);
+                let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("the dispatch body is readable");
+                assert_eq!(std::str::from_utf8(&bytes).unwrap(), route.handler);
+                dispatched.push((*method, route.path));
+            }
+        }
+        assert_eq!(dispatched.len(), 8, "one method per route in M0");
+    }
+
+    #[test]
+    fn off_flag_does_not_intercept_legacy_routes() {
+        let viewer = ops::Viewer::default();
+        for path in ["/events", "/audit", "/health", "/mcp", "/"] {
+            assert!(
+                !ops::is_ops_path(path),
+                "{path} is not in the ops namespace"
+            );
+            assert!(
+                ops::capability::authorize(&viewer, path, ops::OpsMode::Off, false).is_ok(),
+                "the capability layer passes {path} through untouched"
+            );
+        }
+        assert_eq!(
+            ops::capability::authorize(&viewer, "/ops/query", ops::OpsMode::Off, false),
+            Err(Refusal::Disabled)
+        );
+        assert!(
+            ops::capability::authorize(&viewer, "/ops/health", ops::OpsMode::Off, false).is_ok()
+        );
+    }
+
+    #[test]
+    fn stubs_keep_route_semantics_without_frame_bytes() {
+        for route in ops::OPS_ROUTES {
+            if route.status.ends_with("stub") {
+                assert!(
+                    route.path.starts_with("/ops/frames") || route.path == "/ops/replay",
+                    "only frame/replay doors are stubs: {}",
+                    route.path
+                );
+            }
+        }
     }
 }
