@@ -10,7 +10,7 @@
 //   node scripts/layout-gate.mjs landing/public 390 768 1280
 //
 // Exits 1 on a failure, 2 when no Chromium is found.
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,62 +32,138 @@ const which = (name) => {
   const attempt = spawnSync(name, ["--version"], { stdio: "ignore" });
   return attempt.status === 0 ? name : null;
 };
-const chrome = [
+let chrome = null;
+for (const name of [
   process.env.CHROME,
   "google-chrome",
   "google-chrome-stable",
   "chromium",
   "chromium-browser"
-]
-  .filter(Boolean)
-  .map(which)
-  .find(Boolean);
+].filter(Boolean)) {
+  // Stop at the first hit: probing every candidate starts four spare browsers on an IO-starved host.
+  chrome = which(name);
+  if (chrome) break;
+}
 if (!chrome) {
   console.error("no Chromium found (set CHROME=/path/to/chrome)");
   process.exit(2);
 }
-const profile = mkdtempSync(join(tmpdir(), "console-layout-"));
-const browser = spawn(
-  chrome,
-  [
-    "--headless=new",
-    "--disable-gpu",
-    "--no-sandbox",
-    "--disable-dev-shm-usage",
-    "--hide-scrollbars",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${profile}`,
-    "about:blank"
-  ],
-  { stdio: ["ignore", "ignore", "pipe"] }
-);
-let browserError = "";
-browser.stderr.on("data", (chunk) => {
-  browserError += chunk.toString();
-  if (browserError.length > 4000) browserError = browserError.slice(-4000);
-});
-
+// Chrome on a loaded host (or one noisy about D-Bus) can take much longer than 15 s to publish
+// DevToolsActivePort, and a single cold start can fail outright. Wait up to READY_TIMEOUT_MS, then
+// respawn once with a fresh profile before declaring startup broken. Both the wait and the retry
+// stay bounded, and the failure path prints why instead of a bare timeout.
+const configuredTimeout = Number(process.env.LAYOUT_GATE_READY_TIMEOUT_MS);
+const READY_TIMEOUT_MS =
+  Number.isFinite(configuredTimeout) && configuredTimeout >= 1000 ? configuredTimeout : 40_000;
+const READY_POLL_MS = 100;
+const MAX_LAUNCHES = 2;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function debugPort() {
-  for (let attempt = 0; attempt < 150; attempt += 1) {
-    try {
-      const text = await import("node:fs").then((fs) =>
-        fs.readFileSync(join(profile, "DevToolsActivePort"), "utf8")
-      );
-      return Number(text.split("\n")[0]);
-    } catch {
-      await sleep(100);
-    }
-  }
-  console.error("the browser never opened its debugging port");
-  console.error(`chrome: ${chrome} exit=${browser.exitCode ?? "running"}`);
-  if (browserError.trim()) console.error(browserError.trim().slice(-1500));
-  process.exit(2);
+function launchBrowser() {
+  // Fresh profile per launch: a stale DevToolsActivePort from a dead Chrome is worse than no port.
+  const profile = mkdtempSync(join(tmpdir(), "console-layout-"));
+  const browser = spawn(
+    chrome,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--hide-scrollbars",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "about:blank"
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] }
+  );
+  let stderr = "";
+  browser.stderr.on("data", (chunk) => {
+    stderr = (stderr + chunk.toString()).slice(-4000);
+  });
+  browser.on("error", (error) => {
+    stderr = (`${stderr}\nspawn error: ${error.message}`).slice(-4000);
+  });
+  return { browser, profile, stderr: () => stderr };
 }
 
-const port = await debugPort();
-const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+function startupDiagnostics(session, label, waitedMs) {
+  const portFile = join(session.profile, "DevToolsActivePort");
+  let portState;
+  try {
+    portState = `present ${JSON.stringify(readFileSync(portFile, "utf8").slice(0, 120))}`;
+  } catch (error) {
+    portState = `absent (${error.code})`;
+  }
+  const exit = session.browser.exitCode ?? session.browser.signalCode ?? "running";
+  console.error(
+    `[layout-gate] ${label}: waited ${waitedMs}ms; chrome ${chrome} exit=${exit}; ` +
+      `DevToolsActivePort ${portState}; profile ${session.profile}; ` +
+      `DBUS_SESSION_BUS_ADDRESS=${process.env.DBUS_SESSION_BUS_ADDRESS || "(unset)"}; ` +
+      `XDG_RUNTIME_DIR=${process.env.XDG_RUNTIME_DIR || "(unset)"}`
+  );
+  console.error(
+    `[layout-gate] ${label}: chrome stderr tail:\n${session.stderr().trim().slice(-1500) || "(empty)"}`
+  );
+}
+
+async function waitForPort(session, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const text = readFileSync(join(session.profile, "DevToolsActivePort"), "utf8");
+      const port = Number(text.split("\n")[0]);
+      if (Number.isInteger(port) && port > 0) return port;
+    } catch {
+      // Not published yet, or the profile directory is still being created.
+    }
+    if (session.browser.exitCode !== null || session.browser.signalCode !== null) break;
+    await sleep(READY_POLL_MS);
+  }
+  return null;
+}
+
+let session;
+let port = null;
+for (let attempt = 1; attempt <= MAX_LAUNCHES; attempt += 1) {
+  session = launchBrowser();
+  const started = Date.now();
+  port = await waitForPort(session, READY_TIMEOUT_MS);
+  if (port !== null) break;
+  const waited = Date.now() - started;
+  startupDiagnostics(session, `startup attempt ${attempt}/${MAX_LAUNCHES} failed`, waited);
+  session.browser.kill();
+  try {
+    rmSync(session.profile, { recursive: true, force: true });
+  } catch {
+    // A profile Chrome still holds is the operating system's to clean up.
+  }
+  if (attempt < MAX_LAUNCHES) {
+    console.error("[layout-gate] respawning Chrome once with a fresh profile...");
+  }
+}
+if (port === null) {
+  console.error("the browser never opened its debugging port");
+  process.exit(2);
+}
+const browser = session.browser;
+const profile = session.profile;
+
+// The port file can precede the HTTP endpoint by a moment; give that endpoint a short bounded
+// chance before turning a startup race into a failure.
+let targets;
+for (let attempt = 1; attempt <= 10; attempt += 1) {
+  try {
+    targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    break;
+  } catch (error) {
+    if (attempt === 10) {
+      startupDiagnostics(session, `DevTools HTTP ${port}/json/list unreachable`, attempt * READY_POLL_MS);
+      console.error(`fetch: ${error}`);
+      process.exit(2);
+    }
+    await sleep(READY_POLL_MS);
+  }
+}
 const page = targets.find((target) => target.type === "page");
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((resolve, reject) => {
