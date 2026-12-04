@@ -1,0 +1,205 @@
+# Device browser: pack, discovery, and diagnostics
+
+This is the operator/developer reference for the device's `browser.*` capability. The browser runs **on
+the device**, not in the console: the Rust device process starts a headless Chromium and drives it over the
+Chrome DevTools Protocol (CDP) with a hand-rolled WebSocket/JSON-RPC client — no Playwright or Puppeteer,
+no Node runtime. Release notes and the visible-vs-headless default live in
+[RELEASE.md](../RELEASE.md) (sections "The browser comes from the installer" and "The browser is
+headless unless someone asks to watch").
+
+**Scope of this document:** what ships today is the installer-bundled browser pack plus the single-process
+CDP path in [`browser.rs`](../../device/device/src/capabilities/browser.rs). The separate Rust broker /
+sidecar lifecycle work is **PENDING — not shipped** (see the last section). Do not plan operations around
+it yet.
+
+## 1. Managed pack layout
+
+The supported browser is the product's own pinned Chromium, installed by the setup under the device's
+install root:
+
+```
+<install>/browser/current/
+    chrome-headless-shell.exe     # Windows pack (Chrome for Testing headless shell)
+    ...                           # the rest of the unpacked archive
+```
+
+`discover_chrome` resolves the pack as `<install>/browser/current` and accepts, in this order of file
+names: `chrome-headless-shell.exe`, `chrome.exe`, `chrome-headless-shell`, `chrome`, `Chromium`. The first
+existing file wins; both spellings are probed on every platform so the same resolver serves Windows,
+Linux, and macOS. The NSIS installer writes the pack with `SetOutPath "$INSTDIR\browser\current"` and
+`File /r "${BROWSER_SOURCE}\*"` under `!ifdef BROWSER_SOURCE`
+([`summrise.nsi`](../../device/installer/summrise.nsi)). The installer preserves `current` across
+upgrades; a missing pack is a fallback, not a fatal install error.
+
+The pack is `chrome-headless-shell`: same Blink/V8 and CDP as full Chrome, no UI. That matters in a
+Windows service session, where a regular browser can start and then exit instead of opening its
+debugger endpoint.
+
+## 2. Pack provenance and size
+
+The CI installer **always** carries the pack. The workflow's `prepare browser pack` step
+([`installer.yml`](../../.github/workflows/installer.yml), `BROWSER_PACK_*`) downloads the pinned zip,
+verifies its SHA-256 and **throws on mismatch** (fail closed), extracts `chrome-headless-shell-win64`,
+asserts `chrome-headless-shell.exe` exists, and records version/sha/bytes/path as a build-manifest line.
+The real makensis call passes the extracted directory as `-DBROWSER_SOURCE`.
+
+| Item | Value |
+|---|---|
+| Binary | Chrome for Testing `chrome-headless-shell`, Win64 |
+| Version | `158.0.8120.0` |
+| Source zip | `https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8120.0/win64/chrome-headless-shell-win64.zip` |
+| SHA-256 | `1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736` |
+
+**Size consequence:** budget **~+100 MB** on the setup. Measured on 0.3.254: 100,152,244 B with the
+pack versus ~6.8 MB without; about 326 MB installed. Chrome for Testing is Chrome-branded and used for
+the internal canary; a public distribution should substitute a redistributable Chromium build. The
+runtime contract does not change — a headless Chromium with CDP under `browser/current`.
+
+The P0 pack pipeline landed on `main` as `2094257e` (`build(installer): always carry the pinned
+headless-shell browser pack`); the local build/hash/unzip dry run and the fail-closed check are recorded
+in `.superpowers/sdd/round36-release/browser-pack-pipeline.md` and
+`integrate-browser-pack.md` in the working tree.
+
+## 3. Install paths
+
+### CI-built installer (the supported path)
+
+Run the channel-qualified setup as an administrator, for example:
+
+```powershell
+SummriseSetup-0.3.254-canary.exe /S /D=C:\SummriseInstall
+```
+
+Every CI-built setup is the clean-machine story: the pack is already inside the installer's LZMA
+payload, so no separate browser download or system Chrome is required. Verify after install that
+`C:\SummriseInstall\browser\current\chrome-headless-shell.exe` exists and that the device answers
+`/api/health`.
+
+### Unix / hand-seeded pack
+
+The repository ships [`scripts/install-browser-pack.sh`](../../scripts/install-browser-pack.sh) for a
+Linux/macOS device or a developer machine:
+
+```bash
+scripts/install-browser-pack.sh \
+  --archive /path/to/chrome-headless-shell-linux64.zip \
+  --install-dir /opt/summrise
+```
+
+It requires an absolute `--install-dir` and `unzip`, unpacks into a temporary directory first (a
+truncated download must not destroy the working pack), prefers `chrome-headless-shell` over `chrome`,
+`chmod +x` the executable, replaces `<install-dir>/browser/current`, and prints a
+`BROWSER_PACK_INSTALLED path=... executable=... size=...` line. **The script does not verify the
+archive's hash** — check it yourself against the pin in §2 before installing. On Windows, a hand-seeded
+pack is simply the extracted directory placed at `<install>\browser\current`.
+
+A setup built by hand without `BROWSER_SOURCE` is still small and still works, but it falls back to a
+system browser (§4–§7). That is a developer's own-machine path, not a supported clean-machine install.
+
+## 4. Discovery order
+
+`discover_chrome` picks exactly one executable, in this order:
+
+1. **`SUMMRISE_CHROME`**, but only when it names an existing file. A stale value falls through, so an
+   operator's shell variable cannot hide an installed browser.
+2. **The managed pack** at `<install>/browser/current` (when the device knows its install root).
+3. **System candidates**, first existing file wins:
+
+   - Linux: `/usr/bin/google-chrome`, `/usr/bin/google-chrome-stable`, `/usr/bin/chromium`,
+     `/usr/bin/chromium-browser`, `/snap/bin/chromium`
+   - macOS: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`,
+     `/Applications/Chromium.app/Contents/MacOS/Chromium`
+   - Windows: `C:\Program Files\Google\Chrome\Application\chrome.exe`,
+     `C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+     `C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+     `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
+
+All candidate paths are listed for all platforms; a path for another OS simply costs one `is_file`.
+Edge is a candidate because it is Chromium (same flags and CDP) and Windows 11 ships it without Chrome —
+a machine with only Edge used to answer `ChromeNotFound`, which was a missing *candidate*, not a missing
+browser.
+
+### `SUMMRISE_CHROME` semantics
+
+It is a development override holding the **full path to the executable** (not a directory, not an
+argument string). It wins over the managed pack only if the file exists; otherwise discovery silently
+continues to the pack and system candidates. It is read from the process environment **at process
+start**, and it is not an allowlist or a production configuration mechanism.
+
+```powershell
+# on the device, as an administrator
+[Environment]::SetEnvironmentVariable('SUMMRISE_CHROME', 'C:\Chromium\chrome-win\chrome.exe', 'Machine')
+sc stop SummriseLaunch
+sc start SummriseLaunch
+```
+
+Two measured traps:
+
+* The service is **`SummriseLaunch`**, not `SummriseDevice`. Stopping the wrong name is a silent no-op and
+  looks like "the variable did not take".
+* The **launcher must be restarted**: it spawns the app, and the child inherits the launcher's
+  environment. Restarting only the app re-reads nothing.
+
+`SUMMRISE_BROWSER_VISIBLE=1` is a separate switch: any value except `0` asks for a visible browser in the
+operator's session and falls back to headless if the helper cannot start it. The default stays headless.
+
+## 5. Health and failure classes
+
+There is no browser-specific block in `/api/health` in the shipped build: health answers `ok` for the
+device process even when a browser call will fail. Diagnose a browse failure by making a browser tool
+call (e.g. `browser.open`) and reading the typed error that comes back; the tool's error text is the
+rendered `BrowserError` from [`browser.rs`](../../device/device/src/capabilities/browser.rs).
+
+| Class | What it means | Error text |
+|---|---|---|
+| `ChromeNotFound` | Neither `SUMMRISE_CHROME` nor any conventional path named an existing executable. The pack is missing *and* there is no system browser. | `no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable` |
+| `Spawn { path, message }` | The executable exists but the OS could not start it. | `cannot start <path>: <message>` |
+| `Launch` (**start failed**) | The process started but did not open its CDP debugger endpoint within the readiness window (also covers a debugger port taken between selection and bind, retried a bounded number of times). | `the browser did not start: <message>` |
+| `Timeout` / `Protocol` / `WebSocket` / `Http` / `Screenshot` / `Io` | The browser answered incorrectly or the command/profile failed after a successful start. | `... did not answer within ... ms`, `... failed: ...`, etc. |
+
+**Windows service-session Edge 1002.** Measured on `DESKTOP-14RJCR8`: Edge 156 exits **1002** when a
+SYSTEM service launches it headless, even with `--no-sandbox`, while the managed headless shell answers
+immediately. This is a `Launch` / **"browser did not start"** case, **not** `ChromeNotFound` — the
+executable was found. The remedy is to install the CI-built pack (or seed `<install>/browser/current`),
+not to keep pointing `SUMMRISE_CHROME` at Edge and adding flags.
+
+Triage order:
+
+1. Confirm the install root and that `browser/current/<executable>` exists (§1).
+2. Confirm `SUMMRISE_CHROME` is not set at **Machine** level to a stale/unsuitable executable; restart
+   `SummriseLaunch` after any change (§4).
+3. Call a browser tool and read the class from its error text; `ChromeNotFound` means provision a pack,
+   "did not start" means the chosen binary cannot serve CDP from the service session.
+4. Check the device's process tree and logs for a browser child that exited; clean-profile/retry logic
+   already handles a port race and stale profile locks boundedly.
+
+## 6. Without a pack: fallback and clean-machine recommendation
+
+A packless (hand-built) setup discovers a system Chrome, then Chromium, then Edge; with
+`SUMMRISE_CHROME` set, that override wins. This path works on a developer's desktop with a usable Chrome
+and is convenient for debugging, but it is **not** the clean-machine story: on a Windows device whose
+only browser is Edge, a SYSTEM service gets exit 1002 and `browser did not start` instead of a working
+capability.
+
+**Recommendation:** deploy the CI-built installer (pack always bundled), keep `<install>/browser/current`
+intact across upgrades, leave `SUMMRISE_CHROME` unset in production, and treat a missing pack as an
+install defect rather than relying on whatever browser happens to be on the machine. For an offline or
+Unix device, seed the pack with `scripts/install-browser-pack.sh` after verifying the archive hash.
+
+## 7. PENDING — not shipped
+
+The following are **proposals / in-flight work only**; none of it is available in the shipped build, and
+this document does not claim operational support for it:
+
+* A separate Rust `summrise-browse` broker sidecar that owns browser lifecycle and gives each MCP
+  session its own `BrowserContext` on one long-lived headless shell, with idle (60 s) and hard (15 min)
+  deadlines, a 1 GB OS-enforced limit (Windows Job Object / Linux cgroup v2), one crash restart, and a
+  per-boot loopback token (`SUMMRISE_BROWSE_BROKER` / `SUMMRISE_BROWSE_TOKEN`).
+* A `browse` block on `/api/health` (`state`, `pid`, `rss_mb`, `contexts`, `pages`, `last_error`) and
+  `browser_pack_missing` / `browse_*` journal diagnostics.
+* Layered routing (`browse.fetch` / `browse.read` / session tools / `browse.attach`) with a11y snapshots
+  as the default response.
+
+The design is in `.superpowers/sdd/round36-release/browse-design-v2.md`; the adapter implementation
+exists in an isolated worktree (`0fa009f`, flag default `off`, not on `main`). Until it lands, the
+shipped behavior is the one described in §1–§6.
