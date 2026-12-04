@@ -236,6 +236,12 @@ fn router_with_browser(
         // panel token in its meta tag and the streaming route requires that token in a header.
         .route("/activity", get(activity_page))
         .route("/api/activity", get(activity_api))
+        // M0's device-side read seam. `/journal/read` is the loopback-local bounded view of this
+        // boot's journal (the console's own relay route stays M0-T4's); `/ops/frame` is a thin
+        // delegate that reports the E6 empty state until M1 fills the frame channel. Both use the
+        // same loopback + panel-token gate as the transcript, and neither changes a legacy answer.
+        .route("/journal/read", get(journal_read_api))
+        .route("/ops/frame", get(ops_frame))
         // The rendered page has no script for enrollment, so the form posts here. The redirect
         // carries the outcome; the page renders it as a banner on the next GET.
         .route("/panel/enroll", post(enroll_from_panel_form))
@@ -847,14 +853,217 @@ async fn activity_api(
         .unwrap_or(activity::DEFAULT_LIMIT as u64)
         .clamp(1, activity::MAX_ROWS as u64) as usize;
 
-    Json(activity::page_of(
-        &rows,
-        after,
-        limit,
-        facts.boot,
-        facts.truncated,
-    ))
-    .into_response()
+    let page = activity::page_of(&rows, after, limit, facts.boot, facts.truncated);
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        ops_wire_json(&page, ops_stream_enabled()),
+    )
+        .into_response()
+}
+
+/// `SUMMRISE_OPS_STREAM` is the single staged switch. Only the literal `on` opens it; unset,
+/// empty, `off`, `OFF` and `shadow` all keep the legacy shape.
+fn ops_stream_from(value: Option<&str>) -> bool {
+    value == Some("on")
+}
+
+fn ops_stream_enabled() -> bool {
+    ops_stream_from(std::env::var("SUMMRISE_OPS_STREAM").ok().as_deref())
+}
+
+/// The wire page mirrors `ActivityPage`'s declaration order exactly, so the `off` answer is the
+/// same byte string the route produced before M0 — not merely the same JSON with sorted keys.
+#[derive(Serialize)]
+struct OpsWirePage<'a> {
+    rows: Vec<OpsWireRow<'a>>,
+    next: u64,
+    more: bool,
+    counts: &'a activity::GroupCounts,
+}
+
+/// The pre-M0 row, followed by T1's four optional keys. `off` supplies `None` for all four, so
+/// `skip_serializing_if` removes them and the preceding 22 fields serialize in their old order.
+#[derive(Serialize)]
+struct OpsWireRow<'a> {
+    id: u64,
+    seq: u64,
+    end_seq: Option<u64>,
+    at_ms: u64,
+    time: &'a str,
+    started: &'a str,
+    duration_ms: u64,
+    running: bool,
+    tool: &'a str,
+    verb: &'a str,
+    group: &'a str,
+    decision: &'a str,
+    status: &'a str,
+    failed: bool,
+    caller: &'a str,
+    args: &'a str,
+    outcome: &'a str,
+    error: &'a str,
+    run_id: &'a str,
+    session: &'a str,
+    turn: bool,
+    turn_label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    txn: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor: Option<&'a activity::ActivityRowActor>,
+}
+
+/// Project one bounded activity page onto the wire. Only the four optional keys differ between
+/// the two stages; every other field keeps its name, order, and value.
+fn ops_wire_json(page: &activity::ActivityPage, ops_stream: bool) -> String {
+    let wire = OpsWirePage {
+        rows: page
+            .rows
+            .iter()
+            .map(|row| OpsWireRow {
+                id: row.id,
+                seq: row.seq,
+                end_seq: row.end_seq,
+                at_ms: row.at_ms,
+                time: &row.time,
+                started: &row.started,
+                duration_ms: row.duration_ms,
+                running: row.running,
+                tool: &row.tool,
+                verb: &row.verb,
+                group: &row.group,
+                decision: &row.decision,
+                status: &row.status,
+                failed: row.failed,
+                caller: &row.caller,
+                args: &row.args,
+                outcome: &row.outcome,
+                error: &row.error,
+                run_id: &row.run_id,
+                session: &row.session,
+                turn: row.turn,
+                turn_label: &row.turn_label,
+                run: if ops_stream { row.run.as_deref() } else { None },
+                call: if ops_stream {
+                    row.call.as_deref()
+                } else {
+                    None
+                },
+                txn: if ops_stream { row.txn.as_deref() } else { None },
+                actor: if ops_stream { row.actor.as_ref() } else { None },
+            })
+            .collect(),
+        next: page.next,
+        more: page.more,
+        counts: &page.counts,
+    };
+    serde_json::to_string(&wire).expect("an activity page serializes")
+}
+
+/// The device-local journal window's query: a positive `before` sequence and a bounded `limit`.
+///
+/// Both are strings so a malformed value is this API's JSON refusal, not axum's plain-text query
+/// rejection. The MCP `journal.read` the console relays takes the same two numbers; no new
+/// transport is introduced here, and the console's `/journal/read` remains M0-T4's file.
+#[derive(Deserialize)]
+struct JournalReadQuery {
+    before: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /journal/read?before=<seq>&limit=<n>`: this boot's bounded journal rows.
+///
+/// Loopback plus this boot's panel token, like `/api/activity`. The cap is 200 rows, a missing
+/// limit asks for 50, and `before` is the exclusive cursor of a row already drawn. The answer is
+/// the capability's own window document (`journal`, `oldest_seq`, `last_seq`, `rows`, `more`),
+/// relayed unchanged when the gate is off. With the gate on, the canonical `call` join key is
+/// also emitted from the row's own `trace` — additive, never inferred from a payload value.
+async fn journal_read_api(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<JournalReadQuery>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+    let limit = match query.limit.as_deref() {
+        None => 50,
+        Some(text) => match text.parse::<usize>() {
+            Ok(limit) if (1..=200).contains(&limit) => limit,
+            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_limit", None),
+        },
+    };
+    let before = match query.before.as_deref() {
+        None => None,
+        Some(text) => match text.parse::<u64>() {
+            Ok(seq) if seq > 0 => Some(seq),
+            _ => return error_response(StatusCode::BAD_REQUEST, "invalid_before", None),
+        },
+    };
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("limit".to_owned(), serde_json::json!(limit));
+    if let Some(before) = before {
+        arguments.insert("before_seq".to_owned(), serde_json::json!(before));
+    }
+    let text =
+        match crate::capabilities::journal::call("journal.read", arguments, app.bus.as_deref()) {
+            Ok(text) => text,
+            Err(_) => {
+                // The capability's refusals never echo caller bytes; neither does this one.
+                return error_response(StatusCode::BAD_REQUEST, "journal_read_refused", None);
+            }
+        };
+    let mut window: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(window) => window,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "journal_read_refused", None),
+    };
+    if ops_stream_enabled() {
+        if let Some(rows) = window
+            .get_mut("rows")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for row in rows.iter_mut() {
+                if row.get("call").is_none() {
+                    if let Some(call) = row.get("trace").and_then(serde_json::Value::as_str) {
+                        row["call"] = serde_json::json!(call);
+                    }
+                }
+            }
+        }
+    }
+    Json(window).into_response()
+}
+
+/// `GET /ops/frame`: the frame seam M1 will delegate to. In M0 there is no managed Chrome and no
+/// frame transport, so the route exists and dispatches to the closed E6 empty state only. It never
+/// touches a legacy route's answer, and it is gated exactly like the other device-local reads.
+async fn ops_frame(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+    let (code, label) = activity::EMPTY_STATE_KEYS[5];
+    error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "E6-no-managed-chrome",
+        Some(format!(
+            "{code} {label}: the ops frame channel opens in M1, not in M0"
+        )),
+    )
 }
 
 /// `GET /api/panel/workspace?session=<id|machine>&limit=<n>`: the AI workspace's JSON projection.
@@ -12819,5 +13028,283 @@ mod tests {
                 "{path} carries its marker"
             );
         }
+    }
+
+    // ---- M0-T2: device ops read seam ----
+
+    /// The env gate is process-wide; the tests that flip it hold this async lock for the whole
+    /// window, so no synchronous guard is held across a request's await.
+    static OPS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct OpsEnvGuard;
+
+    impl Drop for OpsEnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("SUMMRISE_OPS_STREAM");
+        }
+    }
+
+    #[test]
+    fn ops_stream_opens_only_on_the_literal_on_and_e6_is_closed() {
+        assert!(ops_stream_from(Some("on")));
+        for value in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("OFF"),
+            Some("shadow"),
+            Some("1"),
+        ] {
+            assert!(!ops_stream_from(value), "{value:?} must keep legacy bytes");
+        }
+        let (code, label) = activity::EMPTY_STATE_KEYS[5];
+        assert_eq!(format!("{code}-{label}"), "E6-no-managed-chrome");
+    }
+
+    /// The four keys T1 added; with the gate off they must be absent from every row.
+    const OPS_ROW_KEYS: [&str; 4] = ["run", "call", "txn", "actor"];
+
+    #[test]
+    fn the_off_projection_removes_only_the_four_additive_row_keys() {
+        let at = 1_761_566_401_000;
+        let traced = [
+            call_begin(1, at, "runs.exec", Some("echo one")),
+            call_end(1, at + 100, true, Some("run-1")),
+        ];
+        let mut stamped = traced.clone();
+        stamped[0]["run"] = json!("device-1:panel:1:1");
+        stamped[0]["call"] = json!("call-1");
+        stamped[0]["txn"] = json!("txn-1");
+        stamped[0]["token_id"] = json!("token-1");
+
+        let page = |lines: &[Value]| {
+            let rows = activity::rows(lines, at + 500, 7);
+            activity::page_of(&rows, None, 50, 7, false)
+        };
+        let on_text = ops_wire_json(&page(&stamped), true);
+        let on: Value = serde_json::from_str(&on_text).expect("on is JSON");
+        let row = &on["rows"][0];
+        assert_eq!(row["run"], json!("device-1:panel:1:1"));
+        assert_eq!(row["call"], json!("call-1"));
+        assert_eq!(row["txn"], json!("txn-1"));
+        assert_eq!(row["actor"]["token_id"], json!("token-1"));
+
+        let off_text = ops_wire_json(&page(&stamped), false);
+        let off: Value = serde_json::from_str(&off_text).expect("off is JSON");
+        let off_row = &off["rows"][0];
+        for key in OPS_ROW_KEYS {
+            assert!(off_row.get(key).is_none(), "off removes {key}: {off}");
+        }
+        // The exact pre-M0 bytes, not just the same JSON with sorted keys: a legacy line of the
+        // same call projects identically with the gate either way, and the off projection of the
+        // traced line equals those bytes.
+        let legacy_text = ops_wire_json(&page(&traced), true);
+        assert_eq!(
+            off_text, legacy_text,
+            "off is byte-identical to the legacy answer"
+        );
+        assert_eq!(
+            ops_wire_json(&page(&traced), false),
+            legacy_text,
+            "a legacy line is unaffected by the gate"
+        );
+        assert_eq!(
+            legacy_text,
+            serde_json::to_string(&page(&traced)).expect("the old serializer"),
+            "the projection keeps the old serializer's field order"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_activity_route_stays_bounded_and_resumes_at_its_cursor() {
+        let _guard = OPS_ENV_LOCK.lock().await;
+        let _env = OpsEnvGuard;
+        std::env::set_var("SUMMRISE_OPS_STREAM", "on");
+
+        let fixture = fixture("ops-activity-bounded", None);
+        let at = 1_761_566_401_000;
+        let mut lines = Vec::new();
+        for id in 1..=3 {
+            let mut begin = call_begin(id, at + id * 1_000, "runs.exec", Some("echo"));
+            begin["call"] = json!(format!("call-{id}"));
+            begin["txn"] = json!("txn-1");
+            lines.push(begin);
+            lines.push(call_end(id, at + id * 1_000 + 100, true, None));
+        }
+        write_audit(&fixture, &lines);
+        let client = client();
+        let server = PanelServer::start(fixture.app()).await;
+        let token = served_token(&client, &server).await;
+        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
+        assert_eq!(status, StatusCode::OK);
+        let boot = page_attribute(&html, "data-boot").expect("the page carries this boot's id");
+        let cursor = |seq: u64| format!("{boot}.{seq}");
+
+        let (status, first) =
+            activity_answer(&client, &server.base_url, &token, &cursor(0), 2).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            first["rows"].as_array().map(Vec::len),
+            Some(2),
+            "limit bounds new begins"
+        );
+        assert_eq!(first["more"], true);
+        assert_eq!(first["rows"][0]["call"], json!("call-1"));
+        assert_eq!(first["rows"][0]["txn"], json!("txn-1"));
+        let next = first["next"].as_u64().expect("the page carries a cursor");
+
+        let (status, second) =
+            activity_answer(&client, &server.base_url, &token, &cursor(next), 2).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = second["rows"].as_array().expect("the resume carries rows");
+        assert!(
+            rows.iter().any(|row| row["call"] == json!("call-3")),
+            "the third begin follows the cursor: {second}"
+        );
+        assert_eq!(
+            rows.last().map(|row| row["call"].clone()),
+            Some(json!("call-3"))
+        );
+        assert_eq!(second["more"], false);
+
+        // A limit beyond the 200 cap is clamped, not refused; a cursor from another boot is a
+        // fresh newest-window read, not an empty answer.
+        let (status, capped) =
+            activity_answer(&client, &server.base_url, &token, &cursor(0), 10_000).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            capped["rows"].as_array().expect("rows").len() <= activity::MAX_ROWS,
+            "the 200-row cap holds"
+        );
+        let stale_boot = boot.parse::<u64>().expect("a decimal boot id") + 1;
+        let (status, stale) = activity_answer(
+            &client,
+            &server.base_url,
+            &token,
+            &format!("{stale_boot}.0"),
+            2,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!stale["rows"].as_array().expect("rows").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_journal_read_seam_is_bounded_pages_and_stays_backward_compatible() {
+        let _guard = OPS_ENV_LOCK.lock().await;
+        let fixture = fixture("ops-journal-read", None);
+        let bus = Arc::new(
+            summrise_bus::Bus::open(fixture.config.data.join("journal"))
+                .expect("the journal opens"),
+        );
+        for (kind, call) in [
+            ("call.started", Some("call-1")),
+            ("call.finished", Some("call-1")),
+        ] {
+            bus.publish_traced(
+                summrise_bus::Plane::Control,
+                kind,
+                None,
+                call,
+                json!({ "tool": "runs.exec", "door": "console", "ok": true }),
+            )
+            .expect("the journal row is published");
+        }
+        bus.publish("device.started", json!({ "port": 18_080 }))
+            .expect("a third, untraced row is published");
+
+        let client = client();
+        let server = PanelServer::start(fixture.app_with_bus(Some(Arc::clone(&bus)))).await;
+        let token = served_token(&client, &server).await;
+        let url = |query: &str| format!("{}/journal/read{query}", server.base_url);
+
+        // Off (the default): the capability's window document is relayed unchanged.
+        let response = client
+            .get(url("?limit=2"))
+            .header("x-summrise-panel", &token)
+            .send()
+            .await
+            .expect("the seam answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let first: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(first["journal"], true);
+        assert_eq!(first["rows"].as_array().map(Vec::len), Some(2));
+        assert_eq!(first["more"], true);
+        assert!(first["rows"][0].get("call").is_none(), "off adds no field");
+        assert!(first["oldest_seq"].as_u64().is_some_and(|seq| seq >= 1));
+
+        let before = first["rows"][1]["seq"].as_u64().expect("a row has a seq");
+        let response = client
+            .get(url(&format!("?before={before}&limit=2")))
+            .header("x-summrise-panel", &token)
+            .send()
+            .await
+            .expect("the older page answers");
+        let older_status = response.status();
+        let older: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(older_status, StatusCode::OK);
+        assert!(
+            older["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .all(|row| row["seq"].as_u64() < Some(before)),
+            "before is an exclusive cursor"
+        );
+
+        for query in ["?limit=0", "?limit=201", "?before=0", "?before=abc"] {
+            let response = client
+                .get(url(query))
+                .header("x-summrise-panel", &token)
+                .send()
+                .await
+                .expect("the refusal answers");
+            let status = response.status();
+            let text = response.text().await.unwrap();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {text}");
+            let error: Value = serde_json::from_str(&text).expect("the refusal is JSON");
+            assert!(error.get("error").is_some(), "{query}: {text}");
+        }
+
+        // On: the canonical `call` key is projected from the row's own trace, additively.
+        std::env::set_var("SUMMRISE_OPS_STREAM", "on");
+        let _env = OpsEnvGuard;
+        let response = client
+            .get(url("?limit=2"))
+            .header("x-summrise-panel", &token)
+            .send()
+            .await
+            .expect("the seam answers");
+        let on: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(on["rows"][0]["call"], on["rows"][0]["trace"]);
+        assert_eq!(on["rows"][0]["type"], first["rows"][0]["type"]);
+    }
+
+    #[tokio::test]
+    async fn the_ops_frame_route_is_registered_and_dispatches_the_e6_empty_state() {
+        let fixture = fixture("ops-frame-route", None);
+        let client = client();
+        let server = PanelServer::start(fixture.app()).await;
+        let token = served_token(&client, &server).await;
+
+        let anonymous = client
+            .get(format!("{}/ops/frame", server.base_url))
+            .send()
+            .await
+            .expect("the route is registered");
+        assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
+
+        let response = client
+            .get(format!("{}/ops/frame", server.base_url))
+            .header("x-summrise-panel", &token)
+            .send()
+            .await
+            .expect("the route dispatches");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(body["error"], json!("E6-no-managed-chrome"));
+        assert!(body["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("no-managed-chrome")));
     }
 }
