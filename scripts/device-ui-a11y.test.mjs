@@ -16,40 +16,59 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
   assert.ok(chrome, 'Chromium is required for serialized DOM capture regression');
   const profile = mkdtempSync(join(process.env.DEVICE_UI_A11Y_TEST_OUT || tmpdir(), 'a11y-capture-'));
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;color:#000;background:#fff;font:13px sans-serif} .secondary,footer{font-size:12px} .secondary *{font-size:inherit}</style></head><body>${markup}</body></html>`;
-  const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+  const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-zygote', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
   const exited = new Promise(resolve => browser.once('exit', resolve));
   let socket, server;
   try {
     const portFile = join(profile, 'DevToolsActivePort');
     // CHROME'S FIRST LAUNCH IS SLOW ON A SHARED RUNNER. The port file appears once the browser
-    // has built its caches, and on a loaded machine that takes far longer than the half second
-    // the old budget allowed; the test then reported a browser that had never started. The
-    // budget is thirty seconds now, and the wait still ends at once if the browser is gone.
-    for (let attempt = 0; attempt < 600 && !existsSync(portFile) && browser.exitCode === null; attempt++) await delay(50);
-    assert.ok(existsSync(portFile), 'Chromium must publish its owned debugging port');
+    // has built its caches, and on an IO-starved machine that can take far longer than the
+    // original half-second budget. Wait up to sixty seconds, back off as the wait grows, and end
+    // at once if the browser is gone; the final error says which of those two things happened.
+    const portDeadline = Date.now() + 60000;
+    for (let attempt = 0; Date.now() < portDeadline && !existsSync(portFile) && browser.exitCode === null; attempt++) {
+      await delay(Math.min(50 * (1 + Math.floor(attempt / 20)), 500));
+    }
+    assert.ok(existsSync(portFile), browser.exitCode === null
+      ? 'Chromium did not publish its owned debugging port within 60s'
+      : `Chromium exited before publishing its debugging port (code ${browser.exitCode})`);
     const port = Number(readFileSync(portFile, 'utf8').split('\n')[0]);
-    // THE PORT FILE IS WRITTEN BEFORE THE HTTP ENDPOINT ACCEPTS, AND THE FIRST LIST CAN COME
-    // BACK WITHOUT A PAGE TARGET. Both are the browser still coming up rather than a broken
-    // browser, so the list is asked for again for a while before it is treated as a failure.
-    let targets = [];
-    for (let attempt = 0; attempt < 20; attempt++) {
+    // THE PORT FILE IS WRITTEN BEFORE THE HTTP ENDPOINT ACCEPTS, AND THE FIRST LIST CAN COME BACK
+    // WITHOUT A PAGE TARGET OR FAIL MID-FETCH ON A LOADED RUNNER. Both are the browser still
+    // coming up, not a broken browser. Retry with bounded backoff up to a deadline, then fail
+    // with one diagnostic instead of leaking a bare `fetch failed` into the test report.
+    const deadline = Date.now() + 30000;
+    let targets = [], listError = null;
+    for (let attempt = 0; Date.now() < deadline; attempt++) {
       try {
         const listed = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })).json();
         targets = Array.isArray(listed) ? listed : [];
-        if (targets.some(t => t.type === 'page')) break;
-      } catch (error) {
-        if (attempt === 19) throw error;
+        if (targets.some(t => t.type === 'page')) { listError = null; break; }
+        listError = 'list contained no page target';
+      } catch {
+        listError = 'DevTools list fetch failed';
       }
-      await delay(250);
+      await delay(Math.min(250 * (attempt + 1), 1000));
     }
     const target = targets.find(t => t.type === 'page');
-    assert.ok(target, 'Chromium must expose its owned page target');
-    socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Chromium websocket did not open')), 5000);
-      socket.onopen = () => { clearTimeout(timer); resolve(); };
-      socket.onerror = () => { clearTimeout(timer); reject(new Error('Chromium websocket failed')); };
-    });
+    assert.ok(target, `Chromium must expose its owned page target (${listError || 'DevTools list deadline exceeded'})`);
+    // Attaching is the other loaded-runner flake: a socket can open late or error once before the
+    // DevTools endpoint settles. Bound the attempts, back off, and keep the final error specific.
+    for (let attempt = 0; !socket; attempt++) {
+      const candidate = new WebSocket(target.webSocketDebuggerUrl);
+      try {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('attach timed out')), 10000);
+          candidate.onopen = () => { clearTimeout(timer); resolve(); };
+          candidate.onerror = () => { clearTimeout(timer); reject(new Error('attach socket error')); };
+        });
+        socket = candidate;
+      } catch (error) {
+        candidate.close();
+        if (attempt >= 2) throw new Error(`Chromium websocket did not attach after 3 attempts (${error.message})`);
+        await delay(250 * (attempt + 1));
+      }
+    }
     let next = 0;
     const pending = new Map();
     socket.onmessage = event => {
@@ -62,7 +81,7 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
     };
     const send = (method, params = {}) => new Promise((resolve, reject) => {
       const id = ++next;
-      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Chromium timed out during ${method}`)); }, 5000);
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Chromium timed out during ${method}`)); }, 10000);
       pending.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify({ id, method, params }));
     });
@@ -345,6 +364,7 @@ test('rejects invalid options instead of weakening checks', () => {
 // ---- A11y gate extension: xterm ANSI contrast, disabled text, card radius, hit areas ----
 // Raw checker inputs. These are fixtures, never a DOM substitute or a rendered-page claim.
 const extLayer = backgroundColor => ({ backgroundColor, backgroundImage: 'none', opacity: 1 });
+const cardCorners = (value = '20px') => ({ topLeft: value, topRight: value, bottomLeft: value, bottomRight: value });
 function extensionFixture() {
   const lightAnsi = {
     black: '#1d1d1f', red: '#a52a22', green: '#146c34', yellow: '#7a4b00',
@@ -362,8 +382,8 @@ function extensionFixture() {
     schemaVersion: 1, scheme,
     terminal: { canvas: scheme === 'light' ? '#ffffff' : '#1e1f22', ansi },
     disabledText: [{ selector: 'button:nth-of-type(1)', color: fg, layers: [extLayer(bg)] }],
-    cardRadii: [{ selector: 'div:nth-of-type(1)', radius: '20px' }],
-    hitAreas: [{ selector: 'button:nth-of-type(1)', width: 80, height: 34 }],
+    cardRadii: [{ key: 'card:0', selector: 'div:nth-of-type(1)', radius: cardCorners() }],
+    hitAreas: [{ selector: 'button:nth-of-type(1)', width: 80, height: 34, hitTested: true, hittable: true }],
   });
   return { light: one('light', lightAnsi, '#737378', '#ffffff'), dark: one('dark', darkAnsi, '#aaaab0', '#3a3a3c') };
 }
@@ -380,6 +400,20 @@ test('a11y extension accepts a well-formed light/dark fixture and reports metric
   assert.ok(all.metrics.minDisabledTextContrast >= 4.5);
   assert.equal(all.metrics.cardRadiusCount, 1);
   assert.equal(all.metrics.minHitDimension, 34);
+  assert.equal(pair.light.cardRadii[0].key, 'card:0');
+  assert.deepEqual(Object.keys(pair.light.cardRadii[0].radius), ['topLeft', 'topRight', 'bottomLeft', 'bottomRight']);
+  assert.equal(pair.light.hitAreas[0].hitTested, true);
+  assert.equal(pair.light.hitAreas[0].hittable, true);
+  // A dark light-scheme canvas passes against the fixed defaults but fails against the
+  // canvas actually rendered, both through the direct check and through the snapshot merger.
+  const darkCanvas = extensionFixture();
+  darkCanvas.light.terminal.canvas = '#1e1f22';
+  assert.equal(has(audit.checkTerminalAnsiContrast(darkCanvas), 'terminal-ansi-contrast'), false);
+  const derived = { lightBackground: darkCanvas.light.terminal.canvas, darkBackground: darkCanvas.dark.terminal.canvas };
+  assert.equal(has(audit.checkTerminalAnsiContrast(darkCanvas, derived), 'terminal-ansi-contrast'), true);
+  const merged = check({ ...snapshot(), a11yExtension: darkCanvas });
+  assert.equal(has(merged, 'terminal-ansi-contrast'), true, 'device snapshot must score ANSI on the captured canvas');
+  assert.ok(merged.metrics.a11yExtension, 'device snapshot must report extension metrics');
 });
 
 test('terminal ANSI check fails on unreadable colors in either scheme and on missing paint', () => {
@@ -402,14 +436,22 @@ test('disabled text check fails below 4.5 and on unsupported paint without echoi
   assert.equal(has(result, 'disabled-text-contrast-unmeasured'), true);
   assert.equal(JSON.stringify(result).includes('secret-value'), false);
   const absent = extensionFixture(); absent.dark.disabledText = [];
-  assert.deepEqual(audit.checkDisabledTextContrast(absent).failures, [], 'absent disabled text is vacuous, not a failure');
+  assert.deepEqual(audit.checkDisabledTextContrast(absent).failures, [], 'absent disabled text stays vacuous by default');
+  assert.equal(has(audit.checkDisabledTextContrast(absent, { minDisabledTextSamples: 1 }), 'disabled-text-evidence'), true);
+  assert.equal(has(audit.checkDisabledTextContrast(extensionFixture(), { minDisabledTextSamples: 1 }), 'disabled-text-evidence'), false);
 });
 
 test('card radius parity fails when schemes disagree or one scheme has no evidence', () => {
-  const mismatch = extensionFixture(); mismatch.dark.cardRadii[0].radius = '12px';
+  const mismatch = extensionFixture(); mismatch.dark.cardRadii[0].radius.topRight = '12px';
   assert.equal(has(audit.checkCardRadiusParity(mismatch), 'card-radius-parity'), true);
   const absent = extensionFixture(); absent.light.cardRadii = [];
   assert.equal(has(audit.checkCardRadiusParity(absent), 'card-radius-evidence'), true);
+  const renumbered = extensionFixture();
+  renumbered.light.cardRadii[0].selector = 'div:nth-of-type(2)';
+  renumbered.dark.cardRadii[0].selector = 'div:nth-of-type(3)';
+  assert.deepEqual(audit.checkCardRadiusParity(renumbered).failures, [], 'stable keys ignore scheme-dependent selector renumbering');
+  const missingKey = extensionFixture(); missingKey.dark.cardRadii[0].key = 'card:1';
+  assert.equal(has(audit.checkCardRadiusParity(missingKey), 'card-radius-parity'), true);
 });
 
 test('hit area check fails below 32px in either dimension', () => {
@@ -419,29 +461,39 @@ test('hit area check fails below 32px in either dimension', () => {
   assert.equal(has(audit.checkHitAreas(narrow), 'hit-area'), true);
   const absent = extensionFixture(); absent.dark.hitAreas = [];
   assert.equal(has(audit.checkHitAreas(absent), 'hit-area-evidence'), true);
+  const occluded = extensionFixture(); occluded.light.hitAreas[0].hittable = false;
+  assert.equal(has(audit.checkHitAreas(occluded), 'hit-area-occluded'), true);
+  assert.equal(has(audit.checkHitAreas(extensionFixture()), 'hit-area-occluded'), false);
 });
 
 test('extension checks fail closed on malformed evidence and invalid options', () => {
   const good = extensionFixture();
   const bad = [null, {}, { light: null }, { ...good, dark: { ...good.dark, captureError: 'failed' } },
-    { ...good, light: { ...good.light, terminal: { canvas: '#fff', ansi: [] } } }];
+    { ...good, light: { ...good.light, terminal: { canvas: '#fff', ansi: [] } } },
+    { ...good, light: { ...good.light, cardRadii: [{ selector: 'div:nth-of-type(1)', radius: cardCorners() }] } },
+    { ...good, dark: { ...good.dark, cardRadii: [{ key: 'card:0', selector: 'div:nth-of-type(1)', radius: { topLeft: '20px' } }] } },
+    { ...good, light: { ...good.light, hitAreas: [{ selector: 'button:nth-of-type(1)', width: 80, height: 34 }] } }];
   for (const name of EXT_CHECKS) for (const input of bad) {
     assert.equal(has(audit[name](input), 'a11y-extension-snapshot'), true, name);
   }
-  for (const options of [null, { minContrast: 0 }, { minContrast: Infinity }, { minHit: null }, { lightBackground: 'secret-value' }]) {
+  for (const options of [null, { minContrast: 0 }, { minContrast: Infinity }, { minHit: null }, { lightBackground: 'secret-value' },
+    { minDisabledTextSamples: -1 }, { minDisabledTextSamples: 1.5 }]) {
     assert.equal(has(audit.checkA11yExtension(good, options), 'options'), true);
   }
 });
 
 test('extension capture serializes into Chromium and reads computed theme facts', async () => {
   const snap = await captureInChrome(
-    '<style>:root{--term-red:#a52a22;--term-bg:#fff}</style><button disabled>Close</button><div class="card">Card</div>',
+    '<style>:root{--term-red:#a52a22;--term-bg:#fff}</style><button disabled>Close</button><button aria-disabled="true">Later</button><div class="card">Card</div>',
     { expression: `(${audit.captureA11yExtensionSnapshot.toString()})()` });
   assert.equal(snap.schemaVersion, 1);
   assert.equal(snap.scheme, 'light');
   assert.equal(snap.terminal.canvas, '#fff');
   assert.equal(snap.terminal.ansi.red, '#a52a22');
-  assert.equal(snap.disabledText.length, 1);
+  assert.equal(snap.disabledText.length, 2, 'both :disabled and [aria-disabled="true"] must be sampled');
   assert.equal(snap.cardRadii.length, 1);
-  assert.equal(snap.hitAreas.length, 1);
+  assert.equal(snap.cardRadii[0].key, 'card:0');
+  assert.deepEqual(Object.keys(snap.cardRadii[0].radius).sort(), ['bottomLeft', 'bottomRight', 'topLeft', 'topRight']);
+  assert.equal(snap.hitAreas.length, 2);
+  assert.ok(snap.hitAreas.every(area => area.hitTested && area.hittable), 'hit boxes must carry a real elementFromPoint result');
 });
