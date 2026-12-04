@@ -19,6 +19,7 @@
 
 mod activity;
 mod activity_contract;
+mod browse;
 mod capabilities;
 mod config;
 mod console;
@@ -55,6 +56,7 @@ mod update_check;
 mod update_source;
 mod updater;
 mod watchdog;
+mod winsys;
 
 use std::ffi::OsString;
 use std::fs;
@@ -109,6 +111,15 @@ async fn main() -> ExitCode {
             }
             Err(error) => {
                 eprintln!("summrise-device: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if args.first().and_then(|argument| argument.to_str()) == Some("--browse-broker") {
+        return match browse::from_args(&args[1..]).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("summrise-device: --browse-broker: {error}");
                 ExitCode::from(2)
             }
         };

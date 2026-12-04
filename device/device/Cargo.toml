@@ -119,6 +119,8 @@ nix = { version = "0.25", default-features = false, features = ["signal", "term"
 # axum builds its services with. `summrise-launch` is a dev-dependency because the sidecar the stager
 # writes is the sidecar the launcher re-verifies; the test parses it with the launcher's own type.
 [dev-dependencies]
+# `tokio::time::pause` drives the browse broker idle/hard-deadline tests on a virtual clock.
+tokio = { version = "1", features = ["test-util"] }
 # The plugin host's scripted launcher is shared by the host's tests and this crate's MCP tests. A
 # dependency's `cfg(test)` is not the app's, so the helper is behind a feature this table enables;
 # `cargo build` does not compile it.

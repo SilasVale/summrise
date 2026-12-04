@@ -29,7 +29,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
@@ -184,6 +185,93 @@ impl KillOnCloseJob {
 impl Drop for KillOnCloseJob {
     fn drop(&mut self) {
         // Closing the last handle is the kill for every member still in the job.
+        // SAFETY: the handle came from CreateJobObjectW and is not used afterwards.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// A Job Object that both owns the child tree and caps its memory.
+///
+/// This is the browse broker's OS-enforced ceiling: `JOB_OBJECT_LIMIT_JOB_MEMORY` covers the whole
+/// tree (browser plus renderers) and `JOB_OBJECT_LIMIT_PROCESS_MEMORY` covers any single member,
+/// while `KILL_ON_JOB_CLOSE` keeps the tree from outliving the broker. An allocation over the cap
+/// fails inside the job, so a runaway page cannot take the device down with it.
+pub struct MemoryLimitedJob(HANDLE);
+
+impl MemoryLimitedJob {
+    /// Create the job, set its limits, and put `pid` in it. `memory_bytes` is a per-process and
+    /// per-job ceiling; the process must still be alive when this is called.
+    pub fn assign(pid: u32, memory_bytes: usize) -> io::Result<MemoryLimitedJob> {
+        // SAFETY: the handle is checked below and closed on every failure path.
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if job == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            | JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.ProcessMemoryLimit = memory_bytes;
+        limits.JobMemoryLimit = memory_bytes;
+        // SAFETY: `limits` is the struct this information class names and `cb` is its exact size.
+        let set = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 {
+            let error = io::Error::last_os_error();
+            // SAFETY: the job was created here and has no members yet.
+            unsafe { CloseHandle(job) };
+            return Err(error);
+        }
+
+        // SAFETY: the handle is checked and closed before returning.
+        let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, pid) };
+        if process == 0 {
+            let error = io::Error::last_os_error();
+            // SAFETY: same job handle as above.
+            unsafe { CloseHandle(job) };
+            return Err(error);
+        }
+        // SAFETY: both handles are live; the job outlives the assignment.
+        let assigned = unsafe { AssignProcessToJobObject(job, process) };
+        let result = if assigned == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        // SAFETY: the process handle is not used afterwards.
+        unsafe { CloseHandle(process) };
+        match result {
+            Ok(()) => Ok(MemoryLimitedJob(job)),
+            Err(error) => {
+                // SAFETY: closing a job with no member is harmless.
+                unsafe { CloseHandle(job) };
+                Err(error)
+            }
+        }
+    }
+
+    /// End every process in the job now, e.g. on idle or hard-lifetime drain.
+    pub fn terminate(&self) -> io::Result<()> {
+        // SAFETY: the handle is live while `self` is.
+        let accepted = unsafe { TerminateJobObject(self.0, 1) };
+        if accepted == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for MemoryLimitedJob {
+    fn drop(&mut self) {
+        // Closing the last handle kills every member still in the job.
         // SAFETY: the handle came from CreateJobObjectW and is not used afterwards.
         unsafe { CloseHandle(self.0) };
     }
