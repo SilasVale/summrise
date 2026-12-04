@@ -94,6 +94,9 @@ pub struct NavigateResult {
 }
 
 impl NavigateResult {
+    /// Production callers in `broker.rs` inspect `download`/`error` directly; this helper is
+    /// only used by the CDP client tests, so keep it out of the non-test binary build.
+    #[cfg(test)]
     pub fn refused(&self) -> bool {
         self.download || self.error.as_deref().is_some_and(|text| !text.is_empty())
     }

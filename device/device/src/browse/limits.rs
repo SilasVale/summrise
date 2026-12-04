@@ -145,8 +145,9 @@ mod tests {
         assert!(cut);
         // The whole response (screenshot plus every other field) is budgeted by
         // MAX_WIRE_BYTES, which is what must fit under the 8 MiB MCP body cap.
-        assert!(MAX_SCREENSHOT_BYTES < MAX_WIRE_BYTES);
-        assert!(MAX_WIRE_BYTES < 8 * 1024 * 1024);
+        // These are relationships between constants, so check them at compile time.
+        const { assert!(MAX_SCREENSHOT_BYTES < MAX_WIRE_BYTES) };
+        const { assert!(MAX_WIRE_BYTES < 8 * 1024 * 1024) };
     }
 
     #[test]

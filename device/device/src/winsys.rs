@@ -153,9 +153,8 @@ where
         }
         Err(error) => return Err(memory_limit_error(&error.to_string())),
     };
-    if group.is_some() {
+    if let Some(group) = group {
         let mut child = direct_command(exe, args, stderr(log_path)?).spawn()?;
-        let group = group.expect("the group was just checked");
         if fs::write(group.join("cgroup.procs"), child.id().to_string()).is_ok() {
             return Ok((child, ProcessGuard::Cgroup(group)));
         }
