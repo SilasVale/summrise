@@ -733,6 +733,10 @@ Two traps, both measured:
   at `chrome-win\chrome.exe`. Do not use the 871 MB Chromium test tree on `DESKTOP-9VH92BJ` as a pack;
   `interactive_ui_tests.exe` alone is 374 MB.
 
+For the full operator/developer reference — pack layout, provenance, install paths, discovery order,
+`SUMMRISE_CHROME` semantics, and failure classes — see
+[docs/operations/device-browser.md](operations/device-browser.md).
+
 ## Onboarding a machine
 
 The path was walked end to end against the live console, from a throwaway data directory so the installed
