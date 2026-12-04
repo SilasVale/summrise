@@ -127,16 +127,17 @@ impl RowSource {
 
 /// The dedup key of one ingested row (master §4.3).
 ///
-/// `Call` is the join key of exactly one call's begin/end pair — never a run or txn container;
-/// one txn holds many calls with different keys. Rows without a call use `boot.seq`, heartbeat
-/// steps, or frame ids.
+/// `Id` is the canonical stable key of master §4.1: a begin and its late end share it, so the pair
+/// collapses in place even when no `trace.call` was minted. `Call` is the join key of exactly one
+/// proxied call — never a run or txn container; one txn holds many calls with different keys.
+/// Other rows use `<source>:<boot>:<seq>` (master §4.3), heartbeat steps, or frame ids.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
 pub(crate) enum DedupKey {
+    Id(String),
     Call(String),
-    /// `boot.seq` is unique across the device boot, so this key joins a device row to the
-    /// console's copy of it; the source stays as provenance, not as part of the key.
     BootSeq {
+        source: &'static str,
         boot: String,
         seq: u64,
     },
@@ -156,6 +157,13 @@ pub(crate) enum DedupKey {
 impl DedupKey {
     /// The key a real row carries, or `None` when joining it would require guessing.
     pub(crate) fn of(row: &Value, source: RowSource) -> Option<Self> {
+        if let Some(id) = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            return Some(DedupKey::Id(id.to_owned()));
+        }
         let call = row
             .get("trace")
             .and_then(|trace| match trace {
@@ -222,7 +230,11 @@ impl DedupKey {
         }
 
         match (boot, seq) {
-            (Some(boot), Some(seq)) => Some(DedupKey::BootSeq { boot, seq }),
+            (Some(boot), Some(seq)) => Some(DedupKey::BootSeq {
+                source: source.as_str(),
+                boot,
+                seq,
+            }),
             (None, Some(seq)) => Some(DedupKey::SourceSeq {
                 source: source.as_str(),
                 seq,
@@ -281,7 +293,7 @@ fn is_outcome(row: &Value) -> bool {
     row.get("type")
         .or_else(|| row.get("kind"))
         .and_then(Value::as_str)
-        .is_some_and(|kind| matches!(kind, "call.finished" | "call.denied" | "ToolEnd"))
+        .is_some_and(|kind| matches!(kind, "call.finished" | "call.denied" | "ToolEnd" | "TxnEnd"))
 }
 
 /// Copy fields the other half proved, without replacing this row's identity or clock.
@@ -1391,7 +1403,7 @@ mod merge_tests {
     }
 
     #[test]
-    fn boot_seq_dedups_rows_without_a_call() {
+    fn boot_seq_dedups_within_a_source() {
         let outcome = merge_rows(&[
             merge_row(
                 RowSource::DeviceAudit,
@@ -1401,10 +1413,17 @@ mod merge_tests {
                 }),
             ),
             merge_row(
+                RowSource::DeviceAudit,
+                Provenance::Recorded,
+                json!({
+                    "boot": "b1", "seq": 7, "type": "StdoutChunk", "note": "same source"
+                }),
+            ),
+            merge_row(
                 RowSource::ConsoleAudit,
                 Provenance::Relayed,
                 json!({
-                    "boot": "b1", "seq": 7, "type": "StdoutChunk", "sentence": "Wrote a chunk"
+                    "boot": "b1", "seq": 7, "type": "StdoutChunk", "sentence": "Console copy"
                 }),
             ),
             merge_row(
@@ -1415,10 +1434,16 @@ mod merge_tests {
                 }),
             ),
         ]);
-        assert_eq!(outcome.rows.len(), 2, "a boot change is a different row");
+        assert_eq!(
+            outcome.rows.len(),
+            3,
+            "master §4.3 keys on <source>:<boot>:<seq>: a boot change or a different source is a different row"
+        );
         assert_eq!(outcome.duplicates, 1);
-        assert_eq!(outcome.rows[0]["sentence"], json!("Wrote a chunk"));
+        assert_eq!(outcome.rows[0]["note"], json!("same source"));
         assert_eq!(outcome.rows[0]["lifecycle"], json!("recorded"));
+        assert_eq!(outcome.rows[1]["sentence"], json!("Console copy"));
+        assert_eq!(outcome.rows[2]["boot"], json!("b2"));
     }
 
     #[test]
@@ -1476,23 +1501,63 @@ mod merge_tests {
     #[test]
     fn source_rank_beats_clock_skew_and_seq_ties_use_the_clock() {
         let mut rows = vec![
-            json!({ "source": "console_audit", "seq": 1, "at_ms": 100 }),
-            json!({ "source": "device_journal", "seq": 2, "at_ms": 9_000 }),
-            json!({ "source": "device_journal", "seq": 1, "at_ms": 9_001 }),
+            json!({ "source": "console_audit", "seq": 1, "at_ms": 100, "id": "console" }),
+            json!({ "source": "device_journal", "seq": 2, "at_ms": 9_000, "id": "dev2" }),
+            json!({ "source": "device_journal", "seq": 1, "at_ms": 9_001, "id": "dev1" }),
+            json!({ "source": "device_journal", "seq": 3, "at_ms": 900, "id": "late" }),
+            json!({ "source": "device_journal", "seq": 3, "at_ms": 100, "id": "early" }),
         ];
         sort_merged(&mut rows);
-        assert_eq!(rows[0]["source"], json!("device_journal"));
+        let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(
-            rows[0]["seq"],
-            json!(1),
-            "within one source, seq comes first"
+            ids,
+            vec!["dev1", "dev2", "early", "late", "console"],
+            "seq orders one source, an equal seq uses that source's clock, and a skewed console clock never reorders"
         );
-        assert_eq!(rows[1]["source"], json!("device_journal"));
-        assert_eq!(rows[1]["seq"], json!(2));
+    }
+
+    #[test]
+    fn an_id_alone_collapses_its_begin_and_late_end() {
+        let outcome = merge_rows(&[
+            merge_row(
+                RowSource::DeviceJournal,
+                Provenance::Recorded,
+                json!({ "id": "e1", "kind": "TxnBegin", "at_ms": 1, "purpose": "work" }),
+            ),
+            merge_row(
+                RowSource::DeviceJournal,
+                Provenance::Recorded,
+                json!({ "id": "e1", "kind": "TxnEnd", "at_ms": 2, "status": "ok" }),
+            ),
+        ]);
+        assert_eq!(outcome.rows.len(), 1, "master §4.1 id is the collapse key");
+        assert_eq!(outcome.unmatched_ends, 0);
+        assert_eq!(outcome.rows[0]["kind"], json!("TxnBegin"));
+        assert_eq!(outcome.rows[0]["status"], json!("ok"));
+    }
+
+    #[test]
+    fn recorded_beats_a_later_relayed_copy_for_truth() {
+        let outcome = merge_rows(&[
+            merge_row(
+                RowSource::ConsoleAudit,
+                Provenance::Relayed,
+                json!({ "trace": { "call": "c1" }, "seq": 10, "sentence": "console copy" }),
+            ),
+            merge_row(
+                RowSource::DeviceJournal,
+                Provenance::Recorded,
+                json!({ "trace": { "call": "c1" }, "seq": 2, "payload": { "ok": true } }),
+            ),
+        ]);
+        assert_eq!(outcome.rows.len(), 1);
+        assert_eq!(outcome.duplicates, 1);
+        assert_eq!(outcome.rows[0]["lifecycle"], json!("recorded"));
+        assert_eq!(outcome.rows[0]["payload"]["ok"], json!(true));
         assert_eq!(
-            rows[2]["source"],
-            json!("console_audit"),
-            "a skewed console clock never reorders"
+            outcome.rows[0]["sentence"],
+            json!("console copy"),
+            "the losing copy enriches the winning row without adding one"
         );
     }
 }
