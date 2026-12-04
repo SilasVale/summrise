@@ -2275,7 +2275,9 @@ mod tests {
         rule.listen = listen.clone();
         let mut config = supervise("tcp");
         config.health.interval_ms = Some(30);
-        config.health.timeout_ms = Some(250);
+        // The test gate is now INSIDE the one real timeout (as a dial would be); give the harness
+        // room under parallel load instead of relying on the old ungated 250 ms window.
+        config.health.timeout_ms = Some(2_000);
         // Four bind steps so a cancel/rebind overlap after a restart is retried rather than
         // leaving the new executor unbound (and the next probe permanently skipped).
         config.backoff_ms = vec![0, 20, 20, 20];
@@ -2374,7 +2376,9 @@ mod tests {
         let listen = format!("127.0.0.1:{}", free_port());
         let mut config = supervise("tcp");
         config.health.interval_ms = Some(30);
-        config.health.timeout_ms = Some(250);
+        // A gated verdict is held across a rebuild; keep it inside the one shared budget long
+        // enough for the test to stamp the new generation's state.
+        config.health.timeout_ms = Some(2_000);
         config.backoff_ms = vec![0];
         config.max_restarts = 1;
         config.health.target = Some("127.0.0.1:8080".into());
@@ -2454,9 +2458,14 @@ mod tests {
             "reconcile must advance the epoch: {old_generation} -> {new_generation}"
         );
 
-        // Release the OLD verdict only after the new generation owns the state. The new prober is
-        // gated too, so it cannot produce a verdict that would mask the stale one's effect.
-        stale.send(false).expect("deliver the stale verdict");
+        // The ONE cancellation select tears the OLD prober's in-flight work down at once, so its
+        // gated verdict is dropped and cannot be delivered: cancellation precedence, not a stale
+        // state mutation. The sibling no-cancel test exercises the generation guard with a verdict
+        // that IS delivered.
+        assert!(
+            stale.send(false).is_err(),
+            "the cancelled generation's probe was dropped with its work"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         let view = fixture.registry.supervision("s");
@@ -2797,25 +2806,168 @@ mod tests {
         assert_eq!(reason.as_str(), "policy");
         assert_ne!(reason, ReasonKind::Unspecified);
     }
+
+    /// B1 review #2: a hand-edited row that omits the optional `health.target` validates with the
+    /// rule's target as the default, so it must be DIALED with that same default — never refused at
+    /// dial as `policy` for "an unparseable endpoint".
+    #[tokio::test]
+    async fn b1_hand_edited_row_without_health_target_is_validated_and_dialed() {
+        use tokio::sync::{mpsc, oneshot};
+
+        let fixture = Fixture::new("b1-default-target");
+        let listen = format!("127.0.0.1:{}", free_port());
+        let mut rule = b1_rule("r", &listen, "127.0.0.1:19999", "127.0.0.1:19999");
+        // The hand edit: the optional field is simply absent from the on-disk row.
+        rule.supervise.as_mut().expect("supervised").health.target = None;
+        save(&fixture.dir.join(FORWARDS_FILE), &[rule]).expect("the hand-edited table is written");
+        let registry = Arc::new(ForwardRegistry::new(&fixture.dir));
+        assert!(
+            !registry.is_blocked("r"),
+            "the defaulted row passes the same validation as an added rule"
+        );
+
+        // Reaching this gate IS the dial: a policy refusal returns before any probe is attempted.
+        let (gate_tx, mut gate_rx) = mpsc::unbounded_channel::<oneshot::Sender<bool>>();
+        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(listen.clone(), gate_tx);
+        registry.reconcile();
+        let verdict = tokio::time::timeout(Duration::from_secs(8), gate_rx.recv())
+            .await
+            .expect("the defaulted row reached the dial instead of a policy refusal")
+            .expect("the gate is live");
+        verdict.send(true).expect("a healthy carried verdict");
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
+        let token = lock(&registry.inner)
+            .supervisors
+            .get("r")
+            .map(|token| token.cancel.clone());
+        if let Some(token) = token {
+            token.cancel();
+        }
+    }
+
+    /// B1 review #1: both probe halves share ONE `timeout_ms` budget and ONE cancellation `select!`.
+    /// Old code awaited two independent timeouts sequentially, so a stuck far host could hold a poll
+    /// for 2× the budget. Here BOTH gates are held without an answer — the stuck-host shape — and a
+    /// single poll must still come back inside one budget with two observed timeout verdicts.
+    #[tokio::test]
+    async fn b1_one_timeout_bounds_both_probe_halves() {
+        use std::time::Instant;
+        use tokio::sync::{mpsc, oneshot};
+
+        let fixture = Fixture::new("b1-one-timeout");
+        let listen = format!("127.0.0.1:{}", free_port());
+        // A DIVERGENT health.target forces the dedicated dial as well as the carried probe.
+        let rule = b1_rule("r", &listen, "127.0.0.1:19999", "127.0.0.1:20000");
+        let mut config = rule.supervise.clone().expect("supervised");
+        config.health.timeout_ms = Some(150);
+
+        let (carried_tx, _carried_rx) = mpsc::unbounded_channel::<oneshot::Sender<bool>>();
+        let (target_tx, _target_rx) = mpsc::unbounded_channel::<oneshot::Sender<ProbeVerdict>>();
+        let carried_slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        carried_slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(listen.clone(), carried_tx);
+        let target_slot = TARGET_PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        target_slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(listen.clone(), target_tx);
+
+        let started = Instant::now();
+        let (carried, target) = probe_both(
+            &config,
+            &rule,
+            &fixture.registry.known_hosts,
+            &Cancel::new(),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        carried_slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
+        target_slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
+
+        assert!(!carried.ok, "the stuck carried half times out");
+        assert_eq!(carried.reason, ReasonKind::Timeout);
+        assert_eq!(
+            target.expect("the divergent target was dialed").reason,
+            ReasonKind::Timeout
+        );
+        assert!(
+            elapsed < Duration::from_millis(240),
+            "one 150 ms budget, not two: {elapsed:?}"
+        );
+    }
+
+    /// B1 review #3: the carried half's reason is carried BY the verdict — an observed event fact —
+    /// not re-derived at the call site from `config.health.kind`.
+    #[tokio::test]
+    async fn b1_carried_failure_reason_is_carried_by_the_verdict() {
+        use tokio::sync::{mpsc, oneshot};
+
+        let fixture = Fixture::new("b1-carried-reason");
+        let listen = format!("127.0.0.1:{}", free_port());
+        let mut rule = b1_rule("r", &listen, "127.0.0.1:19999", "127.0.0.1:19999");
+        rule.supervise.as_mut().expect("supervised").health.kind = Some("http".into());
+        let config = rule.supervise.clone().expect("supervised");
+        let (gate_tx, mut gate_rx) = mpsc::unbounded_channel::<oneshot::Sender<bool>>();
+        let slot = PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(listen.clone(), gate_tx);
+        let answer = tokio::spawn(async move {
+            gate_rx
+                .recv()
+                .await
+                .expect("the carried probe reached the gate")
+                .send(false)
+                .expect("the observed verdict reaches the probe");
+        });
+
+        let (carried, target) = probe_both(
+            &config,
+            &rule,
+            &fixture.registry.known_hosts,
+            &Cancel::new(),
+        )
+        .await;
+        answer.await.expect("the gate answered");
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&listen);
+
+        assert!(!carried.ok);
+        assert_eq!(
+            carried.reason,
+            ReasonKind::ProbeHttp,
+            "the http probe's own failure class travels in the verdict"
+        );
+        assert!(target.is_none(), "an equal target needs no dedicated dial");
+    }
 }
 
-/// One bounded probe through a rule's own tunnel.
-///
-/// Both kinds connect to `listen` (the listener the executor owns) rather than to the far host
-/// directly: a bound listener with a dead SSH hop is exactly the half-dead case this feature
-/// exists for. An http probe sends a literal GET and judges status plus the optional body marker;
-/// a tcp probe requires the carried connection not to close from the far end. The whole thing is
-/// inside ONE `timeout` and ONE cancellation `select!`, so a dead `via` cannot hold the task past
-/// `timeout_ms` and a stop is immediate. Nothing here reads a credential or writes a log line.
-async fn probe_through_tunnel(config: &SuperviseConfig, listen: &str, cancel: &Cancel) -> bool {
-    if cancel.is_cancelled() {
-        return false;
-    }
+/// The carried half's RAW work: connect to `listen` (the listener the executor owns, not the far
+/// host — a bound listener with a dead SSH hop is the half-dead case this feature exists for) and
+/// judge http status/body or a carried tcp stream. NO timeout and NO cancellation `select!` here:
+/// [`probe_both`] composes both halves under ONE budget and ONE `select!`. The returned verdict
+/// carries the reason of the probe that actually ran, so no caller guesses a class from a field.
+async fn carried_work(config: &SuperviseConfig, listen: &str) -> ProbeVerdict {
+    let is_http = config.health.kind.as_deref() == Some("http");
     #[cfg(test)]
     if let Some(verdict) = gated_probe(listen) {
-        return verdict.await.unwrap_or(false);
+        return ProbeVerdict::carried(verdict.await.unwrap_or(false), is_http);
     }
-    let work = async {
+    let ok = async {
         let mut stream = tokio::net::TcpStream::connect(listen).await.ok()?;
         match config.health.kind.as_deref() {
             Some("http") => {
@@ -2859,11 +3011,23 @@ async fn probe_through_tunnel(config: &SuperviseConfig, listen: &str, cancel: &C
                 }
             }
         }
-    };
+    }
+    .await
+    .unwrap_or(false);
+    ProbeVerdict::carried(ok, is_http)
+}
+
+/// Test-only single-half wrapper for the direct timeout/cancel test. Production composes BOTH
+/// halves through [`probe_both`] under one shared budget; this wrapper is never used by a rule.
+#[cfg(test)]
+async fn probe_through_tunnel(config: &SuperviseConfig, listen: &str, cancel: &Cancel) -> bool {
+    if cancel.is_cancelled() {
+        return false;
+    }
     tokio::select! {
         () = cancel.cancelled() => false,
-        verdict = tokio::time::timeout(config.timeout(), work) => {
-            matches!(verdict, Ok(Some(true)))
+        verdict = tokio::time::timeout(config.timeout(), carried_work(config, listen)) => {
+            matches!(verdict, Ok(verdict) if verdict.ok)
         }
     }
 }
@@ -2904,24 +3068,21 @@ async fn gated_target_probe(listen: &str) -> Option<ProbeVerdict> {
     receiver.await.ok()
 }
 
-/// Prove the configured `health.target` by dialing it through ONE bounded `direct-tcpip` channel of
-/// its own, in addition to the carried-listener probe. A divergent target is therefore OBSERVED,
-/// not silently assumed equal to `rule.target`. One SSH connection per probe, inside the same
-/// `timeout_ms` bound and cancellation `select!`; the handle and stream drop on every path.
-async fn probe_health_target(
+/// The dedicated `health.target` half's RAW work: prove a divergent target through its OWN bounded
+/// `direct-tcpip` channel so it is OBSERVED, not silently assumed equal to `rule.target`. NO timeout
+/// and NO cancellation `select!` here: [`probe_both`] supplies both. The handle and stream drop on
+/// every path, including when the shared deadline cancels this work.
+async fn target_work(
     config: &SuperviseConfig,
     rule: &Rule,
     known_hosts: &KnownHosts,
-    cancel: &Cancel,
+    target: &str,
 ) -> ProbeVerdict {
-    if cancel.is_cancelled() {
-        return ProbeVerdict::failure(ReasonKind::Cancelled);
-    }
     #[cfg(test)]
     if let Some(verdict) = gated_target_probe(&rule.listen).await {
         return verdict;
     }
-    let Some(target) = config.health.target.as_deref().and_then(hostport) else {
+    let Some(target) = hostport(target) else {
         return ProbeVerdict::failure(ReasonKind::Unspecified);
     };
     let is_http = config.health.kind.as_deref() == Some("http");
@@ -2987,16 +3148,71 @@ async fn probe_health_target(
             }
         }
     };
+    match work.await {
+        Ok(true) => ProbeVerdict::success(),
+        Ok(false) => ProbeVerdict::carried(false, is_http),
+        Err(reason) => ProbeVerdict::failure(reason),
+    }
+}
+
+/// Test-only single-half wrapper for the direct divergent-target test.
+#[cfg(test)]
+async fn probe_health_target(
+    config: &SuperviseConfig,
+    rule: &Rule,
+    known_hosts: &KnownHosts,
+    cancel: &Cancel,
+) -> ProbeVerdict {
+    if cancel.is_cancelled() {
+        return ProbeVerdict::failure(ReasonKind::Cancelled);
+    }
+    let target = effective_health_target(config, rule);
     tokio::select! {
         () = cancel.cancelled() => ProbeVerdict::failure(ReasonKind::Cancelled),
-        result = tokio::time::timeout(config.timeout(), work) => {
-            match result {
-                Ok(Ok(true)) => ProbeVerdict::success(),
-                Ok(Ok(false)) => ProbeVerdict::carried(false, is_http),
-                Ok(Err(reason)) => ProbeVerdict::failure(reason),
+        polled = tokio::time::timeout(config.timeout(), target_work(config, rule, known_hosts, target)) => {
+            match polled {
+                Ok(verdict) => verdict,
                 Err(_) => ProbeVerdict::failure(ReasonKind::Timeout),
             }
         }
+    }
+}
+
+/// ONE poll's two probe halves under ONE `timeout_ms` budget and ONE cancellation `select!`.
+/// The two works are joined rather than awaited in sequence, so a stuck far host holds the
+/// supervisor for at most one budget — never the 2× that two independent timeouts allowed.
+/// Cancellation wins over any in-flight verdict; each verdict carries its own observed reason.
+async fn probe_both(
+    config: &SuperviseConfig,
+    rule: &Rule,
+    known_hosts: &KnownHosts,
+    cancel: &Cancel,
+) -> (ProbeVerdict, Option<ProbeVerdict>) {
+    let cancelled = ProbeVerdict::failure(ReasonKind::Cancelled);
+    if cancel.is_cancelled() {
+        return (cancelled, Some(cancelled));
+    }
+    let target = effective_health_target(config, rule);
+    let diverged = target != rule.target;
+    let carried = carried_work(config, &rule.listen);
+    let dedicated = async {
+        if diverged {
+            Some(target_work(config, rule, known_hosts, target).await)
+        } else {
+            None
+        }
+    };
+    tokio::select! {
+        () = cancel.cancelled() => (cancelled, Some(cancelled)),
+        polled = tokio::time::timeout(config.timeout(), async {
+            tokio::join!(carried, dedicated)
+        }) => match polled {
+            Ok((carried, dedicated)) => (carried, dedicated),
+            Err(_) => (
+                ProbeVerdict::failure(ReasonKind::Timeout),
+                diverged.then(|| ProbeVerdict::failure(ReasonKind::Timeout)),
+            ),
+        },
     }
 }
 
@@ -3362,36 +3578,7 @@ impl ForwardRegistry {
             // validation. The probe's `health.target` is checked as well as `rule.target`, so a
             // divergent target is refused with the same typed `policy` reason.
             let list = self.allowlist();
-            let health_host = config
-                .health
-                .target
-                .as_deref()
-                .and_then(hostport)
-                .map(|parts| parts.0);
-            let mut endpoints = vec![
-                (hostport(&rule.listen).map(|parts| parts.0), false),
-                (hostport(&rule.target).map(|parts| parts.0), true),
-                (health_host, true),
-            ];
-            let mut refused_host = None;
-            for (host, is_target) in endpoints.drain(..) {
-                match host {
-                    None => {
-                        refused_host = Some("an unparseable endpoint".to_owned());
-                        break;
-                    }
-                    Some(host) if list.refusal(&host, is_target).is_err() => {
-                        refused_host = Some(host);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(host) = refused_host {
-                let message = format!(
-                    "rule \"{}\" names {host} outside the forward allowlist; it is displayed but not dialed",
-                    rule.name
-                );
+            if let Some(message) = endpoint_refusal(&config, &rule, &list) {
                 self.update_supervision(&rule.name, |view| {
                     view.health = ForwardHealth::Failed;
                     view.last_error = Some(message.clone());
@@ -3407,30 +3594,16 @@ impl ForwardRegistry {
                 );
                 return;
             }
-            let carried = probe_through_tunnel(&config, &rule.listen, &stop).await;
-            // A divergent `health.target` is dialed through its OWN bounded channel; when the two
-            // endpoints agree the carried-listener probe already proves the same fact, so no second
-            // connection is spent on every poll.
-            let diverged = config
-                .health
-                .target
-                .as_deref()
-                .is_some_and(|target| target != rule.target);
-            let target_verdict = if diverged {
-                Some(probe_health_target(&config, &rule, &self.known_hosts, &stop).await)
-            } else {
-                None
-            };
+            // ONE budget, ONE cancellation select for BOTH halves: a dead far host cannot consume
+            // two timeouts in sequence. A divergent `health.target` is dialed through its OWN bounded
+            // channel; when the endpoints agree the carried probe already proves the same fact.
+            let (carried, target_verdict) =
+                probe_both(&config, &rule, &self.known_hosts, &stop).await;
+            // The reason is an event fact carried by the probe that observed it — never re-derived
+            // here from a rule field such as `config.health.kind`.
             let (healthy, reason) = match target_verdict {
                 Some(verdict) if !verdict.ok => (false, verdict.reason),
-                _ => (
-                    carried,
-                    if carried {
-                        ReasonKind::None
-                    } else {
-                        probe_reason(&config)
-                    },
-                ),
+                _ => (carried.ok, carried.reason),
             };
             // **THE GENERATION GUARD.** A cancel or a reconcile that arrived while the probe was
             // in flight makes this verdict stale. It must be discarded BEFORE the failure counter
@@ -3796,16 +3969,6 @@ fn health_of(health: ForwardHealth) -> EventHealth {
     }
 }
 
-/// The probe half that produced a failed verdict is OBSERVED from the configured kind: a tcp probe
-/// failed on a carried stream, an http probe failed on status or body. The reason is never derived
-/// from a rule field's absence or from a guess about which failure happened.
-fn probe_reason(config: &SuperviseConfig) -> ReasonKind {
-    match config.health.kind.as_deref() {
-        Some("http") => ReasonKind::ProbeHttp,
-        _ => ReasonKind::ProbeTcp,
-    }
-}
-
 /// Write the table atomically: a sibling first, then a rename.
 fn save(path: &Path, rules: &[Rule]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -3865,6 +4028,42 @@ fn load(path: &Path) -> Vec<Rule> {
     }
 }
 
+/// The ONE normalization of a supervised rule's health target: an absent value means the rule's own
+/// target, exactly as [`SuperviseConfig::validate`] fills it at add time. Load-time validation and
+/// the dial-time recheck both go through here, so a hand-edited row that validates is dialed with
+/// the SAME endpoint instead of being refused as `policy` for a field it never carried.
+fn effective_health_target<'a>(config: &'a SuperviseConfig, rule: &'a Rule) -> &'a str {
+    config.health.target.as_deref().unwrap_or(&rule.target)
+}
+
+/// The ONE endpoint policy check, shared by load-time validation and the dial-time recheck.
+/// `Some(sentence)` means refused; `None` means all three endpoints are permitted. The same
+/// normalization and the same allowlist decide both, so "valid on disk" and "allowed at dial"
+/// cannot disagree.
+fn endpoint_refusal(config: &SuperviseConfig, rule: &Rule, list: &Allowlist) -> Option<String> {
+    let health_host = hostport(effective_health_target(config, rule)).map(|parts| parts.0);
+    let endpoints = [
+        (hostport(&rule.listen).map(|parts| parts.0), false),
+        (hostport(&rule.target).map(|parts| parts.0), true),
+        (health_host, true),
+    ];
+    for (host, is_target) in endpoints {
+        let Some(host) = host else {
+            return Some(format!(
+                "rule \"{}\" must name literal host:port endpoints inside the forward allowlist",
+                rule.name
+            ));
+        };
+        if list.refusal(&host, is_target).is_err() {
+            return Some(format!(
+                "rule \"{}\" names {host}, which is not in the forward allowlist",
+                rule.name
+            ));
+        }
+    }
+    None
+}
+
 /// Re-validate the supervised rows a file handed us. Only supervised product rows are affected: a
 /// legacy row is byte-identical, and an unknown future field inside `supervise` is ignored by serde,
 /// so a newer file still loads. A row that fails is returned with the sentence an operator reads;
@@ -3879,39 +4078,14 @@ fn validate_loaded(rules: &[Rule], data: &Path) -> HashMap<String, String> {
                 return None;
             }
             let mut config = original.clone();
-            if let Err(error) = config.validate(&rule.target, &rule.auth, rule.host_key.as_deref())
-            {
+            if let Err(error) = config.validate(
+                effective_health_target(original, rule),
+                &rule.auth,
+                rule.host_key.as_deref(),
+            ) {
                 return Some((rule.name.clone(), error));
             }
-            let health_host = config
-                .health
-                .target
-                .as_deref()
-                .and_then(hostport)
-                .map(|parts| parts.0);
-            let endpoints = [
-                (hostport(&rule.listen).map(|parts| parts.0), false),
-                (hostport(&rule.target).map(|parts| parts.0), true),
-                (health_host, true),
-            ];
-            for (host, is_target) in endpoints {
-                let Some(host) = host else {
-                    return Some((
-                        rule.name.clone(),
-                        "a supervised rule must name literal host:port endpoints".to_owned(),
-                    ));
-                };
-                if list.refusal(&host, is_target).is_err() {
-                    return Some((
-                        rule.name.clone(),
-                        format!(
-                            "rule \"{}\" names {host}, which is not in the forward allowlist",
-                            rule.name
-                        ),
-                    ));
-                }
-            }
-            None
+            endpoint_refusal(original, rule, &list).map(|error| (rule.name.clone(), error))
         })
         .collect()
 }

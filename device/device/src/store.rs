@@ -982,6 +982,16 @@ fn append_update_event(data: &Path, event: &UpdateEvent<'_>) {
     });
     let mut text = line.to_string();
     text.push('\n');
+    // B1 review #4: the old `create_dir_all(data)` was lost when this routed through
+    // `event_log::append_line`. Restore it so an audit row written before the data directory exists
+    // creates the directory instead of being dropped. Best effort, like the append itself: a disk
+    // failure is loud but never stops the state change this row describes.
+    if let Err(error) = std::fs::create_dir_all(data) {
+        eprintln!(
+            "summrise-device: cannot create the data directory for the update audit: {error}"
+        );
+        return;
+    }
     // B1: the update audit and the forward audit share one process-wide append lock so two writers
     // cannot splice a torn line into the other's row. Rotation stays the audit's own (None).
     let write = crate::event_log::append_line(&data.join("events.jsonl"), &text, None);
@@ -2506,5 +2516,32 @@ mod tests {
             "legacy lines are still readable and unmodified"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// B1 review #4: routing the update audit through `event_log::append_line` lost the old
+    /// `create_dir_all(data)`. A row written before the data directory exists must CREATE it rather
+    /// than dropping the audit line with an `eprintln!`.
+    #[test]
+    fn update_audit_creates_a_missing_data_directory() {
+        let dir = TempDir::new("audit-mkdir");
+        let data = dir.join("not-yet-created").join("data");
+        assert!(!data.exists(), "the fixture has no data directory yet");
+        append_update_event(
+            &data,
+            &UpdateEvent {
+                name: UpdateEventName::Applied,
+                ts_ms: 1234,
+                from: Some("1.0.0"),
+                to: Some("1.0.1"),
+                sha256: None,
+                outcome: UpdateEventOutcome::Applied,
+                reason_kind: ReasonKind::None,
+            },
+        );
+        let text =
+            fs::read_to_string(data.join("events.jsonl")).expect("the audit row was written");
+        let row: serde_json::Value = serde_json::from_str(text.trim()).expect("one JSON row");
+        assert_eq!(row["event"], "update.applied");
+        assert_eq!(row["outcome"], "applied");
     }
 }
