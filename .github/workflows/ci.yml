@@ -194,6 +194,16 @@ jobs:
           mkdir -p "$SUMMRISE_PANEL_DIR"
           cargo test --quiet --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device -- --ignored render_panel_for_review
           node scripts/layout-gate.mjs "$SUMMRISE_PANEL_DIR" 390 1280
+      # The rendered page under test is the one render_panel_for_review produced immediately above,
+      # not a fixture. This gate is intentionally fail-closed (no continue-on-error, no threshold
+      # override): it stays red on any panel whose painted light/dark pair regresses the four
+      # headline a11y checks. The unit a11y step above is unchanged and runs exactly once.
+      - name: the rendered light/dark a11y gate (real Chrome)
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+          SUMMRISE_A11Y_PANEL_DIR: ${{ runner.temp }}/panel-pages
+        run: node --test scripts/device-ui-a11y-rendered.test.mjs
 
       # The device pages and their interactions use the runner's Node and Chrome, like the panel
       # gate above. The ignored Rust test owns its loopback fixture; missing tools fail the gate.

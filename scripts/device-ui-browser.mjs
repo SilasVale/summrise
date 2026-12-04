@@ -960,6 +960,23 @@ async function fulfill(cdp, event, body, status = 200, headers = []) {
 
 async function snapshot(cdp, helper, options) {
   const raw = await cdp.evaluate(`(${helper.captureDeviceUiSnapshot.toString()})(${JSON.stringify(options)})`);
+  // Opt-in: the four headline checks must score the panel the browser actually painted in both
+  // colour schemes. Capture the base snapshot first (so forced-colors/reduced-motion facts are
+  // untouched), then emulate each scheme and serialize the extension helper. The finally always
+  // clears media features, because a leaked preference would tint every later interaction case.
+  if (options.captureA11yPair) {
+    requireThat(typeof helper.captureA11yExtensionSnapshot === 'function', 'a11y extension helper unavailable');
+    const pair = {};
+    try {
+      for (const scheme of ['light', 'dark']) {
+        await cdp.send('Emulation.setEmulatedMedia', { media: 'screen', features: [{ name: 'prefers-color-scheme', value: scheme }] });
+        pair[scheme] = await cdp.evaluate(`(${helper.captureA11yExtensionSnapshot.toString()})()`);
+      }
+    } finally {
+      await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    }
+    raw.a11yExtension = pair;
+  }
   if (process.env.SUMMRISE_A11Y_DUMP) {
     const label = String(options.caseName || cdp.interaction || 'snapshot').replace(/[^a-zA-Z0-9-]/g, '_');
     writeFileSync(`/tmp/a11y-${label}-${options.viewportWidth || 0}-${Date.now()}.json`, JSON.stringify(raw));
@@ -1075,7 +1092,8 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
   requireThat(response.ok, 'Rust fixture manifest unavailable');
   const manifest = validateManifest(await response.json(), baseUrl);
   const helper = await import('./device-ui-a11y.mjs');
-  requireThat(typeof helper.captureDeviceUiSnapshot === 'function' && typeof helper.checkDeviceUiSnapshot === 'function', 'accessibility helper unavailable');
+  requireThat(typeof helper.captureDeviceUiSnapshot === 'function' && typeof helper.checkDeviceUiSnapshot === 'function'
+    && typeof helper.captureA11yExtensionSnapshot === 'function', 'accessibility helper unavailable');
   const semanticHelper = await import('./device-ui-semantic.mjs');
   requireThat(typeof semanticHelper.captureDeviceUiSemanticTree === 'function'
     && typeof semanticHelper.checkDeviceUiSemanticTree === 'function'
@@ -1383,7 +1401,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     requireAudit(await snapshot(cdp, helper, { viewportWidth: 1280, expectedRoute: '/activity' }), 'desktop Activity navigation accessibility check failed');
     await click(cdp, 'aside.local-sidebar > nav.local-nav > a[href="/panel"]');
     await cdp.until(`location.pathname === '/panel' && document.readyState === 'complete'`, 'Panel navigation failed');
-    requireAudit(await snapshot(cdp, helper, { viewportWidth: 1280, expectedRoute: '/panel' }), 'desktop Panel navigation accessibility check failed');
+    requireAudit(await snapshot(cdp, helper, { viewportWidth: 1280, expectedRoute: '/panel', captureA11yPair: true }), 'desktop Panel navigation accessibility check failed');
     // The Session rail lives in the Work view of the flat panel, not the Overview first paint.
     await navigate(cdp, baseUrl + '/panel?view=work');
     const presets = semanticHelper.deviceUiSemanticExpectations;
