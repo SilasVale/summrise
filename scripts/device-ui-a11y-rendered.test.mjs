@@ -203,11 +203,11 @@ after(async () => {
 const eachWidth = fn => WIDTHS.forEach(width => fn(state.width[width], width));
 const checks = result => result.failures.map(failure => failure.check);
 // The phone-width fix cleared the ~120x32 status/CTA link that used to be overlapped at 390px:
-// it is now hit-tested and hittable at both widths. Two pre-existing 358x32 links inside the
-// closed `details.local-mobile-menu > nav` remain occluded at 390 in both schemes (they are also
-// present on base 9a6ac2a0); they are pinned here, not excused. Every other headline check is
-// clean and 1280 has zero failures. Any new or different failure fails the gate.
-const MENU_OCCLUSIONS = 2;
+// it is now hit-tested and hittable at both widths. The two 358x32 links inside the closed
+// `details.local-mobile-menu > nav` were also occluded at 390 in both schemes; hiding the closed
+// nav in panel.rs removed those phantom hit targets, so no menu links are occluded any more.
+// Every headline check is clean and 1280 has zero failures. Any new or different failure fails the gate.
+const MENU_OCCLUSIONS = 0;
 const expectedExtension = width => (width === 390
   ? Array(SCHEMES.length * MENU_OCCLUSIONS).fill('hit-area-occluded') : []);
 
@@ -337,7 +337,7 @@ test('desktop hit targets are unoccluded in both schemes', () => {
   SCHEMES.forEach(scheme => assert.ok(pair[scheme].hitAreas.every(area => area.hittable === true)));
 });
 
-test('mobile status link is hittable and only the pre-existing menu links are occluded', () => {
+test('mobile status link is hittable and no menu links are occluded', () => {
   const { pair } = state.width[390];
   // The ~120x32 status/CTA link (117.6x32 in the real render) was the occlusion the phone fix
   // removed: demand it is measured and hittable in both schemes, never merely absent from the
