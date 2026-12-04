@@ -688,6 +688,97 @@ pub struct ForwardState {
     pub connections: u64,
 }
 
+/// The closed set of reasons a rule's health observation carries on `forward.list`.
+///
+/// **A POLICY GATE IS NOT A DIAL.** An allowlist refusal of the health endpoint is
+/// `health_target_policy`; a refusal that came back from an actual dial keeps that dial's observed
+/// class (`probe_tcp`, `auth`, `host_key`, `transport`, `timeout`, …). Collapsing both into one
+/// generic word would make the wire say "failed" without saying whether a connection was ever
+/// attempted — the gap that forced a second `state.get` read in the console.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HealthReason {
+    #[default]
+    None,
+    Policy,
+    HealthTargetPolicy,
+    ProbeTcp,
+    ProbeHttp,
+    Transport,
+    Auth,
+    HostKey,
+    Timeout,
+    Exhausted,
+    Cancelled,
+    Unspecified,
+}
+
+impl HealthReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Policy => "policy",
+            Self::HealthTargetPolicy => "health_target_policy",
+            Self::ProbeTcp => "probe_tcp",
+            Self::ProbeHttp => "probe_http",
+            Self::Transport => "transport",
+            Self::Auth => "auth",
+            Self::HostKey => "host_key",
+            Self::Timeout => "timeout",
+            Self::Exhausted => "exhausted",
+            Self::Cancelled => "cancelled",
+            Self::Unspecified => "unspecified",
+        }
+    }
+}
+
+impl From<ReasonKind> for HealthReason {
+    /// The observed dial class travels unchanged; only the audit-only `bind` maps to the policy
+    /// word, because a bind refusal is an endpoint gate rather than a dial outcome.
+    fn from(reason: ReasonKind) -> Self {
+        match reason {
+            ReasonKind::None => Self::None,
+            ReasonKind::Bind | ReasonKind::Policy => Self::Policy,
+            ReasonKind::ProbeTcp => Self::ProbeTcp,
+            ReasonKind::ProbeHttp => Self::ProbeHttp,
+            ReasonKind::Transport => Self::Transport,
+            ReasonKind::Auth => Self::Auth,
+            ReasonKind::HostKey => Self::HostKey,
+            ReasonKind::Timeout => Self::Timeout,
+            ReasonKind::Exhausted => Self::Exhausted,
+            ReasonKind::Cancelled => Self::Cancelled,
+            ReasonKind::Unspecified => Self::Unspecified,
+        }
+    }
+}
+
+/// Which endpoint a policy refusal gated, plus the sentence an operator reads. The typed half is
+/// what the wire reports; the sentence stays in `last_error`/`blocked_reason`, never in `reason`.
+struct EndpointRefusal {
+    reason: HealthReason,
+    message: String,
+}
+
+/// The health facts one supervised row's `forward.list` entry carries. `None` means no probe
+/// verdict was observed: a legacy rule, a gated row, or a boot that has not probed yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ForwardHealthView {
+    pub(crate) target: String,
+    pub(crate) state: ForwardHealth,
+    pub(crate) last_probe_ms: Option<u64>,
+    pub(crate) reason: HealthReason,
+}
+
+/// The five additive facts beside the nine legacy keys. Keeping them out of `ForwardState` is
+/// deliberate: `mcp.rs` constructs that struct exhaustively and checks its serialized keys against
+/// both `forward_row` and the console's `ForwardRow`; the B2 facts are an additive wire layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ForwardWireExtras {
+    pub(crate) health: Option<ForwardHealthView>,
+    pub(crate) restarts: u64,
+    pub(crate) supervised: bool,
+    pub(crate) blocked_reason: Option<String>,
+}
+
 /// The supervisor's in-memory view of one rule. It deliberately is NOT a `ForwardState` field:
 /// phase A adds no wire row, no panel field and no state migration, so `forward.list` keeps the
 /// exact shape the console already reads. A legacy rule has no entry here at all.
@@ -696,6 +787,10 @@ struct SupervisionState {
     health: ForwardHealth,
     restarts: u64,
     last_error: Option<String>,
+    /// The observed class of the last verdict, and WHEN it was observed. `None` time means no
+    /// probe ran (a policy gate is refused before any dial), so a gated row cannot claim a time.
+    reason: HealthReason,
+    last_probe_ms: Option<u64>,
     /// B1: the one-row-per-change gate. A poll observes the same tuple every interval; only a NEW
     /// `(event, health, restarts)` earns a line. A generation rebuild forgets the old tuple.
     gate: EmissionGate,
@@ -2434,6 +2529,8 @@ mod tests {
                     health: ForwardHealth::Healthy,
                     restarts: 0,
                     last_error: None,
+                    reason: HealthReason::None,
+                    last_probe_ms: None,
                     gate: EmissionGate::default(),
                 },
             );
@@ -2528,6 +2625,8 @@ mod tests {
                     health: ForwardHealth::Healthy,
                     restarts: 0,
                     last_error: None,
+                    reason: HealthReason::None,
+                    last_probe_ms: None,
                     gate: EmissionGate::default(),
                 },
             );
@@ -2953,6 +3052,169 @@ mod tests {
             "the http probe's own failure class travels in the verdict"
         );
         assert!(target.is_none(), "an equal target needs no dedicated dial");
+    }
+
+    // ---- B2 wire: additive health facts, supervised/blocked, policy vs dial --------------------
+
+    #[test]
+    fn b2_wire_row_keeps_the_nine_keys_and_adds_five() {
+        let state = ForwardState {
+            name: "r".to_owned(),
+            listen: "127.0.0.1:18161".to_owned(),
+            target: "127.0.0.1:18162".to_owned(),
+            via: "u@127.0.0.1:22".to_owned(),
+            listening: true,
+            since_ms: Some(7),
+            last_error: Some("old sentence".to_owned()),
+            attempts: 3,
+            connections: 4,
+        };
+        let legacy = forward_row(state.clone());
+        let old: serde_json::Map<String, Value> = legacy
+            .as_object()
+            .expect("a legacy row is an object")
+            .clone();
+        assert_eq!(old.len(), 9, "the legacy row has nine keys");
+        let enriched = forward_list_row(
+            state,
+            ForwardWireExtras {
+                health: Some(ForwardHealthView {
+                    target: "127.0.0.1:18162".to_owned(),
+                    state: ForwardHealth::Degraded,
+                    last_probe_ms: Some(1234),
+                    reason: HealthReason::ProbeTcp,
+                }),
+                restarts: 2,
+                supervised: true,
+                blocked_reason: None,
+            },
+        );
+        let row = enriched.as_object().expect("an enriched row is an object");
+        for (key, value) in &old {
+            assert_eq!(row.get(key), Some(value), "legacy key {key} is unchanged");
+        }
+        assert_eq!(row.len(), 14, "exactly five additive keys");
+        assert_eq!(row["health"]["target"], "127.0.0.1:18162");
+        assert_eq!(row["health"]["state"], "degraded");
+        assert_eq!(row["health"]["last_probe_ms"], 1234);
+        assert_eq!(row["health"]["reason"], "probe_tcp");
+        assert_eq!(row["restarts"], 2);
+        assert_eq!(row["last_probe_ms"], 1234);
+        assert_eq!(row["supervised"], true);
+        assert!(row["blocked_reason"].is_null());
+    }
+
+    #[test]
+    fn b2_legacy_and_blocked_rows_are_distinct_on_the_wire() {
+        let fixture = Fixture::new("b2-rows");
+        // Legacy: no supervise block at all.
+        let legacy_rule = spec(
+            "legacy",
+            "127.0.0.1:18171",
+            "127.0.0.1:18172",
+            "u@127.0.0.1:22",
+        )
+        .to_rule();
+        // Blocked: a supervised row whose far host fails the allowlist (absent = fail closed).
+        let blocked_rule = b1_rule(
+            "blocked",
+            "127.0.0.1:18173",
+            "10.10.61.83:443",
+            "10.10.61.83:443",
+        );
+        save(
+            &fixture.dir.join(FORWARDS_FILE),
+            &[legacy_rule, blocked_rule],
+        )
+        .expect("the hand-edited table is written");
+        let registry = ForwardRegistry::new(&fixture.dir);
+        let rows = registry.wire_rows();
+        assert_eq!(rows.len(), 2);
+
+        assert_eq!(rows[0]["name"], "legacy");
+        assert_eq!(
+            rows[0]["supervised"], false,
+            "a legacy rule has no supervisor"
+        );
+        assert!(rows[0]["blocked_reason"].is_null());
+        assert!(rows[0]["health"].is_null(), "no probe was ever observed");
+
+        assert_eq!(rows[1]["name"], "blocked");
+        assert_eq!(
+            rows[1]["supervised"], false,
+            "a gated row runs no supervisor"
+        );
+        let reason = rows[1]["blocked_reason"]
+            .as_str()
+            .expect("the validation sentence is on the wire");
+        assert!(
+            reason.contains("allowlist"),
+            "the sentence is the observed one: {reason}"
+        );
+        assert!(rows[1]["health"].is_null(), "a gated row was never dialed");
+    }
+
+    #[test]
+    fn b2_health_target_policy_reason_is_not_a_dial_reason() {
+        let fixture = Fixture::new("b2-reason");
+        let list = Allowlist::load(&fixture.dir);
+        // Rule target is loopback (allowed); the DIVERGENT health target is refused by policy.
+        let rule = b1_rule(
+            "divergent",
+            "127.0.0.1:18181",
+            "127.0.0.1:18182",
+            "10.10.61.83:443",
+        );
+        let config = rule.supervise.clone().expect("supervised");
+        let refusal = endpoint_refusal(&config, &rule, &list).expect("policy refusal");
+        assert_eq!(refusal.reason, HealthReason::HealthTargetPolicy);
+        assert_eq!(refusal.reason.as_str(), "health_target_policy");
+
+        // The rule's OWN target refused by policy is a different class, not the health one.
+        let same = b1_rule(
+            "same",
+            "127.0.0.1:18184",
+            "10.10.61.83:443",
+            "10.10.61.83:443",
+        );
+        let same_config = same.supervise.clone().expect("supervised");
+        let plain = endpoint_refusal(&same_config, &same, &list).expect("policy refusal");
+        assert_eq!(plain.reason, HealthReason::Policy);
+        assert_eq!(plain.reason.as_str(), "policy");
+        assert_ne!(plain.reason, refusal.reason);
+
+        // A dial refusal keeps its OBSERVED class; it is never collapsed into either policy word.
+        let dial_tcp = HealthReason::from(ReasonKind::ProbeTcp);
+        let dial_auth = HealthReason::from(ReasonKind::Auth);
+        assert_eq!(dial_tcp.as_str(), "probe_tcp");
+        assert_eq!(dial_auth.as_str(), "auth");
+        assert_ne!(dial_tcp, refusal.reason);
+        assert_ne!(dial_auth, plain.reason);
+        assert_ne!(dial_tcp, plain.reason);
+    }
+
+    #[test]
+    fn b2_wire_carries_the_observed_reason_and_probe_time() {
+        let fixture = Fixture::new("b2-observed");
+        let rule = b1_rule("r", "127.0.0.1:18191", "127.0.0.1:18192", "127.0.0.1:18193");
+        save(&fixture.dir.join(FORWARDS_FILE), &[rule]).expect("table");
+        let registry = Arc::new(ForwardRegistry::new(&fixture.dir));
+        registry.update_supervision("r", |view| {
+            view.health = ForwardHealth::Degraded;
+            view.restarts = 2;
+            view.reason = HealthReason::from(ReasonKind::ProbeHttp);
+            view.last_probe_ms = Some(4242);
+        });
+        let rows = registry.wire_rows();
+        let row = rows.first().expect("one row");
+        assert_eq!(row["supervised"], true);
+        assert_eq!(row["health"]["state"], "degraded");
+        assert_eq!(row["health"]["target"], "127.0.0.1:18193");
+        assert_eq!(row["health"]["reason"], "probe_http");
+        assert_eq!(row["health"]["last_probe_ms"], 4242);
+        assert_eq!(row["restarts"], 2);
+        assert_eq!(row["last_probe_ms"], 4242);
+        assert!(row["blocked_reason"].is_null());
     }
 }
 
@@ -3578,10 +3840,13 @@ impl ForwardRegistry {
             // validation. The probe's `health.target` is checked as well as `rule.target`, so a
             // divergent target is refused with the same typed `policy` reason.
             let list = self.allowlist();
-            if let Some(message) = endpoint_refusal(&config, &rule, &list) {
+            if let Some(refusal) = endpoint_refusal(&config, &rule, &list) {
                 self.update_supervision(&rule.name, |view| {
                     view.health = ForwardHealth::Failed;
-                    view.last_error = Some(message.clone());
+                    view.last_error = Some(refusal.message.clone());
+                    // The typed class names the gated endpoint; no dial ran, so there is no probe
+                    // time to report. The audit's `policy` word is unchanged for B1 readers.
+                    view.reason = refusal.reason;
                 });
                 let restarts = self.supervision(&rule.name).restarts;
                 self.emit(
@@ -3622,6 +3887,8 @@ impl ForwardRegistry {
                 self.update_supervision(&rule.name, |view| {
                     view.health = ForwardHealth::Healthy;
                     view.last_error = None;
+                    view.reason = HealthReason::None;
+                    view.last_probe_ms = Some(now_ms());
                 });
                 let restarts = self.supervision(&rule.name).restarts;
                 self.emit(
@@ -3644,6 +3911,10 @@ impl ForwardRegistry {
                     "two consecutive health probes failed for rule \"{}\"",
                     rule.name
                 ));
+                // The verdict's OWN class, never re-derived from a rule field. A dial refusal is
+                // reported as the dial's reason, not as a policy word.
+                view.reason = HealthReason::from(reason);
+                view.last_probe_ms = Some(now_ms());
             });
             let restarts = self.supervision(&rule.name).restarts;
             self.emit(
@@ -3660,7 +3931,10 @@ impl ForwardRegistry {
             }
             let after = self.supervision(&rule.name).restarts + 1;
             if !restart_allowed(&config, after) {
-                self.update_supervision(&rule.name, |view| view.health = ForwardHealth::Failed);
+                self.update_supervision(&rule.name, |view| {
+                    view.health = ForwardHealth::Failed;
+                    view.reason = HealthReason::Exhausted;
+                });
                 // Budget exhaustion is the only `failed` row with reason `exhausted`. A cancellation
                 // observed here suppresses it (precedence), leaving only the `stopped` row.
                 self.emit(
@@ -3732,7 +4006,48 @@ impl ForwardRegistry {
             .map(|rule| state_of(rule, inner.states.get(name)))
     }
 
-    /// Every rule with its live state, in configuration order.
+    /// Every rule with its live state AND the additive supervision facts `forward.list` serves,
+    /// in configuration order. One read now answers both the bind shape and the health the console
+    /// used to fetch in a second `state.get` call. No credential is added: the target here is the
+    /// far endpoint an operator already sees in `target`, never `via`, `auth` or a key path.
+    pub(crate) fn wire_rows(&self) -> Vec<Value> {
+        let inner = lock(&self.inner);
+        inner
+            .rules
+            .iter()
+            .map(|rule| {
+                let state = state_of(rule, inner.states.get(&rule.name));
+                let supervision = inner.supervision.get(&rule.name);
+                let blocked_reason = inner.blocked.get(&rule.name).cloned();
+                let health = supervision.map(|view| ForwardHealthView {
+                    target: rule
+                        .supervise
+                        .as_ref()
+                        .map(|config| effective_health_target(config, rule).to_owned())
+                        .unwrap_or_else(|| rule.target.clone()),
+                    state: view.health,
+                    last_probe_ms: view.last_probe_ms,
+                    reason: view.reason,
+                });
+                let extras = ForwardWireExtras {
+                    health,
+                    restarts: supervision.map(|view| view.restarts).unwrap_or(0),
+                    // A gated row has a supervise block but NO supervisor: the reason says why.
+                    supervised: rule
+                        .supervise
+                        .as_ref()
+                        .is_some_and(|config| config.is_supervised())
+                        && blocked_reason.is_none(),
+                    blocked_reason,
+                };
+                forward_list_row(state, extras)
+            })
+            .collect()
+    }
+
+    /// Every rule with its live state, in configuration order. The legacy state accessor:
+    /// `forward.list` now serves the enriched rows from [`Self::wire_rows`].
+    #[allow(dead_code)]
     pub fn list(&self) -> Vec<ForwardState> {
         let inner = lock(&self.inner);
         inner
@@ -4040,25 +4355,43 @@ fn effective_health_target<'a>(config: &'a SuperviseConfig, rule: &'a Rule) -> &
 /// `Some(sentence)` means refused; `None` means all three endpoints are permitted. The same
 /// normalization and the same allowlist decide both, so "valid on disk" and "allowed at dial"
 /// cannot disagree.
-fn endpoint_refusal(config: &SuperviseConfig, rule: &Rule, list: &Allowlist) -> Option<String> {
+fn endpoint_refusal(
+    config: &SuperviseConfig,
+    rule: &Rule,
+    list: &Allowlist,
+) -> Option<EndpointRefusal> {
     let health_host = hostport(effective_health_target(config, rule)).map(|parts| parts.0);
     let endpoints = [
-        (hostport(&rule.listen).map(|parts| parts.0), false),
-        (hostport(&rule.target).map(|parts| parts.0), true),
-        (health_host, true),
+        (
+            hostport(&rule.listen).map(|parts| parts.0),
+            false,
+            HealthReason::Policy,
+        ),
+        (
+            hostport(&rule.target).map(|parts| parts.0),
+            true,
+            HealthReason::Policy,
+        ),
+        (health_host, true, HealthReason::HealthTargetPolicy),
     ];
-    for (host, is_target) in endpoints {
+    for (host, is_target, reason) in endpoints {
         let Some(host) = host else {
-            return Some(format!(
-                "rule \"{}\" must name literal host:port endpoints inside the forward allowlist",
-                rule.name
-            ));
+            return Some(EndpointRefusal {
+                reason,
+                message: format!(
+                    "rule \"{}\" must name literal host:port endpoints inside the forward allowlist",
+                    rule.name
+                ),
+            });
         };
         if list.refusal(&host, is_target).is_err() {
-            return Some(format!(
-                "rule \"{}\" names {host}, which is not in the forward allowlist",
-                rule.name
-            ));
+            return Some(EndpointRefusal {
+                reason,
+                message: format!(
+                    "rule \"{}\" names {host}, which is not in the forward allowlist",
+                    rule.name
+                ),
+            });
         }
     }
     None
@@ -4085,7 +4418,8 @@ fn validate_loaded(rules: &[Rule], data: &Path) -> HashMap<String, String> {
             ) {
                 return Some((rule.name.clone(), error));
             }
-            endpoint_refusal(original, rule, &list).map(|error| (rule.name.clone(), error))
+            endpoint_refusal(original, rule, &list)
+                .map(|refusal| (rule.name.clone(), refusal.message))
         })
         .collect()
 }
@@ -4470,7 +4804,7 @@ pub fn call(
             Ok(json!({ "removed": removed }).to_string())
         }
         "forward.list" => {
-            let state: Vec<Value> = forwards.list().into_iter().map(forward_row).collect();
+            let state: Vec<Value> = forwards.wire_rows();
             Ok(Value::Array(state).to_string())
         }
         other => Err(ToolError::Internal(format!(
@@ -4492,6 +4826,32 @@ pub(crate) fn forward_row(row: ForwardState) -> Value {
         "connections": row.connections,
         "last_error": row.last_error,
     })
+}
+
+/// The B2 view: the nine legacy keys unchanged, plus five additive facts. Kept separate from
+/// [`forward_row`] so the nine-key contract — and the test that reads both sides of it — stays
+/// intact while `forward.list` carries enough health for one read to answer the console.
+pub(crate) fn forward_list_row(state: ForwardState, extras: ForwardWireExtras) -> Value {
+    let mut row = forward_row(state);
+    let object = row
+        .as_object_mut()
+        .expect("forward_row always builds an object");
+    let last_probe_ms = extras.health.as_ref().and_then(|view| view.last_probe_ms);
+    let health = match extras.health {
+        Some(view) => json!({
+            "target": view.target,
+            "state": view.state,
+            "last_probe_ms": view.last_probe_ms,
+            "reason": view.reason.as_str(),
+        }),
+        None => Value::Null,
+    };
+    object.insert("health".to_owned(), health);
+    object.insert("restarts".to_owned(), json!(extras.restarts));
+    object.insert("last_probe_ms".to_owned(), json!(last_probe_ms));
+    object.insert("supervised".to_owned(), json!(extras.supervised));
+    object.insert("blocked_reason".to_owned(), json!(extras.blocked_reason));
+    row
 }
 
 fn refused(tool: &str, error: impl std::fmt::Display) -> ToolError {
