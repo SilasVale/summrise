@@ -60,6 +60,15 @@ headless-shell browser pack`); the local build/hash/unzip dry run and the fail-c
 in `.superpowers/sdd/round36-release/browser-pack-pipeline.md` and
 `integrate-browser-pack.md` in the working tree.
 
+**Pre-release rehearsal:** run [`scripts/rehearse-browser-pack.sh`](../../scripts/rehearse-browser-pack.sh)
+on the build host before cutting a release. It re-checks the three `BROWSER_PACK_*` pins against
+`installer.yml`, downloads the pinned zip with `curl -fL`, fails closed on a SHA-256 mismatch, extracts
+it and asserts `chrome-headless-shell.exe` exists and is larger than 200 MiB; the summary prints the
+sha, zip bytes, exe bytes and version dir. Use `--skip-download <zip>` to rerun the same checks offline
+against a local copy of the pinned zip. All temporary files, including the download, are removed by an
+EXIT trap. This rehearses CI rather than replacing it: it catches pin drift and a bad archive before
+the installer is built.
+
 ## 3. Install paths
 
 ### CI-built installer (the supported path)
