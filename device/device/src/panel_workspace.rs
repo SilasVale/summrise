@@ -280,8 +280,6 @@ pub(crate) fn ui_card(tool: &str) -> &'static str {
         "screen_op"
     } else if tool.contains("diff") {
         "file_diff"
-    } else if tool.contains("step") || tool.contains("agent") {
-        "agent_step"
     } else {
         "agent_step"
     }
