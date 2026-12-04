@@ -6,7 +6,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { InteractiveCard, type InteractiveRequest } from "./InteractiveCard";
-import type { OpsDecision, OpsEventView } from "./opsTypes";
+import type { OpsDecision, OpsEventView, OpsTakeoverRequest } from "./opsTypes";
 
 function clock(event: OpsEventView): string {
   return event.time ?? new Date(event.at_ms).toISOString().slice(11, 19);
@@ -127,6 +127,9 @@ function approvalRequest(event: OpsEventView): InteractiveRequest {
     scope: event.scope ?? "Machine scope",
     rationale: event.rationale,
     expires: event.expires_at ? `Expires at ${clock({ ...event, at_ms: event.expires_at })}` : undefined,
+    // §5.3 dangerous-op confirmation: the operator must type the actual requested action name.
+    // No name means the guard cannot be satisfied, so Allow stays disabled.
+    confirmName: event.action ?? event.verb,
     requireConfirm: event.ui_card === "approval" && Boolean(event.scope)
   };
 }
@@ -137,7 +140,10 @@ export function TypedCard({
   onToggle,
   onOpenFrame,
   onDecision,
-  activeFrameId
+  activeFrameId,
+  decisionPending = false,
+  onTakeover,
+  takeoverWired = false
 }: {
   event: OpsEventView;
   expanded?: boolean;
@@ -145,6 +151,10 @@ export function TypedCard({
   onOpenFrame?: (event: OpsEventView) => void;
   onDecision?: (requestId: string, value: OpsDecision) => void;
   activeFrameId?: string;
+  decisionPending?: boolean;
+  /** M1 seam: takeover request shape is fixed here; inert until a backend is wired. */
+  onTakeover?: (request: OpsTakeoverRequest) => void;
+  takeoverWired?: boolean;
 }) {
   const bodyId = `ops-card-body-${event.id}`;
   // Controlled when a parent owns expansion (the Timeline); locally toggleable when used alone.
@@ -173,6 +183,16 @@ export function TypedCard({
           <p className="ops-card-result">{event.result_summary || "No result recorded"}</p>
           {event.error_kind && <p className="ops-card-error" data-error-kind={event.error_kind}>{event.error_kind}</p>}
           {variantFields(event)}
+          {event.ui_card === "browser" && (
+            <div className="ops-takeover" data-takeover-seam="true">
+              <button type="button" className="ops-takeover-btn" disabled={!takeoverWired}
+                title={takeoverWired ? "Take over the managed browser" : "Takeover not wired in M0"}
+                onClick={() => onTakeover?.({ target: event.frame_id ?? event.id, lease_ms: 30_000 })}>
+                {event.takeover_state === "you-control" ? "Release" : "Take over"}
+              </button>
+              {!takeoverWired && <span className="ops-takeover-note">Takeover seam only · not wired in M0</span>}
+            </div>
+          )}
           {event.links && Object.keys(event.links).length > 0 && (
             <ul className="ops-card-links" aria-label="Artifacts and audit links">
               {Object.entries(event.links).map(([name, href]) => href && (
@@ -182,6 +202,7 @@ export function TypedCard({
           )}
           {event.ui_card === "approval" && (
             <InteractiveCard request={approvalRequest(event)} receipt={event.receipt}
+              pending={decisionPending && !event.receipt}
               onDecision={(value) => onDecision?.(event.request_id ?? event.id, value)} />
           )}
           {event.ui_card === "decision" && event.receipt && (

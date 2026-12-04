@@ -1586,6 +1586,8 @@ export function App() {
         machine={chosen ? chosen.name ?? shortId(chosen.id) : "No machine selected"}
         session={undefined}
         run={undefined}
+        // M0-T4 is not on this branch. Never claim an empty machine; say the stream is unwired.
+        wired={false}
       />
     );
   }

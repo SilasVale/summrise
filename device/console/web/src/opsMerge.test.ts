@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupOpsEvents, mergeOpsEvents, selectOpsEmptyKey, virtualizeOpsRows } from "./opsMerge";
+import { groupOpsEvents, mergeOpsEvents, selectOpsEmptyKey, virtualizeOpsRows, virtualizeOpsRowsByHeights } from "./opsMerge";
 import { makeOpsEvent } from "./opsFixture";
 import type { OpsEventView } from "./opsTypes";
 
@@ -57,5 +57,33 @@ describe("ops view helpers", () => {
     expect(selectOpsEmptyKey({ ...base, calls: 0, filterActive: true })).toBe("E5");
     expect(selectOpsEmptyKey({ ...base, managedChrome: false })).toBe("E6");
     expect(selectOpsEmptyKey({ ...base, capReached: true })).toBe("E4");
+  });
+});
+
+describe("variable-height windowing", () => {
+  it("uses measured heights so an expanded row shifts the window", () => {
+    const rows = groupOpsEvents(Array.from({ length: 8 }, (_, i) =>
+      makeOpsEvent("terminal", { id: `e${i}`, seq: i, session: "s1", txn: "t1", call: `c${i}` })));
+    const normal = Object.fromEntries(rows.map((row) => [row.key, 28]));
+    const expanded = { ...normal, "e:e0": 220 };
+
+    const uniform = virtualizeOpsRowsByHeights(rows, 200, 80, normal, 40);
+    const measured = virtualizeOpsRowsByHeights(rows, 200, 80, expanded, 40);
+    expect(measured.topPx).not.toBe(uniform.topPx);
+    expect(measured.start).toBeLessThan(uniform.start);
+    expect(measured.rows.map((row) => row.key)).toContain("e:e0");
+    expect(measured.bottomPx).toBeGreaterThanOrEqual(0);
+  });
+
+  it("keeps a wrapped summary in the window when its measured height grows", () => {
+    const rows = groupOpsEvents(Array.from({ length: 6 }, (_, i) =>
+      makeOpsEvent("terminal", { id: `e${i}`, seq: i, session: "s1", txn: "t1", call: `c${i}` })));
+    const flat = Object.fromEntries(rows.map((row) => [row.key, 28]));
+    const wrapped = { ...flat, "e:e2": 96 };
+    const a = virtualizeOpsRowsByHeights(rows, 280, 60, flat, 40);
+    const b = virtualizeOpsRowsByHeights(rows, 280, 60, wrapped, 40);
+    expect(b.topPx).not.toBe(a.topPx);
+    expect(b.rows.map((row) => row.key)).toContain("e:e2");
+    expect(b.rows.map((row) => row.key)).toContain("e:e3");
   });
 });

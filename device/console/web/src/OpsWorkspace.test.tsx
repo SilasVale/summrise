@@ -2,20 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { OpsWorkspace } from "./OpsWorkspace";
 import { makeOpsEvent, TEN_CARDS } from "./opsFixture";
+import type { OpsReceipt } from "./opsTypes";
 
 describe("OpsWorkspace — one workspace, one source of truth", () => {
-  it("renders all 10 card types with exactly one aria-current in the document", () => {
-    const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} />);
-    for (const card of TEN_CARDS) {
-      expect(container.querySelector(`article[data-ui-card="${card.ui_card}"]`)).not.toBeNull();
-    }
+  it("renders typed cards with exactly one aria-current in the document", () => {
+    const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />);
+    // The timeline windows rows by measured height; the exhaustive 10-variant switch is
+    // covered by TypedCard.test.tsx. Here we assert the real workspace mounts typed cards.
+    expect(container.querySelectorAll("article[data-ui-card]").length).toBeGreaterThan(4);
+    expect(container.querySelector('article[data-ui-card="browser"]')).not.toBeNull();
     const current = document.querySelectorAll('[aria-current="page"]');
     expect(current).toHaveLength(1);
     expect(current[0]).toHaveAttribute("data-ops-nav", "ops");
   });
 
   it("names device, session and run once each in the status bar", () => {
-    render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} />);
+    render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />);
     const status = screen.getByRole("banner", { name: "Ops status" });
     expect(within(status).getByText("DESKTOP-9VH92BJ")).toBeInTheDocument();
     expect(within(status).getAllByText("7f3a")).toHaveLength(1);
@@ -23,43 +25,53 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(status.querySelectorAll(".ops-status-machine")).toHaveLength(1);
   });
 
-  it("keeps version in one place (Machine details) and Machine in one entry", () => {
-    render(<OpsWorkspace machine="DESKTOP-9VH92BJ" version="2.0.40" events={TEN_CARDS} />);
+  it("keeps version in one place (Machine details) and Machine in one drawer", () => {
+    render(<OpsWorkspace machine="DESKTOP-9VH92BJ" version="2.0.40" events={TEN_CARDS} wired />);
     expect(screen.queryByText("Version 2.0.40")).toBeNull();
-    expect(document.querySelectorAll('[data-ops-nav="machine-details"]')).toHaveLength(1);
+    expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: /Machine details/ }));
     expect(screen.getAllByText("Version 2.0.40")).toHaveLength(1);
-    expect(document.querySelector("#ops-machine-details")).not.toBeNull();
+    expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
   });
 
   it("separates status facts from real action items", () => {
     const approval = makeOpsEvent("approval", { request_id: "req-812", scope: undefined });
-    render(<OpsWorkspace machine="m" events={[approval]} />);
+    render(<OpsWorkspace machine="m" events={[approval]} wired />);
     expect(screen.queryByText(/Needs your attention/i)).toBeNull();
     expect(screen.getByText("1 action item")).toBeInTheDocument();
   });
 
-  it("writes a real receipt for allow / deny / cancel", () => {
-    for (const decision of ["allow", "deny", "cancel"] as const) {
-      const approval = makeOpsEvent("approval", { request_id: "req-1", scope: undefined });
-      const onDecision = vi.fn();
-      const { container, unmount } = render(
-        <OpsWorkspace machine="m" events={[approval]} onDecision={onDecision} />
-      );
-      fireEvent.click(container.querySelector(".ops-card-toggle") as HTMLElement);
-      fireEvent.click(container.querySelector(`[data-decision="${decision}"]`) as HTMLElement);
-      expect(onDecision).toHaveBeenCalledWith("req-1", decision);
-      const receipt = container.querySelector(".ops-interactive-receipt") as HTMLElement;
-      expect(receipt).not.toBeNull();
-      expect(receipt).toHaveAttribute("data-decision", decision);
-      expect(receipt.textContent).toContain("audit");
-      expect(container.querySelector(".ops-interactive-actions")).toBeNull();
-      unmount();
-    }
+  it("never fabricates an audit receipt when the backend is not wired", () => {
+    const approval = makeOpsEvent("approval", { request_id: "req-1", scope: undefined });
+    const onDecision = vi.fn();
+    const { container } = render(
+      <OpsWorkspace machine="m" events={[approval]} wired onDecision={onDecision} />
+    );
+    fireEvent.click(container.querySelector(".ops-card-toggle") as HTMLElement);
+    fireEvent.click(container.querySelector('[data-decision="deny"]') as HTMLElement);
+    expect(onDecision).toHaveBeenCalledWith("req-1", "deny");
+    expect(container.querySelector(".ops-interactive-receipt")).toBeNull();
+    expect(container.textContent).not.toContain("#req-1");
+    expect(screen.getByText("Receipt pending · not wired")).toBeInTheDocument();
+    expect(container.querySelector('[data-receipt-pending="true"]')).not.toBeNull();
+  });
+
+  it("shows a real receipt only when a wired caller supplies one", () => {
+    const approval = makeOpsEvent("approval", { request_id: "req-1", scope: undefined });
+    const receipt: OpsReceipt = { value: "cancel", by: "operator", at_ms: 1_735_000_009_000, audit: "#812" };
+    const { container } = render(
+      <OpsWorkspace machine="m" events={[approval]} wired receipts={{ "req-1": receipt }} />
+    );
+    fireEvent.click(container.querySelector(".ops-card-toggle") as HTMLElement);
+    const shown = container.querySelector(".ops-interactive-receipt") as HTMLElement;
+    expect(shown).not.toBeNull();
+    expect(shown).toHaveAttribute("data-audit", "#812");
+    expect(shown.textContent).toContain("Cancelled by operator");
+    expect(container.querySelector('[data-receipt-pending="true"]')).toBeNull();
   });
 
   it("has one aria-live region and a sane focus order", () => {
-    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} />);
+    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
     expect(document.querySelectorAll("[aria-live]")).toHaveLength(1);
     expect(container.querySelector("main")).toHaveAttribute("tabindex", "-1");
     const focusable = [...container.querySelectorAll<HTMLElement>("button, a[href], [tabindex]")];
@@ -68,16 +80,65 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(document.activeElement).toBe(focusable[0]);
   });
 
-  it("routes empty states through the closed 7-key kit", () => {
-    const { container } = render(<OpsWorkspace machine="m" events={[]} counts={{ sessions: 1, txns: 0, calls: 0, steps: 0 }} />);
+  it("routes empty states through the closed 7-key kit only when wired", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={[]} wired
+      counts={{ sessions: 1, txns: 0, calls: 0, steps: 0 }} />);
     expect(container.querySelector('[data-empty-key="E1"]')).not.toBeNull();
-    const { container: noSession } = render(<OpsWorkspace machine="m" events={[]} />);
+    const { container: noSession } = render(<OpsWorkspace machine="m" events={[]} wired />);
     expect(noSession.querySelector('[data-empty-key="E7"]')).not.toBeNull();
   });
 
-  it("escapes the artifact sheet and updates mode without a second live region", () => {
-    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} />);
-    fireEvent.click(container.querySelector(".ops-appbar button:nth-child(3)") as HTMLElement);
+  it("names an unwired stream instead of claiming no live session", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={[]} />);
+    const unwired = container.querySelector('[data-ops-unwired="true"]') as HTMLElement;
+    expect(unwired).not.toBeNull();
+    expect(unwired.textContent).toContain("Ops stream not wired (M0-T4 pending)");
+    expect(container.querySelector('[data-empty-key="E7"]')).toBeNull();
+    expect(container.querySelector(".ops-timeline-scroll")).toBeNull();
+  });
+
+  it("exposes gaps, source_states and next verbatim", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={[]} wired
+      gaps={[{ lost: 4, reason: "relay buffer dropped" }]}
+      sourceStates={{ device: "up", relay: "down" }} lastSeenMs={1_735_000_000_000}
+      next="device:1:boot:42" more />);
+    expect(container.querySelector('[data-gaps="1"]')?.textContent).toContain("relay buffer dropped");
+    expect(container.querySelector('[data-banner-key="relay-lost"]')).not.toBeNull();
+    const tail = container.querySelector(".ops-tail");
+    expect(tail).toBeNull(); // no timeline rows, but the cursor slot still exists on the unwired-free branch
+    const { container: c2 } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired next="cursor-9" more />);
+    expect(c2.querySelector(".ops-tail")).toHaveAttribute("data-next", "cursor-9");
+    expect(c2.querySelector(".ops-tail")?.textContent).toContain("more available from cursor-9");
+  });
+
+  it("keeps takeover inert until wired, then forwards the fixed request shape", () => {
+    const onTakeover = vi.fn();
+    const browser = makeOpsEvent("browser", { frame_id: "frame31" });
+    const { container, unmount } = render(<OpsWorkspace machine="m" events={[browser]} />);
+    expect(container.querySelector(".ops-takeover-btn")).toBeNull();
+    unmount();
+    const { container: wired } = render(<OpsWorkspace machine="m" events={[browser]} wired onTakeover={onTakeover} />);
+    fireEvent.click(wired.querySelector(".ops-card-toggle") as HTMLElement);
+    const button = wired.querySelector(".ops-takeover-btn") as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(onTakeover).toHaveBeenCalledWith({ target: "frame31", lease_ms: 30_000 });
+  });
+
+  it("uses the specified Ops/Activity/Terminal/Machine app bar and one drawer", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
+    const labels = [...container.querySelectorAll(".ops-appbar button")].map((button) => button.textContent);
+    expect(labels).toEqual(["Ops", "Activity", "Terminal", "Machine"]);
+    fireEvent.click(container.querySelector('[data-appbar="machine-details"]') as HTMLElement);
+    expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
+    const current = document.querySelectorAll('[aria-current="page"]');
+    expect(current).toHaveLength(1);
+  });
+
+  it("escapes the sheet after opening a card frame", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
+    fireEvent.click(container.querySelector(".ops-frame-link") as HTMLElement);
     expect(container.querySelector(".ops-artifact-sheet")).toHaveAttribute("data-open", "true");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector(".ops-artifact-sheet")).toHaveAttribute("data-open", "false");

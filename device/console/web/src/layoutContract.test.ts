@@ -707,8 +707,17 @@ describe("M0 Ops workspace layout additions", () => {
     const opsCss = css();
     expect(opsCss).toContain(".ops-workspace {");
     expect(opsCss).toContain("overflow-x: hidden");
+    // Balanced extraction of the last matching block; a bare lastIndexOf slice can straddle rules.
     const at = opsCss.lastIndexOf("@media (max-width: 639px)");
-    const phoneCss = at < 0 ? "" : opsCss.slice(at);
+    let depth = 0;
+    let phoneCss = "";
+    for (let i = at; i < opsCss.length && at >= 0; i += 1) {
+      if (opsCss[i] === "{") depth += 1;
+      else if (opsCss[i] === "}") {
+        depth -= 1;
+        if (depth === 0) { phoneCss = opsCss.slice(at, i + 1); break; }
+      }
+    }
     expect(phoneCss).toContain(".ops-appbar { display: flex; position: static;");
   });
 });

@@ -29,14 +29,19 @@ function receiptClock(ms: number): string {
 export function InteractiveCard({
   request,
   receipt,
+  pending = false,
   onDecision
 }: {
   request: InteractiveRequest;
   receipt?: OpsReceipt;
+  /** No backend write has confirmed the decision yet: never invent an audit line. */
+  pending?: boolean;
   onDecision?: (value: OpsDecision) => void;
 }) {
   const [confirmation, setConfirmation] = useState("");
-  const confirmed = !request.requireConfirm || confirmation.trim() === (request.confirmName ?? "");
+  // An absent confirmName is not an empty password — it means confirmation cannot be satisfied.
+  const confirmed = !request.requireConfirm ||
+    (Boolean(request.confirmName) && confirmation.trim() === request.confirmName);
   return (
     <div className="ops-interactive" data-interactive-id={request.id} data-request-id={request.id}>
       <p className="ops-interactive-title">{request.title}</p>
@@ -50,11 +55,15 @@ export function InteractiveCard({
           <span aria-hidden="true">{receipt.value === "allow" ? "✓" : "⊗"}</span>{" "}
           {DECISION_LABEL[receipt.value]} by {receipt.by} · {receiptClock(receipt.at_ms)} · audit {receipt.audit}
         </p>
+      ) : pending ? (
+        <p className="ops-receipt-pending" data-receipt-pending="true" role="status">
+          Receipt pending · not wired
+        </p>
       ) : (
         <>
           {request.requireConfirm && (
             <label className="ops-confirm-label">
-              Type <span className="mono">{request.confirmName}</span> to confirm
+              Type <span className="mono">{request.confirmName || "(operation name not supplied)"}</span> to confirm
               <input className="ops-confirm-input" value={confirmation} aria-label="Confirmation"
                 onChange={(event) => setConfirmation(event.target.value)} />
             </label>

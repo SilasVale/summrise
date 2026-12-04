@@ -90,3 +90,56 @@ describe("TypedCard — 10 server-derived variants", () => {
     expect(onToggle).toHaveBeenCalledWith(event.id);
   });
 });
+
+describe("TypedCard — dangerous-op confirmation and pending receipt", () => {
+  const dangerous = () => makeOpsEvent("approval", {
+    request_id: "req-9", scope: "DESKTOP-9VH92BJ · writes ./dist", action: "terminal.ask"
+  });
+
+  it("names the requested operation and keeps Allow disabled until it is typed", () => {
+    const event = dangerous();
+    const onDecision = vi.fn();
+    const { container } = render(<TypedCard event={event} expanded onDecision={onDecision} />);
+    expect(container.querySelector(".ops-confirm-label")?.textContent).toContain("terminal.ask");
+    const allow = container.querySelector('[data-decision="allow"]') as HTMLButtonElement;
+    expect(allow.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Confirmation"), { target: { value: "terminal.ask " } });
+    expect(allow.disabled).toBe(false);
+    fireEvent.click(allow);
+    expect(onDecision).toHaveBeenCalledWith("req-9", "allow");
+  });
+
+  it("never enables Allow on a wrong name, and stays disabled with no name supplied", () => {
+    const onDecision = vi.fn();
+    const { container } = render(<TypedCard event={dangerous()} expanded onDecision={onDecision} />);
+    const allow = container.querySelector('[data-decision="allow"]') as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText("Confirmation"), { target: { value: "something else" } });
+    expect(allow.disabled).toBe(true);
+    fireEvent.click(allow);
+    expect(onDecision).not.toHaveBeenCalled();
+    // Deny and Cancel remain available; a wrong confirmation must not trap the operator.
+    expect((container.querySelector('[data-decision="deny"]') as HTMLButtonElement).disabled).toBe(false);
+    expect((container.querySelector('[data-decision="cancel"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("renders a pending receipt instead of inventing an audit line", () => {
+    const { container } = render(<TypedCard event={dangerous()} expanded decisionPending />);
+    expect(container.querySelector('[data-receipt-pending="true"]')).not.toBeNull();
+    expect(container.querySelector(".ops-interactive-receipt")).toBeNull();
+    expect(container.textContent).not.toContain("#req-9");
+  });
+
+  it("keeps the takeover seam inert until a backend is wired", () => {
+    const onTakeover = vi.fn();
+    const event = makeOpsEvent("browser");
+    const { container, unmount } = render(<TypedCard event={event} expanded onTakeover={onTakeover} />);
+    const button = container.querySelector(".ops-takeover-btn") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(onTakeover).not.toHaveBeenCalled();
+    unmount();
+    const { container: wired } = render(<TypedCard event={event} expanded onTakeover={onTakeover} takeoverWired />);
+    fireEvent.click(wired.querySelector(".ops-takeover-btn") as HTMLElement);
+    expect(onTakeover).toHaveBeenCalledWith({ target: event.frame_id, lease_ms: 30_000 });
+  });
+});

@@ -3,22 +3,27 @@
  * drawer opened from the rail, never a second page. The active Ops entry is the document's only
  * `aria-current="page"`; frame selection elsewhere uses `aria-selected`.
  */
-import { useState } from "react";
-
+/**
+ * The drawer is controlled by OpsWorkspace so the rail and the 390 app bar open the same one
+ * Machine destination — never two drawers, never a second page (audit 1.2).
+ */
 export function OpsRail({
   version,
   machine,
+  detailsOpen = false,
+  onToggleDetails,
   onActivity,
   onFleet,
   onClearFilters
 }: {
   version?: string;
   machine?: string;
+  detailsOpen?: boolean;
+  onToggleDetails?: () => void;
   onActivity?: () => void;
   onFleet?: () => void;
   onClearFilters?: () => void;
 }) {
-  const [detailsOpen, setDetailsOpen] = useState(false);
   return (
     <nav className="ops-rail" aria-label="Ops sections">
       <div className="ops-rail-items">
@@ -39,7 +44,7 @@ export function OpsRail({
         <p className="ops-rail-label">Machine</p>
         <button type="button" className="ops-rail-btn" data-ops-nav="machine-details"
           aria-expanded={detailsOpen} aria-controls="ops-machine-details"
-          onClick={() => setDetailsOpen((open) => !open)}>
+          onClick={() => onToggleDetails?.()}>
           <span aria-hidden="true">▤</span><span>Machine details</span>
         </button>
         {detailsOpen && (

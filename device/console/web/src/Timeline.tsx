@@ -1,13 +1,13 @@
 /**
  * Virtualized session → txn → call → step timeline. Group rows and counts are server-supplied;
- * the DOM only windows them. One playhead sentence; no per-card aria-live and no `aria-current`.
+ * the DOM only windows them. Row heights come from measurement (ResizeObserver), not a fixed pitch:
+ * an expanded card or a wrapped 390 summary changes the offsets of every row after it.
+ * One playhead sentence; no per-card aria-live and no `aria-current`.
  */
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { TypedCard } from "./TypedCard";
-import { virtualizeOpsRows, type OpsRow } from "./opsMerge";
-import type { OpsDecision, OpsEventView, OpsGroupCounts } from "./opsTypes";
-
-const ROW_HEIGHT = 28;
+import { virtualizeOpsRowsByHeights, type OpsRow, type OpsRowHeights } from "./opsMerge";
+import type { OpsDecision, OpsEventView, OpsGroupCounts, OpsTakeoverRequest } from "./opsTypes";
 
 export function Timeline({
   rows,
@@ -18,7 +18,12 @@ export function Timeline({
   onDecision,
   activeFrameId,
   pausedMessage,
-  onJumpToNow
+  onJumpToNow,
+  next,
+  more = false,
+  decisionPending,
+  onTakeover,
+  takeoverWired = false
 }: {
   rows: readonly OpsRow[];
   counts?: OpsGroupCounts;
@@ -29,8 +34,15 @@ export function Timeline({
   activeFrameId?: string;
   pausedMessage?: string;
   onJumpToNow?: () => void;
+  next?: string | null;
+  more?: boolean;
+  decisionPending?: ReadonlySet<string>;
+  onTakeover?: (request: OpsTakeoverRequest) => void;
+  takeoverWired?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const heights = useRef<OpsRowHeights>({});
+  const [, remeasured] = useReducer((n: number) => n + 1, 0);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -50,10 +62,34 @@ export function Timeline({
     return out;
   })();
 
-  const measuredHeight = scroller.current?.clientHeight || height || 800;
-  const visibleWindow = virtualizeOpsRows(visibleRows, scrollTop, measuredHeight, ROW_HEIGHT);
-  const spacerTop = visibleWindow.start * ROW_HEIGHT;
-  const spacerBottom = Math.max(0, (visibleWindow.total - visibleWindow.end) * ROW_HEIGHT);
+  const measure = useCallback(() => {
+    const root = scroller.current;
+    if (!root) return;
+    let changed = false;
+    root.querySelectorAll<HTMLElement>("[data-row-key]").forEach((element) => {
+      const key = element.dataset.rowKey;
+      if (!key) return;
+      const box = element.getBoundingClientRect();
+      const measuredHeight = box.height || element.offsetHeight;
+      if (measuredHeight > 0 && Math.abs((heights.current[key] ?? 0) - measuredHeight) > 1) {
+        heights.current = { ...heights.current, [key]: measuredHeight };
+        changed = true;
+      }
+    });
+    if (changed) remeasured();
+  }, []);
+
+  useEffect(() => {
+    measure();
+    const root = scroller.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    root.querySelectorAll<HTMLElement>("[data-row-key]").forEach((element) => observer.observe(element));
+    return () => observer.disconnect();
+  }, [measure, visibleRows, expandedIds, decisionPending]);
+
+  const measuredViewport = scroller.current?.clientHeight || height || 800;
+  const visibleWindow = virtualizeOpsRowsByHeights(visibleRows, scrollTop, measuredViewport, heights.current);
 
   const toggleGroup = (key: string) => setCollapsed((previous) => {
     const next = new Set(previous);
@@ -87,13 +123,14 @@ export function Timeline({
       </div>
       <div className="ops-timeline-scroll" ref={scroller} tabIndex={0}
         aria-label="Timeline rows; use arrow keys to move"
+        data-virtual-start={visibleWindow.start} data-virtual-end={visibleWindow.end}
         onScroll={(event) => {
           const el = event.currentTarget;
           setScrollTop(el.scrollTop);
           setHeight(el.clientHeight);
         }}
         onKeyDown={moveFocus}>
-        <div style={{ height: spacerTop }} aria-hidden="true" />
+        <div style={{ height: visibleWindow.topPx ?? 0 }} aria-hidden="true" />
         <ol className="ops-rows">
           {visibleWindow.rows.map((row) => {
             if (row.kind !== "step") {
@@ -102,7 +139,7 @@ export function Timeline({
                 ? `Unassigned · machine scope (${counts.cap})`
                 : row.label;
               return (
-                <li className="ops-group" data-group={row.kind} data-level={row.level} key={row.key}>
+                <li className="ops-group" data-group={row.kind} data-level={row.level} data-row-key={row.key} key={row.key}>
                   <button type="button" className="ops-group-toggle" aria-expanded={!isCollapsed}
                     onClick={() => toggleGroup(row.key)}>
                     <span aria-hidden="true">{isCollapsed ? "▸" : "▾"}</span> {label}
@@ -110,17 +147,23 @@ export function Timeline({
                 </li>
               );
             }
+            const id = row.event!.request_id ?? row.event!.id;
             return (
-              <li className="ops-row-step" key={row.key}>
+              <li className="ops-row-step" data-row-key={row.key} key={row.key}>
                 <TypedCard event={row.event!} expanded={expandedIds.has(row.event!.id)}
                   onToggle={onToggleCard} onOpenFrame={onOpenFrame} onDecision={onDecision}
+                  decisionPending={Boolean(decisionPending?.has(id))}
+                  onTakeover={onTakeover} takeoverWired={takeoverWired}
                   activeFrameId={activeFrameId} />
               </li>
             );
           })}
         </ol>
-        <div style={{ height: spacerBottom }} aria-hidden="true" />
-        <p className="ops-tail">Showing newest {counts?.cap ?? 200} steps · older not retained</p>
+        <div style={{ height: visibleWindow.bottomPx ?? 0 }} aria-hidden="true" />
+        <p className="ops-tail" data-next={next ?? ""}>
+          Showing newest {counts?.cap ?? 200} steps · older not retained
+          {more ? ` · more available from ${next ?? "an unknown cursor"}` : ""}
+        </p>
       </div>
     </section>
   );

@@ -231,3 +231,31 @@ export interface OpsArtifact {
   deleted?: number;
   inserted?: number;
 }
+
+/** Master §6 `/ops/query` response slots the UI must accept verbatim when M0-T4 lands. */
+export interface OpsGap {
+  from?: string;
+  to?: string;
+  lost?: number;
+  reason?: string;
+}
+
+export interface OpsSourceStates {
+  device?: "up" | "down";
+  relay?: "up" | "down";
+  host?: "up" | "unavailable" | "stale";
+}
+
+export interface OpsTakeoverRequest {
+  target: string;
+  lease_ms?: number;
+}
+
+export interface OpsQuerySlice {
+  events?: readonly OpsEventView[];
+  counts?: OpsGroupCounts;
+  next?: string | null;
+  more?: boolean;
+  gaps?: readonly OpsGap[];
+  source_states?: OpsSourceStates;
+}

@@ -73,6 +73,9 @@ export interface OpsVirtualWindow {
   end: number;
   total: number;
   rows: OpsRow[];
+  /** Accumulated measured height above `start` / below `end`, used as scroll spacers. */
+  topPx?: number;
+  bottomPx?: number;
 }
 
 /** Windowed rendering: only the visible rows plus overscan are ever mounted. */
@@ -111,4 +114,48 @@ export function selectOpsEmptyKey(input: OpsEmptyInput): OpsEmptyKey | null {
   if (!input.managedChrome) return "E6";
   if (input.capReached) return "E4";
   return null;
+}
+
+/** Conservative first-paint estimates until the real element height has been measured. */
+export function estimateOpsRowHeight(row: OpsRow): number {
+  if (row.kind === "step") return 96;
+  return row.level === 0 ? 30 : 24;
+}
+
+export type OpsRowHeights = Readonly<Record<string, number | undefined>>;
+
+/**
+ * Variable-height windowing. Real heights (measured by Timeline through a ResizeObserver) replace
+ * the estimates; offsets are accumulated from those heights, so an expanded card or a wrapped
+ * summary shifts every later row instead of being clipped by a fixed 28 px assumption.
+ * `overscanPx` is a pixel budget, not a row count.
+ */
+export function virtualizeOpsRowsByHeights(
+  rows: readonly OpsRow[],
+  scrollTop: number,
+  viewportHeight: number,
+  heights: OpsRowHeights,
+  overscanPx = 240
+): OpsVirtualWindow {
+  const offsets: number[] = [0];
+  for (let i = 0; i < rows.length; i += 1) {
+    const measured = heights[rows[i].key];
+    const height = measured && measured > 0 ? measured : estimateOpsRowHeight(rows[i]);
+    offsets.push(offsets[i] + height);
+  }
+  const total = offsets[rows.length] ?? 0;
+  const top = Math.max(0, scrollTop - overscanPx);
+  const bottom = Math.min(total, scrollTop + Math.max(0, viewportHeight) + overscanPx);
+  let start = 0;
+  while (start < rows.length && offsets[start + 1] <= top) start += 1;
+  let end = start;
+  while (end < rows.length && offsets[end] < bottom) end += 1;
+  return {
+    start,
+    end,
+    total: rows.length,
+    rows: rows.slice(start, end),
+    topPx: offsets[start],
+    bottomPx: Math.max(0, total - offsets[end])
+  };
 }

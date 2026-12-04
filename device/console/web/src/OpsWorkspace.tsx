@@ -1,7 +1,8 @@
 /**
  * One Ops workspace, three zones: status (single source of truth), rail, timeline + artifacts.
  * The same component tree serves panel and console; only props differ. M0 injects events instead of
- * calling `/ops/*`, so a backend that does not exist yet cannot break the page.
+ * calling `/ops/*`, so a backend that does not exist yet cannot break the page — and, crucially,
+ * an unwired stream is named as unwired rather than reported as an empty machine.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArtifactPane } from "./ArtifactPane";
@@ -12,7 +13,8 @@ import { OpsRail } from "./OpsRail";
 import { OpsStatusBar, type OpsMode } from "./OpsStatusBar";
 import { Timeline } from "./Timeline";
 import type {
-  OpsArtifact, OpsBannerKey, OpsDecision, OpsEventView, OpsGroupCounts, OpsReceipt, OpsUiCard
+  OpsArtifact, OpsBannerKey, OpsDecision, OpsEventView, OpsGap, OpsGroupCounts,
+  OpsReceipt, OpsSourceStates, OpsTakeoverRequest, OpsUiCard
 } from "./opsTypes";
 
 const FILTERS: readonly (OpsUiCard | "all")[] = [
@@ -60,7 +62,16 @@ export interface OpsWorkspaceProps {
   managedChrome?: boolean;
   banners?: readonly OpsBannerKey[];
   receipts?: Readonly<Record<string, OpsReceipt>>;
+  /** `/ops/query` slots (master §6). Absent means the source has not been wired yet. */
+  wired?: boolean;
+  next?: string | null;
+  more?: boolean;
+  gaps?: readonly OpsGap[];
+  sourceStates?: OpsSourceStates;
+  lastSeenMs?: number;
   onDecision?: (requestId: string, value: OpsDecision) => void;
+  /** M1 takeover seam; inert unless both the callback and `wired` are present. */
+  onTakeover?: (request: OpsTakeoverRequest) => void;
   onAction?: (key: string) => void;
 }
 
@@ -68,17 +79,20 @@ export function OpsWorkspace({
   machine, session, run, version, mode: initialMode = "live",
   events = [], counts, readable = true, reportedOnly = false,
   capReached = false, managedChrome = true, banners = [], receipts,
-  onDecision, onAction
+  wired = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
+  onDecision, onTakeover, onAction
 }: OpsWorkspaceProps) {
   const [filter, setFilter] = useState<OpsUiCard | "all">("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [mode, setMode] = useState<OpsMode>(initialMode);
   const [liveMessage, setLiveMessage] = useState("");
-  const [ownReceipts, setOwnReceipts] = useState<Record<string, OpsReceipt>>({});
+  const [sentDecisions, setSentDecisions] = useState<ReadonlySet<string>>(new Set());
 
-  const allReceipts: Readonly<Record<string, OpsReceipt>> = { ...ownReceipts, ...(receipts ?? {}) };
+  // Only a caller that owns the backend can supply real receipts. Never synthesise one here.
+  const allReceipts: Readonly<Record<string, OpsReceipt>> = receipts ?? {};
   const visibleEvents = useMemo(
     () => (filter === "all" ? events : events.filter((event) => event.ui_card === filter))
       .map((event) => {
@@ -107,13 +121,14 @@ export function OpsWorkspace({
   const artifact = artifactFor(selected);
 
   const decide = useCallback((requestId: string, value: OpsDecision) => {
-    const receipt: OpsReceipt = {
-      value, by: "you", at_ms: Date.now(), audit: `#${requestId}`
-    };
-    setOwnReceipts((current) => ({ ...current, [requestId]: receipt }));
-    setLiveMessage(`${value === "allow" ? "Allowed" : value === "deny" ? "Denied" : "Cancelled"} by you · audit ${receipt.audit}`);
+    setSentDecisions((current) => new Set([...current, requestId]));
+    setLiveMessage(
+      `${value === "allow" ? "Allowed" : value === "deny" ? "Denied" : "Cancelled"} · receipt pending${wired ? "" : " (not wired)"}`
+    );
     onDecision?.(requestId, value);
-  }, [onDecision]);
+  }, [onDecision, wired]);
+
+  const takeover = useCallback((request: OpsTakeoverRequest) => onTakeover?.(request), [onTakeover]);
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -134,44 +149,67 @@ export function OpsWorkspace({
     setSheetOpen(true);
   }, []);
 
+  const relayLost = sourceStates?.device === "down" || sourceStates?.relay === "down";
+  const relayMessage = relayLost
+    ? `Live relay lost. Last known view from ${lastSeenMs ? new Date(lastSeenMs).toISOString().slice(11, 19) : "an unknown time"} (not live).`
+    : undefined;
+
   return (
-    <div className="ops-workspace" data-ops-stream="on" data-filter={filter}>
+    <div className="ops-workspace" data-ops-stream="on" data-filter={filter} data-wired={wired ? "true" : "false"}>
       <OpsStatusBar machine={machine} session={session} run={run} mode={mode}
         onMode={(next) => { setMode(next); setLiveMessage(`Mode: ${next}`); }}
         attention={actionItems} liveMessage={liveMessage} />
 
       <div className="ops-body">
-        <OpsRail version={version} machine={machine}
+        <OpsRail version={version} machine={machine} detailsOpen={detailsOpen}
+          onToggleDetails={() => setDetailsOpen((open) => !open)}
           onActivity={() => setFilter("agent_step")}
           onFleet={() => setLiveMessage("Fleet view is not available in M0")}
           onClearFilters={() => setFilter("all")} />
 
         <main className="ops-main" id="main" tabIndex={-1}>
-          {banners.map((banner) => (
-            <OpsBanner key={banner} bannerKey={banner}
-              onAction={() => onAction?.(banner)} />
+          {relayLost && <OpsBanner bannerKey="relay-lost" message={relayMessage}
+            onAction={() => onAction?.("reconnect")} />}
+          {banners.filter((key) => key !== "relay-lost").map((banner) => (
+            <OpsBanner key={banner} bannerKey={banner} onAction={() => onAction?.(banner)} />
           ))}
-
-          <div className="ops-toolbar" role="group" aria-label="Card type filters">
-            {FILTERS.map((entry) => (
-              <button key={entry} type="button" className="ops-filter" aria-pressed={filter === entry}
-                data-filter-value={entry} onClick={() => setFilter(entry)}>
-                {entry === "all" ? "All" : entry}
-              </button>
-            ))}
-          </div>
-
-          {emptyKey ? (
-            <EmptyStateKit emptyKey={emptyKey} machine={machine}
-              onAction={(key) => { setFilter("all"); onAction?.(key); }} />
-          ) : (
-            <Timeline rows={rows} counts={counts}
-              expandedIds={expanded} onToggleCard={toggleCard} onOpenFrame={openFrame}
-              onDecision={decide} activeFrameId={selected?.frame?.id}
-              pausedMessage={mode === "paused" ? "Paused · new steps waiting" : undefined}
-              onJumpToNow={() => { setMode("live"); setLiveMessage("Jumped to now"); }} />
+          {gaps.length > 0 && (
+            <p className="ops-gaps" data-gaps={gaps.length} role="status">
+              {gaps.length} gap{gaps.length === 1 ? "" : "s"} in the record; older steps were not retained.
+              {gaps[0]?.reason ? ` ${gaps[0].reason}` : ""}
+            </p>
           )}
 
+          {!wired ? (
+            <div className="ops-unwired" data-ops-unwired="true" role="status">
+              <p>Ops stream not wired (M0-T4 pending). No event data is shown.</p>
+              <p className="ops-unwired-note">This is not a claim that the machine has no session.</p>
+            </div>
+          ) : (
+            <>
+              <div className="ops-toolbar" role="group" aria-label="Card type filters">
+                {FILTERS.map((entry) => (
+                  <button key={entry} type="button" className="ops-filter" aria-pressed={filter === entry}
+                    data-filter-value={entry} onClick={() => setFilter(entry)}>
+                    {entry === "all" ? "All" : entry}
+                  </button>
+                ))}
+              </div>
+
+              {emptyKey ? (
+                <EmptyStateKit emptyKey={emptyKey} machine={machine}
+                  onAction={(key) => { setFilter("all"); onAction?.(key); }} />
+              ) : (
+                <Timeline rows={rows} counts={counts} next={next} more={more}
+                  expandedIds={expanded} onToggleCard={toggleCard} onOpenFrame={openFrame}
+                  onDecision={decide} decisionPending={sentDecisions}
+                  onTakeover={takeover} takeoverWired={Boolean(wired && onTakeover)}
+                  activeFrameId={selected?.frame?.id}
+                  pausedMessage={mode === "paused" ? "Paused · new steps waiting" : undefined}
+                  onJumpToNow={() => { setMode("live"); setLiveMessage("Jumped to now"); }} />
+              )}
+            </>
+          )}
         </main>
 
         <ArtifactPane artifact={artifact} />
@@ -180,8 +218,9 @@ export function OpsWorkspace({
       <nav className="ops-appbar" aria-label="Ops quick navigation">
         <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>Ops</button>
         <button type="button" aria-pressed={filter === "agent_step"} onClick={() => setFilter("agent_step")}>Activity</button>
-        <button type="button" onClick={() => setSheetOpen((open) => !open)} aria-expanded={sheetOpen}
-          aria-controls="ops-artifact-sheet">Artifacts</button>
+        <button type="button" data-appbar="terminal" onClick={() => onAction?.("terminal")}>Terminal</button>
+        <button type="button" data-appbar="machine-details" aria-expanded={detailsOpen}
+          aria-controls="ops-machine-details" onClick={() => setDetailsOpen((open) => !open)}>Machine</button>
       </nav>
 
       <div id="ops-artifact-sheet">
