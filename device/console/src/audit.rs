@@ -337,6 +337,10 @@ pub(crate) struct Audit {
     /// reconnect buffer is a property of the stream the page follows, not of the channel registry.
     /// Shared by every clone, like the broadcast.
     recent_device_events: std::sync::Arc<Mutex<VecDeque<Value>>>,
+    /// The Ops replay ring. Separate from `recent_device_events` on purpose: the legacy
+    /// `Last-Event-ID` path keeps its silent 512-row window, while Ops rows evicted here produce an
+    /// explicit `gap`. Shared by every clone, like the legacy buffer.
+    ops_replay: std::sync::Arc<Mutex<OpsReplayBuffer>>,
     /// Which workspace owns each device's journal. A cursor is served only to that workspace.
     /// Owners are in-process facts, never written into an audit line or an error.
     owners: Arc<Mutex<HashMap<String, WorkspaceId>>>,
@@ -353,6 +357,20 @@ pub(crate) const LIVE_AUDIT_CAPACITY: usize = 256;
 /// How many relayed device events the page's reconnect buffer keeps.
 pub(crate) const DEVICE_EVENT_REPLAY_CAPACITY: usize = 512;
 
+/// The Ops replay ring's cap (backend §2: device events 512). Eviction here is never silent: it
+/// emits a `gap` with the evicted sequence, a count and a reason.
+pub(crate) const OPS_REPLAY_CAPACITY: usize = DEVICE_EVENT_REPLAY_CAPACITY;
+
+/// The per-subscriber queue cap (backend §2 backpressure, 256). M0-T4 owns the queues; this is
+/// the shared bound and is the existing `LIVE_AUDIT_CAPACITY`, not a second number to keep in sync.
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) const OPS_SUBSCRIBER_CAPACITY: usize = LIVE_AUDIT_CAPACITY;
+
+/// How many explicit gaps the ring remembers for a snapshot. Older gaps are coalesced into the
+/// next one, never dropped without a count.
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) const OPS_GAP_HISTORY_CAPACITY: usize = LIVE_AUDIT_CAPACITY;
+
 /// Why a device journal cursor was refused before any buffered event was read.
 ///
 /// `Copy + Eq` so Task 8 can match it in a handler and map the single arm to `WS_AUDIT_DENIED`.
@@ -363,6 +381,436 @@ pub(crate) enum AuditDenied {
     WorkspaceDenied(&'static str),
 }
 
+/// The closed reason vocabulary of an Ops `gap` (backend §2). No other reason is emitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) enum GapReason {
+    /// A bounded ring evicted an event, or a cursor fell behind the retained window.
+    BroadcastLag,
+    /// The cursor names another boot or host epoch: restart from newest, never reorder.
+    JournalReset,
+    /// The reported half was lost; no device fact is inferred from the silence.
+    HeartbeatLost,
+    /// The relay went down; the viewer has a last-known view, not a live one.
+    RelayDown,
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+impl GapReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            GapReason::BroadcastLag => "broadcast_lag",
+            GapReason::JournalReset => "journal_reset",
+            GapReason::HeartbeatLost => "heartbeat_lost",
+            GapReason::RelayDown => "relay_down",
+        }
+    }
+}
+
+/// One explicit gap frame. `count` is the number of rows actually evicted or known lost — never
+/// a guess at how many events might have existed in the range.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) struct GapEvent {
+    /// First missing sequence, inclusive.
+    pub(crate) from: u64,
+    /// Last missing sequence, inclusive.
+    pub(crate) to: u64,
+    /// Rows actually evicted/known lost in this range.
+    pub(crate) count: usize,
+    pub(crate) reason: GapReason,
+    /// The clock domain the gap belongs to.
+    pub(crate) source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) boot: Option<String>,
+    /// The single-flight reread URL that can close the gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reread: Option<String>,
+    /// How many older gap markers were folded into this one (0 for a fresh eviction).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) coalesced: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+/// One frame the Ops stream sends: a real row, or an explicit gap marker.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) enum OpsFrame {
+    Event(Value),
+    Gap(GapEvent),
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+impl OpsFrame {
+    /// The wire frame shape from backend §2: `{event, cursor}` / `{gap:{...}}`. M0-T4 adds the
+    /// cursor to event frames because only it owns subscriber cursors.
+    pub(crate) fn into_value(self) -> Value {
+        match self {
+            OpsFrame::Event(row) => serde_json::json!({ "event": row }),
+            OpsFrame::Gap(gap) => serde_json::json!({ "gap": gap }),
+        }
+    }
+}
+
+/// A resume cursor. The canonical header is `ops:<source>:<epoch>:<boot>:<seq>` (`-` for absent
+/// epoch/boot); the legacy `device:<device>:<seq>` form is accepted so old `Last-Event-ID` values
+/// still resume. The cursor carries `(source, epoch, boot, seq)` per master §4.3, never a bare
+/// timestamp.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) struct LastEventId {
+    pub(crate) source: String,
+    pub(crate) epoch: Option<String>,
+    pub(crate) boot: Option<String>,
+    pub(crate) device: Option<String>,
+    pub(crate) seq: u64,
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+impl LastEventId {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        if let Some(rest) = raw.strip_prefix("ops:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() != 4 {
+                return None;
+            }
+            let optional = |part: &str| (part != "-").then(|| part.to_owned());
+            return Some(LastEventId {
+                source: parts[0].to_owned(),
+                epoch: optional(parts[1]),
+                boot: optional(parts[2]),
+                device: None,
+                seq: parts[3].parse().ok()?,
+            });
+        }
+        if let Some(rest) = raw.strip_prefix("device:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() != 2 {
+                return None;
+            }
+            return Some(LastEventId {
+                source: "device_journal".to_owned(),
+                device: Some(parts[0].to_owned()),
+                seq: parts[1].parse().ok()?,
+                ..Default::default()
+            });
+        }
+        None
+    }
+
+    /// The cursor a real row carries, or `None` when it cannot be paged by sequence.
+    pub(crate) fn from_row(row: &Value) -> Option<Self> {
+        let event = row
+            .get("device_event")
+            .and_then(|v| v.get("event"))
+            .unwrap_or(row);
+        let seq = event
+            .get("seq")
+            .and_then(Value::as_u64)
+            .or_else(|| row.get("seq").and_then(Value::as_u64))
+            .or_else(|| row.get("machine_seq").and_then(Value::as_u64))?;
+        let device = row
+            .get("device_event")
+            .and_then(|v| v.get("device"))
+            .and_then(Value::as_str)
+            .or_else(|| row.get("device_id").and_then(Value::as_str))
+            .or_else(|| row.get("device").and_then(Value::as_str));
+        let text = |value: Option<&Value>| {
+            value.and_then(|v| match v {
+                Value::String(raw) => Some(raw.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+        };
+        Some(LastEventId {
+            source: row
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("device_journal")
+                .to_owned(),
+            epoch: text(row.get("epoch").or_else(|| event.get("epoch"))),
+            boot: text(row.get("boot").or_else(|| event.get("boot"))),
+            device: device.map(str::to_owned),
+            seq,
+        })
+    }
+
+    pub(crate) fn to_header(&self) -> String {
+        format!(
+            "ops:{}:{}:{}:{}",
+            self.source,
+            self.epoch.as_deref().unwrap_or("-"),
+            self.boot.as_deref().unwrap_or("-"),
+            self.seq
+        )
+    }
+
+    fn reread(&self) -> String {
+        match &self.device {
+            Some(device) => format!("/ops/query?after={}&device={device}", self.to_header()),
+            None => format!("/ops/query?after={}", self.to_header()),
+        }
+    }
+}
+
+/// What a resume answered: only real buffered rows, explicit gaps, and the next cursor.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) struct OpsReplay {
+    pub(crate) events: Vec<Value>,
+    pub(crate) gaps: Vec<GapEvent>,
+    pub(crate) newest: Option<String>,
+    /// A malformed `Last-Event-ID` is reported, never treated as "no cursor" and served a snapshot.
+    pub(crate) rejected_cursor: bool,
+    /// Gap markers folded into others before this answer; 0 when every gap was still distinct.
+    pub(crate) coalesced_gaps: usize,
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+fn row_matches_device(row: &Value, device: Option<&str>) -> bool {
+    let Some(device) = device else { return true };
+    row.get("device_event")
+        .and_then(|v| v.get("device"))
+        .and_then(Value::as_str)
+        .or_else(|| row.get("device_id").and_then(Value::as_str))
+        .or_else(|| row.get("device").and_then(Value::as_str))
+        == Some(device)
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+fn different_domain(left: Option<&str>, right: Option<&str>) -> bool {
+    matches!((left, right), (Some(left), Some(right)) if left != right)
+}
+
+/// A bounded replay ring with honest eviction (backend §2: 512 device events, per-subscriber
+/// queue 256, cursor resume, explicit `gap`). Rows without a sequence are not buffered: there is
+/// no honest way to page them by `Last-Event-ID`.
+#[derive(Debug)]
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+pub(crate) struct OpsReplayBuffer {
+    rows: VecDeque<Value>,
+    gaps: VecDeque<GapEvent>,
+    capacity: usize,
+    boot: Option<String>,
+    epoch: Option<String>,
+    last_seq: u64,
+    evicted: u64,
+    evicted_seqs: VecDeque<u64>,
+    coalesced_gaps: usize,
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+impl OpsReplayBuffer {
+    pub(crate) fn new(capacity: usize) -> Self {
+        OpsReplayBuffer {
+            rows: VecDeque::new(),
+            gaps: VecDeque::new(),
+            capacity: capacity.max(1),
+            boot: None,
+            epoch: None,
+            last_seq: 0,
+            evicted: 0,
+            evicted_seqs: VecDeque::new(),
+            coalesced_gaps: 0,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Fold an older gap into a new one when the history cap is reached, so a marker is never
+    /// silently lost. Counts and ranges add up; a different reason is reported via `coalesced_gaps`.
+    fn record_gap(&mut self, mut gap: GapEvent, frames: &mut Vec<OpsFrame>) {
+        if self.gaps.len() == OPS_GAP_HISTORY_CAPACITY {
+            if let Some(old) = self.gaps.pop_front() {
+                if old.reason == gap.reason && old.source == gap.source {
+                    gap.from = gap.from.min(old.from);
+                    gap.to = gap.to.max(old.to);
+                    gap.count += old.count;
+                    gap.coalesced += old.coalesced + 1;
+                } else {
+                    self.coalesced_gaps += 1 + old.coalesced;
+                }
+            }
+        }
+        self.gaps.push_back(gap.clone());
+        frames.push(OpsFrame::Gap(gap));
+    }
+
+    /// Buffer one real Ops row. Returns gap frames in broadcast order; the row itself is sent by
+    /// [`Audit::ops_publish`] through the legacy publish path, so its legacy shape is unchanged.
+    pub(crate) fn push(&mut self, row: &Value) -> Vec<OpsFrame> {
+        let Some(cursor) = LastEventId::from_row(row) else {
+            return Vec::new();
+        };
+        let mut frames = Vec::new();
+        let reset = different_domain(self.boot.as_deref(), cursor.boot.as_deref())
+            || different_domain(self.epoch.as_deref(), cursor.epoch.as_deref());
+        if reset {
+            let known = self.rows.len() + self.evicted as usize;
+            self.record_gap(
+                GapEvent {
+                    from: 0,
+                    to: cursor.seq.saturating_sub(1),
+                    count: known,
+                    reason: GapReason::JournalReset,
+                    source: cursor.source.clone(),
+                    boot: cursor.boot.clone(),
+                    reread: Some(cursor.reread()),
+                    coalesced: 0,
+                },
+                &mut frames,
+            );
+            self.rows.clear();
+            self.last_seq = 0;
+        }
+        self.boot = cursor.boot.clone();
+        self.epoch = cursor.epoch.clone();
+        if cursor.seq <= self.last_seq && !reset {
+            return frames; // a late duplicate cannot reorder the ring
+        }
+        while self.rows.len() >= self.capacity {
+            let old = self.rows.pop_front().expect("the ring is at its cap");
+            let old_seq = LastEventId::from_row(&old).map(|id| id.seq).unwrap_or(0);
+            self.evicted += 1;
+            self.evicted_seqs.push_back(old_seq);
+            if self.evicted_seqs.len() > self.capacity {
+                self.evicted_seqs.pop_front();
+            }
+            let reread = LastEventId {
+                seq: old_seq,
+                ..cursor.clone()
+            }
+            .reread();
+            self.record_gap(
+                GapEvent {
+                    from: old_seq,
+                    to: old_seq,
+                    count: 1,
+                    reason: GapReason::BroadcastLag,
+                    source: cursor.source.clone(),
+                    boot: cursor.boot.clone(),
+                    reread: Some(reread),
+                    coalesced: 0,
+                },
+                &mut frames,
+            );
+        }
+        self.rows.push_back(row.clone());
+        self.last_seq = cursor.seq;
+        frames
+    }
+
+    /// Replay rows strictly after `cursor`, oldest first. A cursor from another boot/epoch or
+    /// behind the retained window gets an explicit gap and never a silently incomplete answer.
+    pub(crate) fn resume(&self, cursor: Option<&LastEventId>, device: Option<&str>) -> OpsReplay {
+        let device = device.or_else(|| cursor.and_then(|id| id.device.as_deref()));
+        let mut gaps = Vec::new();
+        let mut events = Vec::new();
+        match cursor {
+            None => {
+                events.extend(
+                    self.rows
+                        .iter()
+                        .filter(|row| row_matches_device(row, device))
+                        .cloned(),
+                );
+                gaps.extend(self.gaps.iter().cloned());
+            }
+            Some(id) => {
+                let reset = different_domain(self.boot.as_deref(), id.boot.as_deref())
+                    || different_domain(self.epoch.as_deref(), id.epoch.as_deref());
+                if reset {
+                    gaps.push(GapEvent {
+                        from: 0,
+                        to: id.seq.saturating_sub(1),
+                        count: self.rows.len() + self.evicted as usize,
+                        reason: GapReason::JournalReset,
+                        source: id.source.clone(),
+                        boot: id.boot.clone(),
+                        reread: Some(id.reread()),
+                        coalesced: 0,
+                    });
+                    events.extend(
+                        self.rows
+                            .iter()
+                            .filter(|row| row_matches_device(row, device))
+                            .cloned(),
+                    );
+                } else {
+                    let oldest = self
+                        .rows
+                        .front()
+                        .and_then(|row| LastEventId::from_row(row).map(|id| id.seq))
+                        .unwrap_or(self.last_seq.saturating_add(1));
+                    let first_missing = id.seq.saturating_add(1);
+                    if first_missing < oldest {
+                        let last_missing = oldest - 1;
+                        let count = self
+                            .evicted_seqs
+                            .iter()
+                            .filter(|seq| **seq >= first_missing && **seq <= last_missing)
+                            .count();
+                        gaps.push(GapEvent {
+                            from: first_missing,
+                            to: last_missing,
+                            count,
+                            reason: GapReason::BroadcastLag,
+                            source: id.source.clone(),
+                            boot: id.boot.clone(),
+                            reread: Some(id.reread()),
+                            coalesced: 0,
+                        });
+                    } else if id.seq > self.last_seq {
+                        gaps.push(GapEvent {
+                            from: self.last_seq.saturating_add(1),
+                            to: id.seq,
+                            count: 0,
+                            reason: GapReason::BroadcastLag,
+                            source: id.source.clone(),
+                            boot: id.boot.clone(),
+                            reread: Some(id.reread()),
+                            coalesced: 0,
+                        });
+                    }
+                    events.extend(
+                        self.rows
+                            .iter()
+                            .filter(|row| {
+                                row_matches_device(row, device)
+                                    && LastEventId::from_row(row)
+                                        .is_some_and(|found| found.seq > id.seq)
+                            })
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        let newest = self
+            .rows
+            .back()
+            .and_then(LastEventId::from_row)
+            .map(|id| id.to_header());
+        OpsReplay {
+            events,
+            gaps,
+            newest,
+            rejected_cursor: false,
+            coalesced_gaps: self.coalesced_gaps,
+        }
+    }
+}
+
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
 impl Audit {
     /// The audit file under `data`, capped at `max_bytes`.
     pub(crate) fn new(data: &Path, max_bytes: u64) -> Audit {
@@ -371,6 +819,7 @@ impl Audit {
             file: std::sync::Arc::new(JsonLines::new(data.join(AUDIT_FILE), max_bytes)),
             live,
             recent_device_events: std::sync::Arc::new(Mutex::new(VecDeque::new())),
+            ops_replay: std::sync::Arc::new(Mutex::new(OpsReplayBuffer::new(OPS_REPLAY_CAPACITY))),
             owners: Arc::new(Mutex::new(HashMap::new())),
             local: WorkspaceId::mint(),
         }
@@ -612,6 +1061,72 @@ impl Audit {
             bounded: scan.bounded,
             lines_read: scan.lines_read,
         }
+    }
+}
+
+/// The Ops surface's replay doors. These sit beside the legacy stream rather than replacing it:
+/// `publish`/`events_after` keep their exact shape and silent 512-row window for old consumers.
+#[allow(dead_code)] // M0-T4 wires this Ops substrate door; a router-free lib build sees it unused.
+impl Audit {
+    /// Publish one Ops row: buffer it, emit any eviction `gap`, then send the row through the
+    /// unchanged legacy stream. Returns the gaps so a caller can log them; never returns an event
+    /// it invented. A row with no sequence is not buffered and produces no gap.
+    pub(crate) fn ops_publish(&self, row: &Value) -> Vec<GapEvent> {
+        let mut buffer = self
+            .ops_replay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let frames = buffer.push(row);
+        drop(buffer);
+        let gaps: Vec<GapEvent> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                OpsFrame::Gap(gap) => Some(gap.clone()),
+                OpsFrame::Event(_) => None,
+            })
+            .collect();
+        self.publish(row.clone());
+        for gap in &gaps {
+            let _ = self.live.send(serde_json::json!({ "gap": gap }));
+        }
+        gaps
+    }
+
+    /// Replay after a `Last-Event-ID` header. A malformed header is reported in
+    /// [`OpsReplay::rejected_cursor`] and serves no snapshot silently.
+    pub(crate) fn ops_resume(&self, last_event_id: Option<&str>) -> OpsReplay {
+        self.ops_resume_for(last_event_id, None)
+    }
+
+    /// [`Audit::ops_resume`] with a device filter, for one machine's Ops view.
+    pub(crate) fn ops_resume_for(
+        &self,
+        last_event_id: Option<&str>,
+        device: Option<&str>,
+    ) -> OpsReplay {
+        let parsed = last_event_id.map(LastEventId::parse);
+        let rejected_cursor = matches!(parsed, Some(None));
+        let cursor = parsed.flatten();
+        if rejected_cursor {
+            return OpsReplay {
+                rejected_cursor: true,
+                ..Default::default()
+            };
+        }
+        let buffer = self
+            .ops_replay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.resume(cursor.as_ref(), device)
+    }
+
+    /// The gaps the ring currently remembers, for a snapshot's `gaps:[{from,to}]` field.
+    pub(crate) fn ops_gaps(&self) -> Vec<GapEvent> {
+        let buffer = self
+            .ops_replay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.resume(None, None).gaps
     }
 }
 
@@ -1745,6 +2260,208 @@ mod tests {
             day.devices.get(DEVICE).map(|day| day.client_calls),
             Some(2),
             "a bounded read reports the lines it counted, not a guess at the rest"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ops_tests {
+    use super::*;
+
+    /// A directory this module owns; the legacy `tests` module's helper is private to it.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("summrise-ops-unit-{}-{label}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("the test directory is creatable");
+            TempDir(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn row(seq: u64) -> Value {
+        serde_json::json!({ "device_event": { "device": "d", "event": { "seq": seq } } })
+    }
+
+    #[test]
+    fn eviction_emits_a_gap_and_resume_reports_the_missing_span() {
+        let mut buffer = OpsReplayBuffer::new(4);
+        for seq in 1..=4 {
+            assert!(
+                buffer.push(&row(seq)).is_empty(),
+                "no eviction below the cap"
+            );
+        }
+        assert_eq!(buffer.len(), 4);
+        assert_eq!(buffer.push(&row(5)).len(), 1, "the cap+1 row evicts seq 1");
+        assert_eq!(buffer.push(&row(6)).len(), 1, "the next row evicts seq 2");
+        // A cursor at seq 0 still needs the evicted span 1..2; at seq 2 nothing after the cursor
+        // was lost, so no gap would be owed.
+        let cursor = LastEventId::parse("device:d:0").expect("the legacy cursor parses");
+        let replay = buffer.resume(Some(&cursor), None);
+        let events: Vec<u64> = replay
+            .events
+            .iter()
+            .map(|row| row["device_event"]["event"]["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(events, vec![3, 4, 5, 6]);
+        assert_eq!(replay.gaps.len(), 1);
+        let gap = &replay.gaps[0];
+        assert_eq!((gap.from, gap.to, gap.count), (1, 2, 2));
+        assert_eq!(gap.reason, GapReason::BroadcastLag);
+        assert_eq!(gap.source, "device_journal");
+        assert!(gap
+            .reread
+            .as_deref()
+            .is_some_and(|url| url.contains("/ops/query?after=")));
+        assert_eq!(replay.newest.as_deref(), Some("ops:device_journal:-:-:6"));
+    }
+
+    #[test]
+    fn cap_boundaries_are_exact_at_256_and_512() {
+        for cap in [OPS_SUBSCRIBER_CAPACITY, OPS_REPLAY_CAPACITY] {
+            let mut buffer = OpsReplayBuffer::new(cap);
+            for seq in 1..=cap as u64 {
+                assert!(buffer.push(&row(seq)).is_empty(), "cap {cap}, seq {seq}");
+            }
+            assert_eq!(buffer.len(), cap);
+            let frames = buffer.push(&row(cap as u64 + 1));
+            assert_eq!(
+                frames.len(),
+                1,
+                "one eviction, one explicit gap at cap {cap}"
+            );
+            match &frames[0] {
+                OpsFrame::Gap(gap) => {
+                    assert_eq!((gap.from, gap.to, gap.count), (1, 1, 1));
+                    assert_eq!(gap.reason, GapReason::BroadcastLag);
+                }
+                OpsFrame::Event(_) => panic!("an eviction is not an event"),
+            }
+            assert_eq!(buffer.len(), cap, "the ring never grows past its cap");
+        }
+        assert_eq!(OPS_SUBSCRIBER_CAPACITY, 256);
+        assert_eq!(OPS_REPLAY_CAPACITY, 512);
+    }
+
+    #[test]
+    fn a_boot_change_restarts_from_newest_with_an_explicit_gap() {
+        let mut buffer = OpsReplayBuffer::new(4);
+        for seq in 1..=3 {
+            buffer.push(&serde_json::json!({
+                "source": "device_journal", "boot": "b1", "seq": seq, "device_id": "d"
+            }));
+        }
+        let cursor = LastEventId::parse("ops:device_journal:-:b0:2").expect("the cursor parses");
+        let replay = buffer.resume(Some(&cursor), None);
+        assert_eq!(replay.gaps.len(), 1);
+        assert_eq!(replay.gaps[0].reason, GapReason::JournalReset);
+        assert_eq!(replay.gaps[0].from, 0);
+        assert_eq!(replay.gaps[0].to, 1);
+        assert_eq!(replay.events.len(), 3, "a reset serves the newest snapshot");
+
+        let frames = buffer.push(&serde_json::json!({
+            "source": "device_journal", "boot": "b2", "seq": 1, "device_id": "d"
+        }));
+        assert!(matches!(&frames[0], OpsFrame::Gap(gap) if gap.reason == GapReason::JournalReset));
+    }
+
+    #[test]
+    fn cursor_headers_parse_and_a_bad_one_is_reported() {
+        let id = LastEventId {
+            source: "device_journal".to_owned(),
+            epoch: Some("e1".to_owned()),
+            boot: Some("b1".to_owned()),
+            device: None,
+            seq: 9,
+        };
+        let header = id.to_header();
+        assert_eq!(header, "ops:device_journal:e1:b1:9");
+        assert_eq!(LastEventId::parse(&header), Some(id));
+        assert_eq!(
+            LastEventId::parse("device:d:3"),
+            Some(LastEventId {
+                source: "device_journal".to_owned(),
+                device: Some("d".to_owned()),
+                seq: 3,
+                ..Default::default()
+            })
+        );
+        assert_eq!(LastEventId::parse("device:d"), None);
+        assert_eq!(LastEventId::parse("ops:device_journal:-:b1:bad"), None);
+
+        let dir = TempDir::new("cursor-bad");
+        let audit = Audit::new(&dir.0, AUDIT_MAX_BYTES);
+        let replay = audit.ops_resume(Some("not-a-cursor"));
+        assert!(replay.rejected_cursor);
+        assert!(
+            replay.events.is_empty(),
+            "a bad cursor serves no silent snapshot"
+        );
+    }
+
+    #[test]
+    fn gap_reasons_are_a_closed_vocabulary_with_count_and_reason() {
+        for (reason, wire) in [
+            (GapReason::BroadcastLag, "broadcast_lag"),
+            (GapReason::JournalReset, "journal_reset"),
+            (GapReason::HeartbeatLost, "heartbeat_lost"),
+            (GapReason::RelayDown, "relay_down"),
+        ] {
+            assert_eq!(reason.as_str(), wire);
+        }
+        let gap = GapEvent {
+            from: 3,
+            to: 4,
+            count: 2,
+            reason: GapReason::BroadcastLag,
+            source: "device_journal".to_owned(),
+            boot: None,
+            reread: None,
+            coalesced: 0,
+        };
+        let value = serde_json::to_value(&gap).expect("the gap serialises");
+        assert_eq!(value["reason"], serde_json::json!("broadcast_lag"));
+        assert_eq!(value["count"], serde_json::json!(2));
+        assert_eq!(value["from"], serde_json::json!(3));
+        assert_eq!(value["to"], serde_json::json!(4));
+        assert!(value.get("boot").is_none() && value.get("reread").is_none());
+    }
+
+    #[test]
+    fn the_legacy_publish_path_keeps_its_shape_and_silent_window() {
+        let dir = TempDir::new("ops-legacy");
+        let audit = Audit::new(&dir.0, AUDIT_MAX_BYTES);
+        let mut receiver = audit.follow();
+        let legacy = serde_json::json!({
+            "device_event": { "device": "a", "event": { "seq": 1 } }, "sentence": "Legacy"
+        });
+        audit.publish(legacy.clone());
+        assert_eq!(receiver.try_recv().expect("the legacy frame"), legacy);
+        assert!(
+            receiver.try_recv().is_err(),
+            "the legacy path emits no gap frame"
+        );
+        assert_eq!(audit.events_after("a", 0).len(), 1);
+        assert_eq!(LIVE_AUDIT_CAPACITY, 256);
+        assert_eq!(DEVICE_EVENT_REPLAY_CAPACITY, 512);
+
+        // The Ops door reuses the legacy stream for the row itself, so old consumers still see it.
+        let ops_row = row(1);
+        assert!(audit.ops_publish(&ops_row).is_empty());
+        assert_eq!(audit.events_after("a", 0).len(), 1, "different device");
+        assert_eq!(
+            audit.events_after("d", 0).len(),
+            1,
+            "the Ops row is on the legacy stream"
         );
     }
 }
