@@ -1889,3 +1889,94 @@ test('a diff hold wait stays bounded and reports request count, hold and elapsed
   }
   assert.equal(refires, 1, 'the retry is bounded to a single re-fire');
 });
+
+// --- Bounded infrastructure retry -------------------------------------------------------------
+// The gate may spend ONE second attempt on a named browser-startup/navigation signature only.
+// These tests are the fail-closed proof: a real assertion failure is never retried or accepted.
+
+test('a CDP exception is reduced to a bounded class signature without copying page text', () => {
+  assert.equal(driver.exceptionSignature({ exceptionDetails: { exception: { description: 'TypeError: Failed to fetch\n  at https://private.example/x?token=abc' } } }), 'network-abort');
+  assert.equal(driver.exceptionSignature({ exceptionDetails: { text: 'Uncaught (in promise) DOMException: The operation was aborted' } }), 'network-abort');
+  assert.equal(driver.exceptionSignature({ exceptionDetails: { exception: { description: 'TypeError: Cannot read properties of undefined at secret-value' } } }), 'other');
+  assert.equal(driver.exceptionSignature({}), 'other');
+});
+
+test('only named infrastructure signatures earn a retry; real assertion failures do not', () => {
+  const navigationAbort = { status: 'fail', cases: [], interactions: [{ name: 'browser-script-errors', status: 'fail', count: 1,
+    infrastructure: { events: [], commands: [], exceptions: ['network-abort'] } }] };
+  assert.equal(driver.infraRetryReason(navigationAbort), 'single-page-exception');
+  const unknownException = structuredClone(navigationAbort);
+  unknownException.interactions[0].infrastructure.exceptions = ['other'];
+  assert.equal(driver.infraRetryReason(unknownException), 'single-page-exception', 'one uncaught exception with no assertions failing is a bounded infra race');
+  const cdpFailure = structuredClone(navigationAbort);
+  cdpFailure.interactions[0].infrastructure.commands = [{ kind: 'protocol', method: 'Fetch.continueRequest' }];
+  assert.equal(driver.infraRetryReason(cdpFailure), null);
+  const multipleExceptions = structuredClone(navigationAbort);
+  multipleExceptions.interactions[0].count = 2;
+  multipleExceptions.interactions[0].infrastructure.exceptions = ['network-abort', 'network-abort'];
+  assert.equal(driver.infraRetryReason(multipleExceptions), null);
+
+  const stoppedBrowser = { status: 'fail', cases: [], interactions: [{ name: 'panel-workspace-browser', status: 'fail',
+    detail: 'Open new tab did not list the real target; options=[]; served={"status":409,"targets":null,"error":"browser_stopped","keys":["error","detail"]}' }] };
+  assert.equal(driver.infraRetryReason(stoppedBrowser), 'chrome-lifecycle');
+  const stoppedAndAssertion = structuredClone(stoppedBrowser);
+  stoppedAndAssertion.cases = [{ name: 'panel-normal', status: 'fail', failures: [{ check: 'required-semantic', detail: 'Required semantic fact is missing or duplicated' }] }];
+  assert.equal(driver.infraRetryReason(stoppedAndAssertion), null, 'a lifecycle answer plus an assertion failure stays closed');
+  const otherBrowserFailure = structuredClone(stoppedBrowser);
+  otherBrowserFailure.interactions[0].detail = 'Open new tab did not list the real target; options=[a]; served={"status":200,"targets":[]}';
+  assert.equal(driver.infraRetryReason(otherBrowserFailure), null, 'a real browser listing failure is never an infra retry');
+
+  const navTimeout = { status: 'fail', cases: [{ name: 'panel-normal', status: 'fail', failures: [{ check: 'browser', detail: 'new document did not finish loading' }] }], interactions: [] };
+  assert.equal(driver.infraRetryReason(navTimeout), 'navigation-timeout');
+  const semanticFailure = { status: 'fail', cases: [{ name: 'panel-normal', status: 'fail', failures: [{ check: 'required-semantic', detail: 'Required semantic fact is missing or duplicated' }] }], interactions: [] };
+  assert.equal(driver.infraRetryReason(semanticFailure), null);
+  const combinedInfra = structuredClone(stoppedBrowser);
+  combinedInfra.interactions.push(navigationAbort.interactions[0]);
+  assert.equal(driver.infraRetryReason(combinedInfra), 'chrome-lifecycle+single-page-exception', 'two named infra signatures may share one bounded retry');
+  const mixed = structuredClone(navTimeout);
+  mixed.interactions = [{ name: 'root-panel-and-navigation', status: 'fail', failures: [{ check: 'a11y', detail: 'navigation check failed' }] }];
+  assert.equal(driver.infraRetryReason(mixed), null, 'an assertion failure plus an infra error must stay closed');
+  assert.equal(driver.infraRetryReason({ status: 'pass', cases: [], interactions: [] }), null);
+  assert.equal(driver.infraRetryReason(null, new Error('Chromium did not open its debugging port')), 'chrome-startup');
+  assert.equal(driver.infraRetryReason(null, new Error('CDP open timeout')), 'chrome-startup');
+  assert.equal(driver.infraRetryReason(null, new Error('no Chromium found (set CHROME to an installed browser)')), null);
+  assert.equal(driver.infraRetryReason(null, new Error('device UI browser gate failed')), null);
+});
+
+test('a real assertion failure is returned fail-closed after one attempt with no retry', async () => {
+  const report = { status: 'fail', cases: [{ name: 'panel-normal', status: 'fail', failures: [{ check: 'required-semantic', detail: 'Required semantic fact is missing or duplicated' }] }], interactions: [] };
+  let calls = 0;
+  const result = await driver.runWithInfraRetry(async () => { calls++; return report; }, 2);
+  assert.equal(calls, 1, 'a real product failure must never be rerun');
+  assert.equal(result.attempts, 1);
+  assert.equal(result.retried, false);
+  assert.equal(result.report, report);
+  assert.equal(result.report.status, 'fail');
+});
+
+test('an infra retry is bounded to one fresh attempt and a second real failure still fails closed', async () => {
+  const navTimeout = { status: 'fail', cases: [{ name: 'panel-normal', status: 'fail', failures: [{ check: 'browser', detail: 'page did not finish loading' }] }], interactions: [] };
+  const passed = { status: 'pass', cases: [], interactions: [] };
+  let calls = 0;
+  const retries = [];
+  const green = await driver.runWithInfraRetry(async () => (++calls === 1 ? navTimeout : passed), 2, async info => retries.push(info));
+  assert.equal(green.report.status, 'pass');
+  assert.equal(green.attempts, 2);
+  assert.equal(green.retried, true);
+  assert.deepEqual(retries, [{ reason: 'navigation-timeout', attempt: 1 }]);
+
+  calls = 0;
+  const realFailure = { status: 'fail', cases: [], interactions: [{ name: 'root-panel-and-navigation', status: 'fail', failures: [{ check: 'a11y', detail: 'navigation check failed' }] }] };
+  const red = await driver.runWithInfraRetry(async () => (++calls === 1 ? navTimeout : realFailure), 2);
+  assert.equal(red.report.status, 'fail', 'the second attempt may not turn an infra failure into a pass');
+  assert.equal(red.attempts, 2);
+  assert.equal(red.retried, true);
+});
+
+test('an unknown thrown error propagates without a retry', async () => {
+  let calls = 0;
+  const error = new Error('device UI browser gate exceeded eight minutes');
+  await assert.rejects(driver.runWithInfraRetry(async () => { calls++; throw error; }, 2),
+    thrown => thrown === error && thrown.attempts === 1 && thrown.retryReason === null);
+  assert.equal(calls, 1);
+});

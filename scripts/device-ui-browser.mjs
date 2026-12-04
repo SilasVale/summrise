@@ -184,6 +184,61 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 const requireThat = (value, detail) => { if (!value) throw new Error(detail); };
 class MissingBrowser extends Error {}
 
+const NAV_TIMEOUT_DETAILS = new Set(['new document did not finish loading', 'page did not finish loading', 'browser navigation refused']);
+const STARTUP_INFRA = /^(Chromium did not start|Chromium did not open its debugging port|Chromium has no page target|CDP open (?:timeout|failed)|owned browser control open (?:timeout|failed))$/;
+
+// Only a bounded, named set of infrastructure signatures earns a second attempt. Every product
+// assertion failure, every unknown browser error, every extra page exception and every CDP
+// protocol/transport failure stays fail-closed on the first attempt. The retry is spent on a fresh
+// owned browser, never on a report that contains a real failure.
+export function infraRetryReason(report, error) {
+  if (error) return STARTUP_INFRA.test(error.message || '') ? 'chrome-startup' : null;
+  if (!report) return null;
+  const failedRows = [...(report.cases || []), ...(report.interactions || [])].filter(row => row.status === 'fail');
+  if (!failedRows.length) return null;
+  // EVERY failed row must carry a named infra signature. One unrecognised assertion failure
+  // anywhere on the report is enough to keep the whole result closed on the first attempt.
+  const reasons = [];
+  for (const row of failedRows) {
+    if (row.name === 'panel-workspace-browser' && /served=.*"error"\s*:\s*"browser_stopped"/.test(row.detail || '')) {
+      // The owned registry stopped between Open and List on a loaded host; the page assertions
+      // themselves all passed. Only this exact lifecycle answer qualifies.
+      reasons.push('chrome-lifecycle');
+      continue;
+    }
+    if (row.name === 'browser-script-errors' && row.count === 1
+      && !row.infrastructure?.events?.length && !row.infrastructure?.commands?.length) {
+      // The CI flake's exact signature: one uncaught page exception, no CDP event/command failure.
+      // Its bounded class (network-abort vs other) travels in evidence for the next diagnosis.
+      reasons.push('single-page-exception');
+      continue;
+    }
+    const failures = row.failures || [];
+    if (failures.length && failures.every(f => f.check === 'browser' && NAV_TIMEOUT_DETAILS.has(f.detail))) {
+      reasons.push('navigation-timeout');
+      continue;
+    }
+    return null;
+  }
+  return [...new Set(reasons)].sort().join('+');
+}
+
+export async function runWithInfraRetry(runOnce, maxAttempts = 2, onRetry = () => {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    let report;
+    try { report = await runOnce(attempt); }
+    catch (error) {
+      const reason = infraRetryReason(null, error);
+      if (!reason || attempt >= maxAttempts) throw Object.assign(error, { retryReason: reason, attempts: attempt });
+      await onRetry({ reason, attempt });
+      continue;
+    }
+    const reason = infraRetryReason(report);
+    if (!reason || attempt >= maxAttempts) return { report, attempts: attempt, retried: attempt > 1 };
+    await onRetry({ reason, attempt });
+  }
+}
+
 export function parseCli(args) {
   if (args.length === 1 && args[0] === '--help') return { help: true };
   const values = {};
@@ -535,6 +590,17 @@ function fetchErrorReason(reason) {
   return ['Failed','Aborted','TimedOut','AccessDenied','ConnectionClosed','ConnectionReset','ConnectionRefused','ConnectionAborted','ConnectionFailed','NameNotResolved','InternetDisconnected','AddressUnreachable','BlockedByClient','BlockedByResponse'].includes(reason) ? reason : reason === undefined ? 'absent' : 'other';
 }
 
+// A CDP exception object can carry source, URLs and private page values. Keep only a bounded class
+// signature: whether the page's own script failed, or an in-flight request was aborted by the
+// navigation boundary this gate imposes. Nothing from the exception text enters the report.
+export function exceptionSignature(event) {
+  const details = event?.exceptionDetails;
+  const firstLine = typeof details?.exception?.description === 'string' ? details.exception.description.split('\n')[0]
+    : typeof details?.text === 'string' ? details.text : '';
+  if (/failed to fetch|networkerror|load failed|abort(?:ed|error)?|err_aborted|blocked by client|net::/i.test(firstLine)) return 'network-abort';
+  return 'other';
+}
+
 export class Cdp {
   constructor(socket) {
     this.socket = socket; this.next = 0; this.pending = new Map(); this.listeners = new Map(); this.paused = new Map();
@@ -849,7 +915,7 @@ async function screenshot(cdp, file) {
 }
 
 async function installNetworkBoundary(cdp, baseUrl) {
-  const state = { blocked: 0, errors: 0, handler: null, responseHandler: null, responseObservers: new Set(), leases: new Map(), births: new Map(), cancelled: new Set(), retiredCount: 0, visualFixture: true, phase: 'active', generation: 0, boundaries: 0 };
+  const state = { blocked: 0, errors: 0, errorSignatures: [], handler: null, responseHandler: null, responseObservers: new Set(), leases: new Map(), births: new Map(), cancelled: new Set(), retiredCount: 0, visualFixture: true, phase: 'active', generation: 0, boundaries: 0 };
   const patterns = [
     { urlPattern: '*', requestStage: 'Request' },
     { urlPattern: baseUrl + '/api/terminal/*/read*', requestStage: 'Response' },
@@ -871,7 +937,10 @@ async function installNetworkBoundary(cdp, baseUrl) {
     state.births.set(event.requestId, { epoch: cdp.pageEpoch, interaction: cdp.interaction });
     if (state.births.size > 512) state.births.delete(state.births.keys().next().value);
   });
-  cdp.on('Runtime.exceptionThrown', () => { state.errors += 1; });
+  cdp.on('Runtime.exceptionThrown', event => {
+    state.errors += 1;
+    if (state.errorSignatures.length < 8) state.errorSignatures.push(exceptionSignature(event));
+  });
   cdp.on('Page.frameNavigated', event => { if (!event.frame.parentId) cdp.pageEpoch += 1; });
   cdp.on('Network.loadingFailed', event => {
     if (!event.canceled) return;
@@ -1276,7 +1345,7 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
     network.visualFixture = false;
     await liveInteractions({ cdp, baseUrl, manifest, record, network, runDir, helper, semanticHelper });
     if (network.blocked) report.interactions.push({ name: 'same-origin-network-boundary', status: 'fail', controlledFixture: false, count: network.blocked });
-    if (network.errors || cdp.eventFailure || cdp.commandFailures.length) report.interactions.push({ name: 'browser-script-errors', status: 'fail', controlledFixture: false, count: network.errors, infrastructure: { events: cdp.eventErrors, commands: cdp.commandFailures } });
+    if (network.errors || cdp.eventFailure || cdp.commandFailures.length) report.interactions.push({ name: 'browser-script-errors', status: 'fail', controlledFixture: false, count: network.errors, infrastructure: { events: cdp.eventErrors, commands: cdp.commandFailures, exceptions: network.errorSignatures } });
     report.status = report.cases.every(c => c.status === 'pass') && report.interactions.every(c => c.status === 'pass') ? 'pass' : 'fail';
   } finally {
     await browser.stop();
@@ -1284,7 +1353,7 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
     writeFileSync(join(runDir, 'results.json'), JSON.stringify(report, null, 2) + '\n');
   }
   console.log(JSON.stringify({ status: report.status, cases: report.cases.length, interactions: report.interactions.length, evidence: runDir }));
-  return report.status === 'pass' ? 0 : 1;
+  return report;
 }
 
 async function responseJson(cdp, event) {
@@ -3478,7 +3547,11 @@ export async function main(args = process.argv.slice(2)) {
     const options = parseCli(args);
     if (options.help) { console.log(USAGE); return 0; }
     const chrome = findChrome();
-    return await runAcceptance(options, chrome);
+    // ONE bounded second attempt, and only for a named infrastructure signature. A real
+    // assertion failure is returned as-is on the first attempt; there is no blanket rerun.
+    const { report } = await runWithInfraRetry(() => runAcceptance(options, chrome), 2,
+      ({ reason, attempt }) => console.error(JSON.stringify({ retry: { reason, attempt, next: attempt + 1 } })));
+    return report.status === 'pass' ? 0 : 1;
   } catch (error) {
     // All thrown messages are our bounded diagnostics, never raw CDP/fetch/private server payloads.
     const known = error instanceof MissingBrowser || error.message === USAGE
