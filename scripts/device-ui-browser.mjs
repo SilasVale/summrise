@@ -3,13 +3,13 @@
 // browser/runtime, never a successful skip. Reports contain geometry/status only, never tokens or
 // request/terminal payloads. Controlled failures are explicitly labelled in each interaction.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 
-const USAGE = 'usage: node scripts/device-ui-browser.mjs --base-url <loopback-url> --out <owned-dir>';
+const USAGE = 'usage: node scripts/device-ui-browser.mjs --base-url <loopback-url> --out <owned-dir> | --retry-reason <evidence-dir>';
 const REQUIRED_CASES = [
   'panel-normal', 'panel-first', 'panel-empty', 'panel-unreadable', 'panel-bounded-long',
   'panel-workspace-working', 'panel-workspace-machine', 'panel-workspace-empty',
@@ -239,8 +239,34 @@ export async function runWithInfraRetry(runOnce, maxAttempts = 2, onRetry = () =
   }
 }
 
+// The CI wrapper owns a fresh fixture process for every attempt. It asks THIS module for the
+// decision so the signature classifier has one home: no second, looser copy in shell or Rust.
+// Real assertion failures return '' and are never retried; only the named infra signatures above
+// return a reason. A missing report still allows the exact startup errors the classifier names.
+export function retryReasonFromEvidence(dir) {
+  const reports = [];
+  const walk = (path, depth) => {
+    if (depth > 3) return;
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      const child = join(path, entry.name);
+      if (entry.isDirectory()) walk(child, depth + 1);
+      else if (entry.name === 'results.json') reports.push({ child, mtime: statSync(child).mtimeMs });
+    }
+  };
+  walk(dir, 0);
+  if (reports.length) {
+    reports.sort((a, b) => b.mtime - a.mtime);
+    return infraRetryReason(JSON.parse(readFileSync(reports[0].child, 'utf8'))) || '';
+  }
+  try {
+    const stderr = readFileSync(join(dir, 'driver.stderr.log'), 'utf8').trim();
+    return stderr ? infraRetryReason(null, new Error(stderr.split('\n').at(-1))) || '' : '';
+  } catch { return ''; }
+}
+
 export function parseCli(args) {
   if (args.length === 1 && args[0] === '--help') return { help: true };
+  if (args.length === 2 && args[0] === '--retry-reason') return { retryReason: args[1] };
   const values = {};
   for (let i = 0; i < args.length; i += 2) {
     requireThat(['--base-url', '--out'].includes(args[i]) && args[i + 1] && !values[args[i]], USAGE);
@@ -3546,7 +3572,18 @@ export async function main(args = process.argv.slice(2)) {
   try {
     const options = parseCli(args);
     if (options.help) { console.log(USAGE); return 0; }
+    if (options.retryReason !== undefined) {
+      console.log(retryReasonFromEvidence(resolve(options.retryReason)));
+      return 0;
+    }
     const chrome = findChrome();
+    if (process.env.DEVICE_UI_BROWSER_NO_RETRY === '1') {
+      // The CI wrapper runs a FRESH fixture process per attempt. Retrying inside one process
+      // reuses the seeded terminal/txn state, which the first attempt consumes; that manufactured
+      // the four assertion failures seen in CI attempt 2. One attempt here, fresh state next time.
+      const report = await runAcceptance(options, chrome);
+      return report.status === 'pass' ? 0 : 1;
+    }
     // ONE bounded second attempt, and only for a named infrastructure signature. A real
     // assertion failure is returned as-is on the first attempt; there is no blanket rerun.
     const { report } = await runWithInfraRetry(() => runAcceptance(options, chrome), 2,

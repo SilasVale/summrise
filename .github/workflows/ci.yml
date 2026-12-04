@@ -212,7 +212,9 @@ jobs:
         timeout-minutes: 10
         env:
           SUMMRISE_DEVICE_UI_OUT: ${{ runner.temp }}/device-ui-browser-acceptance
-        run: cargo test --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device device_ui_browser_acceptance -- --ignored --nocapture
+        # ONE bounded retry, only on a named infra signature, in a fresh fixture process:
+        # an in-process retry reuses consumed terminal/txn state and manufactures real failures.
+        run: bash scripts/device-ui-browser-acceptance-ci.sh
       # The uploader is an always() witness of a step that RAN, not a second failure when an
       # earlier gate skipped this one: if the acceptance step was skipped there is no evidence to
       # upload and the job is already red from the gate that skipped it. When the step DID run,

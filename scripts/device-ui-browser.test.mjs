@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1979,4 +1979,36 @@ test('an unknown thrown error propagates without a retry', async () => {
   await assert.rejects(driver.runWithInfraRetry(async () => { calls++; throw error; }, 2),
     thrown => thrown === error && thrown.attempts === 1 && thrown.retryReason === null);
   assert.equal(calls, 1);
+});
+
+// --- CI retry decision stays fail-closed -------------------------------------------------------
+// The CI wrapper starts a fresh fixture process per attempt and asks the driver (not shell) for
+// the decision. The four assertion rows seen in CI attempt 2 must never earn another attempt.
+test('the CI retry decision uses the actual signature and never forgives a real assertion', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'device-ui-retry-decision-'));
+  const runDir = join(dir, 'device-ui-ABCD');
+  mkdirSync(runDir);
+  const report = join(runDir, 'results.json');
+  try {
+    writeFileSync(report, JSON.stringify({ status: 'fail', cases: [], interactions: [
+      { name: 'browser-script-errors', status: 'fail', count: 1,
+        infrastructure: { events: [], commands: [], exceptions: ['other'] } },
+    ] }));
+    assert.equal(driver.retryReasonFromEvidence(dir), 'single-page-exception', 'the observed CI attempt-1 signature earns one fresh-process retry');
+
+    writeFileSync(report, JSON.stringify({ status: 'fail', cases: [], interactions: [
+      { name: 'session-goal-current-history-and-deep-links', status: 'fail', detail: 'receipt deep link did not open work' },
+      { name: 'activity-filter-disclosure-and-run-detail', status: 'fail', detail: 'required interactive control missing or hidden' },
+      { name: 'run-detail-controlled-failure-and-late-view-retirement', status: 'fail', detail: 'required interactive control missing or hidden' },
+      { name: 'activity-abort-native-post-and-closed-record', status: 'fail', detail: 'the working transaction does not offer its native abort control' },
+    ] }));
+    assert.equal(driver.retryReasonFromEvidence(dir), '', 'real assertions stay red without a retry');
+    const cli = spawnSync(process.execPath, [fileURLToPath(driverUrl), '--retry-reason', dir], { encoding: 'utf8' });
+    assert.equal(cli.status, 0);
+    assert.equal(cli.stdout.includes('single-page-exception'), false, 'the CLI decision agrees with the imported classifier');
+
+    rmSync(report);
+    writeFileSync(join(dir, 'driver.stderr.log'), 'Chromium did not open its debugging port\n');
+    assert.equal(driver.retryReasonFromEvidence(dir), 'chrome-startup', 'a startup failure without a report is still a named infra signature');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
