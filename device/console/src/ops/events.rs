@@ -48,7 +48,11 @@ pub(crate) fn answer(
             ..super::Resume::default()
         }
     } else {
-        buffer.resume(cursor.as_ref(), super::OPS_SUBSCRIBER_CAPACITY)
+        buffer.resume(
+            cursor.as_ref(),
+            params.device.as_deref(),
+            super::OPS_SUBSCRIBER_CAPACITY,
+        )
     };
 
     // `?call=` joins on `trace.call` per call; a legacy `trace=` value is a call, never a run.
@@ -162,7 +166,10 @@ mod tests {
             &buffer,
             OpsMode::Relay,
             &Viewer::default(),
-            &EventParams::default(),
+            &EventParams {
+                device: Some("dev-a".to_owned()),
+                ..EventParams::default()
+            },
             None,
             &[json!({"id":"call-1"})],
         ))

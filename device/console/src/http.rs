@@ -9236,7 +9236,36 @@ mod ops_http_tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use std::os::unix::fs::PermissionsExt;
     use tower::ServiceExt;
+
+    /// A real console loaded from a throwaway data dir — no network, no edge, no env flag.
+    fn real_console() -> Console {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("m0-t4-router-{unique}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = dir.join("operator.token");
+        let key = dir.join("grant.key");
+        for (path, secret) in [(&token, "11".repeat(32)), (&key, "22".repeat(32))] {
+            std::fs::write(path, secret).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let config = Config {
+            operator_token_file: token,
+            grant_key_file: key,
+            data: dir.clone(),
+            bind: "127.0.0.1".parse().unwrap(),
+            port: 0,
+            access: None,
+            trusted_proxy: None,
+            mesh_broker: None,
+            version: "m0-t4-test".to_owned(),
+        };
+        Console::load_with_clock(&config, || 1_000).unwrap()
+    }
 
     fn route_table_router() -> Router {
         let mut router = Router::new();
@@ -9314,5 +9343,90 @@ mod ops_http_tests {
                 );
             }
         }
+    }
+
+    /// The real `Console::router`, not a synthetic table: two devices share one ring, the snapshot
+    /// for one device hands back that device's cursor, and resuming from it cannot cross streams.
+    #[tokio::test]
+    async fn real_router_resumes_only_the_requested_device() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        {
+            let mut buffer = console.inner.ops.buffer.lock().unwrap();
+            for seq in 1..=4 {
+                for device in ["dev-a", "dev-b"] {
+                    buffer.push(&json!({
+                        "source":"device_journal","boot":"b1","device":device,"seq":seq,
+                        "kind":"agent.step","ui_card":"agent_step","run":"r1","device_id":device,
+                        "args":"srm_secret"
+                    }));
+                }
+            }
+        }
+        let router = console.router();
+        let get = |uri: String| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("x-summrise-ops-capability", "ops:view:redacted")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        let open = router
+            .clone()
+            .oneshot(get("/ops/events?device=dev-a".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(open.status(), StatusCode::OK);
+        let open = body(open).await;
+        assert!(open["snapshot"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["device"] == "dev-a"));
+        let cursor = open["snapshot"]["cursor"].as_str().unwrap().to_owned();
+        assert_eq!(
+            cursor, "ops:device_journal:-:b1:dev-a:4",
+            "no cross-device handback"
+        );
+
+        let resume = router
+            .clone()
+            .oneshot(get(format!("/ops/query?device=dev-a&after={cursor}")))
+            .await
+            .unwrap();
+        assert_eq!(resume.status(), StatusCode::OK);
+        let resume = body(resume).await;
+        assert_eq!(resume["events"].as_array().unwrap().len(), 0);
+        assert_eq!(resume["gaps"].as_array().unwrap().len(), 0);
+        assert_eq!(resume["next"], cursor);
+        assert_eq!(resume["events"].as_array().unwrap().len(), 0);
+
+        // A stub still answers through the real router with 501, not a silent 200.
+        let stub = router
+            .clone()
+            .oneshot(get("/ops/frames".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stub.status(), StatusCode::NOT_IMPLEMENTED);
+
+        // The legacy SSE route keeps its own gate: 401 from the operator gate, never a capability
+        // refusal from the ops-only layer.
+        let legacy = router.oneshot(get("/events".to_owned())).await.unwrap();
+        assert_eq!(legacy.status(), StatusCode::UNAUTHORIZED);
+        let legacy = body(legacy).await;
+        assert!(legacy
+            .get("error")
+            .is_none_or(|e| e.as_str() != Some("capability_refused")));
     }
 }

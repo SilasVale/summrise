@@ -1,8 +1,9 @@
 //! `POST /ops/heartbeat` — the host pushes intent into the console (source b).
 //!
-//! A Bearer host-grant is required and must never travel over plaintext outside the relay's private
-//! hop; TLS termination is the ingress's job. The row is scrubbed *before* it is published, carries
-//! `lifecycle: reported`, and is never allowed to invent a step number.
+//! A Bearer host-grant is required, but M0 checks only its presence: this build accepts a
+//! plaintext loopback/relay hop and reports `tls_required: false`. TLS termination and grant crypto
+//! are the M3 door. The row is scrubbed *before* it is published, carries `lifecycle: reported`,
+//! and is never allowed to invent a step number.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -127,7 +128,11 @@ pub(crate) async fn handle(
             "cursor": cursor,
             "lifecycle": "reported",
             "redacted": viewer.redacted(),
-            "tls_required": true,
+            // M0 accepts a plaintext loopback/relay hop with a presence-only Bearer. TLS and
+            // host-grant crypto are M3; never tell a client a guarantee this build does not enforce.
+            "tls_required": false,
+            "transport": "plaintext-loopback",
+            "host_grant_verified": false,
             "frames": frames,
         })),
     )

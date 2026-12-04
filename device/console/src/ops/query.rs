@@ -98,7 +98,7 @@ pub(crate) fn answer(
             ..super::Resume::default()
         }
     } else {
-        buffer.resume(cursor.as_ref(), limit)
+        buffer.resume(cursor.as_ref(), params.device.as_deref(), limit)
     };
     resume.events.retain(|row| matches(row, params));
 

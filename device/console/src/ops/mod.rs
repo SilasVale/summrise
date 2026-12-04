@@ -6,9 +6,11 @@
 //! table; the live frame and replay modules return an explicit `not_implemented` rather than a
 //! silently empty answer, and later stages replace only their own module.
 //!
-//! Wire shapes match `ai-ops-backend-design.md` §2/§11 and the M0-T3 substrate interface: the cursor
-//! is `ops:<source>:<epoch|->:<boot|->:<seq>`, a gap is `{"gap":{from,to,count,reason,source,…}}`,
-//! and redaction is applied at publish (never at render) with `ops:view:redacted` as the default.
+//! Wire shapes match `ai-ops-backend-design.md` §2/§11 and the reviewed M0-T3 substrate: the
+//! six-part cursor is `ops:<source>:<epoch|->:<boot|->:<device|->:<seq>`, a gap is
+//! `{"gap":{from,to,count,reason,source,…}}`, and redaction is applied at publish (never at render)
+//! with `ops:view:redacted` as the default. A cursor is always scoped to one device before it is
+//! handed back, so a snapshot cannot send a viewer into another machine's stream.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -365,13 +367,6 @@ impl OpsBuffer {
         self.last_at_ms
     }
 
-    pub(crate) fn last_cursor(&self) -> Option<String> {
-        self.events
-            .back()
-            .and_then(Cursor::from_row)
-            .map(|c| c.to_header())
-    }
-
     /// Publish a real row. A row without a seq is not replayable and gets no invented marker.
     /// Eviction produces one gap frame before the event frame.
     pub(crate) fn push(&mut self, row: &Value) -> Vec<OpsFrame> {
@@ -436,35 +431,74 @@ impl OpsBuffer {
     }
 
     /// The newest `limit` rows, oldest first — the shape an open stream sends as its snapshot.
-    pub(crate) fn snapshot(&self, limit: usize) -> Vec<Value> {
-        let skip = self.events.len().saturating_sub(limit);
-        self.events.iter().skip(skip).cloned().collect()
+    /// The newest `limit` rows of one device, oldest first — the shape an open stream sends as its
+    /// snapshot. An unscoped caller gets all rows but no handback cursor (see `resume`).
+    pub(crate) fn snapshot_for(&self, device: Option<&str>, limit: usize) -> Vec<Value> {
+        self.scoped(device)
+            .into_iter()
+            .rev()
+            .take(limit)
+            .rev()
+            .cloned()
+            .collect()
     }
 
-    /// Resume after a cursor. A cursor from another stream, or behind the retained window, gets an
-    /// explicit gap and no silently incomplete answer.
-    pub(crate) fn resume(&self, cursor: Option<&Cursor>, limit: usize) -> Resume {
-        let Some(cursor) = cursor else {
-            let events = self.snapshot(limit);
-            return Resume {
-                new_cursor: self.last_cursor(),
-                events,
-                ..Resume::default()
-            };
-        };
-        // The window bound is the oldest row *of this stream*, not the oldest row of the buffer:
-        // two devices share one replay ring, and their cursors must not see each other's gaps.
-        let oldest = self.events.iter().find_map(|row| {
-            let c = Cursor::from_row(row)?;
-            (c.source == cursor.source
-                && c.epoch == cursor.epoch
-                && c.boot == cursor.boot
-                && c.device == cursor.device)
-                .then_some(c)
-        });
-        let newest = self.last_cursor();
-        let mut gaps = Vec::new();
+    fn row_device(row: &Value) -> Option<&str> {
+        row.get("device")
+            .or_else(|| row.get("device_id"))
+            .and_then(Value::as_str)
+    }
 
+    fn scoped(&self, device: Option<&str>) -> Vec<&Value> {
+        self.events
+            .iter()
+            .filter(|row| device.is_none_or(|d| Self::row_device(row) == Some(d)))
+            .collect()
+    }
+
+    /// Resume after a cursor. The cursor (or, for an open, the `?device=` scope) names the stream:
+    /// rows and the returned cursor both come from that stream only, so a handback cursor can never
+    /// send a client into another device's rows.
+    pub(crate) fn resume(
+        &self,
+        cursor: Option<&Cursor>,
+        device: Option<&str>,
+        limit: usize,
+    ) -> Resume {
+        let in_scope = |row: &Value| match cursor {
+            Some(want) => Cursor::from_row(row).is_some_and(|got| {
+                got.source == want.source
+                    && got.epoch == want.epoch
+                    && got.boot == want.boot
+                    && got.device == want.device
+            }),
+            None => device.is_none_or(|d| Self::row_device(row) == Some(d)),
+        };
+        let scoped: Vec<&Value> = self.events.iter().filter(|row| in_scope(row)).collect();
+        let newest = scoped
+            .last()
+            .and_then(|row| Cursor::from_row(row))
+            .map(|cursor| cursor.to_header());
+        // An unscoped open has no honest handback cursor: require the client to name a device.
+        let new_cursor = if cursor.is_none() && device.is_none() {
+            None
+        } else {
+            newest
+        };
+        if cursor.is_none() {
+            let events = self.snapshot_for(device, limit);
+            let more = scoped.len() > events.len();
+            return Resume {
+                events,
+                gaps: Vec::new(),
+                new_cursor,
+                more,
+                rejected_cursor: false,
+            };
+        }
+        let cursor = cursor.expect("checked above");
+        let oldest = scoped.first().and_then(|row| Cursor::from_row(row));
+        let mut gaps = Vec::new();
         if let Some(first) = oldest.as_ref() {
             if !cursor.same_stream(first) {
                 gaps.push(GapEvent {
@@ -491,7 +525,6 @@ impl OpsBuffer {
                 ));
             }
         } else if let Some(any) = self.events.front().and_then(Cursor::from_row) {
-            // The cursor's stream is not retained at all: say so instead of answering empty.
             gaps.push(GapEvent {
                 from: cursor.seq,
                 to: any.seq.max(cursor.seq),
@@ -510,27 +543,19 @@ impl OpsBuffer {
         }
         // A cursor names a stream, not just a number: a device/epoch/boot mismatch must never
         // silently serve another stream's rows (review fix F2).
-        let after = |row: &Value| {
-            Cursor::from_row(row).is_some_and(|c| {
-                c.seq > cursor.seq
-                    && c.source == cursor.source
-                    && c.epoch == cursor.epoch
-                    && c.boot == cursor.boot
-                    && c.device == cursor.device
-            })
-        };
-        let events: Vec<Value> = self
-            .events
+        let after = |row: &Value| Cursor::from_row(row).is_some_and(|c| c.seq > cursor.seq);
+        let remaining = scoped.iter().filter(|row| after(row)).count();
+        let events: Vec<Value> = scoped
             .iter()
             .filter(|row| after(row))
             .take(limit)
-            .cloned()
+            .map(|row| (*row).clone())
             .collect();
-        let more = self.events.iter().filter(|row| after(row)).count() > events.len();
+        let more = remaining > events.len();
         Resume {
             events,
             gaps,
-            new_cursor: self.last_cursor().or(newest),
+            new_cursor,
             more,
             rejected_cursor: false,
         }
@@ -606,9 +631,12 @@ impl Viewer {
     pub(crate) const AUDIT: &'static str = "ops:audit:read";
     pub(crate) const HEARTBEAT: &'static str = "agent:heartbeat";
 
-    /// Read the viewer id and comma/space separated grants from headers. An absent header is the
-    /// redacted default; an explicit `full` request that is not backed by `ops:view` is ignored
-    /// here and refused by [`capability::authorize`].
+    /// Read the viewer id and comma/space separated grants from headers. These headers are
+    /// **client-supplied at M0**: this build does not verify them against the operator session or
+    /// an edge assertion. That is safe only because the flag defaults to `off`; the deployment's
+    /// trusted gate must set/overwrite them before `relay` ships. An absent header is the redacted
+    /// default; an explicit `full` request that is not backed by `ops:view` is refused by
+    /// [`capability::authorize`].
     pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
         let id = headers
             .get("x-summrise-ops-viewer")
@@ -861,6 +889,27 @@ mod tests {
     }
 
     #[test]
+    fn an_unscoped_open_hands_back_no_cursor() {
+        let mut buffer = OpsBuffer::new();
+        buffer.push(&json!({"source":"device_journal","boot":"b1","device":"dev-a","seq":1}));
+        buffer.push(&json!({"source":"device_journal","boot":"b1","device":"dev-b","seq":2}));
+        let open = buffer.resume(None, None, 50);
+        assert_eq!(open.events.len(), 2);
+        assert!(
+            open.new_cursor.is_none(),
+            "no device means no honest handback"
+        );
+
+        let scoped = buffer.resume(None, Some("dev-a"), 50);
+        assert_eq!(scoped.events.len(), 1);
+        assert_eq!(scoped.events[0]["device"], "dev-a");
+        assert_eq!(
+            scoped.new_cursor.as_deref(),
+            Some("ops:device_journal:-:b1:dev-a:1")
+        );
+    }
+
+    #[test]
     fn another_devices_cursor_never_resumes_this_devices_rows() {
         let mut buffer = OpsBuffer::new();
         for seq in 1..=4 {
@@ -872,12 +921,12 @@ mod tests {
             }));
         }
         let cursor = Cursor::parse("ops:device_journal:-:b1:dev-b:2").unwrap();
-        let resume = buffer.resume(Some(&cursor), 50);
+        let resume = buffer.resume(Some(&cursor), None, 50);
         assert!(resume.events.iter().all(|row| row["device"] == "dev-b"));
         assert_eq!(resume.gaps, Vec::new(), "same device resumes without a gap");
 
         let wrong = Cursor::parse("ops:device_journal:-:b1:dev-c:2").unwrap();
-        let resume = buffer.resume(Some(&wrong), 50);
+        let resume = buffer.resume(Some(&wrong), None, 50);
         assert_eq!(resume.gaps[0].reason, "journal_reset");
         assert!(
             resume.gaps[0]
