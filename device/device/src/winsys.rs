@@ -114,7 +114,7 @@ pub fn spawn_limited(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr(log_path)?);
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
         let job =
             summrise_winsys::MemoryLimitedJob::assign(child.id(), MEMORY_LIMIT_BYTES as usize)
                 .map_err(|error| {
