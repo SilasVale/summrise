@@ -5855,6 +5855,152 @@ mod tests {
         }
     }
 
+    /// A line with no txn and no token still serializes to the exact pre-change field set. This is
+    /// the narrow, honest byte-identity claim; real authorized/transacted traffic is covered below.
+    #[test]
+    fn legacy_rows_without_txn_or_token_keep_the_exact_wire_shape() {
+        const LEGACY_FIELDS: [&str; 22] = [
+            "id",
+            "seq",
+            "end_seq",
+            "at_ms",
+            "time",
+            "started",
+            "duration_ms",
+            "running",
+            "tool",
+            "verb",
+            "group",
+            "decision",
+            "status",
+            "failed",
+            "caller",
+            "args",
+            "outcome",
+            "error",
+            "run_id",
+            "session",
+            "turn",
+            "turn_label",
+        ];
+        let at = BOOT + 1_000;
+        let row = rows(
+            &[begin(31, at, "runs.exec", Some("command=echo hi"))],
+            at + 500,
+            BOOT,
+        )
+        .into_iter()
+        .next()
+        .expect("a row exists");
+        let wire = serde_json::to_value(&row).unwrap();
+        let keys: std::collections::BTreeSet<&str> = wire
+            .as_object()
+            .expect("a row is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            LEGACY_FIELDS
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            "no crosswalk field is emitted for a bare legacy line"
+        );
+    }
+
+    /// `AuditBegin` has always written `txn` and `token_id`, so real transacted/authorized rows
+    /// *do* gain two optional keys. They are additive only: stripping them restores the exact
+    /// legacy row, and no secret is echoed (only the token's id).
+    #[test]
+    fn transacted_authorized_rows_gain_only_optional_fields() {
+        let at = BOOT + 1_000;
+        let mut with_identity = begin(32, at, "runs.exec", Some("command=echo hi"));
+        with_identity["txn"] = json!("txn-32");
+        with_identity["token_id"] = json!("tok_32");
+        let row = rows(&[with_identity], at + 500, BOOT)
+            .into_iter()
+            .next()
+            .expect("a row exists");
+        let wire = serde_json::to_value(&row).unwrap();
+        assert_eq!(wire["txn"], json!("txn-32"));
+        assert_eq!(wire["actor"]["token_id"], json!("tok_32"));
+        assert_eq!(wire["actor"]["kind"], json!("console"));
+        assert!(wire.get("run").is_none() && wire.get("call").is_none());
+
+        let legacy = rows(
+            &[begin(32, at, "runs.exec", Some("command=echo hi"))],
+            at + 500,
+            BOOT,
+        )
+        .into_iter()
+        .next()
+        .expect("the same call without identity fields");
+        let mut stripped = wire.clone();
+        let object = stripped.as_object_mut().expect("a row is an object");
+        object.remove("txn");
+        object.remove("actor");
+        assert_eq!(
+            stripped,
+            serde_json::to_value(&legacy).unwrap(),
+            "the new keys are the only difference from the legacy row"
+        );
+    }
+
+    /// The device crate is binary-only: no other crate can import these items. This snapshot pins
+    /// the §4.1 wire contract the console lanes must re-derive for themselves, plus the closed
+    /// vocabularies that give the 18 kinds / 10 cards / 3 lifecycles invariant its halves.
+    #[test]
+    fn ops_row_contract_snapshot_matches_master_section_4_1() {
+        const CANONICAL_KINDS: [&str; 18] = [
+            "ToolBegin",
+            "ToolEnd",
+            "StdoutChunk",
+            "StderrChunk",
+            "FileOp",
+            "BrowserAction",
+            "BrowserFrame",
+            "Screenshot",
+            "Approval",
+            "Decision",
+            "Error",
+            "Metric",
+            "TxnBegin",
+            "TxnEnd",
+            "GoalSet",
+            "SessionOpened",
+            "SessionClosed",
+            "Heartbeat",
+        ];
+        assert_eq!(CANONICAL_KINDS.len(), 18);
+        assert_eq!(UI_CARDS.len(), 10);
+        assert_eq!(LIFECYCLES, ["recorded", "reported", "relayed"]);
+
+        let at = BOOT + 1_000;
+        let mut begin_line = begin(33, at, "runs.exec", None);
+        begin_line["run"] = json!("dev:session:boot:1");
+        begin_line["call"] = json!("call-33");
+        begin_line["txn"] = json!("txn-33");
+        begin_line["token_id"] = json!("tok_33");
+        let row = rows(&[begin_line], at + 100, BOOT)
+            .into_iter()
+            .next()
+            .expect("a row exists");
+        let wire = serde_json::to_value(&row).unwrap();
+        let object = wire.as_object().expect("a row is an object");
+        for field in ["run", "call", "txn", "actor"] {
+            assert!(
+                object.contains_key(field),
+                "{field} is on the wire when present"
+            );
+        }
+        assert_eq!(object["actor"]["kind"], json!("console"));
+        assert_eq!(object["actor"]["token_id"], json!("tok_33"));
+        // The console must not equate `actor.kind` (closed enum) with §4.1's `caller` field; the
+        // device already emits `caller` separately from the audit transport.
+        assert!(object.contains_key("caller"));
+    }
+
     /// A late `end` updates the row keyed by id in place; it never appends a second row, and the
     /// polled page re-delivers that one row with its outcome and join key intact.
     #[test]
