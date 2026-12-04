@@ -460,27 +460,45 @@
   }
 
   function setEmptyState(kind, sessionScoped) {
+    // AI Ops UI §6: closed E1–E7 keys and exact copy. Defined here so the render helpers stay a
+    // single extractable slice (the poll only needs E1/E5/E3; the rest are server-rendered).
+    const EMPTY_COPY = Object.freeze({
+      E1: "No call has been recorded on this machine yet.",
+      E2: "Only host-reported steps in this window (reported); no proxied calls recorded.",
+      E3: "The activity record could not be read. Nothing is shown until it is available.",
+      E4: "Showing newest 200 records · older not retained",
+      E5: "No steps match these filters.",
+      E6: "No managed Chrome pack on this machine. Install the pack to see a live viewport.",
+      E7: "No live session on this machine. Open a pty or serial session to start.",
+    });
+    const EMPTY_ACTION = Object.freeze({
+      E1: "Open Activity", E2: "Show reported only", E3: "Retry", E4: "Open full audit",
+      E5: "Clear filters", E6: "How to install", E7: "New session",
+    });
     for (const id of ["workspace-empty", "workspace-unreadable"]) {
       const note = byId(id);
       if (note) note.hidden = id !== kind;
     }
-    // The empty note names what is absent: a Session view must not claim the whole device recorded
-    // no calls. SSR renders the same wording; a poll that empties the list keeps it in step.
-    if (kind === "workspace-empty" && byId(kind)) {
-      byId(kind).textContent = sessionScoped
-        ? "No call has been recorded for this Session."
-        : "No call has been recorded on this device.";
+    // One closed E1–E7 copy per key. SSR renders the structured empty state; a poll that empties
+    // the list updates its one sentence in place and tags the key, never a near-synonym or a grey
+    // dot. `sessionScoped` only decides which key applies, not a second wording.
+    const key = kind === "workspace-unreadable" ? "E3" : sessionScoped ? "E5" : "E1";
+    if (kind && byId(kind)) {
+      const note = byId(kind);
+      const inner = note.querySelector?.("[data-empty-key]") || note;
+      inner.dataset.emptyKey = key;
+      const sentence = inner.querySelector?.("p") || inner;
+      sentence.textContent = EMPTY_COPY[key];
+      const action = inner.querySelector?.("a");
+      if (action) action.textContent = EMPTY_ACTION[key];
     }
     if (kind && !byId(kind)) {
       const note = document.createElement("p");
       note.className = "workspace-note none";
       note.id = kind;
       note.setAttribute("role", "alert");
-      note.textContent = kind === "workspace-unreadable"
-        ? "The device's audit could not be read."
-        : sessionScoped
-          ? "No call has been recorded for this Session."
-          : "No call has been recorded on this device.";
+      note.setAttribute("data-empty-key", key);
+      note.textContent = EMPTY_COPY[key];
       // The note stands in for the state region, which SSR renders above the explanation and End
       // button. Append-at-end would put a created note below those controls.
       const follower = activity.querySelector(".workspace-session-summary") || byId("session-end");

@@ -194,8 +194,31 @@ export function captureDeviceUiSnapshot(options = {}) {
       // Outlines paint against the surrounding surface, outside the active element's own fill.
       focus = { selector: selector(active), visible: visible(active), focusVisible: active.matches(':focus-visible'), outlineStyle: cs.outlineStyle, outlineWidth: parseFloat(cs.outlineWidth), outlineOffset: parseFloat(cs.outlineOffset), color: cs.outlineColor, layers: layers(active.parentElement || active).concat({ backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', opacity: Number(cs.opacity) }) };
     }
+    // M0-T6: rendered Ops-workspace semantics. These are structural facts (counts, keys, labels),
+    // never payload text, URLs with queries or attribute values. The checker validates them when
+    // present; a caller asking for opsParity requires them to be present.
+    const versionText = el => [...el.childNodes].some(n => n.nodeType === 3 && /\bv?\d+\.\d+\.\d+/.test(n.textContent || ''));
+    const versionNodes = [...document.querySelectorAll('body *')].filter(el =>
+      !el.closest('style,script,[hidden],.xterm') && visible(el) && versionText(el));
+    const opsSemantics = {
+      pageTokens: document.querySelectorAll('[aria-current="page"]').length,
+      routeNavCurrents: [...document.querySelectorAll('nav.local-nav')].filter(visible)
+        .map(n => n.querySelectorAll('[aria-current="page"]').length),
+      viewNavCurrents: document.querySelectorAll('.final-nav [aria-current="page"], .local-tabbar [aria-current="page"]').length,
+      versionSites: versionNodes.length,
+      versionInMachine: versionNodes.every(el => !!el.closest('#machine-details')),
+      emptyKeys: [...document.querySelectorAll('[data-empty-key]')].filter(visible).map(el => el.dataset.emptyKey),
+      cardKinds: [...document.querySelectorAll('[data-ui-card]')].filter(visible).map(el => el.dataset.uiCard),
+      artifacts: [...document.querySelectorAll('.ops-artifacts')].filter(visible).length,
+      appBarLabels: [...document.querySelectorAll('.local-tabbar a')].filter(visible).map(a =>
+        [...a.childNodes].filter(n => n.nodeType === 3 || (n.nodeType === 1 && n.getAttribute('aria-hidden') !== 'true'))
+          .map(n => n.textContent).join('').trim()),
+      statusStrip: [...document.querySelectorAll('.ops-status')].filter(visible).length,
+      actionHeading: [...document.querySelectorAll('h2')].some(h => h.textContent.trim() === 'Action items'),
+    };
     return {
       schemaVersion: 1,
+      opsSemantics,
       viewport: { width: innerWidth, height: innerHeight, scale: visualViewport?.scale || 1 },
       document: { scrollWidth: document.documentElement.scrollWidth, clientWidth: width, bodyScrollWidth: document.body?.scrollWidth || 0 },
       media: { forcedColors: matchMedia('(forced-colors: active)').matches, reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches },
@@ -381,7 +404,7 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
   const paint = v => Array.isArray(v) && v.length > 0 && v.every(l => object(l) && str(l.backgroundColor) && str(l.backgroundImage) && finite(l.opacity) && l.opacity >= 0 && l.opacity <= 1);
   if (!object(options) || (options.expectedH1Count !== undefined && (!Number.isInteger(options.expectedH1Count) || options.expectedH1Count < 0))
     || (options.viewportWidth !== undefined && !positive(options.viewportWidth)) || (options.zoom !== undefined && !positive(options.zoom))
-    || ['forcedColors', 'reducedMotion', 'checkFocus'].some(k => options[k] !== undefined && !bool(options[k]))
+    || ['forcedColors', 'reducedMotion', 'checkFocus', 'opsParity'].some(k => options[k] !== undefined && !bool(options[k]))
     || (options.caseName !== undefined && !str(options.caseName))
     || (options.minDisabledTextSamples !== undefined && !(Number.isInteger(options.minDisabledTextSamples) && options.minDisabledTextSamples >= 0))
     || (options.expectedRoute !== undefined && !['/panel', '/activity'].includes(options.expectedRoute))) {
@@ -405,6 +428,31 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
     fail('snapshot', 'Missing, malformed, or unsupported DOM measurements'); return result();
   }
   const s = snapshot;
+  // M0-T6 ops parity. A hand-built fixture without opsSemantics stays valid for the older checks;
+  // a real `captureDeviceUiSnapshot` always supplies these facts, and opsParity makes them required.
+  const ops = s.opsSemantics;
+  const int = v => Number.isInteger(v) && v >= 0;
+  const strings = v => Array.isArray(v) && v.every(str);
+  const opsShape = ops && object(ops)
+    && int(ops.pageTokens) && int(ops.viewNavCurrents) && int(ops.versionSites) && int(ops.artifacts)
+    && Array.isArray(ops.routeNavCurrents) && ops.routeNavCurrents.every(int)
+    && bool(ops.versionInMachine) && strings(ops.emptyKeys) && strings(ops.cardKinds)
+    && strings(ops.appBarLabels) && int(ops.statusStrip) && bool(ops.actionHeading);
+  if (options.opsParity && !opsShape) fail('ops-semantics-snapshot', 'Ops parity requires complete rendered semantics');
+  if (opsShape) {
+    const emptyKeys = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
+    const cardKinds = ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
+      'screen_op', 'file_op', 'release_ci', 'approval', 'decision'];
+    metrics.ops = { pageTokens: ops.pageTokens, versionSites: ops.versionSites,
+      emptyKeys: ops.emptyKeys.length, cardKinds: ops.cardKinds.length, artifacts: ops.artifacts };
+    if (ops.pageTokens > 2 || ops.routeNavCurrents.some(n => n !== 1)) fail('ops-current-route', 'Exactly one page token per rendered route nav, and at most two nav surfaces');
+    if (ops.viewNavCurrents !== 0) fail('ops-view-current', 'View and session selection are data attributes, not a second aria-current="page"');
+    if (ops.versionSites > 1 || !ops.versionInMachine) fail('ops-version-once', 'Version is stated at most once, inside Machine details');
+    if (ops.emptyKeys.some(k => !emptyKeys.includes(k))) fail('ops-empty-key', `Empty key outside closed E1–E7 set`);
+    if (ops.cardKinds.some(k => !cardKinds.includes(k))) fail('ops-typed-card', 'Card kind outside the closed ten-value ui_card set');
+    if (ops.appBarLabels.length && ops.appBarLabels.join('|') !== 'Ops|Activity|Terminal|Machine') fail('ops-app-bar', 'Phone app bar must be Ops/Activity/Terminal/Machine in that order');
+    if (options.opsParity && (ops.statusStrip !== 1 || !ops.actionHeading)) fail('ops-status-strip', 'One ops status strip and an action-items heading are required');
+  }
   metrics.viewportWidth = s.viewport.width;
   metrics.h1Count = s.headings.filter(h => h.level === 1).length;
   metrics.mainCount = s.landmarks.length;

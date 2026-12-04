@@ -238,6 +238,28 @@ const probe = `(() => {
     }
   });
   const docOverflow = doc.scrollWidth > w + 1;
+  // M0-T6 ops-parity facts. Only structural evidence leaves the page: no payload text, URLs or
+  // attribute values. The node side scores these besides width/height, so a painted page cannot
+  // pass the gate while silently regressing the approved Ops workspace semantics.
+  const painted = el => {
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && el.getClientRects().length > 0;
+  };
+  const versionNodes = [...document.querySelectorAll('body *')].filter(el =>
+    !el.closest('style,script,[hidden],.xterm') && painted(el)
+    && [...el.childNodes].some(n => n.nodeType === 3 && /\\bv?\\d+\\.\\d+\\.\\d+/.test(n.textContent || '')));
+  const ops = {
+    pageTokens: document.querySelectorAll('[aria-current="page"]').length,
+    viewNavCurrents: document.querySelectorAll('.final-nav [aria-current="page"], .local-tabbar [aria-current="page"]').length,
+    versionSites: versionNodes.length,
+    versionInMachine: versionNodes.every(el => !!el.closest('#machine-details')),
+    emptyKeys: [...document.querySelectorAll('[data-empty-key]')].map(el => el.dataset.emptyKey),
+    cardKinds: [...document.querySelectorAll('[data-ui-card]')].map(el => el.dataset.uiCard),
+    appBarLabels: [...document.querySelectorAll('.local-tabbar a')].filter(painted).map(a =>
+      [...a.childNodes].filter(n => n.nodeType === 3 || (n.nodeType === 1 && n.getAttribute('aria-hidden') !== 'true'))
+        .map(n => n.textContent).join('').trim()),
+    artifacts: [...document.querySelectorAll('.ops-artifacts')].filter(painted).length,
+  };
   // **ONE BLOCK MUST NOT SWALLOW THE PAGE.** Width overflow was the only thing measured, so a single
   // pre block 2883 px tall — 128 lines of JSON on the live System page — passed every gate while pushing
   // the rest of the page below the fold. Only blocks that are a unit of content are counted: a table
@@ -280,6 +302,7 @@ const probe = `(() => {
   });
   return JSON.stringify({
     width: w,
+    ops,
     docOverflow,
     scrollWidth: doc.scrollWidth,
     h1: document.querySelectorAll("h1").length,
@@ -345,6 +368,21 @@ for (const width of widths) {
     });
     const answer = await send("Runtime.evaluate", { expression: probe, returnByValue: true });
     const result = JSON.parse(answer.result.result.value);
+    // Ops-parity failures are first-class gate failures, not debug notes. The closed vocabularies
+    // match the Rust renderer's E1–E7 and ten ui_card values; expectations are only ever tightened.
+    const semanticNotes = [];
+    if (result.ops) {
+      const allowedEmpty = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
+      const allowedCards = ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
+        'screen_op', 'file_op', 'release_ci', 'approval', 'decision'];
+      const ops = result.ops;
+      if (ops.pageTokens > 2) semanticNotes.push(`aria-current page tokens=${ops.pageTokens}`);
+      if (ops.viewNavCurrents > 0) semanticNotes.push(`non-route current=${ops.viewNavCurrents}`);
+      if (ops.versionSites > 1 || !ops.versionInMachine) semanticNotes.push(`version sites=${ops.versionSites} inMachine=${ops.versionInMachine}`);
+      if (ops.emptyKeys.some(key => !allowedEmpty.includes(key))) semanticNotes.push(`empty=${ops.emptyKeys.join(',')}`);
+      if (ops.cardKinds.some(key => !allowedCards.includes(key))) semanticNotes.push(`card=${ops.cardKinds.join(',')}`);
+      if (width <= 700 && ops.appBarLabels.join('|') !== 'Ops|Activity|Terminal|Machine') semanticNotes.push(`appbar=${ops.appBarLabels.join('|')}`);
+    }
     if (shots) {
       const picture = await send("Page.captureScreenshot", { format: "png" });
       writeFileSync(
@@ -352,7 +390,7 @@ for (const width of widths) {
         Buffer.from(picture.result.data, "base64")
       );
     }
-    const ok = !result.overflow && result.h1 === 1;
+    const ok = !result.overflow && result.h1 === 1 && semanticNotes.length === 0;
     if (!ok) failures += 1;
     if (process.env.LAYOUT_EVAL && name === process.env.LAYOUT_PAGE) {
       const deep = await send("Runtime.evaluate", {
@@ -362,7 +400,7 @@ for (const width of widths) {
       console.log(name, width, JSON.stringify(deep.result.result.value));
     }
     if (process.env.LAYOUT_DEBUG) console.log(name, width, answer.result.result.value);
-    const note = result.overflow
+    let note = result.overflow
       ? [
           result.docOverflow ? `overflow ${result.scrollWidth}>${result.width}` : "",
           (result.panes || []).length ? `panes=${result.panes.join(",")}` : "",
@@ -375,6 +413,10 @@ for (const width of widths) {
       : result.h1 !== 1
         ? `h1=${result.h1}`
         : "";
+    if (semanticNotes.length) {
+      if (process.env.LAYOUT_DEBUG_SEMANTICS) console.log(`SEMANTIC ${name} @${width}: ${semanticNotes.join(" ")}`);
+      note = [note, semanticNotes.join(" ")].filter(Boolean).join(" ");
+    }
     if (!ok) console.log(`FAIL ${name} @${width}: ${note}`);
   }
 }

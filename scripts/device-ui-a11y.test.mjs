@@ -262,6 +262,11 @@ function snapshot() {
     headings: [], landmarks: [{ selector: 'main:nth-of-type(1)', kind: 'main' }],
     nav: [{ selector: 'nav:nth-of-type(1)', kind: 'desktop', named: true, links: [{ path: '/activity', current: true, named: true, keyboard: true, visible: true }, { path: '/panel', current: false, named: true, keyboard: true, visible: true }] }],
     navigationMenus: [],
+    // M0-T6 rendered Ops-parity facts: one current route per nav surface, no duplicate version,
+    // closed empty/card vocabularies and the four-label phone app bar.
+    opsSemantics: { pageTokens: 2, routeNavCurrents: [1], viewNavCurrents: 0, versionSites: 0,
+      versionInMachine: true, emptyKeys: [], cardKinds: [], artifacts: 0,
+      appBarLabels: [], statusStrip: 1, actionHeading: true },
     skip: { exists: true, first: true, targetExists: true, targetMain: true, targetFocusable: true },
     controls: [], texts: [text()], panes: [], boxes: [], motions: [], focus: null,
   };
@@ -346,6 +351,32 @@ test('checks labels, landmarks, skip, nav and positive tabindex without leaking 
   const result = check(s);
   for (const name of ['control-name', 'input-label', 'keyboard', 'hidden-focus', 'main-landmark', 'skip-link', 'navigation']) assert.equal(has(result, name), true, name);
   assert.equal(JSON.stringify(result).includes('secret-value'), false);
+
+  // M0-T6: the same checker now scores rendered Ops semantics without weakening any older check.
+  assert.deepEqual(check(snapshot(), { opsParity: true }).failures, [], 'the parity fixture is clean');
+  const parityCases = [
+    ['pageTokens', 3, 'ops-current-route'],
+    ['viewNavCurrents', 1, 'ops-view-current'],
+    ['versionSites', 2, 'ops-version-once'],
+    ['versionInMachine', false, 'ops-version-once'],
+    ['statusStrip', 0, 'ops-status-strip'],
+  ];
+  for (const [key, value, failure] of parityCases) {
+    const bad = snapshot(); bad.opsSemantics[key] = value;
+    assert.equal(has(check(bad, { opsParity: true }), failure), true, `${key} must be verified`);
+  }
+  for (const [key, value, failure] of [
+    ['emptyKeys', ['E8'], 'ops-empty-key'],
+    ['cardKinds', ['agent_step', 'unknown'], 'ops-typed-card'],
+    ['appBarLabels', ['Ops', 'Activity', 'Terminal', 'Machine', 'Fleet'], 'ops-app-bar'],
+    ['routeNavCurrents', [2], 'ops-current-route'],
+  ]) {
+    const bad = snapshot(); bad.opsSemantics[key] = value;
+    assert.equal(has(check(bad), failure), true, `${key} must be verified`);
+  }
+  const missing = snapshot(); delete missing.opsSemantics;
+  assert.equal(has(check(missing, { opsParity: true }), 'ops-semantics-snapshot'), true,
+    'a caller asking for parity must supply its rendered facts');
 });
 
 test('detects text clipping from raw rectangles while allowing reachable vertical page content', () => {

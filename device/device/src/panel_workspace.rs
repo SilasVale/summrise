@@ -260,6 +260,78 @@ fn event_status_label(status: &str) -> &'static str {
     }
 }
 
+/// The one renderer switch: a recorded tool collapsed into the closed 10-value `ui_card` set
+/// (AI Ops UI §11.3). This is a presentation hint derived from an already-recorded tool name; it
+/// never invents a second event union or a new field on the canonical projection.
+pub(crate) fn ui_card(tool: &str) -> &'static str {
+    if tool.starts_with("browser.") {
+        "browser"
+    } else if tool.starts_with("terminal.") {
+        "terminal"
+    } else if tool.starts_with("files.") {
+        "file_op"
+    } else if tool.starts_with("runs.") {
+        "release_ci"
+    } else if tool.contains("screenshot") || tool.contains("capture") {
+        "screenshot"
+    } else if tool.contains("decision") || tool.contains("approval") {
+        "approval"
+    } else if tool.contains("screen") {
+        "screen_op"
+    } else if tool.contains("diff") {
+        "file_diff"
+    } else if tool.contains("step") || tool.contains("agent") {
+        "agent_step"
+    } else {
+        "agent_step"
+    }
+}
+
+/// The closed empty-key set from AI Ops UI §6: exactly seven keys, each one hairline glyph, one
+/// sentence (≤2 lines) and one action. No eighth key, no decorative grey dot, no near-synonym.
+pub(crate) const EMPTY_STATE_KEYS: [&str; 7] = ["E1", "E2", "E3", "E4", "E5", "E6", "E7"];
+
+pub(crate) fn empty_state_copy(key: &str) -> &'static str {
+    match key {
+        "E1" => "No call has been recorded on this machine yet.",
+        "E2" => "Only host-reported steps in this window (reported); no proxied calls recorded.",
+        "E3" => "The activity record could not be read. Nothing is shown until it is available.",
+        "E4" => "Showing newest 200 records · older not retained",
+        "E5" => "No steps match these filters.",
+        "E6" => "No managed Chrome pack on this machine. Install the pack to see a live viewport.",
+        "E7" => "No live session on this machine. Open a pty or serial session to start.",
+        _ => "No call has been recorded on this machine yet.",
+    }
+}
+
+pub(crate) fn empty_state_action(key: &str) -> &'static str {
+    match key {
+        "E1" => "Open Activity",
+        "E2" => "Show reported only",
+        "E3" => "Retry",
+        "E4" => "Open full audit",
+        "E5" => "Clear filters",
+        "E6" => "How to install",
+        "E7" => "New session",
+        _ => "Open Activity",
+    }
+}
+
+/// One empty state as markup. `data-empty-key` makes the closed set machine-checkable in the
+/// rendered gate; the copy and its single action come only from the two tables above.
+pub(crate) fn empty_state(key: &str, href: &str) -> Markup {
+    debug_assert!(
+        EMPTY_STATE_KEYS.contains(&key),
+        "the empty key must be one of E1–E7"
+    );
+    html! {
+        div class="ops-empty" data-empty-key=(key) role="status" {
+            p { (empty_state_copy(key)) }
+            a class="final-btn" href=(href) { (empty_state_action(key)) }
+        }
+    }
+}
+
 /// The normalized relative path a `files.write` row worked on, lifted only from that row's
 /// recorded `path=` argument. A row with no path gets **no** diff control rather than a button that
 /// would ask the endpoint for the workspace root. Only normal components survive, joined with `/`
@@ -334,7 +406,7 @@ pub(crate) const WORKSPACE_COMPONENTS: &str = r##"
   .workspace-session-form button { min-height:var(--control-h); font:inherit; font-size:var(--fs-base); font-weight:var(--fw-semi); padding:var(--sp-2) var(--sp-3); border:1px solid transparent; border-radius:var(--radius-sm2); background:var(--accent-solid); color:var(--accent-fg); cursor:pointer; }
   .workspace-session-links { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
   .workspace-session-link { max-width:100%; padding:var(--sp-1) var(--sp-2); border:1px solid var(--line); border-radius:var(--radius-pill); color:var(--muted); font-size:var(--fs-base); text-decoration:none; overflow-wrap:anywhere; }
-  .workspace-session-link[aria-current="page"] { border-color:var(--accent); color:var(--accent); }
+  .workspace-session-link[aria-current="page"], .workspace-session-link[data-active-session="true"] { border-color:var(--accent); color:var(--accent); }
   .workspace-session-summary { display:grid; gap:var(--sp-2); margin:0; padding:var(--sp-4); border-bottom:1px solid var(--line); }
   .workspace-session-summary h3 { margin:0; font-size:var(--fs-base); font-weight:var(--fw-semi); overflow-wrap:anywhere; }
   .workspace-session-summary p { margin:0; }
@@ -622,14 +694,14 @@ pub(crate) fn activity(
                 }
                 nav class="workspace-session-links" aria-label="Workspace sessions" {
                     a class="workspace-session-link" href="?view=work&session=machine" data-session="machine"
-                        aria-current=[view.machine_work.then_some("page")]
+                        data-active-session=[view.machine_work.then_some("true")]
                         aria-label="Current: unattributed work" { "Current" }
                     @for session in &view.sessions {
                         a class="workspace-session-link"
                             href=(format!("?view=work&session={}", session.id))
                             data-session=(session.id)
                             data-kind=[session_kind_attr(session)]
-                            aria-current=[(view.selected_session.as_deref() == Some(session.id.as_str())).then_some("page")]
+                            data-active-session=[(view.selected_session.as_deref() == Some(session.id.as_str())).then_some("true")]
                         {
                             (session_link_label(session))
                         }
@@ -660,13 +732,17 @@ pub(crate) fn activity(
                 }
             }
             @if view.audit_unreadable {
-                p class="workspace-note none" id="workspace-unreadable" role="status" { "The device's audit could not be read." }
+                div id="workspace-unreadable" {
+                    (empty_state("E3", "/panel?view=work"))
+                }
             } @else if view.events.is_empty() && view.counts.calls == 0 && !view.missing_session {
-                p class="workspace-note none" id="workspace-empty" role="status" {
+                // A named Session with no rows is a filter result (E5), not a claim that the whole
+                // machine has never recorded a call (E1). The machine window is E1.
+                div id="workspace-empty" {
                     @if view.selected_session.is_some() {
-                        "No call has been recorded for this Session."
+                        (empty_state("E5", "/panel?view=work"))
                     } @else {
-                        "No call has been recorded on this device."
+                        (empty_state("E1", "/activity"))
                     }
                 }
             } @else {
@@ -675,10 +751,13 @@ pub(crate) fn activity(
                         aria-label="AI activity events"
                         aria-describedby=[view.truncated.then_some("workspace-bounded")] {
                         @for event in &view.events {
-                            li class="workspace-event"
+                            // One renderer switch, one collapsed summary line, one status dot and
+                            // one optional frame link: the typed-card contract of AI Ops UI §4.
+                            li class="workspace-event ops-card"
                                 data-event-id=(event.id)
                                 data-event-key=(event.key)
                                 data-group=(event.group)
+                                data-ui-card=(ui_card(&event.tool))
                                 data-status=(event.status)
                                 data-session=[event.session.as_deref()]
                                 data-txn=[event.txn.as_deref()]
@@ -687,9 +766,16 @@ pub(crate) fn activity(
                                     datetime=(crate::store::format_utc(event.at_ms / 1_000))
                                     title=(crate::store::format_utc(event.at_ms / 1_000))
                                 { (event.time) }
-                                div class="workspace-event-summary" {
+                                div class="workspace-event-summary ops-card-summary" {
                                     span class="workspace-event-group" { (event.group) }
                                     p { (event.summary) }
+                                    // A frame reference is a link into the artifacts pane, never an
+                                    // inlined payload; cards without a frame simply show no anchor.
+                                    @if event.tool.starts_with("browser.") || ui_card(&event.tool) == "screenshot" {
+                                        a class="ops-card-frame" href=(format!("/panel?view=live&session={}", event.session.as_deref().unwrap_or("machine"))) {
+                                            "Frame"
+                                        }
+                                    }
                                     // A bounded diff is offered only for a write row that recorded
                                     // a path. The id is shared across rows; JS selects by data-path.
                                     @if event.tool == "files.write" {
@@ -779,6 +865,47 @@ pub(crate) fn activity(
 
 /// The right Live view. Terminal and Browser keep their live surfaces; Files is a read-only directory
 /// listing whose first paint stays explicitly loading until the bounded panel endpoint confirms it.
+/// The artifacts pane is the only payload surface (AI Ops UI §2.1). Cards link here; links name
+/// the four artifact kinds without inlining a payload, and a machine with no recorded artifact
+/// says so instead of painting a placeholder frame.
+pub(crate) fn artifacts(view: &WorkspaceView) -> Markup {
+    let browser = view
+        .events
+        .iter()
+        .any(|event| event.tool.starts_with("browser."));
+    let shot = view
+        .events
+        .iter()
+        .any(|event| ui_card(&event.tool) == "screenshot");
+    let diff = view.events.iter().any(|event| event.tool == "files.write");
+    let log = view
+        .events
+        .iter()
+        .any(|event| event.tool.starts_with("runs."));
+    html! {
+        section class="ops-artifacts" aria-label="Artifacts" {
+            h2 { "Artifacts" }
+            ul class="ops-artifact-links" {
+                @if browser {
+                    li { a href="/panel?view=live#browser-pane" { "Viewport · frame" } }
+                }
+                @if shot {
+                    li { span { "Screenshot · recorded" } }
+                }
+                @if diff {
+                    li { a href="/panel?view=live#file-diff-pane" { "Diff · recorded write" } }
+                }
+                @if log {
+                    li { span { "Release/CI log · recorded" } }
+                }
+            }
+            @if !browser && !shot && !diff && !log {
+                p class="hint" { "No artifact has been recorded in this window." }
+            }
+        }
+    }
+}
+
 #[allow(dead_code)] // Kept as the tested live renderer; the final shell wraps it in one full-width view.
 pub(crate) fn live_view(
     selected_terminal: Option<&str>,
@@ -841,7 +968,9 @@ pub(crate) fn live_view(
                 nav id="files-breadcrumbs" class="files-breadcrumbs" aria-label="Workspace breadcrumbs" {
                     ol class="files-breadcrumb-list" {
                         li {
-                            button type="button" class="files-breadcrumb" data-path="" aria-current="page" disabled {
+                            // A breadcrumb is a location, not a page: only ONE `aria-current="page"`
+                            // token belongs to the document's route navigation (AI Ops UI §7.1).
+                            button type="button" class="files-breadcrumb" data-path="" aria-current="location" disabled {
                                 "workspace"
                             }
                         }
@@ -1291,36 +1420,23 @@ mod tests {
 
     #[test]
     fn workspace_empty_note_names_only_what_the_view_is_missing() {
-        // A Session with no calls in the window must not be described with the device-wide sentence:
-        // the device may hold calls for other Sessions, so the absence has to be scoped to the view.
+        // A named Session with no rows is a filter result (E5), not a claim about the device.
         let mut session_view = facts();
         session_view.sessions = vec![session("session-a", false, None)];
         let html = panel::page(&session_view, Some("session-a"), TEST_BOOT).into_string();
-        assert!(
-            html.contains("No call has been recorded for this Session."),
-            "{html}"
-        );
-        assert!(
-            !html.contains("No call has been recorded on this device."),
-            "{html}"
-        );
+        assert!(html.contains("No steps match these filters."), "{html}");
+        assert!(html.contains("data-empty-key=\"E5\""), "{html}");
+        assert!(!html.contains("data-empty-key=\"E1\""), "{html}");
 
-        // Machine work (and a device with nothing attributed yet) keeps the device-wide sentence.
+        // Machine work (and a device with nothing attributed yet) is the E1 no-call state.
         assert!(panel::page(&facts(), None, TEST_BOOT)
             .into_string()
-            .contains("No call has been recorded on this device."));
+            .contains("data-empty-key=\"E1\""));
 
         // A named-but-absent Session says nothing about either scope.
         let missing = panel::page(&session_view, Some("session-missing"), TEST_BOOT).into_string();
         assert!(!missing.contains("id=\"workspace-empty\""), "{missing}");
-        assert!(
-            !missing.contains("No call has been recorded on this device."),
-            "{missing}"
-        );
-        assert!(
-            !missing.contains("No call has been recorded for this Session."),
-            "{missing}"
-        );
+        assert!(!missing.contains("data-empty-key="), "{missing}");
     }
 
     #[test]
@@ -1328,14 +1444,18 @@ mod tests {
         let mut unreadable = facts();
         unreadable.audit = None;
         let html = panel::page(&unreadable, None, TEST_BOOT).into_string();
-        assert!(html.contains("id=\"workspace-unreadable\" role=\"status\""));
-        assert!(html.contains("The device's audit could not be read."));
-        assert!(!html.contains("No call has been recorded on this device."));
+        assert!(html.contains("id=\"workspace-unreadable\""));
+        assert!(html.contains("data-empty-key=\"E3\""));
+        assert!(html.contains(
+            "The activity record could not be read. Nothing is shown until it is available."
+        ));
+        assert!(!html.contains("data-empty-key=\"E1\""));
 
         let empty = panel::page(&facts(), None, TEST_BOOT).into_string();
-        assert!(empty.contains("id=\"workspace-empty\" role=\"status\""));
-        assert!(empty.contains("No call has been recorded on this device."));
-        assert!(!empty.contains("The device's audit could not be read."));
+        assert!(empty.contains("id=\"workspace-empty\""));
+        assert!(empty.contains("data-empty-key=\"E1\""));
+        assert!(empty.contains("No call has been recorded on this machine yet."));
+        assert!(!empty.contains("The activity record could not be read."));
 
         let mut missing = facts();
         missing.sessions = vec![session("session-a", true, Some(AT))];
@@ -1345,8 +1465,7 @@ mod tests {
         // The requested Session is absent, so neither the device-wide nor the Session-wide emptiness
         // claim is knowable. The alert carries the state; the list area stays silent.
         assert!(!html.contains("id=\"workspace-empty\""));
-        assert!(!html.contains("No call has been recorded on this device."));
-        assert!(!html.contains("No call has been recorded for this Session."));
+        assert!(!html.contains("data-empty-key="));
         assert!(!html.contains("id=\"workspace-unreadable\""));
 
         let mut machine = facts();

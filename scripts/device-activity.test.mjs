@@ -8,6 +8,11 @@ const rust = readFileSync(sourceUrl, 'utf8');
 const script = rust.match(/pub\(crate\) const VIEW_SCRIPT: &str = r##"([\s\S]*?)"##;/)?.[1];
 assert.ok(script, 'the current Rust page must supply its production VIEW_SCRIPT');
 
+// M0-T6: the same gate also pins the device panel's Ops-workspace parity. These are source-level
+// contract checks (the renderer and its closed vocabularies), complementary to the painted gates.
+const panelSource = readFileSync(new URL('../device/device/src/panel.rs', import.meta.url), 'utf8');
+const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspace.rs', import.meta.url), 'utf8');
+
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
 // these tests never use a real clock, browser, service or network.
 async function settle() {
@@ -276,4 +281,61 @@ test('closing a pre-opened run disclosure performs no request', async () => {
   app.run.open = true;
   app.toggleRun(false);
   assert.equal(app.requests.length, 0);
+});
+
+// ---- M0-T6: device panel Ops workspace parity (AI Ops UI §2/§3/§6/§11) -----------------------
+const EMPTY_COPY = {
+  E1: 'No call has been recorded on this machine yet.',
+  E2: 'Only host-reported steps in this window (reported); no proxied calls recorded.',
+  E3: 'The activity record could not be read. Nothing is shown until it is available.',
+  E4: 'Showing newest 200 records · older not retained',
+  E5: 'No steps match these filters.',
+  E6: 'No managed Chrome pack on this machine. Install the pack to see a live viewport.',
+  E7: 'No live session on this machine. Open a pty or serial session to start.',
+};
+
+test('device panel owns the closed E1-E7 empty set with exact §6 copy and no eighth key', () => {
+  const renderer = workspaceSource.split('#[cfg(test)]')[0];
+  assert.match(renderer, /EMPTY_STATE_KEYS: \[&str; 7\] = \["E1", "E2", "E3", "E4", "E5", "E6", "E7"\]/);
+  for (const [key, copy] of Object.entries(EMPTY_COPY)) {
+    assert.ok(renderer.includes(`"${key}" => "${copy}"`), `${key} copy must be exact`);
+  }
+  assert.equal(renderer.includes('"E8"'), false, 'the empty-key set is closed at seven');
+  assert.equal(renderer.includes('No call has been recorded for this Session.'), false,
+    'no near-synonym may be generated for a session-scoped empty window');
+});
+
+test('device panel typed cards switch on the closed ten-value ui_card set only', () => {
+  for (const kind of ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
+    'screen_op', 'file_op', 'release_ci', 'approval', 'decision']) {
+    assert.ok(workspaceSource.includes(`"${kind}"`), `ui_card ${kind} is in the switch`);
+  }
+  assert.match(workspaceSource, /data-ui-card=\(ui_card\(&event\.tool\)\)/,
+    'the rendered row must carry the server-derived card kind');
+  assert.match(workspaceSource, /class="workspace-event ops-card"/,
+    'one renderer produces the collapsed typed-card row');
+  assert.match(workspaceSource, /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
+});
+
+test('device panel keeps one current route per nav surface, one version site and the four app-bar labels', () => {
+  // Two nav surfaces (desktop rail + phone disclosure) each carry one `page` token; every other
+  // `aria-current` is `location` (breadcrumb) or a data attribute (view/session selection).
+  const pageTokens = panelSource.match(/href="\/panel" aria-current="page"/g) || [];
+  assert.equal(pageTokens.length, 2, 'only the two route navs may own aria-current="page"');
+  assert.equal(panelSource.includes('aria-current=[(*name == view).then_some("page")]'), false,
+    'view selection is not a second page token');
+  assert.equal(workspaceSource.includes('aria-current="location"'), true,
+    'breadcrumbs name a location, never a page');
+  assert.equal((panelSource.match(/span class="card-version"/g) || []).length, 0,
+    'version is not repeated in the sidebar or mobile summary');
+  assert.equal(panelSource.includes('h2 id="overview-attention"'), false,
+    'the mixed status/action heading is gone (AI Ops UI §5.3)');
+  assert.equal(panelSource.includes('h2 id="overview-action-items"'), true,
+    'the card now holds action items only');
+  assert.equal(/\.final-empty::before\s*\{[^}]*background:var\(--accent-soft\)/.test(panelSource), false,
+    'the 1.11:1 grey-dot empty state is removed');
+  for (const label of ['Ops', 'Activity', 'Terminal', 'Machine']) {
+    assert.ok(panelSource.includes(`("${label}", `), `phone app bar has ${label}`);
+  }
+  assert.ok(panelSource.includes('data-active-view='), 'view selection is data-driven');
 });
