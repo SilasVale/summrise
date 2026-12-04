@@ -210,10 +210,20 @@ test('closed native menus reject empty owned routes and the wrong current route'
 });
 
 test('closed native menus reject independent concealment and unusable owned links', () => {
+  // The approved phone layout intentionally sets `display:none` on a CLOSED menu's owned nav so
+  // its links are not phantom hit targets (panel.rs FINAL_PHONE_APP_BAR / 60866498). That single
+  // fact is the only closed-menu exception; an OPEN menu still rejects it, and every other
+  // concealment fact stays fail-closed in both states.
   for (const owner of ['nav', 'link']) for (const key of Object.keys(availableNavigation())) {
     const s = closedMenuSnapshot(), nav = s.navigationMenus[0].ownedNavigation;
     (owner === 'nav' ? nav : nav.links[0]).availability[key] = false;
-    assert.equal(has(check(s), 'navigation'), true, owner + ' independently unavailable: ' + key);
+    const expected = key === 'displayed' ? false : true;
+    assert.equal(has(check(s), 'navigation'), expected, owner + ' closed availability: ' + key);
+    if (key === 'displayed') {
+      const opened = structuredClone(s); opened.navigationMenus[0].open = true;
+      for (const link of opened.navigationMenus[0].ownedNavigation.links) link.visible = true;
+      assert.equal(has(check(opened), 'navigation'), true, 'an OPEN menu may not hide its owned nav');
+    }
   }
   for (const key of ['named', 'keyboard']) {
     const s = closedMenuSnapshot(); s.navigationMenus[0].ownedNavigation.links[0][key] = false;

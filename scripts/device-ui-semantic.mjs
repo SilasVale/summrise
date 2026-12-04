@@ -513,7 +513,10 @@ const auditNotes = Object.freeze({
 // panel's sidebar facts without dropping any assertion category.
 // The sidebar and its route links are intentionally hidden on phone widths; the a11y nav check and
 // the mobile-disclosure interaction assert those facts at the width where they exist. This shared
-// set keeps only facts the flat panel exposes on every viewport.
+// set keeps only facts the flat panel exposes on every viewport — except the two desktop-only facts
+// below (`contentinfo` and the footer `Machine details` link): the approved phone layout hides
+// `.statusbar` (task-506 / cfdac2b6), so `semanticExpectationForCase` drops exactly those two at
+// <=700px and still asserts them at desktop widths.
 const commonRequired = [
   { role: 'main', count: 1, ...visible },
   { role: 'heading', level: 1, count: 1, ...visible },

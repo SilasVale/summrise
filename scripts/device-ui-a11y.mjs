@@ -428,11 +428,19 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
     && links.every(l => l.named && l.keyboard) && links.filter(l => l.current).length === 1
     && (options.expectedRoute === undefined || links.some(l => l.path === options.expectedRoute && l.current));
   const independentlyAvailable = v => Object.values(v).every(Boolean);
+  // The approved phone layout hides a CLOSED native menu's owned nav with `display:none` so its
+  // two route links cannot be phantom hit targets under the sticky header (panel.rs
+  // FINAL_PHONE_APP_BAR / 60866498, rendered-gate baseline 70b69da9). That makes the single
+  // `displayed` availability fact false BY DESIGN while closed; every other fact, the owned
+  // structure, the two distinct routes and the current route are still enforced. An OPEN menu
+  // keeps the full contract, and the keyboard-open interaction re-checks the links once visible.
+  const availableWhileClosed = v => Object.entries(v).every(([key, value]) => key === 'displayed' || value === true);
+  const availabilityFor = (m, v) => (m.open ? independentlyAvailable : availableWhileClosed)(v);
   const menusValid = s.navigationMenus.length <= 1 && s.navigationMenus.every(m =>
     m.ownsNav && m.summaryVisible && m.summaryNamed && m.summaryKeyboard && m.summaryHeight >= 32
-    && m.ownedNavigation && m.ownedNavigation.named && independentlyAvailable(m.ownedNavigation.availability)
+    && m.ownedNavigation && m.ownedNavigation.named && availabilityFor(m, m.ownedNavigation.availability)
     && routesValid(m.ownedNavigation.links)
-    && m.ownedNavigation.links.every(l => independentlyAvailable(l.availability) && l.visible === m.open));
+    && m.ownedNavigation.links.every(l => availabilityFor(m, l.availability) && l.visible === m.open));
   const visibleNavigation = s.nav.length === 1 && s.nav[0].named
     && s.nav[0].kind === (s.navigationMenus.length ? 'mobile' : 'desktop')
     && routesValid(s.nav[0].links) && s.nav[0].links.every(l => l.visible);

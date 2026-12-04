@@ -147,6 +147,27 @@ function activitySemanticExpectation(name) {
   };
 }
 
+// The approved phone layout (task-506 / cfdac2b6, `FINAL_PHONE_APP_BAR` in panel.rs) hides
+// `.statusbar` at <=700px: there is no `contentinfo` landmark and no footer "Machine details"
+// link to assert on a phone — the version/scope live in the top summary and Machine is reached
+// from the four-tab bar, while the two real routes are covered by the native-menu nav checks.
+// `commonRequired` predates that CSS change and still requires both desktop-only facts on every
+// viewport, which made all 11 phone cases fail with no product defect. Drop exactly those two
+// facts at phone widths; keep them required at 1280/1440 so the desktop statusbar contract is
+// still asserted. Never drop any other fact or loosen a state/role/name match.
+const PHONE_HIDDEN_FACTS = fact => fact.role === 'contentinfo'
+  || fact.role === 'link' && fact.name === 'Machine details';
+
+// Scope by the width the semantic tree actually captured, so every assertion path (visual cases,
+// Files root/subdirectory/preview/diff, live follow interactions) gets the same rule without a
+// caller-specific width argument that could drift. Desktop presets stay untouched.
+const phoneScopedExpectation = (tree, expectation) => {
+  const width = tree?.viewport?.width;
+  return Number.isInteger(width) && width > 0 && width <= 700
+    ? { ...expectation, required: expectation.required.filter(fact => !PHONE_HIDDEN_FACTS(fact)) }
+    : expectation;
+};
+
 function semanticExpectationForCase(item, presets, auditNotes = null) {
   if (item.kind === 'activity') return activitySemanticExpectation(item.name);
   return panelSemanticExpectation(presets, {
@@ -1004,7 +1025,8 @@ export async function captureCaseSemantic({ cdp, helper, expectation, runDir, ca
   const tree = await evaluateSemanticTree(cdp, helper);
   const validated = helper.checkDeviceUiSemanticTree(tree);
   requireThat(Array.isArray(validated?.failures), 'semantic helper contract failed');
-  const failures = validated.failures.length ? validated.failures : helper.assertDeviceUiSemanticTree(tree, expectation).failures;
+  const failures = validated.failures.length ? validated.failures
+    : helper.assertDeviceUiSemanticTree(tree, phoneScopedExpectation(tree, expectation)).failures;
   // An invalid tree may itself carry the sensitive field the validator rejected. Never persist it.
   const artifact = validated.failures.length ? closedSemanticTree() : tree;
   const file = `${caseName}-${width}.semantic.json`;
@@ -1018,7 +1040,7 @@ export async function captureCaseSemantic({ cdp, helper, expectation, runDir, ca
 
 export async function assertSettledSemantic({ cdp, helper, expectation, detail }) {
   const tree = await evaluateSemanticTree(cdp, helper);
-  const result = helper.assertDeviceUiSemanticTree(tree, expectation);
+  const result = helper.assertDeviceUiSemanticTree(tree, phoneScopedExpectation(tree, expectation));
   requireThat(Array.isArray(result?.failures), 'semantic helper contract failed');
   if (result.failures.length) throw Object.assign(new Error(detail), { audit: { failures: result.failures } });
   return { semanticFailures: 0 };
