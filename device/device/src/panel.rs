@@ -714,6 +714,11 @@ pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
   .final-mobile-summary { min-height:44px; padding:4px 16px; gap:4px 8px; }
   /* Keep the menu chevron inside its gutter instead of riding the right edge. */
   .local-mobile-menu > summary::after { margin-right:8px; }
+  /* A closed disclosure must not leave its route links laid out under the sticky page header:
+     Chromium keeps a closed <details> child's box, so these two 358x32 links read as
+     visible-but-occluded to hit testing even though no tap can ever reach them. Hide the nav until
+     the menu is open; opening it still shows both links fully hittable above the header. */
+  .local-mobile-menu:not([open]) > nav { display:none; }
 }
 "##;
 
@@ -3207,6 +3212,33 @@ mod tests {
                 && html.contains("Running · this machine only")
                 && html.contains("Machine details"),
             "the strip is still rendered for the unchanged desktop layout"
+        );
+    }
+
+    /// A closed mobile menu must not leave its two route links laid out under the sticky page
+    /// header. Chromium keeps a closed `<details>` child's box, so those 358x32 links read as
+    /// visible-but-occluded to hit testing; hiding the nav until `open` removes the phantom
+    /// targets without touching the desktop menu or the menu's markup.
+    #[test]
+    fn the_closed_mobile_menu_hides_its_route_links_from_hit_testing() {
+        let selector = ".local-mobile-menu:not([open]) > nav";
+        assert_eq!(
+            style_sheet().matches(selector).count(),
+            1,
+            "the closed-menu rule is in the sheet exactly once"
+        );
+        assert!(
+            rule(FINAL_PHONE_APP_BAR, selector).contains("display:none"),
+            "the closed menu's nav is not a phantom hit target under the sticky header"
+        );
+        assert!(
+            FINAL_PHONE_APP_BAR.contains("@media (max-width:700px)"),
+            "the fix is phone-only, so 1280 keeps its desktop layout"
+        );
+        let html = page(&facts(), None, "test-boot").into_string();
+        assert!(
+            html.contains(r#"<details class="local-mobile-menu""#),
+            "the disclosure markup stays; opening it still shows both links"
         );
     }
 
