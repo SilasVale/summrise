@@ -18,6 +18,22 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.39 (2026-12-04) — NOT PUBLISHED / BLOCKED
+
+The 2.0.39 cycle reached a 16-asset draft but **stopped at the finalize HOLD gate**: the frozen trusted
+signer still enforced the old 128 MiB artifact cap, so no finalize, publication or pointer promotion
+occurred. As of 2026-12-04T08:20Z the public canary pointer is still **2.0.37** (`bf37d515…`, 605 B)
+and no device or console was upgraded. Verified facts and unblock conditions are in the
+[2.0.39 blocked/pending record](release-notes-2026-12-04-2.0.39-blocked.md).
+
+| item | value |
+|---|---|
+| source / tag | `main` `27cb4839482e95fbf0606d45ac637c3b61a0aaab`; annotated `v2.0.39` object `33408c6e48c440fd7f69541db7be1789b89a8f33` → `27cb4839` |
+| CI / installer | `47281606367` (attempt 1 success) / `47284335581` (attempt 1 success) |
+| draft | release `468805648`, 16/16 assets; setup `186,837,260` B, sha256 `55ffe973…` |
+| finalize | **NOT EXECUTED** — HOLD smoke refused by the pinned 128 MiB signer; canonical `release-2.0.39-finalize.md` absent |
+| pointer / fleet | still 2.0.37 / `bf37d515…`; devices and console unchanged; deployment **PENDING** |
+
 ## Release 2.0.37 (2026-12-03)
 
 This is the first window where the S5 work actually shipped, and the one where a tag had to be moved before a
