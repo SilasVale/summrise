@@ -1,4 +1,5 @@
 import { callTool, ToolError, type Grant } from "./terminal";
+import { spanText } from "./age";
 
 /**
  * **THE MOMENT A ROW WAS READ, IN THE CONSOLE'S CLOCK.** `since_ms` comes from the DEVICE; every
@@ -129,4 +130,230 @@ export function forwardFailure(cause: unknown): string {
     return cause.message;
   }
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/*
+ * ---- B1's health tail -------------------------------------------------------
+ *
+ * `forward.list` is deliberately the NINE-key row: it carries the bind facts and the last error,
+ * and NOT health, restarts or a reason (lane C owns those wire fields). The health the device DID
+ * already write in B1 is its closed-set eight-key lifecycle row, readable beside `updateEvents` in
+ * `state.get` as `forwardEvents` (`capabilities/forward_events.rs::ForwardEvent::to_value`). Reading
+ * that tail is a second, additive read: it never changes what `forward.list` said, and a failure to
+ * read it must never turn a list the device answered into an error page.
+ */
+
+/** The six lifecycle events the device writes, spelled as it writes them. */
+const EVENT_KINDS = [
+  "forward.started",
+  "forward.healthy",
+  "forward.restarted",
+  "forward.degraded",
+  "forward.failed",
+  "forward.stopped"
+] as const;
+/** The four health values of `ForwardHealth` / `forward_events::Health`. */
+const HEALTHS = ["starting", "healthy", "degraded", "failed"] as const;
+/** The twelve observed reasons. `unspecified` is the reader's fallback, never a guess. */
+const REASONS = [
+  "none",
+  "bind",
+  "probe_tcp",
+  "probe_http",
+  "transport",
+  "auth",
+  "host_key",
+  "timeout",
+  "exhausted",
+  "cancelled",
+  "policy",
+  "unspecified"
+] as const;
+
+type OneOf<T extends readonly string[]> = T[number];
+
+export type ForwardEvent = {
+  event: OneOf<typeof EVENT_KINDS>;
+  tsMs: number | null;
+  rule: string;
+  listen: string;
+  health: OneOf<typeof HEALTHS>;
+  restarts: number;
+  reasonKind: OneOf<typeof REASONS>;
+};
+
+/**
+ * Three answers, not two. The device's own contract says `forwardEvents: null` means the log could
+ * not be read — that is NOT "no events were recorded". An older build has no field at all, which is
+ * a third fact again. Collapsing any of these into an empty array would tell an operator their
+ * tunnels have no health while the machine could not tell them anything.
+ */
+export type ForwardHealthRead =
+  | { status: "events"; events: ForwardEvent[] }
+  | { status: "unreadable" }
+  | { status: "unreported" };
+
+const inSet = <T extends readonly string[]>(set: T, value: unknown): value is OneOf<T> =>
+  typeof value === "string" && (set as readonly string[]).includes(value);
+
+/** Parse the `forwardEvents` tail, reading ONLY the eight keys the device promises. */
+export function parseForwardEvents(text: string): ForwardHealthRead {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { status: "unreported" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { status: "unreported" };
+  }
+  const answer = parsed as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(answer, "forwardEvents")) {
+    return { status: "unreported" };
+  }
+  const tail = answer.forwardEvents;
+  if (tail === null || !Array.isArray(tail)) return { status: "unreadable" };
+  return {
+    status: "events",
+    events: tail.flatMap((value): ForwardEvent[] => {
+      if (value === null || typeof value !== "object") return [];
+      const row = value as Record<string, unknown>;
+      const rule = typeof row.rule === "string" ? row.rule : "";
+      // A row whose closed-set values are unknown belongs to a future build. Dropping it is the only
+      // answer that does not invent a health or a reason the device never observed.
+      if (rule === "" || !inSet(EVENT_KINDS, row.event) || !inSet(HEALTHS, row.health)
+        || !inSet(REASONS, row.reason_kind)) return [];
+      const ts = typeof row.ts_ms === "number" && Number.isFinite(row.ts_ms) && row.ts_ms > 0
+        ? row.ts_ms
+        : null;
+      const restarts = typeof row.restarts === "number" && Number.isFinite(row.restarts) && row.restarts >= 0
+        ? row.restarts
+        : 0;
+      return [{
+        event: row.event,
+        tsMs: ts,
+        rule,
+        listen: typeof row.listen === "string" ? row.listen : "",
+        health: row.health,
+        restarts,
+        reasonKind: row.reason_kind
+      }];
+    })
+  };
+}
+
+/** The health tail, beside the row read. A refused second read is "unreported", never an error. */
+export async function readForwardEvents(grant: Grant): Promise<ForwardHealthRead> {
+  try {
+    return parseForwardEvents(await callTool(grant, "state.get", {}));
+  } catch {
+    return { status: "unreported" };
+  }
+}
+
+export type ForwardHealthChip = {
+  /** A WORD, never a colour alone. */
+  label: string;
+  className: string;
+  /** The observed reason and restart count, when the device reported them. */
+  detail: string | null;
+  restarts: number | null;
+  observedAtMs: number | null;
+};
+
+const reasonWord = (reason: OneOf<typeof REASONS>): string => reason.replace(/_/g, " ");
+const restartWord = (count: number): string => `${count} ${count === 1 ? "restart" : "restarts"}`;
+
+/**
+ * One rule's health chip, from its LATEST lifecycle event. The tail is chronological, so the last
+ * row naming this rule is the newest observation. No row at all is a legacy/unsupervised rule —
+ * B1 writes no lifecycle row for one — and is shown as "Not enabled", never as a guessed failure.
+ */
+export function healthChip(rule: ForwardRow, read: ForwardHealthRead): ForwardHealthChip {
+  if (read.status === "unreadable") {
+    return {
+      label: "Health unreadable",
+      className: "chip",
+      detail: "The machine could not read its forward event log.",
+      restarts: null,
+      observedAtMs: null
+    };
+  }
+  if (read.status === "unreported") {
+    return {
+      label: "Health not reported",
+      className: "chip",
+      detail: "This build does not report forward health.",
+      restarts: null,
+      observedAtMs: null
+    };
+  }
+  let latest: ForwardEvent | null = null;
+  for (const event of read.events) {
+    if (event.rule === rule.name) latest = event;
+  }
+  if (latest === null) {
+    return {
+      label: "Not enabled",
+      className: "chip",
+      detail: "No health supervision is recorded for this rule.",
+      restarts: null,
+      observedAtMs: null
+    };
+  }
+  const observedAtMs = latest.tsMs;
+  const restarts = latest.restarts;
+  const reason = reasonWord(latest.reasonKind);
+  const base = { restarts, observedAtMs };
+  // The four health words are the device's own. A restart is its own observed change, so it is read
+  // BEFORE the health it carried: "Restarting" is the honest sentence for that row.
+  if (latest.event === "forward.restarted" || (latest.health === "starting" && restarts > 0)) {
+    return {
+      ...base,
+      label: "Restarting",
+      className: "chip chip-warn",
+      detail: `reason: ${reason} · ${restartWord(restarts)}`
+    };
+  }
+  if (latest.health === "healthy") {
+    return { ...base, label: "Healthy", className: "chip chip-ok", detail: null };
+  }
+  if (latest.health === "degraded") {
+    return { ...base, label: "Degraded", className: "chip chip-warn", detail: `reason: ${reason}` };
+  }
+  if (latest.health === "failed") {
+    // A failure is NAMED by the observed reason, never guessed from the free-text last_error. The
+    // four names below are the ones an operator can act on; every other closed-set reason stays the
+    // device's plain "Failed" with its reason word beside it.
+    switch (latest.reasonKind) {
+      case "timeout":
+        return { ...base, label: "Probe timed out", className: "chip chip-bad", detail: "reason: timeout" };
+      case "policy":
+      case "auth":
+      case "host_key":
+        return { ...base, label: "Permission refused", className: "chip chip-bad", detail: `reason: ${reason}` };
+      case "probe_tcp":
+      case "probe_http":
+        return { ...base, label: "Target validation failed", className: "chip chip-bad", detail: `reason: ${reason}` };
+      default:
+        return { ...base, label: "Failed", className: "chip chip-bad", detail: `reason: ${reason}` };
+    }
+  }
+  return {
+    ...base,
+    label: "Starting",
+    className: "chip chip-warn",
+    detail: latest.reasonKind === "none" ? null : `reason: ${reason}`
+  };
+}
+
+/**
+ * When the last health observation happened, measured AGAINST THE SAME READ as every other age on
+ * this page. `ts_ms` is the device's clock; a device ahead of the console is not an age.
+ */
+export function observedSentence(chip: ForwardHealthChip, readAtMs: number): string | null {
+  if (chip.observedAtMs === null || readAtMs <= 0) return null;
+  const span = readAtMs - chip.observedAtMs;
+  if (span < 0) return "health observed (this machine's clock is ahead of the console's)";
+  return `health observed ${spanText(span)} ago`;
 }

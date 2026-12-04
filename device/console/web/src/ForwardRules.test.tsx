@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ForwardRules } from "./ForwardRules";
-import { forwardRows } from "./forwardApi";
+import { forwardRows, parseForwardEvents } from "./forwardApi";
 import { callTool, ToolError, type Grant } from "./terminal";
 
 // The section's whole device surface is `callTool`; the real `ToolError` stays so a refusal is the
@@ -112,6 +112,31 @@ function device(answers: (name: string, args: Record<string, unknown>) => string
 }
 
 const called = (name: string) => mocked.mock.calls.filter((call) => call[1] === name);
+
+/**
+ * B1's eight-key forward lifecycle row, as `state.get` carries it beside `updateEvents`. The health
+ * and reason are CLOSED SETS the device owns; a fixture with an unknown value is a future build, not
+ * a state this page should invent.
+ */
+const event = (rule: string, overrides: Record<string, unknown> = {}) => ({
+  event: "forward.failed",
+  ts_ms: Date.now() - 90_000,
+  rule,
+  listen: "100.85.163.159:8080",
+  health: "failed",
+  restarts: 0,
+  reason_kind: "none",
+  run_id: null,
+  ...overrides
+});
+
+/** The `state.get` answer. `null` means the log could not be read; omitting the field is an older build. */
+const stateAnswer = (forwardEvents: unknown, present = true) =>
+  JSON.stringify({ health: { status: "ok" }, ...(present ? { forwardEvents } : {}) });
+
+/** Serve the list and its B1 health tail together, the way one device answers the two reads. */
+const both = (rows: unknown[], forwardEvents: unknown, present = true) =>
+  device((name) => name === "state.get" ? stateAnswer(forwardEvents, present) : answer(rows));
 
 describe("ForwardRules", () => {
   beforeEach(() => {
@@ -352,5 +377,127 @@ describe("ForwardRules", () => {
 
     expect(forwardRows("{}")).toBeNull();
     expect(forwardRows("[]")).toEqual([]);
+  });
+
+  it("draws a health chip with the state word, the target and the last failure", async () => {
+    both([BROKEN], [event("office", { event: "forward.degraded", health: "degraded", reason_kind: "probe_http" })]);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    // **A WORD, NOT A COLOUR.** The bind chip and the health chip are different facts and both are
+    // readable; the failing rule's own sentence is shown once, beside the target it reached.
+    expect(await screen.findByText("Not listening")).toBeTruthy();
+    expect(screen.getByText("Degraded")).toBeTruthy();
+    const section = within(screen.getByRole("region", { name: "Forward rules" }));
+    expect(section.getByText(/Target 10.10.61.83:7736/)).toBeTruthy();
+    expect(section.getByText(/reason: probe http/)).toBeTruthy();
+    expect(section.getByText(/health observed 1 m 30 s ago/)).toBeTruthy();
+    expect(section.getByText(BROKEN.state.last_error as string)).toBeTruthy();
+  });
+
+  it("says a rule with no supervised lifecycle row is not enabled, not failed", async () => {
+    both([LIVE], []);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Not enabled")).toBeTruthy();
+    expect(screen.getByText(/No health supervision is recorded for this rule/)).toBeTruthy();
+    expect(screen.queryByText("Failed")).toBeNull();
+  });
+
+  it("names a failed health-target probe instead of guessing a cause", async () => {
+    both([LIVE], [event("console", { health: "failed", reason_kind: "probe_tcp" })]);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Target validation failed")).toBeTruthy();
+    expect(screen.getByText(/reason: probe tcp/)).toBeTruthy();
+  });
+
+  it("names a probe timeout from the device's closed-set reason", async () => {
+    both([LIVE], [event("console", { health: "failed", reason_kind: "timeout" })]);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Probe timed out")).toBeTruthy();
+    expect(screen.getByText(/reason: timeout/)).toBeTruthy();
+  });
+
+  it("names an allowlist or credential refusal as permission refused", async () => {
+    both([LIVE], [event("console", { health: "failed", reason_kind: "policy" })]);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Permission refused")).toBeTruthy();
+    expect(screen.getByText(/reason: policy/)).toBeTruthy();
+  });
+
+  it("says a rule is restarting, with the observed restart count", async () => {
+    both([LIVE], [event("console", {
+      event: "forward.restarted", health: "starting", reason_kind: "none", restarts: 1
+    })]);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Restarting")).toBeTruthy();
+    expect(screen.getByText(/1 restart/)).toBeTruthy();
+  });
+
+  it("keeps the device's four health words, including a not-yet-probed Starting", async () => {
+    both([LIVE], [
+      event("console", { event: "forward.healthy", health: "healthy", reason_kind: "none" })
+    ]);
+    const healthy = render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+    expect(await screen.findByText("Healthy")).toBeTruthy();
+    healthy.unmount();
+
+    both([LIVE], [event("console", { event: "forward.started", health: "starting", reason_kind: "none" })]);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+    expect(await screen.findByText("Starting")).toBeTruthy();
+  });
+
+  it("does not call an unreadable health log 'no health events'", async () => {
+    both([LIVE], null);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Health unreadable")).toBeTruthy();
+    expect(screen.getByText(/could not read its forward event log/)).toBeTruthy();
+    expect(screen.queryByText("Not enabled")).toBeNull();
+  });
+
+  it("does not call an older build's missing health field a failure", async () => {
+    both([LIVE], undefined, false);
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("Health not reported")).toBeTruthy();
+    expect(screen.getByText(/does not report forward health/)).toBeTruthy();
+  });
+
+  it("never draws a credential seeded in either read, including the health tail", async () => {
+    both(
+      [{ ...LIVE, auth: { kind: "password", password: "hunter2" }, host_key: "SHA256:secret" }],
+      [event("console", { event: "forward.healthy", health: "healthy", reason_kind: "none",
+        auth: "password:hunter2", key_path: "/home/zss/.ssh/id_ed25519", password: "hunter2" })]
+    );
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("console")).toBeTruthy();
+    const html = screen.getByRole("region", { name: "Forward rules" }).innerHTML;
+    for (const secret of ["hunter2", "SHA256:secret", "/home/zss/.ssh/id_ed25519"]) {
+      expect(html).not.toContain(secret);
+    }
+  });
+
+  it("reads only B1's closed sets from the health tail", () => {
+    const known = event("console", { event: "forward.healthy", health: "healthy", reason_kind: "none" });
+    const parsed = parseForwardEvents(stateAnswer([
+      known,
+      event("future", { event: "forward.future", health: "healthy" }),
+      { ...known, rule: "" }
+    ]));
+    expect(parsed.status).toBe("events");
+    if (parsed.status !== "events") return;
+    // An unknown event and a row with no rule are dropped, not guessed into a known state.
+    expect(parsed.events).toHaveLength(1);
+    expect(parsed.events[0].event).toBe("forward.healthy");
+    expect(parsed.events[0].reasonKind).toBe("none");
+
+    expect(parseForwardEvents(stateAnswer(null)).status).toBe("unreadable");
+    expect(parseForwardEvents(stateAnswer([], false)).status).toBe("unreported");
+    expect(parseForwardEvents("not json").status).toBe("unreported");
   });
 });

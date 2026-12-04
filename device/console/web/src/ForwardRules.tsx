@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { forwardFailure, listForwards, type ForwardRow } from "./forwardApi";
+import {
+  forwardFailure,
+  healthChip,
+  listForwards,
+  observedSentence,
+  readForwardEvents,
+  type ForwardHealthRead,
+  type ForwardRow
+} from "./forwardApi";
 import { spanText } from "./age";
 import { useLiveTools } from "./useLiveTools";
 import { useRequestGate } from "./requests";
@@ -92,6 +100,9 @@ export function ForwardRules({
   // `forward_list` and `forward_probe`.
   const supported = live.tools.some((tool) => tool.name === "forward.list");
   const [rows, setRows] = useState<ForwardRow[] | null>(null);
+  // **B1'S HEALTH TAIL, READ BESIDE THE ROWS.** It is a SECOND read of a different capability, so it
+  // never replaces what `forward.list` answered: an unreadable or absent tail is its own honest state.
+  const [health, setHealth] = useState<ForwardHealthRead>({ status: "unreported" });
   // **THE CLOCK EVERY ROW ON THIS PAGE IS MEASURED AGAINST.** Set by the read that brought the rows,
   // so the ages cannot be computed from the browser's `now` drifting forward between renders — a
   // section that re-rendered a minute later would otherwise report every rule a minute older.
@@ -114,7 +125,12 @@ export function ForwardRules({
     try {
       const next = await listForwards(grant);
       if (readGate.stale(ticket)) return;
+      // The health read comes AFTER the list answered, so a refusal here cannot be mistaken for a
+      // refusal to list: the nine keys stay on the page with an honest "not reported" health state.
+      const nextHealth = await readForwardEvents(grant);
+      if (readGate.stale(ticket)) return;
       setRows(next.rows);
+      setHealth(nextHealth);
       setReadAtMs(next.readAtMs);
     } catch (cause) {
       if (!readGate.stale(ticket)) setReadError(forwardFailure(cause));
@@ -125,6 +141,7 @@ export function ForwardRules({
 
   useEffect(() => {
     setRows(null);
+    setHealth({ status: "unreported" });
     setReadAtMs(0);
     setReadError(null);
   }, [grant, deviceId]);
@@ -168,7 +185,7 @@ export function ForwardRules({
           <h3>Older build</h3>
           <p className="hint">
             This machine does not advertise the forward tools yet. It needs a newer Summrise to
-            carry rules.
+            carry rules. Forward support is not enabled on this build.
           </p>
         </section>
       ) : offline ? (
@@ -194,8 +211,8 @@ export function ForwardRules({
       ) : rows.length === 0 ? (
         <section className="empty-state">
           <p className="hint">
-            No forward rules. A rule takes a port on this machine and carries it through one SSH
-            connection to a host that opens nothing of its own.
+            No forward rules configured. A rule takes a port on this machine and carries it through
+            one SSH connection to a host that opens nothing of its own.
           </p>
           {/* **THIS PAGE READS; IT DOES NOT CREATE (the hundred-and-fortieth list).** The device
               registers `forward_list` and `forward_probe` and deliberately no `forward_add` (design
@@ -209,25 +226,38 @@ export function ForwardRules({
         </section>
       ) : (
         <div className="forward-list">
-          {rows.map((rule) => (
-            <article className="forward-row" key={rule.name}>
-              <div className="forward-main">
-                <div className="forward-head">
-                  <span className="forward-name">{rule.name}</span>
-                  <span className={stateOf(rule).className}>{stateOf(rule).label}</span>
+          {rows.map((rule) => {
+            // TWO DIFFERENT FACTS, TWO WORDS. The bind chip says whether bind() returned; the health
+            // chip says what the device's LAST HEALTH EVENT observed. Neither is a colour alone.
+            const chip = healthChip(rule, health);
+            const observed = observedSentence(chip, readAtMs);
+            return (
+              <article className="forward-row" key={rule.name}>
+                <div className="forward-main">
+                  <div className="forward-head">
+                    <span className="forward-name">{rule.name}</span>
+                    <span className={stateOf(rule).className}>{stateOf(rule).label}</span>
+                    <span className={chip.className} title={chip.detail ?? undefined}>{chip.label}</span>
+                  </div>
+                  {/* THE ARROW IS THE RULE, READ LEFT TO RIGHT: what is bound here, what it reaches,
+                      and the connection that carries it. */}
+                  <p className="forward-route mono">
+                    {rule.listen} → {rule.target} via {rule.via}
+                  </p>
+                  <p className="forward-meta">
+                    {listenSentence(rule, readAtMs)} · {carriedSentence(rule.connections)}
+                  </p>
+                  {/* THE CHIP'S TARGET AND OBSERVATION ARE READABLE, NOT IMPLIED BY A TONE. */}
+                  <p className="forward-meta forward-health">
+                    Target {rule.target} · {chip.label}
+                    {chip.detail !== null && <> · {chip.detail}</>}
+                    {observed !== null && <> · {observed}</>}
+                  </p>
+                  {rule.last_error !== null && <p className="error" role="alert">{rule.last_error}</p>}
                 </div>
-                {/* THE ARROW IS THE RULE, READ LEFT TO RIGHT: what is bound here, what it reaches,
-                    and the connection that carries it. */}
-                <p className="forward-route mono">
-                  {rule.listen} → {rule.target} via {rule.via}
-                </p>
-                <p className="forward-meta">
-                  {listenSentence(rule, readAtMs)} · {carriedSentence(rule.connections)}
-                </p>
-                {rule.last_error !== null && <p className="error" role="alert">{rule.last_error}</p>}
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
 
