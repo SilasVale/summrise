@@ -130,7 +130,22 @@ mod tests {
         let (cut, flagged) = cap_base64(&full, 10);
         assert_eq!(cut, "QUJDQUJD");
         assert!(flagged);
-        assert!(MAX_SCREENSHOT_BYTES + 1024 * 1024 < 8 * 1024 * 1024);
+
+        // The 7 MiB screenshot cap is a byte ceiling enforced on the base64 body
+        // (broker.rs:856,1040): exactly at the cap passes uncut, one byte over is
+        // truncated. The old assertion here added a 1 MiB envelope, producing
+        // `8 MiB < 8 MiB`, which is false. The real wire headroom is 512 KiB.
+        let at_cap = "A".repeat(MAX_SCREENSHOT_BYTES);
+        assert_eq!(
+            cap_base64(&at_cap, MAX_SCREENSHOT_BYTES),
+            (at_cap.clone(), false)
+        );
+        let over_cap = "A".repeat(MAX_SCREENSHOT_BYTES + 1);
+        let (_, cut) = cap_base64(&over_cap, MAX_SCREENSHOT_BYTES);
+        assert!(cut);
+        // The whole response (screenshot plus every other field) is budgeted by
+        // MAX_WIRE_BYTES, which is what must fit under the 8 MiB MCP body cap.
+        assert!(MAX_SCREENSHOT_BYTES < MAX_WIRE_BYTES);
         assert!(MAX_WIRE_BYTES < 8 * 1024 * 1024);
     }
 
