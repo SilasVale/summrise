@@ -401,7 +401,8 @@ scripts/publish-canary.bash \
     --console http://127.0.0.1:19000        # optional: verify the world at the end
 ```
 
-The browser pack is optional but is the supported clean-machine path:
+For a hand-built installer the browser pack is optional but is the supported clean-machine path;
+CI-built installers always bundle it (see "The browser comes from the installer"):
 
 ```bash
 export SUMMRISE_BROWSER_SOURCE=/path/to/chrome-headless-shell-win64
@@ -687,12 +688,25 @@ the supervisor swaps, health-checks, and rolls back if the new build does not an
 
 ## The browser comes from the installer
 
-`browser.*` drives a real Chromium **on the device**, not in the console. The supported path is the
-installer's pack: `SummriseSetup` writes `chrome-headless-shell` to `<install>\browser\current`, and the
-device prefers it over any system browser. The pack is a headless shell (same Blink/V8 and CDP, no UI);
-the installer's LZMA payload carries it, and the manifest records the pack version and the source zip's
-SHA-256. A publish without `SUMMRISE_BROWSER_SOURCE` still produces the small installer; that path falls
-back to system Chrome/Edge and is for a hand install, not the clean-machine story.
+`browser.*` drives a real Chromium **on the device**, not in the console. CI now **always** bundles the
+pack: the installer workflow's "prepare browser pack" step downloads the pinned zip, verifies its SHA-256
+(failing closed on a mismatch), extracts `chrome-headless-shell-win64` under the runner's temp directory,
+and the real makensis call passes that path as `-DBROWSER_SOURCE`. `SummriseSetup` then writes the shell
+to `<install>\browser\current`, and the device prefers it over any system browser. There is no longer a
+packless CI installer: every CI-built setup is the clean-machine story. The pack is a headless shell
+(same Blink/V8 and CDP, no UI), carried in the installer's LZMA payload; its version and source zip's
+SHA-256 are recorded here and in `.github/workflows/installer.yml` (`BROWSER_PACK_*`).
+
+The pin is **Chrome for Testing 158.0.8120.0**, `chrome-headless-shell-win64`, source
+`https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8120.0/win64/chrome-headless-shell-win64.zip`,
+SHA-256 `1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736`. The size consequence is real:
+the 0.3.254 setup measured 100,152,244 B with a pack versus ~6.8 MB without — budget **~+100 MB** for
+the installer and ~326 MB of installed data. This is Chrome for Testing (Chrome-branded) for the
+internal canary; a public distribution should replace it with a redistributable Chromium build. The
+runtime contract is unchanged: a headless Chromium with CDP under `browser/current`.
+
+A **hand install** built without a pack still works — it falls back to system Chrome/Chromium/Edge and
+`SUMMRISE_CHROME` (below). That is a developer's own-machine path, not the clean-machine story.
 
 `DESKTOP-14RJCR8` measured why the fallback is not enough: Edge 156 exits **1002** when a SYSTEM service
 launches it headless, even with `--no-sandbox`, while the managed shell answers immediately. The

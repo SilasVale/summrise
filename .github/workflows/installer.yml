@@ -242,6 +242,38 @@ jobs:
           & $makensis -VERSION
           if ($LASTEXITCODE -ne 0) { throw "makensis failed: $LASTEXITCODE" }
 
+      # The browser is a shipped product asset, not a machine prerequisite (browse-design-v2 §7 P0).
+      # These two values are the auditable pin; they must stay in sync with docs/RELEASE.md. A hash
+      # mismatch fails closed, so an unverified browser pack can never reach an installer.
+      - name: prepare browser pack
+        shell: powershell
+        env:
+          BROWSER_PACK_VERSION: 158.0.8120.0
+          BROWSER_PACK_URL: https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8120.0/win64/chrome-headless-shell-win64.zip
+          BROWSER_PACK_SHA256: 1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Chrome for Testing <version>, headless-shell win64. The digest is the only gate: download,
+          # verify, then extract to the path the bash build step converts with cygpath.
+          $packRoot = Join-Path $env:RUNNER_TEMP 'browser-pack'
+          New-Item -ItemType Directory -Path $packRoot -Force | Out-Null
+          $zip = Join-Path $packRoot 'chrome-headless-shell-win64.zip'
+          Invoke-WebRequest -Uri $env:BROWSER_PACK_URL -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          $expected = $env:BROWSER_PACK_SHA256.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "browser pack SHA-256 is $actual, expected $expected"
+          }
+          $dest = Join-Path $packRoot 'chrome-headless-shell-win64'
+          if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $packRoot -Force
+          $exe = Join-Path $dest 'chrome-headless-shell.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "the browser pack is missing $exe"
+          }
+          $bytes = (Get-Item -LiteralPath $zip).Length
+          Write-Host "browser pack: Chrome for Testing $env:BROWSER_PACK_VERSION sha256=$actual bytes=$bytes path=$dest"
+
       - name: build the installer
         shell: bash
         env:
@@ -253,21 +285,31 @@ jobs:
           desktop_dir="$(cygpath -u "$GITHUB_WORKSPACE")/device/desktop-electron/dist/win-unpacked"
           test -f "$desktop_dir/SummriseDesktop.exe"
           desktop_source="$(cygpath -w "$desktop_dir")"
+          # The prepare step extracted and hash-verified the pack here; convert the Windows path for
+          # the NSIS -DBROWSER_SOURCE define (the same define summrise.nsi:735 packages).
+          browser_dir="$RUNNER_TEMP/browser-pack/chrome-headless-shell-win64"
+          test -f "$browser_dir/chrome-headless-shell.exe"
+          browser_source="$(cygpath -w "$browser_dir")"
           cd device/installer
           # Compile a deliberately incomplete source first: missing helper must fail packaging.
+          # BROWSER_SOURCE is harmless here: the pack is complete and the failure comes from the
+          # missing summrise-helper.exe (summrise.nsi:663), so keeping the define set identical in
+          # both calls preserves the negative test.
           missing_source="$(mktemp -d)"
           for exe in summrise-launch summrise-device summrise-console summrise-shell; do
             cp "../target/release/$exe.exe" "$missing_source/"
           done
           cp ../target/release/summrise-device.sidecar.json "$missing_source/"
           if "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
-            -DSOURCE="$(cygpath -w "$missing_source")" -DDESKTOP_SOURCE="$desktop_source" summrise.nsi; then
+            -DSOURCE="$(cygpath -w "$missing_source")" -DDESKTOP_SOURCE="$desktop_source" \
+            -DBROWSER_SOURCE="$browser_source" summrise.nsi; then
             echo "::error::NSIS accepted a payload without summrise-helper.exe"
             exit 1
           fi
           "$makensis" -DVERSION="$VERSION" -DPORT="$PORT" -DCHANNEL="$CHANNEL" \
             -DSOURCE="$(cygpath -w ../target/release)" \
-            -DDESKTOP_SOURCE="$desktop_source" summrise.nsi
+            -DDESKTOP_SOURCE="$desktop_source" \
+            -DBROWSER_SOURCE="$browser_source" summrise.nsi
           ls -l "SummriseSetup-$VERSION-$CHANNEL.exe"
 
       # Signing is opt-in and shell-guarded: a repository without a certificate still gets an
