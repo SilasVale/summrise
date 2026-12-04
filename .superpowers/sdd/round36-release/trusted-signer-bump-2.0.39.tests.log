@@ -1,0 +1,27 @@
+# finalizer verification 2026-12-04T08:20:38Z
+--- python3 -m py_compile scripts/finalize-release.py ---
+PY_COMPILE_EXIT=0
+--- python3 scripts/test-finalize-release.py ---
+test_draft_phase_leaves_release_mirror_and_pointer_untouched (__main__.FinalizerTests.test_draft_phase_leaves_release_mirror_and_pointer_untouched) ... ok
+test_error_within_promotion_leaves_pointer_state_unknown (__main__.FinalizerTests.test_error_within_promotion_leaves_pointer_state_unknown) ... ok
+test_native_hash_mismatch_keeps_release_draft (__main__.FinalizerTests.test_native_hash_mismatch_keeps_release_draft) ... ok
+test_native_proof_precedes_publication_and_pointer_is_last (__main__.FinalizerTests.test_native_proof_precedes_publication_and_pointer_is_last) ... ok
+test_pointer_https_mismatch_after_promotion_leaves_state_unknown (__main__.FinalizerTests.test_pointer_https_mismatch_after_promotion_leaves_state_unknown) ... ok
+test_public_hash_mismatch_prevents_promotion (__main__.FinalizerTests.test_public_hash_mismatch_prevents_promotion) ... ok
+test_revocations_must_be_absent_before_publication (__main__.FinalizerTests.test_revocations_must_be_absent_before_publication) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.163s
+
+OK
+TEST_EXIT=0
+--- python3 scripts/test-stage-release-bundle.py ---
+  File "/home/zss/summrise-product/scripts/test-stage-release-bundle.py", line 1
+    MNtNtNtCseaaGnQmBH4l_5tokio4loom3std11unsafe_cellINtB2_10UnsafeCellINtNtNtNtB8_7runtime4task4core5StageINtNtNtB1d_8blocking4task12BlockingTaskNCNvXs1_NtNtB8_2fs4fileNtB2r_4FileNtNtNtB8_2io11async_write10AsyncWrite10poll_write0EEE3newB8_
+SyntaxError: source code cannot contain null bytes
+HELPER_TEST_EXIT=1
+--- pin constant check ---
+MAX_BYTES 536870912 ==512MiB True
+TRUSTED_CLI /home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/trusted-cli-copy-2/summrise-release
+sha match True bytes match True
+PIN_CHECK_EXIT=0

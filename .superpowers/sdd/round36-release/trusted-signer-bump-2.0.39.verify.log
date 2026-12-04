@@ -1,0 +1,12 @@
+# verify with new trusted signer 2026-12-04T08:19:22Z
+signer_sha256=5188ef9832a28474e181962c235d6ffb6e493edf31f63eeed39af5b37c6117f3
+setup_bytes=186837260
+--- verify-artifact setup ---
+verified artifact 2.0.39 (canary) sha256 55ffe973bdffbf6c35b106f47b7052c702305381fbfb448f74b94843f86024c3
+rc=0
+--- verify-artifact inventory ---
+verified artifact 2.0.39 (canary) sha256 10067e68df595b93b8a651385fc698a949884b8507079684213d5a8d9533e253
+rc=0
+--- verify-document ---
+verified document 2.0.39 (canary) sha256 c73f07d7e7c991cfa021cef1b40b10ad4a121a44cad4b23a5555aad50b8deb8b (policy and artifact signatures; freshness checked)
+rc=0
