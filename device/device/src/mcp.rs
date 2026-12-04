@@ -716,10 +716,11 @@ impl DeviceServer {
         token_id: Option<&str>,
         args: Option<&str>,
         txn: Option<&TxnId>,
+        call: Option<&str>,
         bootstrap: bool,
     ) -> bool {
         self.audit
-            .begin(
+            .begin_traced(
                 id,
                 ts_ms,
                 tool,
@@ -729,6 +730,7 @@ impl DeviceServer {
                 token_id,
                 args,
                 txn.map(TxnId::as_str),
+                call,
                 bootstrap,
             )
             .await
@@ -805,7 +807,7 @@ impl DeviceServer {
         let id = self.next_call_id();
         let now_ms = crate::http::now_ms();
         self.audit_begin(
-            id, now_ms, tool, "deny", arrival, peer, None, None, None, false,
+            id, now_ms, tool, "deny", arrival, peer, None, None, None, None, false,
         )
         .await;
         self.audit_end(
@@ -1241,6 +1243,7 @@ impl DeviceServer {
                 token_id,
                 args_summary,
                 resolution.carried.as_ref(),
+                Some(trace.as_str()),
                 resolution.policy == TxnPolicy::Bootstrap,
             )
             .await
@@ -1632,7 +1635,17 @@ impl DeviceServer {
             self.txns.record_refusal(txn);
         }
         self.audit_begin(
-            id, now_ms, tool, decision, arrival, peer, token_id, args, audit_txn, false,
+            id,
+            now_ms,
+            tool,
+            decision,
+            arrival,
+            peer,
+            token_id,
+            args,
+            audit_txn,
+            Some(trace),
+            false,
         )
         .await;
         self.audit_end(
@@ -2143,6 +2156,11 @@ struct AuditBegin<'a> {
     /// never on an argument.
     #[serde(skip_serializing_if = "Option::is_none")]
     txn: Option<&'a str>,
+    /// The wire alias of `trace.call`: the per-call join key shared by this begin and its end.
+    /// Additive only — omitted entirely when the caller minted none, so every legacy reader sees
+    /// the exact line it saw before this field existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<&'a str>,
     /// `Some(true)` on the one call that makes a transaction possible (`terminal.create`; a browser
     /// page is not a session a transaction binds to, so `browser.open` is `Required`), so a reader
     /// can tell an exemption from a missing id.
@@ -2231,6 +2249,8 @@ impl Audit {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
+    /// byte-identical begin line: no `call` key is written when none was minted.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn begin(
         &self,
@@ -2245,6 +2265,29 @@ impl Audit {
         txn: Option<&str>,
         bootstrap: bool,
     ) -> bool {
+        self.begin_traced(
+            id, ts_ms, tool, decision, arrival, peer, token_id, args, txn, None, bootstrap,
+        )
+        .await
+    }
+
+    /// The ops crosswalk spelling: one extra optional `call` join key on the begin line. It is
+    /// `skip_serializing_if = None`, so adding it cannot break a reader of the old ten-field line.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn begin_traced(
+        &self,
+        id: u64,
+        ts_ms: i64,
+        tool: &str,
+        decision: &str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        args: Option<&str>,
+        txn: Option<&str>,
+        call: Option<&str>,
+        bootstrap: bool,
+    ) -> bool {
         self.append_line(&AuditBegin {
             id,
             ts_ms,
@@ -2256,6 +2299,7 @@ impl Audit {
             token_id,
             args,
             txn,
+            call,
             bootstrap: bootstrap.then_some(true),
         })
         .await
@@ -6630,6 +6674,90 @@ mod tests {
             end["ts_ms"].as_i64() >= begin["ts_ms"].as_i64(),
             "the end cannot precede the begin: {lines:?}"
         );
+    }
+
+    /// The `call` join key is additive: `begin` keeps writing the exact legacy line and
+    /// `begin_traced` differs by that one optional field and nothing else.
+    #[tokio::test]
+    async fn a_begin_call_key_is_additive_and_backward_compatible() {
+        let dir = TempDir::new("mcp-begin-call-key");
+        let audit = super::Audit::new(&dir.join("data"));
+        assert!(
+            audit
+                .begin(
+                    1,
+                    100,
+                    "state.get",
+                    "allow",
+                    super::Arrival::Loopback,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false
+                )
+                .await
+        );
+        assert!(
+            audit
+                .begin_traced(
+                    2,
+                    200,
+                    "state.get",
+                    "allow",
+                    super::Arrival::Loopback,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("call-2"),
+                    false,
+                )
+                .await
+        );
+        let raw = fs::read_to_string(dir.join("data").join("events.jsonl"))
+            .expect("both begin lines are on disk");
+        let lines: Vec<Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        let legacy = &lines[0];
+        assert!(
+            legacy.get("call").is_none(),
+            "legacy line has no new key: {legacy}"
+        );
+        let traced = &lines[1];
+        assert_eq!(traced["call"], json!("call-2"));
+        let mut without_call = traced.clone();
+        without_call
+            .as_object_mut()
+            .expect("a line is an object")
+            .remove("call");
+        let mut expected = legacy.clone();
+        expected["id"] = json!(2);
+        expected["ts_ms"] = json!(200);
+        assert_eq!(
+            without_call, expected,
+            "the traced line differs only by `call`"
+        );
+    }
+
+    /// The MCP dispatch stamps the same per-call key the journal pair carries onto its begin line.
+    #[tokio::test]
+    async fn a_dispatch_begin_carries_its_call_key() {
+        let device = start("mcp-audit-call-key").await;
+        let mut client = Client::authorized(&device);
+        client.initialize().await;
+
+        let message = client.call("state.get", json!({})).await;
+        assert!(message.get("error").is_none(), "{message}");
+        let lines = audit_lines(&device);
+        let begin = audit_half(&lines, "state.get", "begin");
+        let call = begin["call"]
+            .as_str()
+            .expect("the dispatch wrote a call key");
+        assert!(!call.is_empty(), "the join key is never blank: {begin:?}");
     }
 
     #[tokio::test]

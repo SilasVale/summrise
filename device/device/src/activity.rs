@@ -19,7 +19,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::activity_contract::{
-    ActivityProfileAdapter, ActivityRowV1, CanonicalActivityRecordV1, ResourceGroup, TimeFormatter,
+    ActivityActorV1, ActivityProfileAdapter, ActivityRowV1, CanonicalActivityRecordV1,
+    ResourceGroup, TimeFormatter,
 };
 use crate::panel;
 
@@ -38,6 +39,58 @@ pub(crate) const MAX_ROWS: usize = 200;
 /// The page size a request without a `limit` gets. The first paint asks for [`MAX_ROWS`] because it
 /// draws the whole bounded tail; the route's default is the smaller amount a poll actually needs.
 pub(crate) const DEFAULT_LIMIT: usize = 50;
+
+/// The closed empty-state vocabulary (master design §9): exactly E1–E7. There is no eighth key:
+/// a state with no key here is a banner, not an empty state, and clients must not invent one.
+#[allow(dead_code)] // Canonical vocabulary consumed by the M0-T2/T3/T5 lanes, not by this module.
+pub(crate) const EMPTY_STATE_KEYS: [(&str, &str); 7] = [
+    ("E1", "no-calls"),
+    ("E2", "host-reported-only"),
+    ("E3", "record-unreadable"),
+    ("E4", "cap-reached"),
+    ("E5", "filter-empty"),
+    ("E6", "no-managed-chrome"),
+    ("E7", "no-session"),
+];
+
+/// The renderer hint's closed set (master §4.2): exactly 10 `ui_card` values. `all` is a *filter*
+/// preset, not a card, and `agent` is not a canonical `kind`.
+#[allow(dead_code)] // Closed renderer vocabulary consumed by the M0-T5 card lane.
+pub(crate) const UI_CARDS: [&str; 10] = [
+    "agent_step",
+    "browser",
+    "screenshot",
+    "terminal",
+    "file_diff",
+    "screen_op",
+    "file_op",
+    "release_ci",
+    "approval",
+    "decision",
+];
+
+/// The source-labelling closed set (master §4.1): `recorded` outranks the rest for truth.
+#[allow(dead_code)] // Closed source vocabulary consumed by the console merge lane.
+pub(crate) const LIFECYCLES: [&str; 3] = ["recorded", "reported", "relayed"];
+
+/// The server-derived renderer hint for a tool family. Device-recorded rows are `recorded`; a
+/// client never derives a card from arguments. An unrecognised tool is the conservative
+/// `agent_step` card rather than a guessed family.
+#[allow(dead_code)] // Closed hint kept for the M0-T5 card renderer; device rows stay byte-identical.
+pub(crate) fn ui_card_for_tool(tool: &str) -> &'static str {
+    match tool {
+        "browser.open" | "browser.navigate" | "browser.action" | "browser.close" => "browser",
+        "screen.capture" => "screenshot",
+        "runs.exec" | "runs.get" | "runs.list" | "terminal.create" | "terminal.write"
+        | "terminal.read" | "terminal.close" | "terminal.open" | "terminal.goal" => "terminal",
+        "files.diff" => "file_diff",
+        "files.read" | "files.write" | "files.list" | "files.mkdir" => "file_op",
+        "release.promote" | "release.publish" => "release_ci",
+        "approval.request" => "approval",
+        "approval.decide" => "decision",
+        _ => "agent_step",
+    }
+}
 
 /// The transcript's stylesheet, rendered through [`summrise_ui::style`] after the shared tokens.
 pub(crate) const STYLES: &str = r##"
@@ -642,6 +695,29 @@ pub(crate) struct ActivityRow {
     /// The clock label of this row's turn, so a client adding a row can name the turn it starts
     /// without computing where a turn begins.
     pub(crate) turn_label: String,
+    // Ops crosswalk fields (master §4.1/§4.2). Every one is optional and skipped when absent, so a
+    // legacy audit line still serializes the byte-identical row existing consumers receive.
+    /// Aggregation key minted by the console relay; the device never invents one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) run: Option<String>,
+    /// The per-call join key (the code's `trace.call`), shared by a begin and its end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) call: Option<String>,
+    /// The device-scoped unit of work this call rode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) txn: Option<String>,
+    /// Who the audit says called; an id, never a secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) actor: Option<ActivityRowActor>,
+}
+
+/// Attribution on an ops row: the closed actor kind plus the audit's `token_id` when one proved the
+/// caller. The id is not the credential itself, so it is safe to put on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ActivityRowActor {
+    pub(crate) kind: ActivityActorV1,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) token_id: Option<String>,
 }
 
 impl From<ActivityRowV1> for ActivityRow {
@@ -669,6 +745,10 @@ impl From<ActivityRowV1> for ActivityRow {
             session: row.session,
             turn: row.turn,
             turn_label: row.turn_label,
+            run: None,
+            call: None,
+            txn: None,
+            actor: None,
         }
     }
 }
@@ -925,6 +1005,34 @@ fn canonical_call_record(
     })
 }
 
+/// Stamp the ops crosswalk fields onto an adapter-built row, reading only the audit halves.
+///
+/// Each value is optional: a legacy line that wrote none of them leaves the row byte-identical to
+/// the wire shape existing `/activity` and `/api/activity` consumers already parse.
+fn stamp_ops_fields(row: &mut ActivityRow, begin: &Value, end: Option<&Value>) {
+    let from_halves =
+        |key: &str| text_option(begin, key).or_else(|| end.and_then(|end| text_option(end, key)));
+    row.run = from_halves("run").filter(|value| !value.is_empty());
+    // `call` is the wire alias of `trace.call`. Older lines may carry it either flat or nested.
+    row.call = text_option(begin, "call")
+        .or_else(|| {
+            begin
+                .get("trace")
+                .and_then(|trace| text_option(trace, "call"))
+        })
+        .or_else(|| end.and_then(|end| text_option(end, "call")))
+        .filter(|value| !value.is_empty());
+    row.txn = from_halves("txn").filter(|value| !value.is_empty());
+    // An actor is only claimed when a token actually proved one: no identity is guessed from a
+    // transport or an argument value, and a legacy line stays byte-identical without this field.
+    row.actor = from_halves("token_id")
+        .filter(|value| !value.is_empty())
+        .map(|token_id| ActivityRowActor {
+            kind: ActivityActorV1::Console,
+            token_id: Some(token_id),
+        });
+}
+
 /// One paired call as a row, or `None` when the begin line carries no tool, instant or local time.
 fn call_row(
     begin: &Value,
@@ -935,7 +1043,9 @@ fn call_row(
     boot: u64,
 ) -> Option<ActivityRow> {
     let record = canonical_call_record(begin, end, seq, end_seq, now_ms, boot)?;
-    activity_row(&record, &ActivityTimeFormatter)
+    let mut row = activity_row(&record, &ActivityTimeFormatter)?;
+    stamp_ops_fields(&mut row, begin, end);
+    Some(row)
 }
 
 /// The `end` the pairing could not attach to a `begin` in the window.
@@ -987,7 +1097,9 @@ fn canonical_orphan_record(
 
 fn orphan_row(line: &Value, seq: u64, end_seq: Option<u64>, boot: u64) -> Option<ActivityRow> {
     let record = canonical_orphan_record(line, seq, end_seq, boot)?;
-    activity_row(&record, &ActivityTimeFormatter)
+    let mut row = activity_row(&record, &ActivityTimeFormatter)?;
+    stamp_ops_fields(&mut row, line, None);
+    Some(row)
 }
 
 /// One string field of an audit line, or the empty string when it did not write one.
@@ -5699,5 +5811,169 @@ mod tests {
         ] {
             assert!(!html.contains(wrong), "the page says {wrong}: {html}");
         }
+    }
+
+    /// The four crosswalk fields are read from the audit halves and serialized additively. A legacy
+    /// line that wrote none of them still produces the exact old wire row.
+    #[test]
+    fn row_model_serializes_run_call_txn_and_actor_additively() {
+        let at = BOOT + 1_000;
+        let mut first = begin(7, at, "runs.exec", Some("command=echo hi"));
+        first["run"] = json!("dev:session:boot:1");
+        first["call"] = json!("call-7");
+        first["txn"] = json!("txn-7");
+        first["token_id"] = json!("tok_abc123");
+        first["transport"] = json!("console");
+        let first_rows = rows(&[first], at + 500, BOOT);
+        let row = first_rows
+            .iter()
+            .find(|row| row.id == 7)
+            .expect("the row exists");
+
+        assert_eq!(row.run.as_deref(), Some("dev:session:boot:1"));
+        assert_eq!(row.call.as_deref(), Some("call-7"));
+        assert_eq!(row.txn.as_deref(), Some("txn-7"));
+        let actor = row.actor.as_ref().expect("a token proved the caller");
+        assert_eq!(actor.token_id.as_deref(), Some("tok_abc123"));
+        assert_eq!(serde_json::to_value(actor.kind).unwrap(), json!("console"));
+
+        let wire = serde_json::to_value(row).unwrap();
+        assert_eq!(wire["run"], json!("dev:session:boot:1"));
+        assert_eq!(wire["call"], json!("call-7"));
+        assert_eq!(wire["txn"], json!("txn-7"));
+        assert_eq!(wire["actor"]["token_id"], json!("tok_abc123"));
+        assert_eq!(wire["actor"]["kind"], json!("console"));
+
+        // An audit line with no crosswalk fields keeps the old ten-field-plus-turn wire shape.
+        let legacy_rows = rows(&[begin(8, at, "files.read", None)], at + 500, BOOT);
+        let legacy_wire = serde_json::to_value(&legacy_rows[0]).unwrap();
+        for field in ["run", "call", "txn", "actor"] {
+            assert!(
+                legacy_wire.get(field).is_none(),
+                "{field} is omitted when absent"
+            );
+        }
+    }
+
+    /// A late `end` updates the row keyed by id in place; it never appends a second row, and the
+    /// polled page re-delivers that one row with its outcome and join key intact.
+    #[test]
+    fn a_late_end_updates_the_row_in_place_by_id() {
+        let at = BOOT + 1_000;
+        let mut begin_line = begin(42, at, "runs.exec", Some("command=echo hi"));
+        begin_line["call"] = json!("call-42");
+        let first = rows(&[begin_line.clone()], at + 500, BOOT);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].running, "no end yet, so the row is running");
+        assert!(first[0].end_seq.is_none());
+
+        let mut later = vec![begin_line];
+        later.push(end(42, at + 2_000, true, None));
+        let second = rows(&later, at + 3_000, BOOT);
+        assert_eq!(
+            second.len(),
+            1,
+            "the late end updates in place, it does not add a row"
+        );
+        assert_eq!(second[0].id, 42);
+        assert!(!second[0].running);
+        assert_eq!(second[0].status, "ok");
+        assert!(second[0].end_seq.is_some_and(|seq| seq > first[0].seq));
+        assert_eq!(second[0].call.as_deref(), Some("call-42"));
+
+        let page = page_of(&second, Some(first[0].seq), DEFAULT_LIMIT, BOOT, false);
+        assert_eq!(
+            page.rows.iter().filter(|row| row.id == 42).count(),
+            1,
+            "the poll carries one row for the id"
+        );
+        assert_eq!(page.rows[0].status, "ok");
+    }
+
+    /// The only empty-state vocabulary is the closed E1–E7 set; there is no eighth key in either
+    /// owned source file. The literal is assembled so this test does not introduce the word it bans.
+    #[test]
+    fn empty_state_keys_are_a_closed_seven() {
+        assert_eq!(EMPTY_STATE_KEYS.len(), 7);
+        let keys: Vec<&str> = EMPTY_STATE_KEYS.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, ["E1", "E2", "E3", "E4", "E5", "E6", "E7"]);
+        let values: std::collections::BTreeSet<&str> =
+            EMPTY_STATE_KEYS.iter().map(|(_, value)| *value).collect();
+        assert_eq!(values.len(), 7, "no key is a duplicate");
+        let forbidden = format!("{}-key", 8);
+        for source in [include_str!("activity.rs"), include_str!("mcp.rs")] {
+            assert!(
+                !source.contains(&forbidden),
+                "no eighth empty-state key vocabulary"
+            );
+        }
+        let eighth = format!("E{}", 8);
+        assert!(!keys.contains(&eighth.as_str()));
+    }
+
+    /// 18 canonical kinds crosswalk to exactly 10 cards and 3 lifecycle states. The kind enum is
+    /// owned by the backend design; this module asserts its own closed halves of the invariant.
+    #[test]
+    fn crosswalk_closed_sets_hold_ten_cards_and_three_lifecycles() {
+        assert_eq!(UI_CARDS.len(), 10);
+        let cards: std::collections::BTreeSet<&str> = UI_CARDS.iter().copied().collect();
+        assert_eq!(cards.len(), 10, "no card is a duplicate");
+        assert_eq!(LIFECYCLES, ["recorded", "reported", "relayed"]);
+        for tool in [
+            "runs.exec",
+            "runs.list",
+            "terminal.write",
+            "browser.open",
+            "screen.capture",
+            "files.write",
+            "files.diff",
+            "txn.begin",
+            "goal.set",
+            "state.get",
+            "unknown.tool",
+        ] {
+            assert!(
+                cards.contains(ui_card_for_tool(tool)),
+                "{tool} maps outside the closed set"
+            );
+        }
+        assert!(
+            !cards.contains("all"),
+            "`all` is a filter preset, not a card"
+        );
+        assert!(!cards.contains("agent"), "`agent` is not a canonical kind");
+    }
+
+    /// The caps, cursor spelling and `***` redaction are contractual; the new fields must not move
+    /// any of them. `summarize_args` is the device's redactor, exercised through the row seam.
+    #[test]
+    fn caps_cursor_and_redaction_stay_byte_identical() {
+        assert_eq!(MAX_ROWS, 200);
+        assert_eq!(DEFAULT_LIMIT, 50);
+        assert_eq!(SEQ_STRIDE, 1_000);
+        assert_eq!(cursor_string(BOOT, 42), format!("{BOOT}.42"));
+        assert_eq!(parse_cursor(&cursor_string(BOOT, 42)), Some((BOOT, 42)));
+
+        let secret = "srm_secret_1234567890";
+        let mut args = serde_json::Map::new();
+        args.insert(
+            "command".to_owned(),
+            json!(format!("echo {secret} --token=abcdef")),
+        );
+        let summary = crate::mcp::summarize_args("runs.exec", &args).expect("a redacted summary");
+        assert!(
+            summary.contains("***"),
+            "the redactor hides the secret: {summary}"
+        );
+        assert!(!summary.contains(secret));
+        let mut begin_line = begin(9, BOOT + 1_000, "runs.exec", Some(&summary));
+        begin_line["call"] = json!("call-9");
+        let rows = rows(&[begin_line], BOOT + 1_500, BOOT);
+        let wire = serde_json::to_string(&rows[0]).unwrap();
+        assert!(wire.contains("***"), "the row keeps the redaction: {wire}");
+        assert!(
+            !wire.contains(secret),
+            "the row never echoes the secret: {wire}"
+        );
     }
 }
