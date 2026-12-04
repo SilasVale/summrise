@@ -252,6 +252,10 @@ body.local-workspace {
 .local-nav a { min-height:32px; padding:0 10px; border-radius:9px; color:var(--muted); font-size:var(--fs-base); font-weight:500; }
 .local-nav a:hover { background:var(--nav-hover); color:var(--ink); }
 .local-nav a[aria-current="page"] { background:var(--sidebar-selected); color:var(--accent-on-soft); font-weight:600; }
+/* The brand is the /panel route link, not a nav row: keep its original undisturbed presentation. */
+.local-sidebar > nav.local-nav > a.local-brand,
+.local-sidebar > nav.local-nav > a.local-brand:hover,
+.local-sidebar > nav.local-nav > a.local-brand[aria-current="page"] { min-height:32px; padding:0; border:0; border-radius:0; background:transparent; color:var(--ink); font-size:17px; font-weight:650; letter-spacing:-.012em; }
 /* The letter behind the painted icon is aria-hidden decoration, not page text. */
 .local-nav-icon { width:18px; height:18px; font-size:0; background-repeat:no-repeat; background-position:center; background-size:16px 16px; }
 /* Flat-nav icons are keyed to the view, not the retired /panel and /activity hrefs. Each is a
@@ -1078,10 +1082,27 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
             }
         }
     };
-    // The two first-class device routes stay in one honest, keyboard-operable nav. The four view
-    // links below are a separate workspace control; a route link must never carry a ?view= query,
-    // so both /panel and /activity remain real destinations with exactly one current page.
+    // One honest, keyboard-operable nav holds the two first-class device routes: the brand row is
+    // the /panel destination and Activity is the standalone second route. The machine card between
+    // them is identity, never a link, and the four views below are a separate workspace control.
+    // No route link carries a ?view= query, and exactly one route is current on this document.
     let route_links = html! {
+        a class="local-brand" href="/panel" aria-current="page" {
+            (PreEscaped(BRAND_MARK))
+            span class="local-brand-name" { "Summrise" }
+        }
+        div class="final-machine-card" {
+            p class="card-title" { "This machine" }
+            p class="card-running" { "Running" }
+            span class="card-version" { "v" (facts.version) " · " (channel_label(facts)) }
+            p class="card-scope" { "loopback only" }
+        }
+        a href="/activity" title="Activity" {
+            span class="local-nav-icon" aria-hidden="true" { "A" }
+            span class="local-nav-text" { "Activity" }
+        }
+    };
+    let mobile_route_links = html! {
         a href="/panel" aria-current="page" title="This machine" {
             span class="local-nav-icon" aria-hidden="true" { "M" }
             span class="local-nav-text" { "This machine" }
@@ -1094,27 +1115,13 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
     html! {
         a class="device-skip" href="#content" { "Skip to content" }
         aside class="local-sidebar" aria-label="This machine workspace" {
-            div class="local-brand" { (PreEscaped(BRAND_MARK)) span class="local-brand-name" { "Summrise" } }
-            div class="final-machine-card" {
-                p class="card-title" { "This machine" }
-                p class="card-running" { "Running" }
-                span class="card-version" { "v" (facts.version) " · " (channel_label(facts)) }
-                p class="card-scope" { "loopback only" }
-            }
+            nav class="local-nav route-nav" aria-label="Local navigation" { (&route_links) }
             p class="local-nav-label" { "Workspace" }
             nav class="final-nav" aria-label="Workspace views" { (&view_links) }
-            p class="local-nav-label" { "Local workspace" }
-            nav class="local-nav route-nav" aria-label="Local navigation" { (&route_links) }
-            button id="nav-copy" class="final-copy" type="button" data-copy="diagnostics"
-                data-status="sidebar-copy-status" data-label="Copy diagnostics"
-                data-copied="Diagnostics copied." data-refused="The clipboard refused; select the diagnostics below and copy them." {
-                "Copy diagnostics"
-            }
-            span class="copy-status" id="sidebar-copy-status" role="status" {}
         }
         details class="local-mobile-menu" {
             summary { "Summrise · Menu" }
-            nav class="local-nav" aria-label="Local navigation" { (&route_links) }
+            nav class="local-nav" aria-label="Local navigation" { (&mobile_route_links) }
         }
         div class="final-mobile-summary" {
             (PreEscaped(mobile_brand_mark()))
@@ -2407,7 +2414,10 @@ mod tests {
             }
             assert!(form.contains(&format!("value=\"{}\"", first.panel_token)));
         }
-        assert!(html.contains("id=\"sidebar-copy-status\" role=\"status\""));
+        assert!(
+            !html.contains("id=\"sidebar-copy-status\""),
+            "the sidebar copy action is gone"
+        );
         assert!(html.contains("id=\"machine-copy-status\" role=\"status\""));
         assert!(
             !html.contains("id=\"copy-status\""),
@@ -2783,13 +2793,16 @@ mod tests {
     #[test]
     fn final_panel_a11y_ids_anchors_and_groups_are_resolvable() {
         let html = page(&facts(), None, "test-boot").into_string();
-        for id in ["sidebar-copy-status", "machine-copy-status"] {
-            assert_eq!(
-                html.matches(&format!("id=\"{id}\"")).count(),
-                1,
-                "{id} must appear exactly once"
-            );
-        }
+        let id = "machine-copy-status";
+        assert_eq!(
+            html.matches(&format!("id=\"{id}\"")).count(),
+            1,
+            "{id} must appear exactly once"
+        );
+        assert!(
+            !html.contains("id=\"sidebar-copy-status\""),
+            "no sidebar copy status remains"
+        );
         assert!(
             !html.contains("id=\"copy-status\""),
             "no duplicate copy status"
@@ -4090,8 +4103,8 @@ mod final_view_tests {
         );
         assert!(html.contains("No pty or serial session is attached."));
         assert!(
-            html.contains("data-copy=\"diagnostics\""),
-            "Copy diagnostics in the sidebar"
+            !html.contains("data-copy=\"diagnostics\""),
+            "the Live view has no sidebar copy action"
         );
     }
 

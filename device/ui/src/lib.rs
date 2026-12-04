@@ -209,7 +209,6 @@ pub fn device_navigation(active: DevicePage, brand: Markup) -> Markup {
         a class="device-skip" href=(skip) { "Skip to content" }
         aside class="local-sidebar" aria-label="This machine workspace" {
             div class="local-brand" { (brand) span class="local-brand-name" { "Summrise" } }
-            p class="local-nav-label" { "Local workspace" }
             nav class="local-nav" aria-label="Local navigation" { (&links) }
             p class="local-scope" { "Only this machine" br; "Loopback access" }
         }
