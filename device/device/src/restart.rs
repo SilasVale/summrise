@@ -33,7 +33,7 @@ fn steps() -> &'static Mutex<Vec<(u8, Hook)>> {
     BEFORE_EXIT.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn run_steps(steps: &[(u8, Hook)]) {
+pub(crate) fn run_steps(steps: &[(u8, Hook)]) {
     let mut ordered: Vec<(u8, Hook)> = steps.to_vec();
     ordered.sort_by_key(|(priority, _)| *priority);
     for (_, step) in ordered {

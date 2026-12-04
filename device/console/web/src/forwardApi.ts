@@ -47,30 +47,32 @@ const row = (value: unknown): ForwardRow | null => {
   // A row without a name cannot be identified in a refusal, so it is not a row this page can show:
   // dropping it is the only answer that does not invent one.
   if (name === "") return null;
-  // **THE LIVE STATE IS NESTED, AND THIS READER EXPECTED IT FLAT (the hundred-and-fortieth list).** The
-  // device's `forward.list` answers `{rules: [{name, listen, target, via, state: {…}}]}` — the row plus the
-  // executor's own `ForwardState`. This reader was written against a bare array of FLAT rows, a shape the
-  // device has never sent, so every state field it looked for was undefined and a bound rule would draw as
-  // a rule that is not listening. The shape below is read from `agent/src/plugins/forward/tools.rs` and
-  // `forward::ForwardState`, not from this page's own fixture.
-  const state = (raw.state !== null && typeof raw.state === "object" ? raw.state : {}) as Record<
-    string,
-    unknown
-  >;
-  // `since_ms` is 0 when the executor has NEVER listened (the device's own doc on the field): a 1970
-  // timestamp is not a fact about this machine, and "bound 56 years" is not a sentence anyone can act on.
-  const since = typeof state.since_ms === "number" && state.since_ms > 0 ? state.since_ms : null;
+  // **THE DEVICE'S WIRE IS A FLAT ARRAY OF FLAT ROWS.** `forward::forward_row` writes name, listen,
+  // target, via and the executor's fields in ONE object. An older/mock build wrapped them as
+  // `{rules:[{…, state:{…}}]}`; this reader tolerates that shape without inventing a field, but the
+  // canonical shape is the flat one and that is what the device actually sends. Taking the state
+  // from the wrong level was why a bound rule drew as "Not listening".
+  const nested =
+    raw.state !== null && typeof raw.state === "object"
+      ? (raw.state as Record<string, unknown>)
+      : null;
+  const pick = (key: string) => (nested && nested[key] !== undefined ? nested[key] : raw[key]);
+  // `since_ms` is null when the executor has NEVER listened: a 1970 timestamp is not a fact about
+  // this machine, and "bound 56 years" is not a sentence anyone can act on.
+  const sinceValue = pick("since_ms");
+  const since = typeof sinceValue === "number" && sinceValue > 0 ? sinceValue : null;
   const count = (value: unknown) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const error = pick("last_error");
   return {
     name,
     listen: String(raw.listen ?? ""),
     target: String(raw.target ?? ""),
     via: String(raw.via ?? ""),
-    listening: state.listening === true,
+    listening: pick("listening") === true,
     since_ms: since,
-    attempts: count(state.attempts),
-    connections: count(state.connections),
-    last_error: state.last_error == null ? null : String(state.last_error)
+    attempts: count(pick("attempts")),
+    connections: count(pick("connections")),
+    last_error: error == null ? null : String(error)
   };
 };
 
@@ -88,11 +90,13 @@ export function forwardRows(text: string): ForwardRow[] | null {
   } catch {
     return null;
   }
-  // The device wraps the list: `{ "rules": [...] }`. A bare array is what this page USED to expect and the
-  // device has never sent it; an answer with no `rules` array is `null` — "this page cannot read it" — which
-  // is a different fact from "the machine carries no rules".
-  const listed =
-    parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+  // Canonical device shape: a bare JSON ARRAY of flat rows (`forward.list` in `forward.rs`). An
+  // older/mock build's `{rules:[...]}` is still tolerated so a stale console does not draw "no rules".
+  // Anything else is `null` — "this page cannot read it" — which is a different fact from "the
+  // machine carries no rules".
+  const listed = Array.isArray(parsed)
+    ? parsed
+    : parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>).rules
       : undefined;
   if (!Array.isArray(listed)) return null;

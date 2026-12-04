@@ -426,9 +426,10 @@ const WATCH = { id: 'gate-watch', kind: 'http', host: 'service.example.test', po
   path: '/health', interval_ms: 15000, expect: '',
   summary: { probes: 4, up: 3, down: 1, up_pct: 75, up_now: true, since_ms: NOW - 15000,
     latency: 1, drops: 1, last_status: 200, last_expect_ok: true }, series: [] };
-const FORWARDS = { rules: [{ name: LONG_UNICODE, listen: '127.0.0.1:19001',
+// B0 canonical wire: forward.list answers a FLAT array of flat rows, not {rules:[{state:{…}}]}.
+const FORWARDS = [{ name: LONG_UNICODE, listen: '127.0.0.1:19001',
   target: 'service.example.test:19000', via: 'operator@gateway.example.test:22',
-  state: { listening: true, since_ms: NOW - 60000, attempts: 1, connections: 3, last_error: null } }] };
+  listening: true, since_ms: NOW - 60000, attempts: 1, connections: 3, last_error: null }];
 
 const TOOL_NAMES = [
   'terminal.create',

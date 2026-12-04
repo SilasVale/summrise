@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ForwardRules } from "./ForwardRules";
+import { forwardRows } from "./forwardApi";
 import { callTool, ToolError, type Grant } from "./terminal";
 
 // The section's whole device surface is `callTool`; the real `ToolError` stays so a refusal is the
@@ -246,11 +247,20 @@ describe("ForwardRules", () => {
     expect(await screen.findByText("console")).toBeTruthy();
   });
 
-  it("does not read a device's unreadable answer as a machine with no rules", async () => {
-    // **A BARE ARRAY IS NOT THIS DEVICE'S ANSWER.** It is what this page used to expect; a reader that
-    // accepted it would keep the schema drift invisible, and a reader that treated it as empty would
-    // tell an operator their machine carries no rule while it carries one.
+  it("reads the device's canonical flat array as a real rule", async () => {
+    // B0: `forward.list` answers a flat array of flat rows. Refusing it would keep the schema drift
+    // invisible and tell an operator their machine has no rules while it has one.
     device(() => JSON.stringify([LIVE]));
+    render(<ForwardRules grant={GRANT} deviceId="device-1" />);
+
+    expect(await screen.findByText("console")).toBeTruthy();
+    expect(screen.queryByText(/answered forward.list without a list/)).toBeNull();
+    expect(screen.queryByText(/No forward rules/)).toBeNull();
+  });
+
+  it("does not read a device's unreadable answer as a machine with no rules", async () => {
+    // An answer with no list at all is still unreadable: that is a different fact from "no rules".
+    device(() => JSON.stringify({}));
     render(<ForwardRules grant={GRANT} deviceId="device-1" />);
 
     expect(await screen.findByText(/answered forward.list without a list/)).toBeTruthy();
@@ -323,5 +333,24 @@ describe("ForwardRules", () => {
     expect(
       within(screen.getByRole("region", { name: "Forward rules" })).queryByText(/password/i)
     ).toBeNull();
+  });
+
+  it("pins the canonical forward.list wire: a flat array, with {rules:[…]} only tolerated", () => {
+    const flat = [{ name: "r", listen: "127.0.0.1:19001", target: "h:2", via: "u@h:22",
+      listening: true, since_ms: 1_700_000_000_000, attempts: 1, connections: 2, last_error: null }];
+    const canonical = forwardRows(JSON.stringify(flat));
+    expect(canonical).not.toBeNull();
+    expect(canonical![0].listening).toBe(true);
+    expect(canonical![0].connections).toBe(2);
+
+    // An older/mock build's wrapped shape still parses without inventing a field.
+    const wrapped = forwardRows(JSON.stringify({ rules: [{ name: "r", listen: "127.0.0.1:19001",
+      target: "h:2", via: "u@h:22", state: { listening: false, since_ms: null, attempts: 0,
+      connections: 0, last_error: "down" } }] }));
+    expect(wrapped![0].listening).toBe(false);
+    expect(wrapped![0].last_error).toBe("down");
+
+    expect(forwardRows("{}")).toBeNull();
+    expect(forwardRows("[]")).toEqual([]);
   });
 });

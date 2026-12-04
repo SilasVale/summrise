@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,8 +30,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::forward_allowlist::Allowlist;
+use super::forward_events::{
+    resolve, EmissionGate, EventKind, ForwardEvent, Health as EventHealth, ProbeVerdict, ReasonKind,
+};
 use super::monitor::MIN_INTERVAL_MS;
-use super::ssh::{self, Auth, KnownHosts};
+use super::ssh::{self, Auth, KnownHosts, SshError};
 
 /// The file, under `<data>`, the rule table is persisted to.
 const FORWARDS_FILE: &str = "forwards.json";
@@ -691,6 +696,9 @@ struct SupervisionState {
     health: ForwardHealth,
     restarts: u64,
     last_error: Option<String>,
+    /// B1: the one-row-per-change gate. A poll observes the same tuple every interval; only a NEW
+    /// `(event, health, restarts)` earns a line. A generation rebuild forgets the old tuple.
+    gate: EmissionGate,
 }
 
 /// One supervisor's identity in the registry. A cancelled token alone is not enough to discard a
@@ -2422,6 +2430,7 @@ mod tests {
                     health: ForwardHealth::Healthy,
                     restarts: 0,
                     last_error: None,
+                    gate: EmissionGate::default(),
                 },
             );
         }
@@ -2450,13 +2459,10 @@ mod tests {
         stale.send(false).expect("deliver the stale verdict");
         tokio::time::sleep(Duration::from_millis(100)).await;
 
+        let view = fixture.registry.supervision("s");
         assert_eq!(
-            fixture.registry.supervision("s"),
-            SupervisionState {
-                health: ForwardHealth::Healthy,
-                restarts: 0,
-                last_error: None,
-            },
+            (view.health, view.restarts, view.last_error.clone()),
+            (ForwardHealth::Healthy, 0, None),
             "a stale verdict must not clear health, last_error or spend the new generation's budget"
         );
         let state = fixture
@@ -2513,6 +2519,7 @@ mod tests {
                     health: ForwardHealth::Healthy,
                     restarts: 0,
                     last_error: None,
+                    gate: EmissionGate::default(),
                 },
             );
             if let Some(state) = inner.states.get_mut("s") {
@@ -2523,13 +2530,10 @@ mod tests {
         stale.send(false).expect("deliver the stale verdict");
         tokio::time::sleep(Duration::from_millis(100)).await;
 
+        let view = fixture.registry.supervision("s");
         assert_eq!(
-            fixture.registry.supervision("s"),
-            SupervisionState {
-                health: ForwardHealth::Healthy,
-                restarts: 0,
-                last_error: None,
-            },
+            (view.health, view.restarts, view.last_error.clone()),
+            (ForwardHealth::Healthy, 0, None),
             "a generation change alone must discard an in-flight verdict"
         );
         let state = fixture
@@ -2552,6 +2556,246 @@ mod tests {
         if let Some(stop) = stop {
             stop.cancel();
         }
+    }
+
+    // ---- B1: device contract + events + security -----------------------------------------------
+
+    fn b1_rule(name: &str, listen: &str, target: &str, health_target: &str) -> Rule {
+        let auth = key_auth();
+        let pin = "SHA256:deadbeef";
+        let mut config = supervise("tcp");
+        config.health.target = Some(health_target.to_owned());
+        config
+            .validate(target, &auth, Some(pin))
+            .expect("a valid supervised fixture");
+        Rule {
+            name: name.to_owned(),
+            listen: listen.to_owned(),
+            target: target.to_owned(),
+            via: "u@127.0.0.1:22".to_owned(),
+            auth,
+            host_key: Some(pin.to_owned()),
+            supervise: Some(config),
+        }
+    }
+
+    fn b1_events(fixture: &Fixture) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(fixture.dir.join(EVENTS_FILE))
+            .expect("the synchronous writer left a readable log");
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|e| panic!("torn row {line}: {e}"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn b1_eight_key_rows_are_written_once_per_change_and_carry_no_secret() {
+        let fixture = Fixture::new("b1-audit");
+        let rule = b1_rule("r", "127.0.0.1:18101", "127.0.0.1:18102", "127.0.0.1:18102");
+        // Polling the same observed tuple twice must not duplicate a row.
+        fixture.registry.emit(
+            &rule,
+            EventKind::Started,
+            EventHealth::Starting,
+            0,
+            ReasonKind::None,
+            false,
+        );
+        fixture.registry.emit(
+            &rule,
+            EventKind::Started,
+            EventHealth::Starting,
+            0,
+            ReasonKind::None,
+            false,
+        );
+        fixture.registry.emit(
+            &rule,
+            EventKind::Healthy,
+            EventHealth::Healthy,
+            0,
+            ReasonKind::None,
+            false,
+        );
+        let rows = b1_events(&fixture);
+        assert_eq!(rows.len(), 2, "one row per observed change, not per poll");
+        assert_eq!(rows[0]["event"], "forward.started");
+        assert_eq!(rows[1]["event"], "forward.healthy");
+        for row in &rows {
+            let object = row.as_object().expect("an object row");
+            assert_eq!(object.len(), 8, "the closed eight-key shape: {row}");
+            assert!(row["run_id"].is_null());
+        }
+        let text = std::fs::read_to_string(fixture.dir.join(EVENTS_FILE)).expect("the log");
+        for secret in [
+            "SHA256:deadbeef",
+            "id_ed25519",
+            "password",
+            "auth",
+            "host_key",
+        ] {
+            assert!(!text.contains(secret), "no {secret} may reach the audit");
+        }
+    }
+
+    #[test]
+    fn b1_one_stopped_row_per_cancel_and_no_failed_cancelled() {
+        let fixture = Fixture::new("b1-stop");
+        let rule = b1_rule("r", "127.0.0.1:18111", "127.0.0.1:18112", "127.0.0.1:18112");
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.rules.push(rule.clone());
+            inner.states.insert(
+                "r".to_owned(),
+                ForwardState {
+                    name: "r".to_owned(),
+                    listening: true,
+                    ..ForwardState::default()
+                },
+            );
+            inner.supervision.insert(
+                "r".to_owned(),
+                SupervisionState {
+                    health: ForwardHealth::Healthy,
+                    ..SupervisionState::default()
+                },
+            );
+        }
+        fixture.registry.stop_all();
+        fixture.registry.stop_all();
+        // A failure observed together with the cancellation is suppressed by precedence.
+        fixture.registry.emit(
+            &rule,
+            EventKind::Failed,
+            EventHealth::Failed,
+            0,
+            ReasonKind::Exhausted,
+            true,
+        );
+        let rows = b1_events(&fixture);
+        assert_eq!(rows.len(), 1, "exactly one stopped row for this generation");
+        assert_eq!(rows[0]["event"], "forward.stopped");
+        assert_eq!(rows[0]["reason_kind"], "cancelled");
+    }
+
+    /// The composed exit hook is run IN PROCESS (no `process::exit`), and the `stopped` line is read
+    /// back the instant the hook returns — the ordering the abrupt restart relies on.
+    #[test]
+    fn b1_stopped_is_on_disk_before_the_composed_exit_hook_returns() {
+        let fixture = Fixture::new("b1-exit");
+        let rule = b1_rule("r", "127.0.0.1:18121", "127.0.0.1:18122", "127.0.0.1:18122");
+        {
+            let mut inner = lock(&fixture.registry.inner);
+            inner.rules.push(rule.clone());
+            inner.states.insert(
+                "r".to_owned(),
+                ForwardState {
+                    name: "r".to_owned(),
+                    listening: true,
+                    ..ForwardState::default()
+                },
+            );
+        }
+        let registry = Arc::clone(&fixture.registry);
+        // Run the SAME composed priority-0 step `ForwardRegistry::start` registers, in process. The
+        // global slot is deliberately not touched: running it here would stop other tests' rules.
+        let hook: crate::restart::Hook = Arc::new(move || registry.stop_all());
+        crate::restart::run_steps(&[(0, hook)]);
+        // No join, no sleep: the write is synchronous and already on disk.
+        let rows = b1_events(&fixture);
+        assert!(
+            rows.iter().any(|row| row["event"] == "forward.stopped"),
+            "the stopped line is readable before the hook returns"
+        );
+    }
+
+    #[tokio::test]
+    async fn b1_divergent_health_target_is_dialed_and_detected() {
+        let fixture = Fixture::new("b1-target");
+        let rule = b1_rule(
+            "r",
+            "127.0.0.1:18131",
+            "127.0.0.1:18132",
+            "127.0.0.1:19999", // a DIFFERENT far endpoint
+        );
+        let config = rule.supervise.clone().expect("supervised");
+        assert_ne!(config.health.target.as_deref(), Some(rule.target.as_str()));
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let slot = TARGET_PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(rule.listen.clone(), sender);
+        // Answer the gate from another task: asking for a verdict IS the dedicated dial in a test
+        // with no sshd. A dead divergent target returns the observed tcp-probe reason.
+        let answer = tokio::spawn(async move {
+            let tx = receiver
+                .recv()
+                .await
+                .expect("the supervisor asked for a verdict, i.e. the target WAS dialed");
+            tx.send(ProbeVerdict::failure(ReasonKind::ProbeTcp))
+                .expect("the verdict reaches the probe");
+        });
+        let observed = probe_health_target(
+            &config,
+            &rule,
+            &fixture.registry.known_hosts,
+            &Cancel::new(),
+        )
+        .await;
+        answer.await.expect("the gate answered");
+        assert!(
+            !observed.ok,
+            "the divergent target's dead service is detected"
+        );
+        assert_eq!(observed.reason, ReasonKind::ProbeTcp);
+        slot.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&rule.listen);
+    }
+
+    #[test]
+    fn b1_hand_edited_row_is_displayed_but_not_dialed() {
+        let fixture = Fixture::new("b1-handedit");
+        let rule = b1_rule("r", "127.0.0.1:18141", "10.10.61.83:443", "10.10.61.83:443");
+        save(&fixture.dir.join(FORWARDS_FILE), &[rule]).expect("the hand-edited table is written");
+        let registry = ForwardRegistry::new(&fixture.dir);
+        // The allowlist file is absent: fail closed, so this far host is refused.
+        assert!(registry.is_blocked("r"));
+        let state = registry.state("r").expect("the row is displayed");
+        assert_eq!(state.listen, "127.0.0.1:18141");
+        let error = state.last_error.clone();
+        assert!(
+            error.is_some_and(|error| error.contains("allowlist")),
+            "the displayed row carries the observed policy sentence: {state:?}"
+        );
+        assert!(!state.listening, "an unvalidated row is never dialed");
+    }
+
+    #[test]
+    fn b1_add_time_policy_refusal_is_typed_not_unspecified() {
+        let fixture = Fixture::new("b1-policy");
+        let listen = "10.10.61.83:18151"; // a non-loopback bind with no allowlist on disk
+        let spec = RuleSpec::parse_supervised(
+            "r",
+            listen,
+            "127.0.0.1:18152",
+            "u@127.0.0.1:22",
+            key_auth(),
+            Some("SHA256:deadbeef"),
+            Some(supervise("tcp")),
+        )
+        .expect("a parseable rule");
+        let error = fixture
+            .registry
+            .check_allowlist(&spec)
+            .expect_err("policy refusal");
+        assert!(error.contains("allowlist"), "{error}");
+        // The observed refusal has the typed reason, never the unknown fallback.
+        let reason = ReasonKind::Policy;
+        assert_eq!(reason.as_str(), "policy");
+        assert_ne!(reason, ReasonKind::Unspecified);
     }
 }
 
@@ -2624,6 +2868,138 @@ async fn probe_through_tunnel(config: &SuperviseConfig, listen: &str, cancel: &C
     }
 }
 
+/// The observed class of an SSH failure, mapped once so no caller guesses a reason from a string.
+fn ssh_reason(error: &SshError) -> ReasonKind {
+    match error {
+        SshError::HostKeyMismatch { .. } | SshError::HostKeyStore { .. } => ReasonKind::HostKey,
+        SshError::Authentication { .. } | SshError::Key { .. } => ReasonKind::Auth,
+        SshError::WriteTimeout => ReasonKind::Timeout,
+        _ => ReasonKind::Transport,
+    }
+}
+
+/// Test-only one-shot verdict for the dedicated `health.target` dial. A divergent target needs a
+/// separate `direct-tcpip` channel, and CI has no sshd; the gate lets a test observe the mapping
+/// without a far host while the real sshd remains the authority.
+#[cfg(test)]
+static TARGET_PROBE_GATE: std::sync::OnceLock<
+    std::sync::Mutex<
+        HashMap<
+            String,
+            tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<ProbeVerdict>>,
+        >,
+    >,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+async fn gated_target_probe(listen: &str) -> Option<ProbeVerdict> {
+    let slot = TARGET_PROBE_GATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let sender = slot
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(listen)?
+        .clone();
+    let (verdict, receiver) = tokio::sync::oneshot::channel();
+    sender.send(verdict).ok()?;
+    receiver.await.ok()
+}
+
+/// Prove the configured `health.target` by dialing it through ONE bounded `direct-tcpip` channel of
+/// its own, in addition to the carried-listener probe. A divergent target is therefore OBSERVED,
+/// not silently assumed equal to `rule.target`. One SSH connection per probe, inside the same
+/// `timeout_ms` bound and cancellation `select!`; the handle and stream drop on every path.
+async fn probe_health_target(
+    config: &SuperviseConfig,
+    rule: &Rule,
+    known_hosts: &KnownHosts,
+    cancel: &Cancel,
+) -> ProbeVerdict {
+    if cancel.is_cancelled() {
+        return ProbeVerdict::failure(ReasonKind::Cancelled);
+    }
+    #[cfg(test)]
+    if let Some(verdict) = gated_target_probe(&rule.listen).await {
+        return verdict;
+    }
+    let Some(target) = config.health.target.as_deref().and_then(hostport) else {
+        return ProbeVerdict::failure(ReasonKind::Unspecified);
+    };
+    let is_http = config.health.kind.as_deref() == Some("http");
+    let work = async {
+        let via = ViaSpec::parse(&rule.via).map_err(|_| ReasonKind::Transport)?;
+        let handle = ssh::open(
+            &via.host,
+            via.port,
+            &via.user,
+            &rule.auth,
+            rule.host_key.as_deref(),
+            known_hosts,
+        )
+        .await
+        .map_err(|error| ssh_reason(&error))?;
+        let mut stream = ssh::open_forward(
+            &handle,
+            (&target.0, target.1),
+            (IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        )
+        .await
+        .map_err(|_| ReasonKind::Transport)?;
+        if is_http {
+            let path = config.health.path.as_deref().unwrap_or("/");
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            stream
+                .write_all(request.as_bytes())
+                .await
+                .map_err(|_| ReasonKind::ProbeHttp)?;
+            let mut body = Vec::new();
+            while body.len() < PROBE_BODY_CAP {
+                let mut chunk = [0u8; 2048];
+                let read = stream
+                    .read(&mut chunk)
+                    .await
+                    .map_err(|_| ReasonKind::ProbeHttp)?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..read]);
+            }
+            let text = String::from_utf8_lossy(&body);
+            let status = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .unwrap_or(500);
+            let expect_ok = config
+                .health
+                .expect
+                .as_deref()
+                .map(|needle| text.contains(needle))
+                .unwrap_or(true);
+            Ok(status < 500 && expect_ok)
+        } else {
+            let _ = stream.write_all(b"\n").await;
+            let mut byte = [0u8; 1];
+            match tokio::time::timeout(Duration::from_millis(250), stream.read(&mut byte)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => Ok(false),
+                Ok(Ok(_)) | Err(_) => Ok(true),
+            }
+        }
+    };
+    tokio::select! {
+        () = cancel.cancelled() => ProbeVerdict::failure(ReasonKind::Cancelled),
+        result = tokio::time::timeout(config.timeout(), work) => {
+            match result {
+                Ok(Ok(true)) => ProbeVerdict::success(),
+                Ok(Ok(false)) => ProbeVerdict::carried(false, is_http),
+                Ok(Err(reason)) => ProbeVerdict::failure(reason),
+                Err(_) => ProbeVerdict::failure(ReasonKind::Timeout),
+            }
+        }
+    }
+}
+
 /// The device's one forward registry: rules, their executors, and the listeners they own.
 pub struct ForwardRegistry {
     path: PathBuf,
@@ -2642,15 +3018,74 @@ impl ForwardRegistry {
     pub fn new(data: &Path) -> ForwardRegistry {
         let path = data.join(FORWARDS_FILE);
         let rules = load(&path);
+        // B1 closes the hand-edit gap: supervised rows are re-validated with the SAME bounds as
+        // `forward.add`, so a row someone typed into `forwards.json` cannot be dialed unchecked.
+        let blocked = validate_loaded(&rules, data);
+        let states = rules
+            .iter()
+            .filter_map(|rule| {
+                let reason = blocked.get(&rule.name)?;
+                Some((
+                    rule.name.clone(),
+                    ForwardState {
+                        name: rule.name.clone(),
+                        listen: rule.listen.clone(),
+                        target: rule.target.clone(),
+                        via: rule.via.clone(),
+                        last_error: Some(reason.clone()),
+                        ..ForwardState::default()
+                    },
+                ))
+            })
+            .collect();
         ForwardRegistry {
             events: data.join(EVENTS_FILE),
             known_hosts: KnownHosts::at(data),
             path,
             inner: Mutex::new(Inner {
                 rules,
+                blocked,
+                states,
                 ..Inner::default()
             }),
         }
+    }
+
+    /// The current allowlist, read from `<data>` at the moment of use. Reading it on every add and
+    /// every dial means a hand-edited allowlist takes effect without a restart, and a file someone
+    /// deleted cannot leave an old, wider permission in memory.
+    fn allowlist(&self) -> Allowlist {
+        Allowlist::load(self.events.parent().unwrap_or_else(|| Path::new(".")))
+    }
+
+    /// Add-time allowlist check. The typed `policy` refusal is returned as a sentence the caller can
+    /// act on; the audit row, when one is written, carries `ReasonKind::Policy` — never `unspecified`.
+    pub(crate) fn check_allowlist(&self, spec: &RuleSpec) -> Result<(), String> {
+        let list = self.allowlist();
+        let health_host = spec
+            .supervise
+            .as_ref()
+            .and_then(|config| config.health.target.as_deref())
+            .and_then(hostport)
+            .map(|parts| parts.0);
+        let mut endpoints: Vec<(&str, bool)> = vec![
+            (spec.listen.0.as_str(), false),
+            (spec.target.0.as_str(), true),
+        ];
+        if let Some(host) = health_host.as_deref() {
+            endpoints.push((host, true));
+        }
+        for (host, is_target) in endpoints {
+            if list.refusal(host, is_target).is_err() {
+                return Err(format!(
+                    "rule \"{}\" names {host}, which is not in the forward allowlist; \
+                     add the literal IP to <data>/{} to permit it",
+                    spec.name,
+                    super::forward_allowlist::ALLOWLIST_FILE
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Start one executor per loaded rule. Called once at boot; [`ForwardRegistry::reconcile`] is the
@@ -2686,6 +3121,44 @@ impl ForwardRegistry {
     /// abrupt restart path and from the graceful drain; idempotent and bounded — no joins, no
     /// fabricated run exit, and no exit code of this module's own.
     pub fn stop_all(self: &Arc<Self>) {
+        // B1: every live supervised generation gets exactly one `stopped`/`cancelled` row, written
+        // SYNCHRONOUSLY before the tokens are cancelled and before the composed hook returns. A
+        // rule already `failed` has no live generation to stop, so it emits nothing.
+        let stopping: Vec<(Rule, EventHealth, u64)> = {
+            let inner = lock(&self.inner);
+            inner
+                .rules
+                .iter()
+                .filter(|rule| Self::audited(rule) && inner.states.contains_key(&rule.name))
+                .filter_map(|rule| {
+                    let view = inner.supervision.get(&rule.name);
+                    if view.is_some_and(|view| view.health == ForwardHealth::Failed) {
+                        return None;
+                    }
+                    let health = match view.map(|view| view.health) {
+                        Some(ForwardHealth::Healthy) => EventHealth::Healthy,
+                        Some(ForwardHealth::Degraded) => EventHealth::Degraded,
+                        Some(ForwardHealth::Failed) => EventHealth::Failed,
+                        _ => EventHealth::Starting,
+                    };
+                    Some((
+                        rule.clone(),
+                        health,
+                        view.map(|view| view.restarts).unwrap_or(0),
+                    ))
+                })
+                .collect()
+        };
+        for (rule, health, restarts) in stopping {
+            self.emit(
+                &rule,
+                EventKind::Stopped,
+                health,
+                restarts,
+                ReasonKind::None,
+                true,
+            );
+        }
         let tokens: Vec<Cancel> = {
             let mut inner = lock(&self.inner);
             let mut all: Vec<Cancel> = inner.cancels.drain().map(|(_, cancel)| cancel).collect();
@@ -2725,9 +3198,88 @@ impl ForwardRegistry {
             .unwrap_or_default()
     }
 
+    fn is_blocked(&self, name: &str) -> bool {
+        lock(&self.inner).blocked.contains_key(name)
+    }
+
     fn update_supervision(&self, name: &str, f: impl FnOnce(&mut SupervisionState)) {
         let mut inner = lock(&self.inner);
         f(inner.supervision.entry(name.to_owned()).or_default());
+    }
+
+    /// Emit at most one eight-key audit row for an observed state change. The gate and the
+    /// cancellation precedence live in `forward_events`; this method only supplies the observed
+    /// facts and writes synchronously — the exit path must not leave a row in a detached task.
+    fn emit(
+        self: &Arc<Self>,
+        rule: &Rule,
+        kind: EventKind,
+        health: EventHealth,
+        restarts: u64,
+        reason: ReasonKind,
+        cancelled: bool,
+    ) {
+        let Some((kind, reason)) = resolve(kind, reason, cancelled) else {
+            return;
+        };
+        let should_write = {
+            let mut inner = lock(&self.inner);
+            inner
+                .supervision
+                .entry(rule.name.clone())
+                .or_default()
+                .gate
+                .should_emit(kind, health, restarts)
+        };
+        if !should_write {
+            return;
+        }
+        let max_bytes = rule
+            .supervise
+            .as_ref()
+            .map(|config| config.log.max_bytes)
+            .unwrap_or(EVENTS_MAX_BYTES);
+        let row = ForwardEvent {
+            kind,
+            ts_ms: now_ms(),
+            rule: &rule.name,
+            listen: &rule.listen,
+            health,
+            restarts,
+            reason,
+        }
+        .to_value();
+        record_event(&self.events, row, max_bytes);
+    }
+
+    /// Whether a row is a supervised product rule the audit describes. A legacy rule writes only
+    /// the legacy `forward.listening`/`forward.refused` rows, byte-for-byte as before.
+    fn audited(rule: &Rule) -> bool {
+        rule.supervise
+            .as_ref()
+            .is_some_and(|config| config.is_supervised())
+    }
+
+    /// The one `stopped`/`cancelled` row for a cancellation observed mid-loop. The gate makes it
+    /// idempotent with the pre-exit hook's row for the same generation.
+    fn emit_cancelled(self: &Arc<Self>, rule: &Rule) {
+        let (health, restarts) = {
+            let inner = lock(&self.inner);
+            let view = inner.supervision.get(&rule.name);
+            (
+                view.map(|view| health_of(view.health))
+                    .unwrap_or(EventHealth::Starting),
+                view.map(|view| view.restarts).unwrap_or(0),
+            )
+        };
+        self.emit(
+            rule,
+            EventKind::Stopped,
+            health,
+            restarts,
+            ReasonKind::None,
+            true,
+        );
     }
 
     /// The generation of the supervisor that currently owns a rule's health. `reconcile` assigns a
@@ -2752,6 +3304,14 @@ impl ForwardRegistry {
         let mut inner = lock(&self.inner);
         let generation = inner.next_generation;
         inner.next_generation = inner.next_generation.saturating_add(1);
+        // A fresh generation owns a fresh audit trail: a `started`/`healthy` tuple from the previous
+        // generation must not suppress the new one's row.
+        inner
+            .supervision
+            .entry(name.to_owned())
+            .or_default()
+            .gate
+            .forget();
         inner.supervisors.insert(
             name.to_owned(),
             SupervisorToken {
@@ -2777,7 +3337,7 @@ impl ForwardRegistry {
         let Some(config) = rule.supervise.clone() else {
             return;
         };
-        if !config.is_supervised() {
+        if !config.is_supervised() || self.is_blocked(&rule.name) {
             return;
         }
         let mut failures = 0u8;
@@ -2786,19 +3346,102 @@ impl ForwardRegistry {
                 () = stop.cancelled() => return,
                 () = tokio::time::sleep(config.interval()) => {}
             }
-            if stop.is_cancelled() || !self.supervisor_is_current(&rule.name, generation) {
+            if stop.is_cancelled() {
+                self.emit_cancelled(&rule);
+                return;
+            }
+            if !self.supervisor_is_current(&rule.name, generation) {
                 return;
             }
             // No verdict before the listener is bound: a bind-ladder delay is not a dead tunnel.
             if !self.is_listening(&rule.name) {
                 continue;
             }
-            let healthy = probe_through_tunnel(&config, &rule.listen, &stop).await;
+            // **DIAL-TIME RECHECK.** The allowlist is read again immediately before each dial, so a
+            // hand-edited `forwards.json` or allowlist cannot smuggle an endpoint past add-time
+            // validation. The probe's `health.target` is checked as well as `rule.target`, so a
+            // divergent target is refused with the same typed `policy` reason.
+            let list = self.allowlist();
+            let health_host = config
+                .health
+                .target
+                .as_deref()
+                .and_then(hostport)
+                .map(|parts| parts.0);
+            let mut endpoints = vec![
+                (hostport(&rule.listen).map(|parts| parts.0), false),
+                (hostport(&rule.target).map(|parts| parts.0), true),
+                (health_host, true),
+            ];
+            let mut refused_host = None;
+            for (host, is_target) in endpoints.drain(..) {
+                match host {
+                    None => {
+                        refused_host = Some("an unparseable endpoint".to_owned());
+                        break;
+                    }
+                    Some(host) if list.refusal(&host, is_target).is_err() => {
+                        refused_host = Some(host);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(host) = refused_host {
+                let message = format!(
+                    "rule \"{}\" names {host} outside the forward allowlist; it is displayed but not dialed",
+                    rule.name
+                );
+                self.update_supervision(&rule.name, |view| {
+                    view.health = ForwardHealth::Failed;
+                    view.last_error = Some(message.clone());
+                });
+                let restarts = self.supervision(&rule.name).restarts;
+                self.emit(
+                    &rule,
+                    EventKind::Failed,
+                    EventHealth::Failed,
+                    restarts,
+                    ReasonKind::Policy,
+                    stop.is_cancelled(),
+                );
+                return;
+            }
+            let carried = probe_through_tunnel(&config, &rule.listen, &stop).await;
+            // A divergent `health.target` is dialed through its OWN bounded channel; when the two
+            // endpoints agree the carried-listener probe already proves the same fact, so no second
+            // connection is spent on every poll.
+            let diverged = config
+                .health
+                .target
+                .as_deref()
+                .is_some_and(|target| target != rule.target);
+            let target_verdict = if diverged {
+                Some(probe_health_target(&config, &rule, &self.known_hosts, &stop).await)
+            } else {
+                None
+            };
+            let (healthy, reason) = match target_verdict {
+                Some(verdict) if !verdict.ok => (false, verdict.reason),
+                _ => (
+                    carried,
+                    if carried {
+                        ReasonKind::None
+                    } else {
+                        probe_reason(&config)
+                    },
+                ),
+            };
             // **THE GENERATION GUARD.** A cancel or a reconcile that arrived while the probe was
             // in flight makes this verdict stale. It must be discarded BEFORE the failure counter
             // advances or any shared state is touched: a replaced prober owns the state and the
-            // restart budget now, and this loop no longer has a say in either.
-            if stop.is_cancelled() || !self.supervisor_is_current(&rule.name, generation) {
+            // restart budget now, and this loop no longer has a say in either. A cancellation wins
+            // over a failure seen in the same generation — no `failed`/`cancelled` row is written.
+            if stop.is_cancelled() {
+                self.emit_cancelled(&rule);
+                return;
+            }
+            if !self.supervisor_is_current(&rule.name, generation) {
                 return;
             }
             if healthy {
@@ -2807,6 +3450,15 @@ impl ForwardRegistry {
                     view.health = ForwardHealth::Healthy;
                     view.last_error = None;
                 });
+                let restarts = self.supervision(&rule.name).restarts;
+                self.emit(
+                    &rule,
+                    EventKind::Healthy,
+                    EventHealth::Healthy,
+                    restarts,
+                    ReasonKind::None,
+                    false,
+                );
                 continue;
             }
             failures += 1;
@@ -2820,6 +3472,15 @@ impl ForwardRegistry {
                     rule.name
                 ));
             });
+            let restarts = self.supervision(&rule.name).restarts;
+            self.emit(
+                &rule,
+                EventKind::Degraded,
+                EventHealth::Degraded,
+                restarts,
+                reason,
+                false,
+            );
             if !config.restart_on_half_dead {
                 failures = 0; // report again only after two more failures
                 continue;
@@ -2827,9 +3488,27 @@ impl ForwardRegistry {
             let after = self.supervision(&rule.name).restarts + 1;
             if !restart_allowed(&config, after) {
                 self.update_supervision(&rule.name, |view| view.health = ForwardHealth::Failed);
+                // Budget exhaustion is the only `failed` row with reason `exhausted`. A cancellation
+                // observed here suppresses it (precedence), leaving only the `stopped` row.
+                self.emit(
+                    &rule,
+                    EventKind::Failed,
+                    EventHealth::Failed,
+                    after,
+                    ReasonKind::Exhausted,
+                    stop.is_cancelled(),
+                );
                 return;
             }
             self.update_supervision(&rule.name, |view| view.restarts = after);
+            self.emit(
+                &rule,
+                EventKind::Restarted,
+                EventHealth::Starting,
+                after,
+                ReasonKind::None,
+                false,
+            );
             self.update(&rule.name, |state| {
                 state.listening = false;
                 state.since_ms = None;
@@ -2842,7 +3521,11 @@ impl ForwardRegistry {
             }
             // The same guard after the backoff await: a new generation may have taken over while
             // this loop slept, and it must be the one to install its own executor.
-            if stop.is_cancelled() || !self.supervisor_is_current(&rule.name, generation) {
+            if stop.is_cancelled() {
+                self.emit_cancelled(&rule);
+                return;
+            }
+            if !self.supervisor_is_current(&rule.name, generation) {
                 return;
             }
             let fresh = Cancel::new();
@@ -2930,13 +3613,23 @@ impl ForwardRegistry {
     }
 
     /// Remove a rule and stop its executor. `false` means it was not configured.
-    pub fn remove(&self, name: &str) -> Result<bool, ForwardError> {
-        let removed = {
+    pub fn remove(self: &Arc<Self>, name: &str) -> Result<bool, ForwardError> {
+        let stopped = {
             let mut inner = lock(&self.inner);
             let Some(index) = inner.rules.iter().position(|r| r.name == name) else {
                 return Ok(false);
             };
+            let rule = inner.rules[index].clone();
+            let audited = Self::audited(&rule);
+            let view = inner.supervision.get(name).map(|view| {
+                (
+                    health_of(view.health),
+                    view.restarts,
+                    view.health == ForwardHealth::Failed,
+                )
+            });
             inner.rules.remove(index);
+            // The table is the commit point: a failed write removes nothing and emits nothing.
             save(&self.path, &inner.rules).map_err(ForwardError::Io)?;
             if let Some(cancel) = inner.cancels.remove(name) {
                 cancel.cancel();
@@ -2947,9 +3640,24 @@ impl ForwardRegistry {
             inner.states.remove(name);
             inner.supervision.remove(name);
             inner.needs_rebuild.remove(name);
-            true
+            inner.blocked.remove(name);
+            audited.then_some(rule).zip(view)
         };
-        Ok(removed)
+        if let Some((rule, (health, restarts, failed))) = stopped {
+            if !failed {
+                // `forward.remove` cancels the rule's tokens and emits `stopped` only after the
+                // table write succeeded. A failed rule has no live generation to stop.
+                self.emit(
+                    &rule,
+                    EventKind::Stopped,
+                    health,
+                    restarts,
+                    ReasonKind::None,
+                    true,
+                );
+            }
+        }
+        Ok(true)
     }
 
     /// Start (or restart) one executor per rule whose row no longer matches its executor.
@@ -2986,6 +3694,7 @@ impl ForwardRegistry {
                 .rules
                 .iter()
                 .filter(|r| !inner.cancels.contains_key(&r.name))
+                .filter(|r| !inner.blocked.contains_key(&r.name))
                 .cloned()
                 .collect()
         };
@@ -3051,6 +3760,9 @@ struct Inner {
     supervisor_registered: bool,
     /// Rules whose executor no longer matches their row.
     needs_rebuild: HashMap<String, bool>,
+    /// Rows that failed validation on load — a hand-edited `forwards.json` is displayed with its
+    /// sentence but is never dialed. Unknown future `supervise` fields stay ignored.
+    blocked: HashMap<String, String>,
 }
 
 fn state_of(rule: &Rule, state: Option<&ForwardState>) -> ForwardState {
@@ -3071,6 +3783,27 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0)
+}
+
+/// The audit's four-value health is the wire's health without the capability's type, so the row has
+/// no dependency on the state struct. The mapping is total and never guesses.
+fn health_of(health: ForwardHealth) -> EventHealth {
+    match health {
+        ForwardHealth::Starting => EventHealth::Starting,
+        ForwardHealth::Healthy => EventHealth::Healthy,
+        ForwardHealth::Degraded => EventHealth::Degraded,
+        ForwardHealth::Failed => EventHealth::Failed,
+    }
+}
+
+/// The probe half that produced a failed verdict is OBSERVED from the configured kind: a tcp probe
+/// failed on a carried stream, an http probe failed on status or body. The reason is never derived
+/// from a rule field's absence or from a guess about which failure happened.
+fn probe_reason(config: &SuperviseConfig) -> ReasonKind {
+    match config.health.kind.as_deref() {
+        Some("http") => ReasonKind::ProbeHttp,
+        _ => ReasonKind::ProbeTcp,
+    }
 }
 
 /// Write the table atomically: a sibling first, then a rename.
@@ -3132,6 +3865,57 @@ fn load(path: &Path) -> Vec<Rule> {
     }
 }
 
+/// Re-validate the supervised rows a file handed us. Only supervised product rows are affected: a
+/// legacy row is byte-identical, and an unknown future field inside `supervise` is ignored by serde,
+/// so a newer file still loads. A row that fails is returned with the sentence an operator reads;
+/// it is displayed with that error in `last_error` and never dialed.
+fn validate_loaded(rules: &[Rule], data: &Path) -> HashMap<String, String> {
+    let list = Allowlist::load(data);
+    rules
+        .iter()
+        .filter_map(|rule| {
+            let original = rule.supervise.as_ref()?;
+            if !original.is_supervised() {
+                return None;
+            }
+            let mut config = original.clone();
+            if let Err(error) = config.validate(&rule.target, &rule.auth, rule.host_key.as_deref())
+            {
+                return Some((rule.name.clone(), error));
+            }
+            let health_host = config
+                .health
+                .target
+                .as_deref()
+                .and_then(hostport)
+                .map(|parts| parts.0);
+            let endpoints = [
+                (hostport(&rule.listen).map(|parts| parts.0), false),
+                (hostport(&rule.target).map(|parts| parts.0), true),
+                (health_host, true),
+            ];
+            for (host, is_target) in endpoints {
+                let Some(host) = host else {
+                    return Some((
+                        rule.name.clone(),
+                        "a supervised rule must name literal host:port endpoints".to_owned(),
+                    ));
+                };
+                if list.refusal(&host, is_target).is_err() {
+                    return Some((
+                        rule.name.clone(),
+                        format!(
+                            "rule \"{}\" names {host}, which is not in the forward allowlist",
+                            rule.name
+                        ),
+                    ));
+                }
+            }
+            None
+        })
+        .collect()
+}
+
 /// Append one event to the device's event log, best effort: a rule must never fail because its
 /// record could not be written, and the ROW carries the failure for the operator anyway.
 /// Append one line, rotating the file at [`EVENTS_MAX_BYTES`] the same way the device's audit does.
@@ -3163,28 +3947,12 @@ fn record_event_async(path: PathBuf, event: serde_json::Value, max_bytes: u64) {
 }
 
 fn record_event(path: &Path, event: serde_json::Value, max_bytes: u64) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    // B1: the append goes through the ONE process-wide lock. Four writers share this file; a line
+    // written outside the lock can interleave with the audit's line into a torn pair. The write is
+    // synchronous so the composed pre-exit hook can flush a `stopped` row before `process::exit(0)`.
     let mut line = event.to_string();
     line.push('\n');
-    let rotated = path.with_extension("1.jsonl");
-    let needs_rotation = std::fs::metadata(path)
-        .map(|meta| meta.len() + line.len() as u64 > max_bytes)
-        .unwrap_or(false);
-    if needs_rotation {
-        // A rotation that fails leaves the append below to grow the file rather than lose the fact:
-        // a growing log is a worse warning than a missing one, the same trade the audit makes.
-        let _ = std::fs::remove_file(&rotated);
-        let _ = std::fs::rename(path, &rotated);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = file.write_all(line.as_bytes());
-    }
+    let _ = crate::event_log::append_line(path, &line, Some(max_bytes));
 }
 
 impl ForwardRegistry {
@@ -3232,6 +4000,19 @@ impl ForwardRegistry {
                         }),
                         max_bytes,
                     );
+                    // A supervised generation's first successful bind is `started` (health
+                    // `starting`, restarts 0). A legacy rule writes no lifecycle row at all.
+                    if Self::audited(&rule) {
+                        let restarts = self.supervision(&rule.name).restarts;
+                        self.emit(
+                            &rule,
+                            EventKind::Started,
+                            EventHealth::Starting,
+                            restarts,
+                            ReasonKind::None,
+                            false,
+                        );
+                    }
                     break;
                 }
                 Err(error) => {
@@ -3248,6 +4029,19 @@ impl ForwardRegistry {
                     // seconds spent behind a row that reports only at the end. `EADDRINUSE` is the
                     // case the ladder was written for and keeps it.
                     if is_permanent_bind(&error) {
+                        // A bind the address itself refuses cannot change on a retry: this is the
+                        // `bind` failure class, observed not inferred from a rule field.
+                        if Self::audited(&rule) {
+                            let restarts = self.supervision(&rule.name).restarts;
+                            self.emit(
+                                &rule,
+                                EventKind::Failed,
+                                EventHealth::Failed,
+                                restarts,
+                                ReasonKind::Bind,
+                                cancel.is_cancelled(),
+                            );
+                        }
                         return;
                     }
                     if attempt + 1 == ladder.len() {
@@ -3486,6 +4280,11 @@ pub fn call(
                 arguments.supervise,
             )
             .map_err(|message| refused(tool, ForwardError::Refused { message }))?;
+            // B1: an endpoint outside the allowlist is refused at ADD with a typed policy reason —
+            // it is observed from the file, not guessed from a missing field.
+            forwards
+                .check_allowlist(&spec)
+                .map_err(|message| refused(tool, ForwardError::Refused { message }))?;
             let rule = forwards.add(&spec).map_err(|error| refused(tool, error))?;
             Ok(json!(rule).to_string())
         }

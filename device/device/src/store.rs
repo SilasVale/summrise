@@ -411,6 +411,17 @@ impl Store {
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<serde_json::Value>, StoreError> {
+        self.tail_events_with_prefix(prefix, limit)
+    }
+
+    /// The generalised reader behind the update wrapper and the B1 forward-events surface. The
+    /// prefix is matched on the JSON `event` key; a legacy non-JSON line keeps the generic reader's
+    /// text fallback and cannot match a closed-set prefix.
+    pub fn tail_events_with_prefix(
+        &self,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
         let mut matched: Vec<serde_json::Value> = self
             .tail_events(usize::MAX)?
             .into_iter()
@@ -971,14 +982,9 @@ fn append_update_event(data: &Path, event: &UpdateEvent<'_>) {
     });
     let mut text = line.to_string();
     text.push('\n');
-    let write = (|| -> io::Result<()> {
-        fs::create_dir_all(data)?;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(data.join("events.jsonl"))?;
-        file.write_all(text.as_bytes())
-    })();
+    // B1: the update audit and the forward audit share one process-wide append lock so two writers
+    // cannot splice a torn line into the other's row. Rotation stays the audit's own (None).
+    let write = crate::event_log::append_line(&data.join("events.jsonl"), &text, None);
     if let Err(error) = write {
         eprintln!("summrise-device: cannot record the update audit event: {error}");
     }
@@ -2460,5 +2466,45 @@ mod tests {
             .tail_update_events("repair.", 10)
             .expect("a foreign prefix reads");
         assert!(none.is_empty());
+    }
+
+    /// B1: the generalised prefix reader bounds AFTER filtering and serves the forward tail with
+    /// the same oldest-first shape as the update tail. Legacy lines stay untouched.
+    #[test]
+    fn tail_events_with_prefix_filters_and_bounds() {
+        let dir =
+            std::env::temp_dir().join(format!("summrise-store-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = Store::new(&dir, &dir, Release::standalone());
+        let mut text = String::new();
+        for n in 0..5 {
+            text.push_str(&format!("{{\"event\":\"forward.healthy\",\"n\":{n}}}\n"));
+        }
+        text.push_str("{\"event\":\"update.applied\",\"n\":9}\n");
+        text.push_str("a legacy line that is not JSON at all\n");
+        std::fs::write(dir.join("events.jsonl"), text).expect("the fixture log");
+
+        let forward = store
+            .tail_events_with_prefix("forward.", 3)
+            .expect("the reader");
+        assert_eq!(
+            forward.len(),
+            3,
+            "the limit applies AFTER the prefix filter"
+        );
+        assert_eq!(forward[0]["n"], 2, "oldest first within the bounded tail");
+        assert_eq!(forward[2]["n"], 4);
+        let update = store
+            .tail_events_with_prefix("update.", 10)
+            .expect("the reader");
+        assert_eq!(update.len(), 1);
+        let all = store.tail_events(usize::MAX).expect("the generic reader");
+        assert_eq!(
+            all.len(),
+            7,
+            "legacy lines are still readable and unmodified"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

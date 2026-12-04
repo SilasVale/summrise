@@ -9,6 +9,8 @@
 pub mod browser;
 pub mod files;
 pub mod forward;
+pub(crate) mod forward_allowlist;
+pub(crate) mod forward_events;
 pub mod host;
 pub mod journal;
 pub mod memory;

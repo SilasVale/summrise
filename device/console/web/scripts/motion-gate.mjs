@@ -62,8 +62,9 @@ function toolReply(name, args) {
     case "memory.list": return answer({ ok: true, results: [{ id: "motion-memory", title: LONG, content: LONG, tags: ["fixture"] }] });
     case "monitor.list": return answer({ ok: true, interval_secs: 15, targets: [{ id: "motion-watch", host: "service.example.test", port: 19000, path: "/health",
       summary: { probes: 1, up: 1, down: 0, up_pct: 100, up_now: true, since_ms: NOW, drops: 0, last_status: 200 } }] });
-    case "forward.list": return answer({ rules: [{ name: LONG, listen: "127.0.0.1:19001", target: "service.example.test:19000", via: "operator@gateway.example.test:22",
-      state: { listening: true, since_ms: NOW, attempts: 1, connections: 0, last_error: null } }] });
+    // B0 canonical wire: forward.list answers a FLAT array of flat rows.
+    case "forward.list": return answer([{ name: LONG, listen: "127.0.0.1:19001", target: "service.example.test:19000", via: "operator@gateway.example.test:22",
+      listening: true, since_ms: NOW, attempts: 1, connections: 0, last_error: null }]);
     case "system.process_list": return answer([{ pid: 4242, name: "fixture-process", memory_kb: 1024 }]);
     case "state.get": return answer({ health: { status: "ok", version: DEVICE.version, pid: 42421, poisoned: false }, state: {},
       events: [{ id: 1, event: "fixture.state.read", tool: "state.get", decision: "allow", ok: true, transport: "console", ts_ms: NOW }] });

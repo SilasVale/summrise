@@ -2141,6 +2141,12 @@ async fn panel_snapshot(
         Ok(events) => serde_json::json!(events),
         Err(_) => serde_json::Value::Null,
     };
+    // B1: the forward lifecycle tail shares this log and this reader. It is additive: an older
+    // panel ignores the field, and `null` means the log could not be read, not "no events".
+    let forward_events = match app.store.tail_events_with_prefix("forward.", EVENT_TAIL) {
+        Ok(events) => serde_json::json!(events),
+        Err(_) => serde_json::Value::Null,
+    };
     Json(serde_json::json!({
         "version": app.release.version,
         "channel": app.release.channel,
@@ -2150,6 +2156,7 @@ async fn panel_snapshot(
         "data_dir": app.data.display().to_string(),
         "events": events,
         "updateEvents": update_events,
+        "forwardEvents": forward_events,
         // The console link's own story. A device cannot report a failure while it is failing, so this
         // is the last attempt it knows about — and it is the one place that knows it: the panel, on the
         // machine, which is where an operator looks when the console says "offline".
