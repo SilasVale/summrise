@@ -55,6 +55,10 @@ impl ProcessGuard {
         if let Self::Job(job) = self {
             let _ = job.terminate();
         }
+        #[cfg(unix)]
+        if let Self::Cgroup(path) = self {
+            kill_cgroup(path);
+        }
         let _ = child.kill();
     }
 }
@@ -63,9 +67,32 @@ impl Drop for ProcessGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Self::Cgroup(path) = self {
+            // A populated cgroup cannot be removed; kill its whole tree first.
+            kill_cgroup(path);
             let _ = fs::remove_dir_all(path);
         }
         // On Windows closing the Job handle is the tree kill; there is nothing else to do here.
+    }
+}
+
+/// Kill every process in a cgroup, not just the browser parent that Chrome spawned.
+#[cfg(unix)]
+fn kill_cgroup(path: &Path) {
+    if fs::write(path.join("cgroup.kill"), "1").is_ok() {
+        return;
+    }
+    // Kernels without cgroup.kill: signal the recorded pids, TERM then KILL.
+    let Ok(procs) = fs::read_to_string(path.join("cgroup.procs")) else {
+        return;
+    };
+    let pids = procs
+        .lines()
+        .filter_map(|line| line.trim().parse::<i32>().ok())
+        .collect::<Vec<_>>();
+    for signal in [Signal::SIGTERM, Signal::SIGKILL] {
+        for pid in &pids {
+            let _ = kill(Pid::from_raw(*pid), signal);
+        }
     }
 }
 

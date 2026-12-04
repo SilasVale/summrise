@@ -1122,6 +1122,16 @@ fn drain_reason(inner: &Inner, now: Instant) -> Option<&'static str> {
     None
 }
 
+/// A recovered browser owns none of the sessions/contexts created against the dead process.
+/// Clearing them also re-arms the idle timer, so recovery cannot leave a permanently-live broker.
+fn recover_browser(inner: &mut Inner) {
+    inner.sessions.clear();
+    inner.oneoff = 0;
+    inner.lifecycle = Lifecycle::Serving;
+    inner.idle_deadline = None;
+    inner.settle_idle();
+}
+
 /// The supervisor: idle, hard lifetime, and the single crash retry, all on tokio's clock so a
 /// paused test can advance time without sleeping.
 async fn supervise(
@@ -1162,8 +1172,9 @@ async fn supervise(
                 inner.lifecycle = Lifecycle::Recovering;
                 match inner.ensure_chrome().await {
                     Ok(()) => {
-                        inner.lifecycle = Lifecycle::Serving;
-                        inner.idle_deadline = None;
+                        // Every context and session belonged to the dead browser. Leaving them
+                        // behind would keep `idle()` false forever and hand stale ids to callers.
+                        recover_browser(&mut inner);
                     }
                     Err(error) => {
                         inner.fail("browser_crashed", error.message);
@@ -1262,43 +1273,133 @@ fn free_port() -> std::io::Result<u16> {
 }
 
 async fn wait_for_endpoint(port: u16, timeout: Duration) -> ApiResult<String> {
-    let client = reqwest::Client::new();
+    // A socket that accepts but never answers must not defeat the readiness budget. Bound both
+    // the HTTP client and the whole polling loop, then check the deadline around every await.
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(1_000))
+        .timeout(timeout)
+        .build()
+        .map_err(|error| ApiError::unavailable("browser_launch_failed", error.to_string()))?;
     let url = format!("http://127.0.0.1:{port}/json/version");
     let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(response) = client.get(&url).send().await {
-            if let Ok(bytes) = response.bytes().await {
-                if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
-                    if let Some(endpoint) = body
-                        .get("webSocketDebuggerUrl")
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.is_empty())
-                    {
-                        return Ok(endpoint.to_owned());
+    let poll = async {
+        loop {
+            if let Ok(response) = client.get(&url).send().await {
+                if let Ok(bytes) = response.bytes().await {
+                    if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
+                        if let Some(endpoint) = body
+                            .get("webSocketDebuggerUrl")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                        {
+                            return Some(endpoint.to_owned());
+                        }
                     }
                 }
             }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(
+                Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
         }
-        if Instant::now() >= deadline {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    match tokio::time::timeout(timeout, poll).await {
+        Ok(Some(endpoint)) => Ok(endpoint),
+        _ => Err(ApiError::unavailable(
+            "browser_launch_failed",
+            "chrome did not open its debugger endpoint in time",
+        )),
     }
-    Err(ApiError::unavailable(
-        "browser_launch_failed",
-        "chrome did not open its debugger endpoint in time",
-    ))
 }
 
+/// The one URL policy: scheme, host, private/link-local ranges and an operator allowlist hook.
+/// Loopback (the device panel) is always allowed; `SUMMRISE_BROWSE_ALLOW_HOSTS` adds more hosts.
 fn validate_url(url: &str) -> ApiResult<()> {
+    let extra = std::env::var(ALLOW_HOSTS_ENV)
+        .unwrap_or_default()
+        .split([',', ' ', ';'])
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    validate_url_with(url, &extra)
+}
+
+fn validate_url_with(url: &str, extra_hosts: &[String]) -> ApiResult<()> {
     let lower = url.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        Ok(())
-    } else {
-        Err(ApiError::bad(
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(ApiError::bad(
             "url_scheme",
-            "only http and https URLs are allowed (file:, data:, chrome: and devtools: are refused)",
-        ))
+            "only http and https URLs are allowed (file:, data:, chrome:, devtools: and javascript: are refused)",
+        ));
+    }
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| ApiError::bad("url_policy", "the URL could not be parsed"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::bad(
+            "url_policy",
+            "URL credentials are not allowed",
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| ApiError::bad("url_policy", "the URL has no host"))?;
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let loopback = host == "localhost"
+        || host.ends_with(".localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let listed = extra_hosts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(&host));
+    if private_or_link_local(&host) && !loopback && !listed {
+        return Err(ApiError::bad(
+            "url_host",
+            "private, link-local or metadata addresses are refused unless explicitly allowed",
+        ));
+    }
+    // An operator allowlist is a ceiling, not just extra examples: a public host outside it is
+    // refused when one is configured. With no list, public HTTP(S) hosts remain reachable.
+    if !extra_hosts.is_empty() && !loopback && !listed {
+        return Err(ApiError::bad(
+            "url_host",
+            "the host is not on the browse allowlist",
+        ));
+    }
+    Ok(())
+}
+
+fn private_or_link_local(host: &str) -> bool {
+    let Ok(address) = host.parse::<IpAddr>() else {
+        return false;
+    };
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 0
+                || a == 10
+                || a == 127
+                || a >= 224
+                || (a == 169 && b == 254)
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4() {
+                return private_or_link_local(&v4.to_string());
+            }
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80
+        }
     }
 }
 
