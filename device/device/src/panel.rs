@@ -4225,7 +4225,7 @@ mod final_view_tests {
         );
         assert!(html.contains("No pty or serial session is attached."));
         assert!(
-            !html.contains("data-copy=\"diagnostics\""),
+            !html.contains("id=\"nav-copy\""),
             "the Live view has no sidebar copy action"
         );
     }
