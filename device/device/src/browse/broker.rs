@@ -1351,9 +1351,11 @@ fn validate_url_with(url: &str, extra_hosts: &[String]) -> ApiResult<()> {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
-    let loopback = host == "localhost"
-        || host.ends_with(".localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    // "Device itself" means the panel/CDP bind addresses only. IpAddr::is_loopback() would
+    // admit all of 127.0.0.0/8 (and every IPv6 loopback), which this policy classifies as
+    // private and must refuse unless explicitly allowed.
+    let loopback =
+        host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "::1";
     let listed = extra_hosts
         .iter()
         .any(|allowed| allowed.eq_ignore_ascii_case(&host));
@@ -2001,6 +2003,8 @@ mod tests {
             );
         }
         assert!(validate_url_with("http://localhost:18081/", &[]).is_ok());
+        assert!(validate_url_with("http://127.0.0.1:18081/", &[]).is_ok());
+        assert!(validate_url_with("http://[::1]:18081/", &[]).is_ok());
         assert!(validate_url_with("https://example.test/", &[]).is_ok());
         let allowed = vec!["corp.example.test".to_owned()];
         assert!(validate_url_with("https://corp.example.test/", &allowed).is_ok());
