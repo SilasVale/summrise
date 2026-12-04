@@ -3551,18 +3551,34 @@ try {
   if ((await page.locator('.live-now .timeline-row, .live-now .live-entry').count()) !== 0) {
     throw new Error('the Now band drew call rows');
   }
-  const dayLine = (await page.locator('.home-today').textContent())?.trim() ?? '';
+  // **WAIT FOR THE WINDOW, NOT JUST THE DAY COUNT (CI CfT149).** `/fleet` paints the count at once;
+  // the span is withheld until `/audit?...&device=` lands (`!loaded || windowCut` in OverviewPage).
+  // Reading the first paint raced that answer: a slower runner failed with
+  // `the day line had no span: "Today 4 client calls"` while the same commit passed where the
+  // window arrived first. Poll the line to its settled state, then assert the SAME facts. A page
+  // that never states the span still fails on the assertion below — nothing is skipped or weakened.
+  const clientToday = TODAY_LINES.filter((line) => line.caller === 'client');
+  const fixtureSpan =
+    Math.max(...clientToday.map((line) => line.ts_ms)) -
+    Math.min(...clientToday.map((line) => line.ts_ms));
+  const hasSpan = (text) => / · spanning \d/.test(text);
+  const readDayLine = () =>
+    page.locator('.home-today').textContent().then((text) => (text ?? '').trim());
+  let dayLine = await readDayLine();
+  if (fixtureSpan > 0) {
+    const deadline = Date.now() + 10_000;
+    while (!hasSpan(dayLine) && Date.now() < deadline) {
+      await page.waitForTimeout(100);
+      dayLine = await readDayLine();
+    }
+  }
   const todayCalls = `Today ${TODAY_CLIENT} client ${TODAY_CLIENT === 1 ? 'call' : 'calls'}`;
   if (!dayLine.startsWith(todayCalls)) {
     throw new Error(`Overview's day line read "${dayLine}", expected "${todayCalls}"`);
   }
   // The line's third fact is the span its calls cover. The fixture's whole day is in the window,
   // so the span must be stated; only a fixture whose client calls all share one instant has none.
-  const clientToday = TODAY_LINES.filter((line) => line.caller === 'client');
-  const fixtureSpan =
-    Math.max(...clientToday.map((line) => line.ts_ms)) -
-    Math.min(...clientToday.map((line) => line.ts_ms));
-  if (fixtureSpan > 0 && !/ · spanning \d/.test(dayLine)) {
+  if (fixtureSpan > 0 && !hasSpan(dayLine)) {
     throw new Error(`the day line had no span: "${dayLine}"`);
   }
   const allActivity = page.locator('.home-day').getByRole('button', { name: /All activity/ });
