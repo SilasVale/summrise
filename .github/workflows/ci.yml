@@ -208,12 +208,17 @@ jobs:
       # The device pages and their interactions use the runner's Node and Chrome, like the panel
       # gate above. The ignored Rust test owns its loopback fixture; missing tools fail the gate.
       - name: the device UI passes browser acceptance
+        id: device_ui_browser_acceptance
         timeout-minutes: 10
         env:
           SUMMRISE_DEVICE_UI_OUT: ${{ runner.temp }}/device-ui-browser-acceptance
         run: cargo test --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device device_ui_browser_acceptance -- --ignored --nocapture
+      # The uploader is an always() witness of a step that RAN, not a second failure when an
+      # earlier gate skipped this one: if the acceptance step was skipped there is no evidence to
+      # upload and the job is already red from the gate that skipped it. When the step DID run,
+      # this still uploads on failure and if-no-files-found: error stays fail-closed.
       - name: the device UI browser evidence
-        if: ${{ always() }}
+        if: ${{ always() && steps.device_ui_browser_acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: device-ui-browser-acceptance

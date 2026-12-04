@@ -159,12 +159,32 @@ before(async () => {
     assert.ok(ready, `rendered panel did not load at ${width}px`);
     await delay(250);
 
-    const pair = {}, computedTokens = {};
+    const pair = {}, computedTokens = {}, cta = {};
     try {
       for (const scheme of SCHEMES) {
         await send('Emulation.setEmulatedMedia', { media: 'screen', features: [{ name: 'prefers-color-scheme', value: scheme }] });
         await delay(200);
         pair[scheme] = await evaluate(`(${audit.captureA11yExtensionSnapshot.toString()})()`);
+        // Identify the phone-width CTA by its own link, not by a font-dependent pixel band: the
+        // old 115-125px band matched a different ~117.6px control locally (the "Open Live view"
+        // CTA itself measured 127.875x32) and matched nothing on the CI runner. Query the live
+        // DOM with the same selector/hit-test rules as captureA11yExtensionSnapshot instead.
+        cta[scheme] = await evaluate(`(() => {
+          const links = [...document.querySelectorAll('a.final-btn[href*="view=live"]')];
+          if (links.length !== 1) return { count: links.length };
+          const el = links[0], r = el.getBoundingClientRect(), parts = [];
+          for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+            const tag = node.localName;
+            const siblings = node.parentElement
+              ? [...node.parentElement.children].filter(s => s.localName === tag) : [node];
+            parts.unshift(tag + ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')');
+          }
+          const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return {
+            count: 1, selector: parts.join('>'), width: r.width, height: r.height,
+            hitTested: true, hittable: !!top && (top === el || el.contains(top) || top.contains(el)),
+          };
+        })()`);
         computedTokens[scheme] = await evaluate(`(() => {
           const body = getComputedStyle(document.body), root = getComputedStyle(document.documentElement);
           const token = name => body.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();
@@ -180,7 +200,7 @@ before(async () => {
     // The driver attaches the pair to the raw snapshot, exactly as device-ui-browser.mjs does.
     const merged = audit.checkDeviceUiSnapshot({ ...raw, a11yExtension: pair }, { viewportWidth: width });
     state.width[width] = {
-      pair, raw, derived, base, merged, computedTokens,
+      pair, raw, derived, base, merged, computedTokens, cta,
       extension: audit.checkA11yExtension(pair, derived),
       elements: await evaluate(`document.querySelectorAll('*').length`),
     };
@@ -202,8 +222,9 @@ after(async () => {
 
 const eachWidth = fn => WIDTHS.forEach(width => fn(state.width[width], width));
 const checks = result => result.failures.map(failure => failure.check);
-// The phone-width fix cleared the ~120x32 status/CTA link that used to be overlapped at 390px:
-// it is now hit-tested and hittable at both widths. The two 358x32 links inside the closed
+// The phone-width fix cleared the status/CTA link that used to be overlapped at 390px: it is
+// now hit-tested and hittable at both widths, identified by its link rather than a font-dependent
+// pixel width. The two 358x32 links inside the closed
 // `details.local-mobile-menu > nav` were also occluded at 390 in both schemes; hiding the closed
 // nav in panel.rs removed those phantom hit targets, so no menu links are occluded any more.
 // Every headline check is clean and 1280 has zero failures. Any new or different failure fails the gate.
@@ -338,24 +359,40 @@ test('desktop hit targets are unoccluded in both schemes', () => {
 });
 
 test('mobile status link is hittable and no menu links are occluded', () => {
-  const { pair } = state.width[390];
-  // The ~120x32 status/CTA link (117.6x32 in the real render) was the occlusion the phone fix
-  // removed: demand it is measured and hittable in both schemes, never merely absent from the
-  // failure list.
-  const status = SCHEMES.map(scheme => pair[scheme].hitAreas.filter(area =>
-    area.width >= 115 && area.width <= 125 && area.height >= 30 && area.height <= 34));
+  const { pair, cta } = state.width[390];
+  // The CTA that used to be occluded at 390px is identified by its own link, not by a
+  // 115-125px band: that band pinned a different ~117.6px control on the author's font stack
+  // and found zero links on the CI runner, while the CTA itself is 127.875x32 here. Demand that
+  // the live link is measured once, is a real >=32x32 tap target, and is hittable in both the
+  // live DOM and the serialized snapshot; a missing or newly occluded CTA still fails.
+  const status = SCHEMES.map(scheme => {
+    const live = cta[scheme];
+    assert.equal(live?.count, 1, `${scheme} must expose exactly one live-view CTA link`);
+    const measured = pair[scheme].hitAreas.filter(area => area.selector === live.selector);
+    assert.equal(measured.length, 1, `${scheme} live-view CTA must be measured once in the snapshot`);
+    assert.deepEqual(
+      { width: measured[0].width, height: measured[0].height },
+      { width: live.width, height: live.height },
+      `${scheme} live-view CTA measurement must match the live DOM`,
+    );
+    return measured[0];
+  });
   SCHEMES.forEach((scheme, index) => {
-    assert.equal(status[index].length, 1, `${scheme} must expose exactly one ~120x32 status link`);
-    assert.equal(status[index][0].hitTested, true, `${scheme} status link was hit-tested`);
-    assert.equal(status[index][0].hittable, true, `${scheme} status link is no longer occluded`);
+    assert.ok(status[index].width >= 32 && status[index].height >= 32,
+      `${scheme} status link must be a real tap target`);
+    assert.equal(status[index].hitTested, true, `${scheme} status link was hit-tested`);
+    assert.equal(cta[scheme].hittable, true, `${scheme} status link is hittable in the live DOM`);
+    assert.equal(status[index].hittable, true, `${scheme} status link is no longer occluded`);
   });
   const occluded = SCHEMES.map(scheme => pair[scheme].hitAreas.filter(area => !area.hittable));
   assert.deepEqual(occluded.map(list => list.length), SCHEMES.map(() => MENU_OCCLUSIONS));
   assert.deepEqual(occluded[0].map(area => area.selector), occluded[1].map(area => area.selector));
   assert.ok(occluded[0].every(area => area.width >= 32 && area.height >= 32),
     'the pinned overlap is occlusion, not an undersized target');
-  assert.ok(occluded[0].every(area => area.width > 125),
-    'no ~120x32 status link remains occluded');
+  SCHEMES.forEach((scheme, index) => assert.ok(
+    !occluded[index].some(area => area.selector === status[index].selector),
+    `${scheme} live-view CTA must never be one of the occluded links`,
+  ));
 });
 
 test('the aggregate extension result contains only the measured failures', () => {
