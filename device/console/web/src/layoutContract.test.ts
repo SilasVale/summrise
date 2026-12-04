@@ -700,3 +700,15 @@ describe("A3 light layout contract", () => {
     expect(contract.motion).toMatchObject({ reducedMotion: "blanket", namedAnimationsStop: true });
   });
 });
+
+// M0 ops additions keep the accepted A3-light contract and add only the gated workspace.
+describe("M0 Ops workspace layout additions", () => {
+  it("adds a no-overflow shell and a 390 in-flow app bar without touching the accepted contract", () => {
+    const opsCss = css();
+    expect(opsCss).toContain(".ops-workspace {");
+    expect(opsCss).toContain("overflow-x: hidden");
+    const at = opsCss.lastIndexOf("@media (max-width: 639px)");
+    const phoneCss = at < 0 ? "" : opsCss.slice(at);
+    expect(phoneCss).toContain(".ops-appbar { display: flex; position: static;");
+  });
+});

@@ -58,6 +58,8 @@ import { MachineMenu } from "./MachineMenu";
 import { useMediaQuery } from "./useMediaQuery";
 import { PageHeading } from "./PageHeading";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
+import { opsStreamEnabled } from "./opsFlag";
+import { OpsWorkspace } from "./OpsWorkspace";
 import { useTopDialog } from "./dialogStack";
 
 /// The selected machine survives a reload; it is deliberately not in the URL. A deep link to a
@@ -1575,6 +1577,18 @@ export function App() {
       onNotice={setNotice}
     />
   );
+
+  // M0 rollout gate. `off` (the default) returns the exact legacy tree above/below; none of the
+  // Ops components mount. The `/ops/*` API is not required here — the workspace is fed by props.
+  if (opsStreamEnabled()) {
+    return (
+      <OpsWorkspace
+        machine={chosen ? chosen.name ?? shortId(chosen.id) : "No machine selected"}
+        session={undefined}
+        run={undefined}
+      />
+    );
+  }
 
   return (
     <div className="shell workspace-frame" data-nav-open={navigationOpen ? "true" : "false"}>

@@ -1,0 +1,114 @@
+/**
+ * Pure view helpers for the Ops timeline. Grouping and counts are always server-computed; these
+ * functions only lay the already-grouped events out as rows and window them for the DOM. Nothing
+ * here invents a call, re-derives a count from `trace.call`, or sorts raw timestamps across sources.
+ */
+import type { OpsEmptyKey, OpsEventView } from "./opsTypes";
+
+export interface OpsRow {
+  key: string;
+  level: 0 | 1 | 2 | 3;
+  kind: "session" | "txn" | "call" | "step";
+  label: string;
+  event?: OpsEventView;
+}
+
+const LIFECYCLE_RANK: Record<string, number> = { recorded: 0, relayed: 1, reported: 2 };
+
+function rank(event: OpsEventView): number {
+  return event.source_rank ?? LIFECYCLE_RANK[event.lifecycle] ?? 3;
+}
+
+/**
+ * Dedup by `id`; a late `end` replaces its earlier half in place instead of adding a row.
+ * Order is `(source_rank, seq)` with `at_ms` only as a tie-break inside one source.
+ */
+export function mergeOpsEvents(events: readonly OpsEventView[]): OpsEventView[] {
+  const byId = new Map<string, OpsEventView>();
+  for (const event of events) {
+    const previous = byId.get(event.id);
+    if (!previous || (event.end_seq ?? event.seq) >= (previous.end_seq ?? previous.seq)) {
+      byId.set(event.id, event);
+    }
+  }
+  return [...byId.values()].sort((a, b) =>
+    rank(a) - rank(b) || a.seq - b.seq || a.at_ms - b.at_ms || a.id.localeCompare(b.id)
+  );
+}
+
+const UNASSIGNED = "Unassigned";
+
+/** session → txn → call → step. Events with no session fold into one collapsed `Unassigned` group. */
+export function groupOpsEvents(events: readonly OpsEventView[]): OpsRow[] {
+  const rows: OpsRow[] = [];
+  const sessions = new Map<string, Map<string, Map<string, OpsEventView[]>>>();
+  for (const event of mergeOpsEvents(events)) {
+    const session = event.session || UNASSIGNED;
+    const txn = event.txn || "(no txn)";
+    const call = event.call || "(no call)";
+    if (!sessions.has(session)) sessions.set(session, new Map());
+    const txns = sessions.get(session)!;
+    if (!txns.has(txn)) txns.set(txn, new Map());
+    const calls = txns.get(txn)!;
+    if (!calls.has(call)) calls.set(call, []);
+    calls.get(call)!.push(event);
+  }
+  for (const [session, txns] of sessions) {
+    rows.push({ key: `s:${session}`, level: 0, kind: "session", label: session });
+    for (const [txn, calls] of txns) {
+      rows.push({ key: `t:${session}:${txn}`, level: 1, kind: "txn", label: txn });
+      for (const [call, steps] of calls) {
+        rows.push({ key: `c:${session}:${txn}:${call}`, level: 2, kind: "call", label: call });
+        for (const event of steps) {
+          rows.push({ key: `e:${event.id}`, level: 3, kind: "step", label: event.ui_card, event });
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+export interface OpsVirtualWindow {
+  start: number;
+  end: number;
+  total: number;
+  rows: OpsRow[];
+}
+
+/** Windowed rendering: only the visible rows plus overscan are ever mounted. */
+export function virtualizeOpsRows(
+  rows: readonly OpsRow[],
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight = 28,
+  overscan = 6
+): OpsVirtualWindow {
+  const safeRow = rowHeight > 0 ? rowHeight : 28;
+  const top = Math.max(0, scrollTop);
+  const start = Math.max(0, Math.floor(top / safeRow) - overscan);
+  const visible = Math.ceil(Math.max(0, viewportHeight) / safeRow) + overscan * 2;
+  const end = Math.min(rows.length, start + visible);
+  return { start, end, total: rows.length, rows: rows.slice(start, end) };
+}
+
+export interface OpsEmptyInput {
+  readable: boolean;
+  sessions: number;
+  calls: number;
+  reportedOnly: boolean;
+  capReached: boolean;
+  filterActive: boolean;
+  managedChrome: boolean;
+}
+
+/** Closed 7-key selection. Returns `null` when there is real content to show. */
+export function selectOpsEmptyKey(input: OpsEmptyInput): OpsEmptyKey | null {
+  if (!input.readable) return "E3";
+  if (input.sessions === 0) return "E7";
+  if (input.filterActive && input.calls === 0) return "E5";
+  if (input.calls === 0 && input.reportedOnly) return "E2";
+  if (input.calls === 0) return "E1";
+  if (!input.managedChrome) return "E6";
+  if (input.capReached) return "E4";
+  return null;
+}
