@@ -33,7 +33,7 @@ including what was and was not inside the tag tree, is in the
 | draft / release | `468925293`, 16/16 assets; setup sha `92abbcd9…`; device exe `53d355a5…`; console exe `170a60f9…` |
 | finalize | `release-2.0.40-finalize.md`: `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last=true`; config sha `9089ecb5…`; one draft phase + one finalize phase |
 | public pointer | `2.0.40`, 605 B, sha256 `5e09d2a07a69ca6af4d6d797b75219c4a291a97f0556e971d47fd80aac912951`, issuedAtMs `1796375893791`; 16/16 leaves verified |
-| deployment | console 9VH92BJ deployed & verified; both devices auto-upgraded to 2.0.40 but `<install>\browser\current\chrome-headless-shell.exe` missing ⇒ **STOP** (first managed-pack check not passed). See the release notes |
+| deployment | console 9VH92BJ deployed & verified; both devices auto-upgraded to 2.0.40 and, after a **manual operational recovery**, have the managed headless-shell pack verified (sha `b61a280f…`, 158.0.8120.0) with L1 `browser.*` passing; post-release **6/6 PASS**. First-round STOP/FAIL retained as history; in-place auto-update still does not deliver the pack (product fix target 2.0.41). See the release notes and [deployment addendum](docs-addendum-2.0.40-deploy-pass.md) |
 | retained failures | `v2.0.38` and `v2.0.39` tags retained; both cycles' NO-GO records preserved |
 
 ## Release 2.0.39 (2026-12-04) — NOT PUBLISHED / BLOCKED
