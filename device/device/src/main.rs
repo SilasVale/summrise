@@ -901,14 +901,29 @@ fn installed_release(
 async fn check_update_from_args(
     args: &[OsString],
 ) -> Result<CheckUpdateOutcome, CheckUpdateModeError> {
-    check_update_from_args_with_key(args, update::release_pubkey()).await
+    // Only the production CLI entry delivers the managed browser pack. The testable half below
+    // leaves it off, so a mock CLI test can never reach the real 129 MB pack host.
+    check_update_from_args_with_opts(args, update::release_pubkey(), true).await
 }
 
 /// The testable half of [`check_update_from_args`]: the release key is an argument, so a test can
-/// drive the whole mode with the fixture key the stager's tests use.
+/// drive the whole mode with the fixture key the stager's tests use. Pack delivery defaults off
+/// here — mock CLI tests must not download the pinned pack from the real host; production turns it
+/// on explicitly through [`check_update_from_args`].
+#[cfg(test)]
 async fn check_update_from_args_with_key(
     args: &[OsString],
     pubkey: Result<VerifyingKey, KeyError>,
+) -> Result<CheckUpdateOutcome, CheckUpdateModeError> {
+    check_update_from_args_with_opts(args, pubkey, false).await
+}
+
+/// The single implementation of the check-update mode. `deliver_browser_pack` comes from the
+/// caller: the production entry sets it, the testable entry leaves it off.
+async fn check_update_from_args_with_opts(
+    args: &[OsString],
+    pubkey: Result<VerifyingKey, KeyError>,
+    deliver_browser_pack: bool,
 ) -> Result<CheckUpdateOutcome, CheckUpdateModeError> {
     let invocation = parse_check_update_args(args)?;
     let install = match &invocation.install {
@@ -922,7 +937,7 @@ async fn check_update_from_args_with_key(
         .map_err(|error| CheckUpdateModeError::Failed(format!("refusing the update: {error}")))?;
     let cfg = updater::UpdateConfig {
         allow_plaintext: invocation.allow_plaintext,
-        deliver_browser_pack: true,
+        deliver_browser_pack,
         ..updater::UpdateConfig::default()
     };
     let policy = updater::ReinstallPolicy {
@@ -3456,6 +3471,51 @@ mod tests {
                 .artifact_hits
                 .load(std::sync::atomic::Ordering::SeqCst),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn the_testable_check_update_path_does_not_deliver_the_browser_pack() {
+        // The mock CLI path must stay offline. Under a blocked proxy, an attempt to reach the
+        // pinned pack host would surface here as `browser pack download failed`; a clean stage
+        // together with an absent `browser/current` proves delivery was not even attempted.
+        let key = SigningKey::from_bytes(&TEST_SEED);
+        let artifact = b"a release staged without a browser pack".to_vec();
+        let server = serve_release(
+            &key,
+            "2.0.5",
+            summrise_release::Channel::Stable,
+            "2.0.0",
+            artifact.clone(),
+        )
+        .await;
+
+        let dir = TempDir::new("check-update-offline-testable-path");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&install).expect("the install directory is creatable");
+        let store = Store::new(&install, &data, Release::standalone());
+        let mut state = store.initial();
+        state.install.version = "2.0.0".to_owned();
+        store.save(&state).expect("the fixture state is writable");
+        write_instant_swap_answer(&install);
+
+        let result = check_update_from_args_with_key(
+            &check_update_args(&server.document_url, &install, &data),
+            Ok(key.verifying_key()),
+        )
+        .await
+        .expect("the testable path completes without reaching the pack host");
+
+        assert_eq!(swap(result).outcome, SwapOutcome::Applied);
+        assert_eq!(
+            std::fs::read(install.join(update::STAGED_EXE)).expect("the artifact is staged"),
+            artifact,
+            "the release still stages normally with pack delivery off"
+        );
+        assert!(
+            !update::browser_current(&install).exists(),
+            "the testable CLI path must not download or install the managed browser pack"
         );
     }
 
