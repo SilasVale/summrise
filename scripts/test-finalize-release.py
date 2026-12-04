@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location(
@@ -24,6 +25,7 @@ class ReleaseFixture:
         self.revocations_present = False
         self.pointer_mismatch = False
         self.promote_error = False
+        self.snapshot_main_sha = None
         self.pointer = root / 'pointer.json'
         self.pointer.write_bytes(b'previous pointer')
         self.artifact_root = root / 'mirror'
@@ -32,6 +34,8 @@ class ReleaseFixture:
             'schema': 1, 'go': True, 'repository': 'fixture/release',
             'source_sha': 'a' * 40, 'version': '2.0.987', 'channel': 'canary',
             'tag': 'v2.0.987', 'release_id': 1, 'ci_run_id': 2, 'installer_run_id': 3,
+            'authority': {'main_sha': 'a' * 40, 'tag_sha': 'a' * 40,
+                          'draft_target_commitish': 'a' * 40},
             'artifact_origin': finalizer.ORIGIN,
             'artifact_base': finalizer.ORIGIN + '/v2.0.987/canary',
             'proof_base': 'https://github.com/fixture/release/releases/download/v2.0.987',
@@ -73,10 +77,11 @@ class ReleaseFixture:
     def snapshot(self, config):
         self.events.append(('snapshot', 'public' if self.published else 'draft'))
         source = {'sha': config['source_sha']}
+        main = {'sha': self.snapshot_main_sha or source['sha']}
         workflow = {'head_sha': source['sha'], 'event': 'push', 'status': 'completed',
                     'conclusion': 'success'}
         return {
-            'main': source, 'tag': source,
+            'main': main, 'tag': source,
             'ci': dict(workflow, id=config['ci_run_id'], head_branch='main',
                        path='.github/workflows/ci.yml'),
             'installer': dict(workflow, id=config['installer_run_id'], head_branch=config['tag'],
@@ -147,9 +152,10 @@ class ReleaseFixture:
         raw = (self.artifact_root / name).read_bytes()
         return 200, {}, b'x' * len(raw) if self.native_mismatch else raw
 
-    def run(self, phase='finalize'):
+    def run(self, phase='finalize', skip_authority_precheck=False):
         return finalizer.run(self.config, self.root, self, self.mirror, self,
-                             execute=True, phase=phase, transport=self.transport)
+                             execute=True, phase=phase, transport=self.transport,
+                             skip_authority_precheck=skip_authority_precheck)
 
     def receipt(self, name):
         evidence, = self.root.glob('release-final-*')
@@ -239,6 +245,73 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(list(f.artifact_root.iterdir()), [])
         self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
         self.assertFalse(f.receipt('draft-verified')['published'])
+
+
+class AuthorityPrecheckTests(unittest.TestCase):
+    """The v2.0.39 lesson: a stale authority tuple must refuse before one asset byte is read."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.fixture = ReleaseFixture(Path(scratch.name).resolve())
+
+    def forbid_downloads(self):
+        sentinel = mock.Mock(side_effect=AssertionError('asset download attempted'))
+        self.fixture.download_asset = sentinel
+        return sentinel
+
+    def test_stale_configured_main_refuses_before_any_asset_download(self):
+        f = self.fixture
+        f.config['authority']['main_sha'] = 'b' * 40
+        download = self.forbid_downloads()
+        with self.assertRaisesRegex(finalizer.Refusal, 'stale authority tuple') as caught:
+            f.run(phase='draft')
+        message = str(caught.exception)
+        for label in ('main', 'tag', 'source', 'draft_target'):
+            self.assertIn(label + '=', message)
+        self.assertIn('b' * 40, message)
+        self.assertIn('a' * 40, message)
+        download.assert_not_called()
+        self.assertEqual(f.events, [])
+
+    def test_matching_authority_tuple_proceeds_to_draft(self):
+        f = self.fixture
+        original = f.download_asset
+        download = mock.Mock(side_effect=original)
+        f.download_asset = download
+        self.assertEqual(f.run(phase='draft')['state'], 'DRAFT_VERIFIED')
+        self.assertEqual(download.call_count, 16)
+        self.assertEqual(f.events, [('snapshot', 'draft'), ('verify', 'draft'),
+                                    ('snapshot', 'draft')])
+
+    def test_live_main_advance_refuses_before_any_asset_download(self):
+        f = self.fixture
+        f.snapshot_main_sha = 'c' * 40
+        download = self.forbid_downloads()
+        with self.assertRaisesRegex(finalizer.Refusal, 'main/tag/source SHA differs') as caught:
+            f.run(phase='draft')
+        self.assertIn('main=' + 'c' * 40, str(caught.exception))
+        self.assertIn('source=' + 'a' * 40, str(caught.exception))
+        download.assert_not_called()
+        self.assertEqual(f.events, [('snapshot', 'draft')])
+
+    def test_skip_precheck_bypasses_stale_config_tuple_only(self):
+        f = self.fixture
+        f.config['authority']['main_sha'] = 'b' * 40  # stale config; live snapshot is consistent
+        original = f.download_asset
+        download = mock.Mock(side_effect=original)
+        f.download_asset = download
+        self.assertEqual(f.run(phase='draft', skip_authority_precheck=True)['state'],
+                         'DRAFT_VERIFIED')
+        self.assertEqual(download.call_count, 16)
+
+    def test_skip_precheck_still_enforces_live_authority_gate(self):
+        f = self.fixture
+        f.snapshot_main_sha = 'c' * 40
+        download = self.forbid_downloads()
+        with self.assertRaisesRegex(finalizer.Refusal, 'main/tag/source SHA differs'):
+            f.run(phase='draft', skip_authority_precheck=True)
+        download.assert_not_called()
 
 
 class RecordingTransport:

@@ -61,7 +61,7 @@ def asset_map(rows):
   ids.add(ident);out[name]=(ident,size,state)
  return out
 
-def validate_config(c):
+def validate_config(c,skip_authority_precheck=False):
  need(c.get('schema')==1,'config schema')
  need(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',c.get('repository','')),'repository')
  need(re.fullmatch(r'[0-9a-f]{40}',c.get('source_sha','')),'source SHA')
@@ -83,8 +83,40 @@ def validate_config(c):
  need(re.fullmatch(r'[0-9a-f]{64}',str(signing.get('sha256') or '')),'the signing CLI pin is missing')
  need(type(signing.get('bytes')) is int and signing['bytes']>0,'the signing CLI byte length is missing')
 
+ if not skip_authority_precheck:precheck_authority(c)
+
+def authority_shas(c,snapshot=None):
+  """The four SHAs the authority gate compares: main tip, peeled tag, source and draft target.
+  A live GitHub snapshot wins over the configured pins; /commits/<tag> resolves an annotated tag
+  to its commit, i.e. the peeled SHA. No network call happens unless the caller made a snapshot."""
+  a=c.get('authority') if isinstance(c.get('authority'),dict) else {}
+  s=snapshot if snapshot is not None else {}
+  live_main=(s.get('main') or {}).get('sha') if snapshot is not None else None
+  live_tag=(s.get('tag') or {}).get('sha') if snapshot is not None else None
+  live_target=(s.get('release') or {}).get('target_commitish') if snapshot is not None else None
+  return {'main':live_main or a.get('main_sha') or c.get('main_sha'),
+          'tag':live_tag or a.get('tag_sha') or c.get('tag_sha'),
+          'source':c.get('source_sha'),
+          'draft_target':live_target or a.get('draft_target_commitish') or c.get('draft_target_commitish')}
+
+def authority_message(shas,reason):
+  return (reason+': main='+str(shas['main'])+' tag='+str(shas['tag'])+
+          ' source='+str(shas['source'])+' draft_target='+str(shas['draft_target']))
+
+def precheck_authority(c,snapshot=None):
+  """Fail closed before any asset download when the authority tuple is stale or incomplete."""
+  a=c.get('authority')
+  configured=isinstance(a,dict) or any(k in c for k in ('main_sha','tag_sha','draft_target_commitish','authority'))
+  if snapshot is None and not configured:return None
+  shas=authority_shas(c,snapshot)
+  if snapshot is None:
+   for key in ('main','tag','draft_target'):need(re.fullmatch(r'[0-9a-f]{40}',str(shas[key] or '')),'authority tuple '+key)
+  if any(not v for v in shas.values()) or len(set(shas.values()))!=1:
+   raise Refusal(authority_message(shas,'stale authority tuple: main/tag/source SHA differs')+'; refusing before any asset download')
+  return shas
+
 def validate_authority(c,s,draft):
- need(s['main'].get('sha')==s['tag'].get('sha')==c['source_sha'],'main/tag/source SHA differs')
+ shas=authority_shas(c,s);need(shas['main']==shas['tag']==shas['source']==shas['draft_target'],authority_message(shas,'main/tag/source SHA differs'))
  for label,ident,branch,path,events in [('ci',c['ci_run_id'],'main','.github/workflows/ci.yml',('push',)),('installer',c['installer_run_id'],c['tag'],'.github/workflows/installer.yml',('push','workflow_dispatch'))]:
   row=s[label]
   need(row.get('id')==ident and row.get('head_sha')==c['source_sha'] and row.get('head_branch')==branch and row.get('path')==path and row.get('event') in events and row.get('status')=='completed' and row.get('conclusion')=='success',label+' authority differs')
@@ -306,9 +338,11 @@ class NativeBundleVerifier:
   self._run(label+'-native',[str(TRUSTED_CLI),'verify-document','--document',str(document),'--public-key',c['release_public_key'],'--version',c['version'],'--channel',c['channel']])
   return {p.name:pin(p) for p in bundle.iterdir()}
 
-def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=http_transport):
- if not execute or c.get('go') is not True:return {'state':'HOLD','executed':False}
- validate_config(c)
+def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=http_transport,skip_authority_precheck=False):
+ if not execute or c.get('go') is not True:
+  if not skip_authority_precheck:precheck_authority(c)
+  return {'state':'HOLD','executed':False}
+ validate_config(c,skip_authority_precheck)
  if phase=='finalize':validate_mapping(c)
  need(evidence.is_dir() and evidence.resolve()==evidence and not evidence.is_symlink(),'evidence root')
  root=Path(tempfile.mkdtemp(prefix='release-final-',dir=evidence));root.chmod(0o700)
@@ -321,7 +355,9 @@ def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=
    lock=PublicationLock(Path(c.get('publication_lock','')))
    need(not lock.path.is_relative_to(Path(c['mapping']['artifact_root'])),'publication lock must be outside public root')
    lock.acquire()
-  before=api.snapshot(c);validate_authority(c,before,draft=True);save('authority-before.json',before)
+  before=api.snapshot(c)
+  if not skip_authority_precheck:precheck_authority(c,before)
+  validate_authority(c,before,draft=True);save('authority-before.json',before)
   draft=root/'draft';draft.mkdir(mode=0o700)
   for name,(ident,size,_) in sorted(asset_map(before['release']['assets']).items()):
    raw=api.download_asset(ident,size);need(len(raw)==size,'draft download size');(draft/name).write_bytes(raw)
@@ -363,15 +399,17 @@ def run(c,evidence,api,mirror,verifier,execute=False,phase='finalize',transport=
   if lock is not None:lock.release()
 
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',type=Path,required=True);p.add_argument('--config-sha256');p.add_argument('--evidence',type=Path,required=True);p.add_argument('--execute',action='store_true');p.add_argument('--phase',choices=('draft','finalize'),default='draft');a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',type=Path,required=True);p.add_argument('--config-sha256');p.add_argument('--evidence',type=Path,required=True);p.add_argument('--execute',action='store_true');p.add_argument('--phase',choices=('draft','finalize'),default='draft');p.add_argument('--skip-authority-precheck',action='store_true',help='offline rehearsal only: bypass the authority tuple precheck');a=p.parse_args()
  config_bytes=a.config.read_bytes();c=json.loads(config_bytes)
- if not a.execute or c.get('go') is not True:print(json.dumps({'state':'HOLD','executed':False}));return 0
+ if not a.execute or c.get('go') is not True:
+  if not a.skip_authority_precheck:precheck_authority(c)
+  print(json.dumps({'state':'HOLD','executed':False}));return 0
  need(re.fullmatch(r'[0-9a-f]{64}',a.config_sha256 or '') and sha(config_bytes)==a.config_sha256,'explicit Root config pin differs')
- validate_config(c)
+ validate_config(c,a.skip_authority_precheck)
  if a.phase=='finalize':validate_mapping(c)
  token=GitCredentialAuth(c['repository'],c['checkout']).token();api=GitHubAPI(c['repository'],token)
  mirror=(lambda root:MirrorClient(c,root)) if a.phase=='finalize' else None
- print(json.dumps(run(c,a.evidence,api,mirror,lambda root:NativeBundleVerifier(c,root),execute=True,phase=a.phase),sort_keys=True));return 0
+ print(json.dumps(run(c,a.evidence,api,mirror,lambda root:NativeBundleVerifier(c,root),execute=True,phase=a.phase,skip_authority_precheck=a.skip_authority_precheck),sort_keys=True));return 0
 if __name__=='__main__':
  try:sys.exit(main())
  except Refusal as error:print('release-finalizer: '+str(error),file=sys.stderr);sys.exit(1)
