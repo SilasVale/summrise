@@ -786,17 +786,15 @@ struct WorkspaceQuery {
     limit: Option<u64>,
 }
 
-/// The transcript's query string: the stream's cursor and page size, the transaction it expands,
-/// and the session the document is about.
+/// The transcript's query string: the stream's cursor and page size, and the session the document
+/// is about. An unknown `txn` parameter is ignored here; transaction expansion is owned by the
+/// ledger renderer, not by these two read handlers.
 #[derive(Deserialize)]
 struct ActivityQuery {
     /// The cursor a poll asks after, as [`activity::cursor_string`] spells it.
     after: Option<String>,
     /// The new-begin page size, clamped to `1..=200`. Late-end updates are outside it.
     limit: Option<u64>,
-    /// The transaction the ledger expands. An id this window does not hold expands nothing and is
-    /// named as missing; it never falls back to another transaction.
-    txn: Option<String>,
     /// The session the page is the document of. [`activity::selected_session`] accepts it only when
     /// the record knows it; an id the record does not know names nothing and is said as missing.
     session: Option<String>,

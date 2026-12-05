@@ -264,7 +264,7 @@ function snapshot() {
     navigationMenus: [],
     // R10-365 rendered panel facts: one current route per nav surface, the version tile,
     // closed empty/card vocabularies, real attention actions and the four-label phone app bar.
-    opsSemantics: { pageTokens: 1, routeNavCurrents: [1], viewNavCurrents: 0, versionSites: 0,
+    opsSemantics: { pageTokens: 1, routeNavCurrents: [1], viewNavCurrents: 0, appBarCurrents: 0, versionSites: 0,
       versionInOverviewTile: false, versionDuplicatedInMachine: false, emptyKeys: [], cardKinds: [], artifacts: 0,
       appBarLabels: [], attentionActions: ['Open console', 'Check now'], statusStrip: 1, actionHeading: true },
     skip: { exists: true, first: true, targetExists: true, targetMain: true, targetFocusable: true },
@@ -391,6 +391,72 @@ test('checks labels, landmarks, skip, nav and positive tabindex without leaking 
   const missing = snapshot(); delete missing.opsSemantics;
   assert.equal(has(check(missing, { opsParity: true }), 'ops-semantics-snapshot'), true,
     'a caller asking for parity must supply its rendered facts');
+});
+
+test('the legacy two-route activity carve-out stays locked to that fixture shape', () => {
+  const badOps = { versionSites: 3, emptyKeys: ['E8'], cardKinds: ['unknown'],
+    statusStrip: 0, actionHeading: false, attentionActions: [] };
+  const legacy = snapshot();
+  legacy.opsSemantics = { ...legacy.opsSemantics, ...badOps };
+  const carved = check(legacy, { expectedRoute: '/activity', opsParity: true });
+  for (const name of ['ops-version-once', 'ops-empty-key', 'ops-typed-card', 'ops-status-strip']) {
+    assert.equal(has(carved, name), false, `${name} is skipped only for the legacy fixture`);
+  }
+  assert.equal(has(carved, 'navigation'), false, 'the two-route contract itself stays strict');
+  assert.equal(has(carved, 'ops-current-route'), false, 'current-route parity is still enforced');
+
+  // The same /activity route on the product renderer is NOT a legacy fixture: every ops check applies.
+  const product = snapshot();
+  product.nav = [{ selector: 'nav:nth-of-type(1)', kind: 'desktop', named: true, links: [
+    { path: '/panel', current: false, named: true, keyboard: true, visible: true },
+    { path: '/activity', current: true, named: true, keyboard: true, visible: true },
+    { path: '/panel', current: false, named: true, keyboard: true, visible: true },
+    { path: '/panel', current: false, named: true, keyboard: true, visible: true },
+  ] }];
+  product.opsSemantics = { ...product.opsSemantics, ...badOps };
+  const applied = check(product, { expectedRoute: '/activity', opsParity: true });
+  for (const name of ['ops-version-once', 'ops-empty-key', 'ops-typed-card', 'ops-status-strip']) {
+    assert.equal(has(applied, name), true, `${name} must apply to the product renderer`);
+  }
+
+  // Two links alone are not enough: the carve-out also needs the /activity route expectation.
+  const notCarved = check(legacy, { expectedRoute: '/panel' });
+  assert.equal(has(notCarved, 'ops-empty-key'), true, 'the carve-out requires expectedRoute /activity');
+});
+
+test('the visible phone app bar owns exactly one current-page marker', () => {
+  const phone = snapshot();
+  phone.opsSemantics.appBarLabels = ['Overview', 'Activity', 'Terminal', 'Machine'];
+  phone.opsSemantics.appBarCurrents = 1;
+  phone.opsSemantics.routeNavCurrents = []; // the closed disclosure and rail are not rendered
+  assert.deepEqual(check(phone).failures, [], 'one current on the rendered app bar is clean');
+  const missing = structuredClone(phone); missing.opsSemantics.appBarCurrents = 0;
+  assert.equal(has(check(missing), 'ops-app-bar-current'), true, 'the rendered bar must carry the marker');
+  const many = structuredClone(phone); many.opsSemantics.appBarCurrents = 2;
+  assert.equal(has(check(many), 'ops-app-bar-current'), true, 'the bar may not carry two markers');
+  const desktop = snapshot(); desktop.opsSemantics.appBarCurrents = 1;
+  assert.equal(has(check(desktop), 'ops-app-bar-current'), true, 'a hidden bar must carry none');
+});
+
+test('a closed phone menu may not claim the current marker while the app bar owns it', () => {
+  const s = closedMenuSnapshot();
+  s.opsSemantics.appBarLabels = ['Overview', 'Activity', 'Terminal', 'Machine'];
+  s.opsSemantics.appBarCurrents = 1;
+  s.opsSemantics.routeNavCurrents = [];
+  const links = s.navigationMenus[0].ownedNavigation.links;
+  for (const link of links) link.current = false;
+  assert.equal(has(check(s, { expectedRoute: '/activity' }), 'navigation'), false,
+    'the visible app bar is the one current route');
+  links[1].current = true;
+  assert.equal(has(check(s, { expectedRoute: '/activity' }), 'navigation'), true,
+    'a closed menu must not steal the single visible current marker');
+
+  // Opening the menu keeps the marker on the app bar; the menu still owns both real routes.
+  for (const link of links) { link.current = false; link.visible = true; }
+  s.navigationMenus[0].open = true;
+  s.nav = [{ selector: 'details:nth-of-type(1)>nav:nth-of-type(1)', kind: 'mobile', named: true, links }];
+  assert.equal(has(check(s, { expectedRoute: '/activity' }), 'navigation'), false,
+    'an open menu exposes real routes without a second current marker');
 });
 
 test('detects text clipping from raw rectangles while allowing reachable vertical page content', () => {

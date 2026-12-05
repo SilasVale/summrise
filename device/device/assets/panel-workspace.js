@@ -1689,25 +1689,30 @@
   // leave later lists without the end-of-list measurement. The section catches every list.
   activity.addEventListener("scroll", markBoundedList, true);
 
-  // R10-365: one current-page marker per document. The server paints one on each route nav so a
-  // no-JS client still has a current link; at runtime the nav that is actually rendered owns it.
-  const routeNavs = [...document.querySelectorAll("nav.local-nav")];
+  // R10-422: exactly one current-page marker, owned by the nav the reader can actually see. The
+  // server paints one on each route nav for no-JS clients; at runtime the desktop rail or the
+  // visible phone app bar owns the single token. A CLOSED disclosure is not a rendered nav, so it
+  // never claims the marker even though its links remain available once the menu is opened.
+  const railNav = document.querySelector("aside.local-sidebar > nav.local-nav");
+  const menuNav = document.querySelector("details.local-mobile-menu > nav.local-nav");
+  const appBar = document.querySelector("nav.local-tabbar");
+  const navSurfaces = [railNav, menuNav, appBar].filter(Boolean);
   const syncCurrentPage = () => {
     const narrow = window.matchMedia("(max-width: 700px)").matches;
-    const visibleNav = narrow
-      ? routeNavs.find((nav) => !!nav.closest("details.local-mobile-menu"))
-      : routeNavs.find((nav) => !!nav.closest("aside.local-sidebar"));
-    // Timeline is a detail of Overview, so the rail's current destination is Overview on that
-    // view. Re-add as well as remove: a breakpoint change must never leave the document with zero
-    // current-page markers.
+    const owner = narrow ? appBar : railNav;
+    // Timeline is a detail of Overview, so the current destination is Overview on that view.
+    // Clear every surface first: a breakpoint change must leave exactly one marker, never two.
     const view = document.body?.dataset.machineView || "overview";
     const current = view === "work" ? "overview" : view;
-    routeNavs.forEach((nav) => {
+    navSurfaces.forEach((nav) => {
       nav.querySelectorAll("a[data-machine-view]").forEach((link) => {
-        if (nav === visibleNav && link.dataset.machineView === current) link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
+        link.removeAttribute("aria-current");
       });
     });
+    if (!owner) return;
+    const link = [...owner.querySelectorAll("a[data-machine-view]")]
+      .find((candidate) => candidate.dataset.machineView === current);
+    if (link) link.setAttribute("aria-current", "page");
   };
   syncCurrentPage();
   window.addEventListener("resize", syncCurrentPage);

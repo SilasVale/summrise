@@ -72,8 +72,9 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   header button.copied, #copy-local.copied { border-color: var(--ok); color: var(--ok); }
   /* Chips keep the shared pill radius; the panel no longer squares them off. */
   .chip { height: auto; min-height: 24px; white-space: normal; font-size: var(--fs-base); }
-  /* Anchors into collapsed disclosures must land below the 64px topbar, not behind it. */
-  #enroll-form, #machine-details { scroll-margin-top: calc(64px + var(--sp-4)); }
+  /* An anchor into a disclosure must leave the page head on screen: the details section sits
+     below the H1, so a small margin scrolls that heading away entirely (768/1280 gallery). */
+  #enroll-form, #machine-details { scroll-margin-top: calc(104px + var(--sp-4)); }
   form { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
   form h3 { margin: 0 0 var(--sp-1); font-size: var(--fs-base); font-weight: 600; }
   form label { color: var(--muted); font-size: var(--fs-base); }
@@ -748,14 +749,17 @@ pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
   /* The bar is the last flex child, not a fixed sheet: the scrolling column ends ABOVE it, so no
      control can sit under it at any phone height. Order moves it after the column in the DOM's
      flex flow; the menu and summary keep their sticky gutter at the top. */
-  .local-workspace-body { order:1; scroll-padding-bottom:calc(16px + env(safe-area-inset-bottom,0px)); }
+  /* A jump or a programmatic scroll inside the column must land a full bar-height above the
+     bottom tab bar, not flush with the scroller's clipped edge. */
+  .local-workspace-body { order:1; scroll-padding-bottom:calc(80px + env(safe-area-inset-bottom,0px)); }
   .local-tabbar { order:2; position:static; right:auto; bottom:auto; left:auto; flex:0 0 auto;
     min-height:calc(56px + env(safe-area-inset-bottom,0px)); padding-bottom:env(safe-area-inset-bottom,0px); }
   .local-tabbar a { min-height:56px; gap:0; }
   /* The label is the control's accessible name; the letter beside it adds no meaning. */
   .local-tabbar a .tab-icon { display:none; }
-  /* A little room after the last card; the bar's own padding carries the safe area. */
-  .local-workspace main { padding-bottom:calc(24px + env(safe-area-inset-bottom,0px)); }
+  /* Keep a bar-height of clearance after the last card. The scroller ends where the bar begins,
+     so a control that sits flush with that edge reads as clipped even though it can be scrolled. */
+  .local-workspace main { padding-bottom:calc(72px + env(safe-area-inset-bottom,0px)); }
   /* Keep the top summary to two tight rows: at a 778px-high phone the last CTA would otherwise
      land on the bar's top edge, and a tap there would be stolen by a tab. */
   .final-mobile-summary { min-height:44px; padding:4px 16px; gap:4px 8px; }
@@ -773,8 +777,10 @@ pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
   .final-stat { padding:10px; }
   /* A deep-linked details section clears the sticky top bar on a phone. */
   #machine-details, #enroll-form { scroll-margin-top:calc(104px + env(safe-area-inset-top,0px)); }
-  /* Real touch targets at phone width, including the disclosure and the filter submit. */
-  .final-btn, .ops-mode, .local-mobile-menu nav a, .workspace-session-form button { min-height:44px; }
+  /* Real touch targets at phone width, including the disclosure and the filter submit. The scoped
+     selector matches the base `.local-workspace .final-btn` rule so specificity, not source order,
+     lets the phone layer win; the S5 ink paint is untouched and desktop keeps its 32px density. */
+  .final-btn, .local-workspace .final-btn, .ops-mode, .local-mobile-menu nav a, .workspace-session-form button { min-height:44px; }
   .local-mobile-menu nav a { display:flex; align-items:center; }
   .workspace-session-link, .workspace-note a, .final-link, .final-chip, .local-nav a { min-height:40px; display:inline-flex; align-items:center; }
   #enroll-force, #enroll-plaintext { min-width:40px; min-height:40px; }
@@ -1267,10 +1273,7 @@ fn overview_view(
     projected: &panel_workspace::WorkspaceView,
     session: Option<&str>,
 ) -> Markup {
-    let console_url = facts
-        .console_url
-        .as_deref()
-        .filter(|url| !url.is_empty());
+    let console_url = facts.console_url.as_deref().filter(|url| !url.is_empty());
     // One denominator for both surfaces: the projected call count, not the raw audit-line count
     // (which also holds boot/refusal rows and used to contradict the workspace chip).
     let calls = projected.counts.calls;
@@ -2444,7 +2447,10 @@ mod tests {
         // document. All four destinations are present exactly once on this surface.
         assert_eq!(navigation.matches("aria-current=\"page\"").count(), 1);
         for view in ["overview", "activity", "live", "machine"] {
-            assert!(navigation.contains(&format!("data-machine-view=\"{view}\"")), "{view}");
+            assert!(
+                navigation.contains(&format!("data-machine-view=\"{view}\"")),
+                "{view}"
+            );
         }
         assert!(body.contains("data-active-view=\"true\""));
         assert!(body.contains("href=\"/panel\""));
@@ -2976,8 +2982,11 @@ mod tests {
             "both in-page links reach a view where their target is visible"
         );
         assert_eq!(html.matches("id=\"summrise-sky\"").count(), 1);
-        assert_eq!(html.matches("id=\"summrise-sky-mobile\"").count(), 0,
-            "one painted brand mark: the duplicate mobile copy is gone");
+        assert_eq!(
+            html.matches("id=\"summrise-sky-mobile\"").count(),
+            0,
+            "one painted brand mark: the duplicate mobile copy is gone"
+        );
         assert!(
             html.contains("aria-hidden=\"true\" focusable=\"false\""),
             "the decorative brand mark is hidden from assistive tech"
@@ -3004,6 +3013,25 @@ mod tests {
         assert!(
             COPY_SCRIPT.contains("button.closest(\".local-sidebar, .machine-details\")"),
             "copy feedback resolves in the button's own view"
+        );
+    }
+
+    /// Rendered current-page semantics belong to the nav the reader can actually see: the desktop
+    /// rail at wide widths and the bottom app bar on a phone. A closed disclosure is not a nav.
+    #[test]
+    fn the_rendered_current_marker_is_owned_by_the_visible_nav() {
+        let js = include_str!("../assets/panel-workspace.js");
+        assert!(
+            js.contains("document.querySelector(\"nav.local-tabbar\")"),
+            "the runtime must be able to mark the visible phone app bar"
+        );
+        assert!(
+            js.contains("removeAttribute(\"aria-current\")") && js.contains("setAttribute(\"aria-current\", \"page\")"),
+            "the runtime moves the single page token to the rendered nav, clearing closed menu links"
+        );
+        assert!(
+            js.contains("window.matchMedia(\"(max-width: 700px)\")"),
+            "the owner follows the same breakpoint as the CSS nav surfaces"
         );
     }
 
@@ -3352,6 +3380,34 @@ mod tests {
                 && !html.contains(r#"<footer class="statusbar">"#)
                 && html.contains("Machine details"),
             "one status strip, no duplicate footer line"
+        );
+    }
+
+    /// The filled CTA keeps desktop density, but the same control must clear the 40px touch floor
+    /// once it is reachable by finger. The phone layer comes last AND repeats the scoped selector,
+    /// otherwise `.local-workspace .final-btn` (higher specificity than `.final-btn`) keeps winning.
+    #[test]
+    fn final_buttons_keep_desktop_density_and_clear_the_phone_touch_floor() {
+        let desktop = rule(FINAL_S5, ".final-btn, .local-workspace .final-btn");
+        assert!(
+            desktop.contains("min-height:32px"),
+            "desktop keeps the compact 32px CTA: {desktop}"
+        );
+        assert!(
+            desktop.contains("background:var(--ink)") && desktop.contains("color:var(--panel)"),
+            "the phone override must not repaint the S5 ink primary button: {desktop}"
+        );
+        assert!(
+            FINAL_PHONE_APP_BAR.contains("@media (max-width:700px)"),
+            "the touch floor is phone-only"
+        );
+        let phone = rule(
+            FINAL_PHONE_APP_BAR,
+            ".final-btn, .local-workspace .final-btn, .ops-mode, .local-mobile-menu nav a, .workspace-session-form button",
+        );
+        assert!(
+            phone.contains("min-height:44px"),
+            "the scoped selector must beat the 32px base rule: {phone}"
         );
     }
 
@@ -4293,23 +4349,45 @@ mod final_view_tests {
 
     #[test]
     fn four_views_are_server_selected_and_legacy_names_resolve() {
+        // The four first-class destinations are Overview, Activity (a preset of the same feed),
+        // Terminal and Machine. Legacy names still resolve to the documented pane, never to a
+        // second nav destination; unknown names land on Overview.
         assert_eq!(final_view(None), "overview");
+        assert_eq!(final_view(Some("overview")), "overview");
+        assert_eq!(final_view(Some("activity")), "activity");
+        assert_eq!(final_view(Some("activity-all")), "activity");
         assert_eq!(final_view(Some("work")), "work");
-        assert_eq!(final_view(Some("activity")), "work");
+        assert_eq!(final_view(Some("history")), "work");
         assert_eq!(final_view(Some("live")), "live");
+        assert_eq!(final_view(Some("terminal")), "live");
+        assert_eq!(final_view(Some("machine")), "machine");
         assert_eq!(final_view(Some("machine-details")), "machine");
+        assert_eq!(final_view(Some("settings")), "machine");
         assert_eq!(final_view(Some("nonsense")), "overview");
-        for view in ["overview", "work", "live", "machine"] {
+        for view in ["overview", "activity", "live", "machine"] {
             let html = page_with_view(&empty_facts(), None, Some(view), "test-boot").into_string();
             assert!(
                 html.contains(&format!("data-machine-view=\"{view}\"")),
-                "{view}"
+                "{view} is a rail destination"
             );
             let pane = format!("class=\"final-view\" data-view-pane=\"{view}\"");
             assert!(html.contains(&pane), "{view} pane is always in the DOM");
+            // The nav and the phone bar each mark exactly one destination on every view. Count
+            // inside the body: the head carries the stylesheet, whose selectors name these tokens.
+            let body = html.split_once("<body").unwrap().1;
+            assert_eq!(
+                body.matches("aria-current=\"page\"").count(),
+                2,
+                "one current per rendered route nav surface"
+            );
+            assert_eq!(
+                body.matches("data-active-view=\"true\"").count(),
+                1,
+                "one active phone-bar destination"
+            );
         }
         // `?session=` still selects a terminal session and is preserved on every view link.
-        let html = page_with_view(&empty_facts(), Some("session-1"), Some("work"), "test-boot")
+        let html = page_with_view(&empty_facts(), Some("session-1"), Some("live"), "test-boot")
             .into_string();
         assert!(
             html.contains("session=session-1"),
@@ -4351,16 +4429,14 @@ mod final_view_tests {
     fn overview_has_one_primary_call_to_action() {
         let html =
             page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
-        assert_eq!(
-            html.matches("Open Live view").count(),
-            1,
-            "no duplicate CTA"
-        );
-        // Statuses live in the ops-status strip; only real action items remain in this card.
-        assert!(html.contains("Action items"));
-        assert!(!html.contains("Needs your attention"));
-        assert!(html.contains("ops-status-attention"));
+        // One primary action in the empty-state card, not the retired "Open Live view" copy.
+        assert_eq!(html.matches("Open Terminal").count(), 1, "no duplicate CTA");
+        // One status strip and two real attention rows, not a second status line or action list.
+        assert!(html.contains("Needs your attention"));
+        assert!(html.contains("ops-status"));
+        assert!(!html.contains("Action items"));
         assert!(html.contains("What's running now"));
+        assert!(html.contains("No call has been recorded on this machine yet."));
         assert_eq!(html.matches("<h1").count(), 1);
     }
 
@@ -4389,39 +4465,44 @@ mod final_view_tests {
     fn sidebar_is_flat_and_machine_card_is_not_a_link() {
         let html =
             page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
-        let nav = html
-            .split("aria-label=\"Local navigation\"")
+        // One flat rail: four real destinations, one current route, no second "Workspace views"
+        // nav and no machine identity card pretending to be a link.
+        let aside = html
+            .split("<aside class=\"local-sidebar\"")
             .nth(1)
-            .unwrap()
+            .expect("the single flat sidebar")
+            .split("</aside>")
+            .next()
+            .unwrap();
+        assert_eq!(aside.matches("data-machine-view=\"").count(), 4);
+        assert_eq!(aside.matches("aria-current=\"page\"").count(), 1);
+        for (view, href) in [
+            ("overview", "href=\"/panel\""),
+            ("activity", "href=\"/activity\""),
+            ("live", "href=\"/panel?view=live\""),
+            ("machine", "href=\"/panel?view=machine#machine-details\""),
+        ] {
+            assert!(
+                aside.contains(href),
+                "{view} is a sibling destination with its real route"
+            );
+            assert!(aside.contains(&format!("data-machine-view=\"{view}\"")));
+        }
+        assert!(!html.contains("aria-label=\"Workspace views\""));
+        assert!(!html.contains("class=\"final-machine-card\""));
+        assert!(!aside.contains("data-machine-view=\"this-machine\""));
+        // Machine details is reached from the rail/phone bar, not a card: the one phone bar is
+        // still present and carries the same four destinations with one active selection.
+        let bar = html
+            .split("class=\"local-tabbar\"")
+            .nth(1)
+            .expect("mobile four-tab bar exists")
             .split("</nav>")
             .next()
             .unwrap();
-        assert!(
-            nav.contains("href=\"/panel\"") && nav.contains("href=\"/activity\""),
-            "the two device routes are sibling nav rows"
-        );
-        assert!(
-            !nav.contains("data-machine-view=\"this-machine\""),
-            "the machine is not a sibling view row"
-        );
-        let view_nav = html
-            .split("aria-label=\"Workspace views\"")
-            .nth(1)
-            .unwrap()
-            .split("</nav>")
-            .next()
-            .unwrap();
-        assert!(view_nav.contains("data-machine-view=\"overview\""));
-        assert!(view_nav.contains("data-machine-view=\"machine\""));
-        let card = html
-            .split("class=\"final-machine-card\"")
-            .nth(1)
-            .unwrap()
-            .split("</div>")
-            .next()
-            .unwrap();
-        assert!(!card.contains("<a "), "the machine card is not a link");
-        assert!(html.contains("local-tabbar"), "mobile four-tab bar exists");
+        assert_eq!(bar.matches("data-machine-view=\"").count(), 4);
+        assert_eq!(bar.matches("data-active-view=\"true\"").count(), 1);
+        assert_eq!(bar.matches("aria-current=\"page\"").count(), 0);
     }
 
     #[test]
@@ -4572,14 +4653,21 @@ mod final_view_tests {
 
     #[test]
     fn polish_p1_summary_copy_matches_the_counts_it_renders() {
+        // The Overview strip must print the projection's own call count, and the empty-state
+        // sentence must appear exactly when that count is zero — never a stale "5" or a
+        // contradictory "no call" beside a populated count.
+        let expected = panel_workspace::project(&facts(), None, 20, "test-boot")
+            .counts
+            .calls;
         let populated = page_with_view(&facts(), None, Some("overview"), "test-boot").into_string();
         assert!(
-            populated.contains(">5 recorded<"),
-            "the strip counts the five recorded calls"
+            populated.contains(&format!(">{expected} recorded</p>")),
+            "the strip counts the projected calls: {expected}"
         );
-        assert!(
-            !populated.contains("No call has been recorded on this machine yet."),
-            "a non-empty count must not claim the machine is empty"
+        assert_eq!(
+            populated.contains("No call has been recorded on this machine yet."),
+            expected == 0,
+            "the empty-state claim must match the projected count"
         );
         let empty =
             page_with_view(&empty_facts(), None, Some("overview"), "test-boot").into_string();
@@ -4712,13 +4800,17 @@ mod final_view_tests {
     fn p2_machine_details_use_plain_language_and_keep_raw_facts_in_copy() {
         let html = page_with_view(&facts(), None, Some("machine"), "test-boot").into_string();
         let visible = visible_page(&html);
+        // The machine pane names plain destinations and artifacts, not raw audit field names.
+        for plain in [
+            "<dt>MCP endpoint</dt>",
+            "<dt>Install token</dt>",
+            "<dt>Read it</dt>",
+        ] {
+            assert!(visible.contains(plain), "{plain} is a plain row label");
+        }
         assert!(
-            visible.contains("<dt>Process</dt>"),
-            "the row label is plain"
-        );
-        assert!(
-            visible.contains(">Running</dd>"),
-            "the process value is plain"
+            visible.contains("<dt>Console</dt>") && visible.contains("console.example.test"),
+            "the linked console is named plainly, without raw audit keys"
         );
         for raw in ["pid 4242", "lastVerdict", "repairOffset"] {
             assert!(!visible.contains(raw), "{raw} must not be product-visible");

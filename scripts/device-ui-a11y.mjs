@@ -211,7 +211,10 @@ export function captureDeviceUiSnapshot(options = {}) {
       pageTokens: document.querySelectorAll('[aria-current="page"]').length,
       routeNavCurrents: [...document.querySelectorAll('nav.local-nav')].filter(visible)
         .map(n => n.querySelectorAll('[aria-current="page"]').length),
-      viewNavCurrents: document.querySelectorAll('.final-nav [aria-current="page"], .local-tabbar [aria-current="page"]').length,
+      // The old view tabs are not routes; the phone app bar IS a rendered route nav and owns the
+      // single page token at that breakpoint, so its current marker is reported separately.
+      viewNavCurrents: document.querySelectorAll('.final-nav [aria-current="page"]').length,
+      appBarCurrents: document.querySelectorAll('.local-tabbar [aria-current="page"]').length,
       versionSites: versionNodes.length,
       // R10-365: the version token appears exactly once, in the Overview version tile. The
       // Machine details section carries build/install/pack facts but no second copy of it.
@@ -447,6 +450,7 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
   const strings = v => Array.isArray(v) && v.every(str);
   const opsShape = ops && object(ops)
     && int(ops.pageTokens) && int(ops.viewNavCurrents) && int(ops.versionSites) && int(ops.artifacts)
+    && (ops.appBarCurrents === undefined || int(ops.appBarCurrents))
     && Array.isArray(ops.routeNavCurrents) && ops.routeNavCurrents.every(int)
     && bool(ops.versionInOverviewTile) && bool(ops.versionDuplicatedInMachine)
     && strings(ops.emptyKeys) && strings(ops.cardKinds) && strings(ops.attentionActions)
@@ -465,8 +469,22 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
       'screen_op', 'file_op', 'release_ci', 'approval', 'decision'];
     metrics.ops = { pageTokens: ops.pageTokens, versionSites: ops.versionSites,
       emptyKeys: ops.emptyKeys.length, cardKinds: ops.cardKinds.length, artifacts: ops.artifacts };
-    if (ops.pageTokens !== 1 || ops.routeNavCurrents.some(n => n !== 1)) fail('ops-current-route', 'Exactly one current-page marker per document, owned by the rendered route nav');
+    const appBarVisible = ops.appBarLabels.length > 0;
+    const routeCurrents = ops.routeNavCurrents || [];
+    if (ops.pageTokens !== 1 || (!appBarVisible && routeCurrents.some(n => n !== 1))
+      || (appBarVisible && routeCurrents.some(n => n > 1))) {
+      fail('ops-current-route', 'Exactly one current-page marker per document, at most one per rendered nav');
+    }
     if (ops.viewNavCurrents !== 0) fail('ops-view-current', 'View and session selection are data attributes, not a second aria-current="page"');
+    // The phone bar is a real route nav. Its visible destination — or an opened disclosure — owns
+    // the one page token at that breakpoint; a CLOSED disclosure never does. Fixtures without a
+    // rendered bar (desktop, legacy two-route documents) must report no bar token at all.
+    if (appBarVisible) {
+      const visibleCurrents = ops.appBarCurrents + routeCurrents.reduce((sum, n) => sum + n, 0);
+      if (visibleCurrents !== 1) fail('ops-app-bar-current', 'Exactly one visible current-page marker at phone widths');
+    } else if (ops.appBarCurrents !== undefined && ops.appBarCurrents !== 0) {
+      fail('ops-app-bar-current', 'A hidden app bar may not carry a current-page marker');
+    }
     // A Terminal/Machine view hides the Overview pane, so the version token is legitimately absent
     // there; it is never more than one site, never outside the tile and never in Machine details.
     if (ops.versionSites > 1 || (ops.versionSites === 1 && !ops.versionInOverviewTile) || ops.versionDuplicatedInMachine) fail('ops-version-once', 'Version appears at most once, in the Overview tile, and never in Machine details');
@@ -503,9 +521,19 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
     && links.filter(l => l.path === '/activity').length === 1;
   const legacyRoutes = links => links.length === 2
     && ['/panel', '/activity'].every(path => links.filter(l => l.path === path).length === 1);
-  const routesValid = links => (panelRoutes(links) || legacyRoutes(links))
-    && links.every(l => l.named && l.keyboard) && links.filter(l => l.current).length === 1
+  const routeShapeValid = links => (panelRoutes(links) || legacyRoutes(links))
+    && links.every(l => l.named && l.keyboard);
+  const routesValid = links => routeShapeValid(links) && links.filter(l => l.current).length === 1
     && (options.expectedRoute === undefined || links.some(l => l.path === options.expectedRoute && l.current));
+  // At phone widths the rendered app bar owns the single page token. Its disclosure — open or
+  // closed — still has to name both real routes (including the expected one) but may not claim a
+  // second current marker. Documents without a rendered bar keep the original one-current rule.
+  const appBarOwnsCurrent = !!opsShape && !!ops && ops.appBarLabels.length > 0;
+  const menuRoutesValid = (links, open) => appBarOwnsCurrent
+    ? routeShapeValid(links)
+      && (open ? links.filter(l => l.current).length <= 1 : links.every(l => !l.current))
+      && (options.expectedRoute === undefined || links.some(l => l.path === options.expectedRoute))
+    : routesValid(links);
   const independentlyAvailable = v => Object.values(v).every(Boolean);
   // The approved phone layout hides a CLOSED native menu's owned nav with `display:none` so its
   // two route links cannot be phantom hit targets under the sticky header (panel.rs
@@ -518,11 +546,14 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
   const menusValid = s.navigationMenus.length <= 1 && s.navigationMenus.every(m =>
     m.ownsNav && m.summaryVisible && m.summaryNamed && m.summaryKeyboard && m.summaryHeight >= 32
     && m.ownedNavigation && m.ownedNavigation.named && availabilityFor(m, m.ownedNavigation.availability)
-    && routesValid(m.ownedNavigation.links)
+    && menuRoutesValid(m.ownedNavigation.links, m.open)
     && m.ownedNavigation.links.every(l => availabilityFor(m, l.availability) && l.visible === m.open));
+  const renderedRoutesValid = nav => appBarOwnsCurrent && nav.kind === 'mobile'
+    ? menuRoutesValid(nav.links, true)
+    : routesValid(nav.links);
   const visibleNavigation = s.nav.length === 1 && s.nav[0].named
     && s.nav[0].kind === (s.navigationMenus.length ? 'mobile' : 'desktop')
-    && routesValid(s.nav[0].links) && s.nav[0].links.every(l => l.visible);
+    && renderedRoutesValid(s.nav[0]) && s.nav[0].links.every(l => l.visible);
   const closedNativeMenu = s.nav.length === 0 && s.navigationMenus.length === 1 && !s.navigationMenus[0].open;
   const consistentMenu = s.navigationMenus.length === 0 || s.navigationMenus[0].open === (s.nav.length > 0);
   metrics.navigationMode = visibleNavigation ? 'visible' : closedNativeMenu && menusValid ? 'closed-native-menu' : 'unavailable';
