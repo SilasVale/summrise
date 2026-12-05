@@ -18,13 +18,34 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.42 (2026-12-05) — PUBLISHED
+
+The first release whose tag tree carries M0 T1–T6 (AI-Ops event / timeline / typed cards / panel
+parity) and M1 T1–T2 (frame channel / viewport / takeover), both behind `SUMMRISE_OPS_STREAM` and
+**default off**. Browse P1, update-delivered managed pack (plan B), panel/a11y gates and the finalize
+authority precheck are in the tag tree. Finalize ran once, cleanly, with no Refusal. The honest
+deployment record — including a **FAILED** real-device pack-delivery-on-update test on 84T, whose
+post-swap fix is queued for 2.0.43 — is in the
+[2.0.42 release notes](release-notes-2026-12-05-2.0.42.md).
+
+| item | value |
+|---|---|
+| source / tag | `main` `be3b2697ae81b0bf76f68648e8304fdd1d430153`; annotated `v2.0.42` object `619ceb11964f370cbd9372188e676a33684937a2` → peeled `be3b2697` |
+| CI / installer | `47439722773` (attempt 1 success) / `47441671747` (attempt 1 success, pack-carrying setup `187,174,165` B) |
+| draft / release | `469818338`, 16/16 assets; setup sha `b3f89023…`; device exe `c6bef671…`; console exe `445c8bea…` |
+| finalize | `release-2.0.42-finalize.md`: `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last=true`; one draft + one finalize, no Refusal |
+| public pointer | `2.0.42`, 605 B, sha256 `4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a` (previous 2.0.41 `3cc8539f…`); 16/16 leaves verified |
+| deployment / verdict | console 9VH92BJ on 2.0.42 (`.bak-2.0.41`), both devices 2.0.42 / previous 2.0.41; 9VH sha-match/no-redownload PASS; **84T pack-delivery-on-update real test FAIL** (valid 2.0.41→2.0.42 transition, pack moved aside before update, not reinstalled; old pack restored). Post-release **5 PASS / 0 FAIL / 1 UNVERIFIED** |
+| post-tag backlog | pack post-swap fix, M1-T4 frame publisher + hot-spin fix, xterm v5 `setOption` fix, panel Overview/IA cleanup — all unreleased, for 2.0.43 |
+
 ## Release 2.0.41 (2026-12-04) — PUBLISHED
 
 A fresh cycle on frozen green main after the 2.0.40 pack-recovery work: browse P1, update-delivered
 managed pack (plan B), panel 390/menu fixes, a11y gates, finalize authority precheck, Forward B1/B2
 and the rebuilt console dist landed in the tag tree. Finalize succeeded after a fully documented,
 Lead-authorized recovery chain. Full record, including the one unverified item, is in the
-[2.0.41 release notes](release-notes-2026-12-04-2.0.41.md).
+[2.0.41 release notes](release-notes-2026-12-04-2.0.41.md). Its deferred pack-delivery test was
+retried in 2.0.42 and **failed**; see [2.0.42 release notes](release-notes-2026-12-05-2.0.42.md).
 
 | item | value |
 |---|---|

@@ -4,6 +4,8 @@
 `origin/main` = **`67b7af8e9e3a8db19bf87d6ac4ef8d7ea0b34d86`**（annotated `v2.0.41` tag object
 `9793dcf6726938f6d48507f82c4fc8395b0f9a49` → `67b7af8e`）。失败/阻断历史均保留；本版是
 v2.0.38/2.0.39 失败与 v2.0.40 受管包操作恢复之后的新 cycle，未重写任何 tag 或历史。
+本版 §4 中 deferred to 2.0.42 的 pack-delivery-on-update 项已在 2.0.42 有效重测并 **FAIL**，
+后续修复面向 2.0.43；见 [2.0.42 发布记录](release-notes-2026-12-05-2.0.42.md)。
 
 ## 1. 发布事实（实测）
 
