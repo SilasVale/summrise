@@ -675,6 +675,83 @@ impl ScreencastParams {
     }
 }
 
+/// One CDP-produced frame, copied out of the browser capability so the wire mapping stays pure and
+/// testable without a browser. `data` is the base64 JPEG CDP put on `Page.screencastFrame`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceFrame {
+    pub data: String,
+    pub w: u32,
+    pub h: u32,
+    pub at_ms: u64,
+}
+
+impl DeviceFrame {
+    pub fn from_cast(cast: &crate::capabilities::browser::CastFrame) -> Self {
+        Self {
+            data: cast.data.clone(),
+            w: cast.width as u32,
+            h: cast.height as u32,
+            at_ms: cast.at_ms,
+        }
+    }
+}
+
+/// The device's publisher: assigns `seq`/`gen` and suppresses duplicate CDP deliveries. A `cast`
+/// reader hands back its *newest* frame, so a slow loop would otherwise emit the same bytes twice.
+#[derive(Debug)]
+pub struct FramePublisher {
+    gen: u64,
+    next_seq: u64,
+    last: Option<(u64, String)>,
+}
+
+impl FramePublisher {
+    pub fn new(gen: u64) -> Self {
+        Self {
+            gen,
+            next_seq: 0,
+            last: None,
+        }
+    }
+
+    pub fn gen(&self) -> u64 {
+        self.gen
+    }
+
+    /// A target switch changes `gen`: late frames from the old target are never delivered, and a
+    /// keyframe is requested from the new one before the first publish.
+    pub fn switch_target(&mut self, gen: u64) {
+        self.gen = gen;
+        self.next_seq = 0;
+        self.last = None;
+    }
+
+    /// Map one device frame onto the exact `ops.frames.v1` envelope. `None` means the frame was a
+    /// repeat of the last one, which is not a new frame and must not count toward measured fps.
+    pub fn push(&mut self, frame: &DeviceFrame) -> Option<Value> {
+        let key = (frame.at_ms, frame.data.clone());
+        if self.last.as_ref() == Some(&key) {
+            return None;
+        }
+        self.last = Some(key);
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let fields = FrameFields {
+            frame_id: format!("dev:{}:{}", self.gen, seq),
+            ts: frame.at_ms,
+            seq,
+            keyframe: true, // a JPEG from a screencast is an I-frame
+            gen: self.gen,
+            w: frame.w,
+            h: frame.h,
+            codec: FallbackTier::WsJpeg.codec(),
+            bytes: frame.data.len(),
+            data: frame.data.clone(),
+        };
+        Some(FrameEnvelope::new(fields, FallbackTier::WsJpeg, None, None).into_value())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -903,5 +980,60 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn publisher_emits_the_v1_contract_and_suppresses_duplicate_cast_frames() {
+        let mut publisher = FramePublisher::new(7);
+        let first = DeviceFrame {
+            data: "QUJD".to_owned(),
+            w: 390,
+            h: 844,
+            at_ms: 1_700_000_000_123,
+        };
+        let message = publisher.push(&first).expect("a new frame is published");
+        assert_eq!(message["frame"]["frame_id"], "dev:7:0");
+        assert_eq!(message["frame"]["seq"], 0);
+        assert_eq!(message["frame"]["gen"], 7);
+        assert_eq!(message["frame"]["ts"], first.at_ms);
+        assert_eq!(message["frame"]["w"], 390);
+        assert_eq!(message["frame"]["h"], 844);
+        assert_eq!(message["frame"]["codec"], "jpeg");
+        assert_eq!(message["frame"]["bytes"], 4);
+        assert_eq!(message["frame"]["data"], "QUJD");
+        assert_eq!(message["transport"], "ws-jpeg");
+        assert_eq!(message["label"], "live · WS JPEG");
+        assert!(message.get("gap").is_none());
+
+        // The cast reader hands back its newest frame; an unchanged frame is not a new fps sample.
+        assert_eq!(publisher.push(&first), None);
+        let second = DeviceFrame {
+            at_ms: first.at_ms + 40,
+            ..first.clone()
+        };
+        let next = publisher
+            .push(&second)
+            .expect("a changed frame is published");
+        assert_eq!(next["frame"]["seq"], 1);
+        assert_eq!(next["frame"]["frame_id"], "dev:7:1");
+    }
+
+    #[test]
+    fn switching_target_resets_seq_and_generation() {
+        let mut publisher = FramePublisher::new(1);
+        let frame = DeviceFrame {
+            data: "AAAA".to_owned(),
+            w: 1280,
+            h: 800,
+            at_ms: 1_700_000_000_000,
+        };
+        assert!(publisher.push(&frame).is_some());
+        publisher.switch_target(2);
+        let next = publisher
+            .push(&frame)
+            .expect("the new target publishes again");
+        assert_eq!(next["frame"]["gen"], 2);
+        assert_eq!(next["frame"]["seq"], 0);
+        assert_eq!(next["frame"]["frame_id"], "dev:2:0");
     }
 }

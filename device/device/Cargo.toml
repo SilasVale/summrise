@@ -22,7 +22,8 @@ cap-std = "4.0.3"
 # The helper's per-boot token is OS randomness, like the console's session tokens. `rand_core` with
 # the `getrandom` feature is the same choice the console made, for the same reason.
 rand_core = { version = "0.6", features = ["getrandom"] }
-axum = "0.7"
+# `ws` carries the device-side `/ops/frames` publisher the console relay dials (M1-T4).
+axum = { version = "0.7", features = ["ws"] }
 ed25519-dalek = "2"
 # The one new dependency of the downloader. A hand-rolled HTTPS client would be a TLS verifier
 # written from scratch; `reqwest` with `rustls-tls` and no default features is a verified TLS stack

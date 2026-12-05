@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Form, Query, RawQuery, State};
+use axum::extract::ws::Message;
+use axum::extract::{ConnectInfo, Form, Query, RawQuery, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -29,6 +30,7 @@ use summrise_core::{
 use summrise_core::Goal;
 
 use crate::activity;
+use crate::browse::ops_frames;
 use crate::capabilities::{self, browser, files, terminal};
 use crate::config::{Config, Release};
 use crate::files_baseline::{diff_text, Baselines, DiffError};
@@ -242,6 +244,10 @@ fn router_with_browser(
         // same loopback + panel-token gate as the transcript, and neither changes a legacy answer.
         .route("/journal/read", get(journal_read_api))
         .route("/ops/frame", get(ops_frame))
+        // M1-T4: the real frame plane. `ops_frame` above keeps its M0 E6 answer; this WS route is
+        // the device→console publisher (and the loopback viewer's) and stays 503 while the flag is
+        // off. The CDP screencast is `browser.cast`, which already drives `Page.startScreencast`.
+        .route("/ops/frames", get(ops_frames_ws))
         // The rendered page has no script for enrollment, so the form posts here. The redirect
         // carries the outcome; the page renders it as a banner on the next GET.
         .route("/panel/enroll", post(enroll_from_panel_form))
@@ -871,6 +877,17 @@ fn ops_stream_enabled() -> bool {
     ops_stream_from(std::env::var("SUMMRISE_OPS_STREAM").ok().as_deref())
 }
 
+/// The frame plane opens on every enabled rollout stage (`local` is the stage that adds
+/// `/ops/frames`; §10). The legacy wire-shape gate above deliberately stays literal-`on` only, so
+/// this separate decision never changes a pre-M0 byte on `/api/activity`.
+fn ops_frames_enabled() -> bool {
+    ops_frames_enabled_for(std::env::var("SUMMRISE_OPS_STREAM").ok().as_deref())
+}
+
+fn ops_frames_enabled_for(value: Option<&str>) -> bool {
+    matches!(value, Some("on" | "local" | "relay"))
+}
+
 /// The wire page mirrors `ActivityPage`'s declaration order exactly, so the `off` answer is the
 /// same byte string the route produced before M0 — not merely the same JSON with sorted keys.
 #[derive(Serialize)]
@@ -1064,6 +1081,105 @@ async fn ops_frame(
             "{code} {label}: the ops frame channel opens in M1, not in M0"
         )),
     )
+}
+
+#[derive(Debug, Deserialize)]
+struct OpsFramesParams {
+    target: Option<String>,
+    mode: Option<String>,
+}
+
+/// `GET /ops/frames` — the device half of the M1-T4 publisher chain. Loopback + this boot's panel
+/// token, like every other device-local read; a viewer without either is refused before the flag is
+/// even consulted. When the flag is off the route keeps the exact 503/`ops_disabled` semantics the
+/// console gate uses, so flipping it on is the only way any frame leaves the device.
+async fn ops_frames_ws(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(params): Query<OpsFramesParams>,
+    upgrade: Option<WebSocketUpgrade>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+    }
+    if !ops_frames_enabled() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ops_disabled",
+            Some("the ops frame channel is off".to_owned()),
+        );
+    }
+    let Some(target) = params.target.as_deref().filter(|target| !target.is_empty()) else {
+        return error_response(StatusCode::BAD_REQUEST, "target_required", None);
+    };
+    if params.mode.as_deref().is_some_and(|mode| mode != "live") {
+        return error_response(StatusCode::BAD_REQUEST, "unsupported_mode", None);
+    }
+    let Some(upgrade) = upgrade else {
+        return error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "upgrade_required",
+            Some("the frame channel is WebSocket-only".to_owned()),
+        );
+    };
+    let target = target.to_owned();
+    upgrade
+        .protocols(["ops.frames.v1"])
+        .on_upgrade(move |mut socket| async move {
+            // `browser.cast` owns the one CDP `Page.startScreencast` per target; this loop only
+            // publishes its frames, never a second encoder. A repeat of the newest frame is dropped
+            // so the fps an operator reads is the frames actually produced, not poll duplicates.
+            let mut publisher = ops_frames::FramePublisher::new(1);
+            loop {
+                tokio::select! {
+                    incoming = socket.recv() => match incoming {
+                        Some(Ok(Message::Text(text))) => {
+                            let value = serde_json::from_str::<serde_json::Value>(text.as_str())
+                                .unwrap_or(serde_json::Value::Null);
+                            let control = if value.get("keyframe") == Some(&serde_json::json!(true)) {
+                                Some("keyframe")
+                            } else if value.get("pause").is_some() {
+                                Some("pause")
+                            } else {
+                                value.get("target").and_then(serde_json::Value::as_str).map(|_| "target")
+                            };
+                            if let Some(control) = control {
+                                // A keyframe request is acknowledged; CDP's next emitted JPEG is an
+                                // I-frame. No control echo is published into the frame stream: that
+                                // echo was the observed `relay_rejected/frame_malformed`.
+                                let ack = serde_json::json!({ "control": control, "applied": true });
+                                if socket.send(Message::Text(ack.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None => break,
+                        _ => {}
+                    },
+                    cast = app.browser.cast(&target) => match cast {
+                        Ok(frame) => {
+                            let device_frame = ops_frames::DeviceFrame::from_cast(&frame);
+                            if let Some(value) = publisher.push(&device_frame) {
+                                if socket.send(Message::Text(value.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            // A missing pack or a dead browser is an E6 empty state, not silence.
+                            let e6 = ops_frames::FrameEnvelope::e6().into_value();
+                            let _ = socket.send(Message::Text(e6.to_string())).await;
+                            break;
+                        }
+                    },
+                }
+            }
+        })
+        .into_response()
 }
 
 /// `GET /api/panel/workspace?session=<id|machine>&limit=<n>`: the AI workspace's JSON projection.
@@ -13306,5 +13422,57 @@ mod tests {
         assert!(body["detail"]
             .as_str()
             .is_some_and(|detail| detail.contains("no-managed-chrome")));
+    }
+
+    #[test]
+    fn the_frame_plane_opens_on_every_rollout_stage_but_not_when_off() {
+        for value in ["on", "local", "relay"] {
+            assert!(
+                ops_frames_enabled_for(Some(value)),
+                "{value} must open frames"
+            );
+        }
+        for value in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("OFF"),
+            Some("shadow"),
+            Some("1"),
+        ] {
+            assert!(!ops_frames_enabled_for(value), "{value:?} must stay off");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ops_frames_route_is_503_when_the_flag_is_off_and_open_when_local() {
+        let _guard = OPS_ENV_LOCK.lock().await;
+        let fixture = fixture("ops-frames-route", None);
+        let client = client();
+        let server = PanelServer::start(fixture.app()).await;
+        let token = served_token(&client, &server).await;
+
+        std::env::set_var("SUMMRISE_OPS_STREAM", "off");
+        let off = client
+            .get(format!("{}/ops/frames?target=t1", server.base_url))
+            .header("x-summrise-panel", &token)
+            .send()
+            .await
+            .expect("the route is registered");
+        assert_eq!(off.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = serde_json::from_str(&off.text().await.unwrap()).unwrap();
+        assert_eq!(body["error"], json!("ops_disabled"));
+
+        std::env::set_var("SUMMRISE_OPS_STREAM", "local");
+        let on = client
+            .get(format!("{}/ops/frames?target=t1", server.base_url))
+            .header("x-summrise-panel", &token)
+            .send()
+            .await
+            .expect("the route dispatches");
+        assert_eq!(on.status(), StatusCode::NOT_IMPLEMENTED);
+        let body: Value = serde_json::from_str(&on.text().await.unwrap()).unwrap();
+        assert_eq!(body["error"], json!("upgrade_required"));
+        std::env::remove_var("SUMMRISE_OPS_STREAM");
     }
 }

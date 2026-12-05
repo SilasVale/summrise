@@ -1,10 +1,16 @@
-//! `GET /ops/frames` — M1-T1's capability-gated WebSocket relay for the frame plane.
+//! `GET /ops/frames` — M1-T4's capability-gated WebSocket relay for the frame plane.
 //!
 //! The route is already registered by M0-T4 (`http.rs` is never reopened): it delegates here. The
 //! frame plane is separate from the event plane so high-rate pixels cannot starve approvals
 //! (backend §3). Every decision is checked against the `/ops` capability namespace and audited by
 //! the M0-T4 middleware before this handler runs; the pure [`gate`] check is repeated here as a
 //! second line of defence and is what the tests exercise directly.
+//!
+//! M1-T1 only built the subscriber side; this module now also owns the upstream feed: the console
+//! dials the device's `ws://…/ops/frames` (capability token on the handshake), validates every
+//! incoming message against the v1 contract and publishes it into one bounded hub. The relay never
+//! diagnoses its own control echo as a device frame — that was the observed
+//! `relay_rejected/frame_malformed`.
 //!
 //! Wire contract (master §6 / backend §11) is a JSON text frame:
 //! `{"frame":{frame_id,ts,seq,keyframe,gen,w,h,codec,bytes,data},"transport",...,"label",...}`
@@ -14,16 +20,21 @@
 
 #![allow(dead_code)] // The upstream device feed is attached by the M1 wiring, not by this module.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use axum::extract::ws::Message;
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
 use super::super::AppState;
 use super::capability::{self, Refusal};
@@ -172,6 +183,53 @@ pub(crate) fn relay_frame(viewer: &Viewer, message: &Value) -> Result<Value, Fra
     Ok(out)
 }
 
+/// The v1 envelope is a tagged union. Classify before validating: a control ack, a `gap` or an
+/// `empty_state` is NOT a frame, and treating it as one is exactly what produced the real-device
+/// `gap{reason:"relay_rejected",detail:"frame_malformed"}` after a `{"keyframe":true}` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WireKind {
+    Frame,
+    Gap,
+    EmptyState,
+    Control,
+    Malformed(&'static str),
+}
+
+pub(crate) fn classify(value: &Value) -> WireKind {
+    if value.get("empty_state").is_some() {
+        return WireKind::EmptyState;
+    }
+    if value.get("gap").is_some() {
+        return WireKind::Gap;
+    }
+    if value.get("frame").is_some() {
+        return WireKind::Frame;
+    }
+    if value.get("control").is_some() || value.get("applied").is_some() {
+        return WireKind::Control;
+    }
+    WireKind::Malformed("envelope")
+}
+
+/// One decision for both the upstream feed and the viewer socket. `None` means "deliberately not a
+/// frame": pass nothing to the hub and emit no gap. Explicit gaps and E6 states pass through
+/// verbatim; only a genuine frame goes through the schema gate and per-viewer redaction.
+pub(crate) fn relay_message(
+    viewer: &Viewer,
+    value: &Value,
+) -> Result<Option<Value>, FrameRejection> {
+    match classify(value) {
+        WireKind::Control => Ok(None),
+        WireKind::Gap | WireKind::EmptyState => Ok(Some(value.clone())),
+        WireKind::Frame => relay_frame(viewer, value).map(Some),
+        WireKind::Malformed(key) => Err(FrameRejection::Malformed(key)),
+    }
+}
+
+pub(crate) fn malformed_gap(rejection: &FrameRejection) -> Value {
+    json!({ "gap": { "reason": "relay_rejected", "detail": rejection.code() } })
+}
+
 /// A polled tier must say so in the label; the UI never labels a 1.5 s poll as live.
 pub(crate) fn is_live_label(label: &str) -> bool {
     !label.starts_with("polled, not live")
@@ -213,6 +271,144 @@ pub(crate) struct FrameParams {
     pub(crate) target: Option<String>,
     pub(crate) mode: Option<String>,
     pub(crate) codec: Option<String>,
+    /// The device's frame endpoint. Relay-internal hops may be plain HTTP/WS; a hop crossing the
+    /// relay must be WSS, which the operator supplies here (`wss://…/ops/frames`).
+    pub(crate) upstream: Option<String>,
+}
+
+/// Why an upstream feed could not be attached. Both cases fail closed: no token, no frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeedError {
+    UpstreamRequired,
+    TokenRequired,
+    Handshake,
+}
+
+impl FeedError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::UpstreamRequired => "upstream_required",
+            Self::TokenRequired => "device_token_required",
+            Self::Handshake => "upstream_unreachable",
+        }
+    }
+}
+
+/// The upstream handshake carries the device capability token as a header, never a URL query (a URL
+/// is logged and cached). The token may be injected by an env/secret on the relay itself.
+pub(crate) const DEVICE_TOKEN_HEADER: &str = "x-summrise-ops-device-token";
+const UPSTREAM_ENV: &str = "SUMMRISE_OPS_FRAME_UPSTREAM";
+const TOKEN_ENV: &str = "SUMMRISE_OPS_DEVICE_TOKEN";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FeedConfig {
+    pub(crate) url: String,
+    pub(crate) token: String,
+}
+
+impl FeedConfig {
+    pub(crate) fn from_params(
+        params: &FrameParams,
+        headers: &HeaderMap,
+    ) -> Result<Self, FeedError> {
+        let upstream_env = std::env::var(UPSTREAM_ENV).ok();
+        let token_env = std::env::var(TOKEN_ENV).ok();
+        let url = params
+            .upstream
+            .as_deref()
+            .or(upstream_env.as_deref())
+            .filter(|url| !url.is_empty())
+            .ok_or(FeedError::UpstreamRequired)?
+            .to_owned();
+        let token = headers
+            .get(DEVICE_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .or(token_env.as_deref().filter(|value| !value.is_empty()))
+            .ok_or(FeedError::TokenRequired)?
+            .to_owned();
+        Ok(Self { url, token })
+    }
+}
+
+static FEED_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Start the single upstream feed for this process. A second viewer never opens a second device
+/// screencast: one CDP stream fans out to all subscribers through the bounded hub.
+pub(crate) fn start_device_feed(config: FeedConfig) {
+    if FEED_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = device_feed(&config).await {
+                let gap = json!({
+                    "gap": { "reason": "relay_rejected", "detail": error.code() }
+                });
+                publish(gap);
+            }
+            // A dropped device stream is retried; the viewers get an explicit gap, never silence.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+}
+
+/// Dial the device frame stream and publish every valid v1 message to the hub. Bounded by the hub's
+/// 256-slot channel; a slow viewer gets `relay_lag` rather than stalling this loop (backend §6).
+pub(crate) async fn device_feed(config: &FeedConfig) -> Result<(), FeedError> {
+    // `into_client_request` mints the Sec-WebSocket-Key/Version a bare `Request::builder` would
+    // omit; the device's axum upgrade rejects a client that leaves them out.
+    let mut request = config
+        .url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| FeedError::Handshake)?;
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+    request.headers_mut().insert(
+        DEVICE_TOKEN_HEADER,
+        config.token.parse().map_err(|_| FeedError::Handshake)?,
+    );
+    // The device's `/ops/frames` uses the same loopback panel-token gate as its other reads; the
+    // console's capability token is that boot's panel token, never a new credential store (§5).
+    request.headers_mut().insert(
+        "x-summrise-panel",
+        config.token.parse().map_err(|_| FeedError::Handshake)?,
+    );
+    let (mut socket, _) = connect_async(request)
+        .await
+        .map_err(|_| FeedError::Handshake)?;
+    while let Some(message) = socket.next().await {
+        let text = match message {
+            Ok(UpstreamMessage::Text(text)) => text,
+            Ok(_) => continue,
+            Err(_) => break,
+        };
+        let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
+            publish(malformed_gap(&FrameRejection::Malformed("json")));
+            continue;
+        };
+        match classify(&value) {
+            // A control echo is not a frame. Dropping it here is the malformed-gap fix.
+            WireKind::Control => continue,
+            WireKind::Gap | WireKind::EmptyState => {
+                publish(value);
+            }
+            WireKind::Frame => match normalize(&value) {
+                Ok(frame) => {
+                    publish(frame);
+                }
+                Err(rejection) => {
+                    publish(malformed_gap(&rejection));
+                }
+            },
+            WireKind::Malformed(key) => {
+                publish(malformed_gap(&FrameRejection::Malformed(key)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The registered GET route. A plain GET keeps the M0 `not_implemented` answer (the frame channel is
@@ -244,100 +440,131 @@ pub(crate) async fn handle(
         }
     }
 
+    // A plain GET keeps M0's explicit `not_implemented` answer even when the upgrade is absent;
+    // only a WebSocket subscriber needs an upstream feed and its device credential.
     let Some(upgrade) = upgrade else {
         return not_implemented(FRAMES_PATH);
     };
-    let viewer_id = viewer.id.clone();
+    // Fail closed on the upstream credential before opening a viewer socket: a viewer without a
+    // device token must not appear to be live while the hub has no feed behind it.
+    let feed = match FeedConfig::from_params(&params, &headers) {
+        Ok(feed) => feed,
+        Err(error) => {
+            return (
+                match error {
+                    FeedError::TokenRequired => StatusCode::FORBIDDEN,
+                    _ => StatusCode::BAD_REQUEST,
+                },
+                Json(json!({ "error": error.code(), "required": DEVICE_TOKEN_HEADER })),
+            )
+                .into_response();
+        }
+    };
 
-    upgrade.protocols([PROTOCOL]).on_upgrade(move |mut socket| async move {
-        let mut incoming = hub().subscribe();
-        let hello = json!({
-            "hello": {
-                "route": FRAMES_PATH,
-                "viewer": viewer_id,
-                "redacted": viewer.redacted(),
-                "queued": FRAME_SUBSCRIBER_CAPACITY,
-                "target": params.target,
-                "protocol": PROTOCOL,
-            }
-        });
-        if socket.send(Message::Text(hello.to_string())).await.is_err() {
-            return;
+    // One device screencast for every viewer: the hub fans one upstream feed out to N subscribers.
+    start_device_feed(feed);
+    upgrade
+        .protocols([PROTOCOL])
+        .on_upgrade(move |socket| serve_viewer_socket(socket, viewer, params))
+}
+
+/// Per-viewer socket loop. Split out of the handler so the whole device-feed → hub → WS-client path
+/// is unit-testable without constructing the console's full `AppState`.
+pub(crate) async fn serve_viewer_socket(
+    mut socket: axum::extract::ws::WebSocket,
+    viewer: Viewer,
+    params: FrameParams,
+) {
+    let mut incoming = hub().subscribe();
+    let viewer_id = viewer.id.clone();
+    let hello = json!({
+        "hello": {
+            "route": FRAMES_PATH,
+            "viewer": viewer_id,
+            "redacted": viewer.redacted(),
+            "queued": FRAME_SUBSCRIBER_CAPACITY,
+            "target": params.target,
+            "protocol": PROTOCOL,
         }
-        let mut paused = false;
-        loop {
-            tokio::select! {
-                next = incoming.recv() => match next {
-                    Ok(value) => {
-                        if value.get("empty_state").is_some() {
-                            if socket.send(Message::Text(value.to_string())).await.is_err() {
+    });
+    if socket.send(Message::Text(hello.to_string())).await.is_err() {
+        return;
+    }
+    let mut paused = false;
+    loop {
+        tokio::select! {
+            next = incoming.recv() => match next {
+                Ok(value) => {
+                    if value.get("empty_state").is_some() {
+                        if socket.send(Message::Text(value.to_string())).await.is_err() {
+                            break;
+                        }
+                        break; // E6: hand the UI the empty state, then close cleanly.
+                    }
+                    if paused {
+                        continue;
+                    }
+                    match relay_message(&viewer, &value) {
+                        Ok(Some(frame)) => {
+                            if socket.send(Message::Text(frame.to_string())).await.is_err() {
                                 break;
                             }
-                            break; // E6: hand the UI the empty state, then close cleanly.
                         }
-                        if paused {
-                            continue;
-                        }
-                        match relay_frame(&viewer, &value) {
-                            Ok(frame) => {
-                                if socket.send(Message::Text(frame.to_string())).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(rejection) => {
-                                let gap = json!({
-                                    "gap": { "reason": "relay_rejected", "detail": rejection.code() }
-                                });
-                                if socket.send(Message::Text(gap.to_string())).await.is_err() {
-                                    break;
-                                }
+                        Ok(None) => {} // a control echo is not a frame: neither relay nor gap.
+                        Err(rejection) => {
+                            if socket
+                                .send(Message::Text(malformed_gap(&rejection).to_string()))
+                                .await
+                                .is_err()
+                            {
+                                break;
                             }
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(count)) => {
-                        let gap = json!({
-                            "gap": { "count": count, "reason": "relay_lag" }
+                }
+                Err(broadcast::error::RecvError::Lagged(count)) => {
+                    let gap = json!({
+                        "gap": { "count": count, "reason": "relay_lag" }
+                    });
+                    if socket.send(Message::Text(gap.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            client = socket.recv() => match client {
+                Some(Ok(Message::Text(text))) => {
+                    let value = serde_json::from_str::<Value>(text.as_str()).unwrap_or(Value::Null);
+                    let Some(control) = parse_control(&value) else { continue };
+                    // Duplex actions are checked again at use time, not only at subscribe (§5).
+                    if let Err(refusal) = authorize_control(&viewer, &control) {
+                        let refusal = json!({
+                            "error": refusal.code(),
+                            "required": Viewer::TAKEOVER,
                         });
-                        if socket.send(Message::Text(gap.to_string())).await.is_err() {
+                        if socket.send(Message::Text(refusal.to_string())).await.is_err() {
                             break;
                         }
+                        continue;
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                },
-                client = socket.recv() => match client {
-                    Some(Ok(Message::Text(text))) => {
-                        let value = serde_json::from_str::<Value>(text.as_str()).unwrap_or(Value::Null);
-                        let Some(control) = parse_control(&value) else { continue };
-                        // Duplex actions are checked again at use time, not only at subscribe (§5).
-                        if let Err(refusal) = authorize_control(&viewer, &control) {
-                            let refusal = json!({
-                                "error": refusal.code(),
-                                "required": Viewer::TAKEOVER,
-                            });
-                            if socket.send(Message::Text(refusal.to_string())).await.is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                        match control {
-                            Control::Pause(value) => paused = value,
-                            Control::Keyframe | Control::Target(_) => {
-                                publish(json!({ "control": control.wire(), "viewer": viewer_id }));
-                            }
-                        }
-                        let ack = json!({ "control": control.wire(), "applied": true });
-                        if socket.send(Message::Text(ack.to_string())).await.is_err() {
-                            break;
-                        }
+                    match control {
+                        Control::Pause(value) => paused = value,
+                        // NO hub publish here. The old publish made the relay read its own
+                        // `{"applied":true,"control":"keyframe"}` ack as a malformed device frame.
+                        Control::Keyframe | Control::Target(_) => {}
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_)))
-                    | Some(Ok(Message::Binary(_))) => {}
-                    Some(Err(_)) => break,
-                },
-            }
+                    let ack = json!({ "control": control.wire(), "applied": true });
+                    if socket.send(Message::Text(ack.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_)))
+                | Some(Ok(Message::Binary(_))) => {}
+                Some(Err(_)) => break,
+            },
         }
-    })
+    }
 }
 
 impl Control {
@@ -507,5 +734,213 @@ mod tests {
             .unwrap()
             .contains("No managed Chrome pack"));
         publish_e6();
+    }
+
+    #[test]
+    fn a_control_echo_is_never_a_frame_and_emits_no_malformed_gap() {
+        let ack = json!({ "control": "keyframe", "applied": true, "viewer": "m1t3" });
+        assert_eq!(classify(&ack), WireKind::Control);
+        assert_eq!(relay_message(&Viewer::default(), &ack), Ok(None));
+        // An E6 envelope also carries a placeholder `frame`; E6 must still win over the schema.
+        assert_eq!(classify(&e6_message()), WireKind::EmptyState);
+        assert!(relay_message(&Viewer::default(), &e6_message())
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            classify(&json!({"gap":{"count":2,"reason":"relay_lag"}})),
+            WireKind::Gap
+        );
+    }
+
+    #[test]
+    fn upstream_credentials_fail_closed() {
+        let headers = HeaderMap::new();
+        let params = FrameParams {
+            upstream: Some("ws://127.0.0.1:1/ops/frames".to_owned()),
+            ..FrameParams::default()
+        };
+        // No header and no env token: the feed cannot be attached.
+        std::env::remove_var(TOKEN_ENV);
+        assert_eq!(
+            FeedConfig::from_params(&params, &headers),
+            Err(FeedError::TokenRequired)
+        );
+        let mut with_token = headers.clone();
+        with_token.insert(
+            DEVICE_TOKEN_HEADER,
+            "device-token".parse().expect("a valid header value"),
+        );
+        assert_eq!(
+            FeedConfig::from_params(&params, &with_token),
+            Ok(FeedConfig {
+                url: params.upstream.clone().unwrap(),
+                token: "device-token".to_owned(),
+            })
+        );
+        // A viewer with no upstream at all cannot be served live frames.
+        std::env::remove_var(UPSTREAM_ENV);
+        assert_eq!(
+            FeedConfig::from_params(&FrameParams::default(), &with_token),
+            Err(FeedError::UpstreamRequired)
+        );
+    }
+
+    #[test]
+    fn a_slow_subscriber_gets_a_bounded_lag_gap() {
+        let mut receiver = hub().subscribe();
+        for seq in 0..(FRAME_SUBSCRIBER_CAPACITY + 8) {
+            let mut value = message();
+            value["frame"]["seq"] = json!(seq);
+            value["frame"]["frame_id"] = json!(format!("backpressure:{seq}"));
+            publish(value);
+        }
+        let mut saw_lag = false;
+        loop {
+            match receiver.try_recv() {
+                Ok(_) => {}
+                Err(broadcast::error::TryRecvError::Lagged(_)) => saw_lag = true,
+                Err(
+                    broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
+                ) => break,
+            }
+        }
+        assert!(
+            saw_lag,
+            "the 256-slot queue must report lag, not grow unbounded"
+        );
+    }
+
+    fn device_frame(seq: u64, tag: &str) -> Value {
+        json!({
+            "frame": {
+                "frame_id": format!("{tag}:{seq}"), "ts": 1_700_000_000_000u64 + seq,
+                "seq": seq, "keyframe": true, "gen": 1u64, "w": 390u64, "h": 844u64,
+                "codec": "jpeg", "bytes": 4u64, "data": "QUJD",
+            },
+            "transport": "ws-jpeg", "label": "live · WS JPEG",
+        })
+    }
+
+    /// The whole wired path: a device-style WS stream → console upstream feed → bounded hub →
+    /// console viewer socket → a real WS client. The device crate cannot be a console test
+    /// dependency, so the mock emits the exact envelope `ops_frames::FramePublisher` produces; that
+    /// producer itself is pinned by its own device-side tests.
+    #[tokio::test]
+    async fn device_stream_reaches_a_ws_client_through_the_relay_without_a_malformed_gap() {
+        use axum::extract::ws::WebSocketUpgrade;
+        use axum::routing::get;
+        use axum::Router;
+
+        let tag = format!("e2e-{}", std::process::id());
+        let device_tag = tag.clone();
+        let device = Router::new().route(
+            "/ops/frames",
+            get(move |upgrade: WebSocketUpgrade| {
+                let tag = device_tag.clone();
+                async move {
+                    upgrade
+                        .protocols([PROTOCOL])
+                        .on_upgrade(move |mut socket| async move {
+                            let _ = socket
+                                .send(Message::Text(device_frame(0, &tag).to_string()))
+                                .await;
+                            // The exact ack that used to become `relay_rejected/frame_malformed`.
+                            let _ = socket
+                                .send(Message::Text(
+                                    json!({"applied": true, "control": "keyframe"}).to_string(),
+                                ))
+                                .await;
+                            let _ = socket
+                                .send(Message::Text(device_frame(1, &tag).to_string()))
+                                .await;
+                            let _ = socket.send(Message::Close(None)).await;
+                        })
+                }
+            }),
+        );
+        let device_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback device stream");
+        let device_port = device_listener.local_addr().unwrap().port();
+        let device_server = tokio::spawn(async move { axum::serve(device_listener, device).await });
+
+        let viewer = Router::new().route(
+            "/ops/frames",
+            get(|upgrade: WebSocketUpgrade| async move {
+                upgrade.protocols([PROTOCOL]).on_upgrade(|socket| {
+                    serve_viewer_socket(socket, Viewer::default(), FrameParams::default())
+                })
+            }),
+        );
+        let viewer_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback viewer socket");
+        let viewer_port = viewer_listener.local_addr().unwrap().port();
+        let viewer_server = tokio::spawn(async move { axum::serve(viewer_listener, viewer).await });
+
+        let mut viewer_request = format!("ws://127.0.0.1:{viewer_port}/ops/frames")
+            .as_str()
+            .into_client_request()
+            .unwrap();
+        viewer_request
+            .headers_mut()
+            .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+        let (mut client, _) = connect_async(viewer_request)
+            .await
+            .expect("the viewer upgrades");
+        // Subscribe before the feed publishes, so neither frame can be missed.
+        let hello = tokio::time::timeout(std::time::Duration::from_secs(2), client.next())
+            .await
+            .expect("a hello")
+            .unwrap()
+            .unwrap();
+        let hello: Value = serde_json::from_str(hello.into_text().unwrap().as_str()).unwrap();
+        assert_eq!(hello["hello"]["protocol"], PROTOCOL);
+
+        let feed = FeedConfig {
+            url: format!("ws://127.0.0.1:{device_port}/ops/frames"),
+            token: "device-token".to_owned(),
+        };
+        let feeder = tokio::spawn(async move { device_feed(&feed).await });
+
+        let mut frames = Vec::new();
+        let mut gaps = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+        while tokio::time::Instant::now() < deadline && frames.len() < 2 {
+            let Some(Ok(event)) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), client.next())
+                    .await
+                    .expect("a relayed message within the bound")
+            else {
+                break;
+            };
+            let text = event.into_text().unwrap();
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            if value.get("gap").is_some() {
+                gaps.push(value.clone());
+            }
+            // Other tests share the process-local hub; only our own tagged frames count here.
+            if value["frame"]["frame_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(&format!("{tag}:")))
+            {
+                frames.push(value);
+            }
+        }
+        assert_eq!(
+            frames.len(),
+            2,
+            "both device frames must reach the WS client"
+        );
+        assert_eq!(frames[0]["frame"]["frame_id"], format!("{tag}:0"));
+        assert_eq!(frames[1]["frame"]["frame_id"], format!("{tag}:1"));
+        assert!(
+            gaps.iter()
+                .all(|gap| gap["gap"]["reason"] != "relay_rejected"),
+            "the control ack must not be rejected as frame_malformed: {gaps:?}"
+        );
+        feeder.abort();
+        device_server.abort();
+        viewer_server.abort();
     }
 }
