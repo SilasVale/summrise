@@ -475,13 +475,14 @@ describe("A3 light layout contract", () => {
     for (const name of ["Overview", "Machines", "Activity", "Access", "Device"]) expect(within(nav).getByRole("button", { name })).toBeTruthy();
   });
 
-  it("orients the phone bottom bar while the selected machine is open", () => {
+  it("leaves the one device-page aria-current to the machine tab, not the phone bottom bar", () => {
     const container = dom(createElement(MobileTabBar, { page: "device", onPage: () => {} }));
     const nav = within(container).getByRole("navigation", { name: "Primary tabs" });
     const current = within(nav).getAllByRole("button").filter((button) => button.hasAttribute("aria-current"));
-    expect(current).toHaveLength(1);
-    expect(current[0]).toHaveTextContent("Machines");
-    expect(current[0]).toHaveAttribute("aria-current", "page");
+    // The bar still offers Machines as a door; the machine's own tab in DevicePageShell is the
+    // single current location, so a device page must not carry a second visible marker here.
+    expect(current).toHaveLength(0);
+    expect(within(nav).getAllByRole("button")).toHaveLength(4);
   });
 
   it("renders page and tool headings as native semantic levels", () => {

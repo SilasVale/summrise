@@ -41,10 +41,10 @@ export function MobileTabBar({ page, onPage }: { page: Page; onPage: (page: Page
     <nav className="mobile-tabbar" aria-label="Primary tabs">
       {GLOBAL_PAGES.map((entry) => (
         <button key={entry} type="button" className="mobile-tab"
-          // The selected machine is the device section of Machines, which lives in the drawer on a
-          // phone. Keeping the bottom bar at four destinations, orient it on Machines so a screen
-          // reader still hears where the device page sits (a11y audit P2).
-          aria-current={entry === page || (page === "device" && entry === "machines") ? "page" : undefined}
+          // Exactly one visible `aria-current` per document: on a device page the machine's own tab
+          // in DevicePageShell is the current location, so the bottom bar carries no second marker.
+          // The bar still offers Machines as a door; it just does not claim to BE the current page.
+          aria-current={entry === page ? "page" : undefined}
           onClick={() => onPage(entry)}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d={ICONS[entry]} />
@@ -64,7 +64,8 @@ export function Rail({ page, onPage, machineName, footer }: {
   footer?: ReactNode;
 }) {
   const destination = (entry: Page) => (
-    <button key={entry} type="button" className="rail-btn" aria-current={entry === page ? "page" : undefined}
+    // A device page's single marker belongs to its machine tab, not to the global rail too.
+    <button key={entry} type="button" className="rail-btn" aria-current={page !== "device" && entry === page ? "page" : undefined}
       title={entry === "device" && machineName ? machineName : PAGE_LABELS[entry]} onClick={() => onPage(entry)}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d={ICONS[entry]} />

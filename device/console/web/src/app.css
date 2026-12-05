@@ -2337,6 +2337,9 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
      hit area belongs to the tabbar and the card is no longer one door. */
   .fleet-table tbody tr { scroll-margin-bottom: calc(104px + env(safe-area-inset-bottom, 0px)); }
   .workspace-nav-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
+  /* The terminal's tab close and text-size steps are glyph-sized on a phone: 32x40 and 34x40.
+     Give them the same 40px floor as the nav toggle, so no tap target on this surface is narrower. */
+  .tab-close, .session-menu-row button { min-width: 40px; min-height: 40px; }
   .workspace-nav-backdrop { display: block; position: fixed; inset: 0; z-index: 44; background: var(--scrim); border: 0; border-radius: 0; }
   .topbar-inner { height: 64px; padding: 0 var(--sp-4); gap: var(--sp-2); }
   .workspace-breadcrumb > span { display: none; }
