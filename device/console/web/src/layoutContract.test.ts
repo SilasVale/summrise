@@ -457,7 +457,9 @@ describe("A3 light layout contract", () => {
 
   it("uses a phone drawer instead of carrying a bottom navigation row", () => {
     expect(contract.rail.phoneMode).toBe("labelled-drawer");
-    expect(valueFor(css(), ".workspace-frame", "grid-template-areas", PHONE)).toBe('"header" "alerts" "main"');
+    // The machine rail is still the labelled drawer; the four global destinations live in their
+    // own in-flow tab-bar row so page text can never sit underneath the bar (layout gate overlap).
+    expect(valueFor(css(), ".workspace-frame", "grid-template-areas", PHONE)).toBe('"header" "alerts" "main" "tabbar"');
     expect(valueFor(css(), ".workspace-sidebar", "position", PHONE)).toBe("fixed");
     expect(valueFor(css(), ".workspace-sidebar", "transform", PHONE)).toBe("translateX(-100%)");
     expect(valueFor(css(), '.workspace-frame[data-nav-open="true"] .workspace-sidebar', "transform", PHONE)).toBe("none");
