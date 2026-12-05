@@ -591,6 +591,15 @@ impl FrameRejection {
 mod tests {
     use super::*;
 
+    // FRAME_HUB is process-wide: an E6 publish terminates every subscribed viewer socket. The
+    // wired relay test owns a live subscriber while the E6 shape test publishes, so the two must
+    // not overlap when the crate's tests run in parallel. This serialises only those two tests;
+    // production behaviour and every assertion stay unchanged.
+    static HUB_PUBLISH_TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    fn hub_publish_test_lock() -> &'static tokio::sync::Mutex<()> {
+        HUB_PUBLISH_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
     fn message() -> Value {
         json!({
             "frame": {
@@ -720,8 +729,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn missing_pack_is_an_e6_empty_state_with_no_dead_button() {
+    #[tokio::test]
+    async fn missing_pack_is_an_e6_empty_state_with_no_dead_button() {
+        let _guard = hub_publish_test_lock().lock().await;
         let message = e6_message();
         assert_eq!(message["empty_state"]["key"], "E6");
         assert_eq!(message["empty_state"]["code"], "E6-no-managed-chrome");
@@ -827,6 +837,7 @@ mod tests {
     /// producer itself is pinned by its own device-side tests.
     #[tokio::test]
     async fn device_stream_reaches_a_ws_client_through_the_relay_without_a_malformed_gap() {
+        let _guard = hub_publish_test_lock().lock().await;
         use axum::extract::ws::WebSocketUpgrade;
         use axum::routing::get;
         use axum::Router;
