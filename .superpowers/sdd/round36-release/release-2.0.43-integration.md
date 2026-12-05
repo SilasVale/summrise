@@ -48,9 +48,11 @@
 | 17 | `0efafdad19840049a82369b0d9b8084a1c3ddff6` → **`41426447c6ec291831ab1952f50d0377a39aed24`** | fix(console): one aria-current, 40px phone tap floor | 4 files, +16/−11 | chain lane: one visible aria-current, tap targets 40×40; local `node --check` only |
 | 18 | `a7d78c62450b33a1f64ac51f5bd022ea96b5ad01` (cherry-pick of `bb713362`) → **`29f8b63d8d325702bd62970a99e52721ac75cf28`** | perf(console): reserve the activity layout | 3 files, +19/−1 (`HomePage.tsx`, `app.css`, `styles/activity.css`) | chain lane Activity-CLS evidence; clean cherry-pick, `node --check` gates unchanged |
 | 19 | `46fb92ccdec6af6ca0b20b52ee2e7ce3b31033dd` → **`09aef00dab528f5c3f8aa8ac844b3b707d9f7db0`** | build(console): rebuild embedded page for activity layout reserves | 1 file, +2/−2 (`dist/index.html`) | embedded dist blob `1b6bfec1db6e5e09e22cbb4fee35587a031d0fdc` matches chain lane; `git status` clean, no local rebuild |
+| 20 | `e3a2938c1c042a07fae8428dec1c795c28af7016` → **`4ee1f7d972f167076e729861d823837ff49f7f71`** | fix(console): clear the remaining layout gate defects | 2 files, +57/−18 (`app.css`, `layoutContract.test.ts`) | clean cherry-pick (no conflict); both Activity reserves and the new 640–768px 44px touch floor / in-flow tabbar / percent skeleton widths verified present; lane evidence `console-layout-defects-fix.md`: 35→8 cells, npm test 2040/2040, typecheck/build, gate:browser 284 steps |
+| 21 | locally built (no source SHA) → **`41af128773635e1627395a4cc03fd9f5f80a72cc`** | build(console): rebuild embedded page for layout defect fixes | 1 file, +1/−1 (`dist/index.html`) | `cd device/console/web && npm run build` rc=0 (167 modules, 6.09s, 1,253.88 kB / gzip 337.84 kB); `git status` clean afterwards |
 
-This document was first committed as `b85d1a5ece9f9cde3506829ac453ead8bf1e6b0e` and is updated by a
-follow-up doc-only commit after rows 18–19; the reported branch tip is that update commit's SHA.
+This document was first committed as `b85d1a5ece9f9cde3506829ac453ead8bf1e6b0e` and is refreshed by
+doc-only follow-up commits after rows 18–19 and 20–21; the reported branch tip is the latest one.
 
 ## Fast-forward relationship
 
@@ -107,26 +109,37 @@ evidence.
 
 ## Still missing / deliberately excluded
 
-- **Panel fix** — being prepared by another lane; not merged, no SHA taken. Main must be reconciled
-  with it before this ref can advance the real main; when the exact new main SHA arrives, rebase the
-  whole sequence onto it (pending, not yet done).
-- **console-layout-fixer follow-up** — that lane is still running and will produce one more commit
-  off `0efafdad`. **PLACEHOLDER:** `<pending SHA from console-layout-fixer → new SHA after append>`;
-  append it after the current tip once it lands, then re-run the fast checks and update this table.
+- **Panel fix `daecff78` + dead-code fix** — still pending from another lane; not merged, no rebase
+  onto the new main yet. When the exact new main SHA is supplied, rebase the whole sequence onto it.
+- **console-layout-fixer follow-up — now appended (placeholder closed):** `e3a2938c → 4ee1f7d9`
+  (row 20) plus the locally rebuilt dist (row 21). If that lane emits any further commit, append it
+  and update this table again.
 - **Second batch / remaining device items** — not approved/pushed yet; not included.
 - Originally listed as missing but now **included**: the console chain
-  (`474b68b3 → … → 0efafdad`, including `dd469d3c`), the device baseline fix (`e6052e24`), and the
-  Activity-CLS fix (`bb713362`/`a7d78c62` + `46fb92cc`, rows 18–19).
+  (`474b68b3 → … → 0efafdad`, including `dd469d3c`), the device baseline fix (`e6052e24`), the
+  Activity-CLS fix (`bb713362`/`a7d78c62` + `46fb92cc`, rows 18–19), and the layout-cleanup fix
+  (`e3a2938c` + rebuilt dist, rows 20–21). Evidence: `.superpowers/sdd/round36-release/console-layout-defects-fix.md`
+  in the main checkout (35→8 cells; the 8 remaining are documented gate artifacts with no visual
+  overlap; npm test 2040/2040, typecheck/build, gate:browser 284 steps).
 
-## Fast checks after the Activity-CLS append
+## Fast checks after the console appends
 
-- `git diff --check` on the new commits / `git diff --check d82620c5 HEAD` — rc=0.
+- `git diff --check` / `git diff --check 83b9c3d1..HEAD` — rc=0.
 - `node --check` on the JS gates and `device/console/web/scripts/browser-gate.mjs` — rc=0 (unchanged).
-- Console dist sanity: tip dist blob `1b6bfec1db6e5e09e22cbb4fee35587a031d0fdc` is identical to
-  `46fb92cc`, `git status` clean, and `git diff --quiet 46fb92cc HEAD -- device/console/web/` empty —
-  no local `npm run build` was needed because the exact rebuilt dist commit was cherry-picked.
+- Activity-CLS dist sanity (before the layout cleanup): dist blob `1b6bfec1db6e5e09e22cbb4fee35587a031d0fdc`
+  matched `46fb92cc` exactly, so no local rebuild was needed for that pair.
+- Layout cleanup: `cd device/console/web && npm run build` rc=0 (167 modules, 6.09s, 1,253.88 kB /
+  gzip 337.84 kB); tracked `dist/index.html` committed; `git status` clean afterwards. The temporary
+  `node_modules` symlink to the main checkout was removed after the build.
+- Scope: `git diff 83b9c3d1..HEAD --stat` lists only `device/console/web/dist/index.html`,
+  `device/console/web/src/app.css`, `device/console/web/src/layoutContract.test.ts`. Both CSS change
+  sets are present: Activity reserves (`.activity-page .page-head > div:first-child{min-height:180px}`,
+  `@media(min-width:1100px) .dashboard-grid .machine-work-slot{min-height:566px}`,
+  `.filter-count{min-height:2.5rem}`) and layout fixes (`@media (min-width:640px) and (max-width:768px)`,
+  `grid-template-areas:"header" "alerts" "main" "tabbar"`, percent-first skeleton widths).
 - `npm test -- --maxWorkers=1` was **not re-run here** (IO-starved host); relied on the console chain
-  lane's already-proven 109 files / 2040 tests serial PASS recorded in `console-chain-rebase.md`.
+  lane's already-proven 109 files / 2040 tests serial PASS, plus the layout lane's 2040/2040,
+  recorded in `console-chain-rebase.md` and `console-layout-defects-fix.md`.
 
 ## Expected device-side effect of the included baseline fix (for 2.0.43 release note / acceptance)
 
