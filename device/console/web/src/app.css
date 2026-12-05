@@ -2258,8 +2258,9 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
      finish above it. Tighten the filter chrome and the card gutter instead of hiding a row. */
   .audit-toolbar { align-items: flex-start; flex-wrap: nowrap; }
   /* activity.css's `.audit-view > .activity-filterbar` (0,2,0) owns this box's padding; meet it
-     at the same specificity so the first record card fits above the in-flow tab bar. */
-  .audit-view > .activity-filterbar { padding: var(--sp-2) var(--sp-4); }
+     at the same specificity so the first record card fits above the in-flow tab bar. The 180px
+     Activity CLS header reserve stays; the extra phone space comes from the filter chrome. */
+  .audit-view > .activity-filterbar { padding: var(--sp-1) var(--sp-4); }
   .audit-filter-fold > summary {
     display: inline-flex; align-items: center; gap: var(--sp-1); min-height: var(--control-h);
     padding: 0 var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm2);

@@ -241,6 +241,11 @@
 @media (max-width: 639px) {
   .activity-timeline .timeline-filters { grid-template-columns: minmax(0, 1fr); }
   .activity-record-head { padding: var(--sp-4); }
+  /* Keep the count/context/status and filter-count reserves; recover the phone's extra height
+     from the audit record's chrome (the filter row is tightened in app.css) so the first card
+     ends above the in-flow tab bar. */
+  .audit-view .activity-record-head { padding-block: var(--sp-2); }
+  .audit-view .audit-window-context { padding-bottom: var(--sp-2); }
   .activity-record > .timeline,
   .activity-record > .timeline-footer,
   .activity-record > .timeline-empty,
