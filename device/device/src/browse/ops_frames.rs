@@ -18,6 +18,7 @@
 #![allow(dead_code)] // Staged M1 seams: the router delegate and real-device driver land with M1-T2/T3.
 
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
@@ -42,6 +44,11 @@ pub const MANAGED_PACK_VERSION: &str = "158.0.8120.0";
 /// Bounded in-flight rings from §10: at most 4 decoded and 16 encoded frames at once.
 pub const MAX_DECODED_IN_FLIGHT: usize = 4;
 pub const MAX_ENCODED_IN_FLIGHT: usize = 16;
+/// Cadence at which the cast cache is re-read. `browser.cast` returns its newest frame *immediately*
+/// (`capabilities/browser.rs`), so a select loop that calls it directly never parks and pegs a
+/// tokio worker per viewer. 20 ms is above the measured ~25–30 fps envelope; it is a cache-read
+/// cadence, not an artificial fps cap on the CDP stream.
+pub const CAST_CACHE_POLL_MS: u64 = 20;
 /// One CDP JSON message bound, mirroring the browse broker's own cap.
 const CDP_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -752,6 +759,90 @@ impl FramePublisher {
     }
 }
 
+/// What a viewer actually waits for: a *new* frame, or the E6 empty state. Delivered over a bounded
+/// channel so `recv().await` parks instead of re-reading a ready cache in a hot loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrameArrival {
+    Frame(DeviceFrame),
+    E6,
+}
+
+/// The consumer half. Every `recv().await` is a real pending wait: no viewer can spin on a cached
+/// cast frame because nothing is sent until the producer sees a changed frame.
+pub struct FrameArrivals {
+    rx: mpsc::Receiver<FrameArrival>,
+}
+
+impl FrameArrivals {
+    pub fn channel(capacity: usize) -> (FramePump, Self) {
+        let (tx, rx) = mpsc::channel(capacity);
+        (
+            FramePump {
+                tx,
+                last: None,
+                poll: Duration::from_millis(CAST_CACHE_POLL_MS),
+            },
+            Self { rx },
+        )
+    }
+
+    /// A bounded-channel receive. Returns `None` only when the producer ended without an E6.
+    pub async fn recv(&mut self) -> Option<FrameArrival> {
+        self.rx.recv().await
+    }
+
+    #[cfg(test)]
+    fn with_poll(capacity: usize, poll: Duration) -> (FramePump, Self) {
+        let (tx, rx) = mpsc::channel(capacity);
+        (
+            FramePump {
+                tx,
+                last: None,
+                poll,
+            },
+            Self { rx },
+        )
+    }
+}
+
+/// The producer half. It samples the cast cache at a bounded cadence and sends only changed frames.
+/// `send().await` is the backpressure edge: a slow viewer parks the producer rather than queueing
+/// unbounded frames.
+pub struct FramePump {
+    tx: mpsc::Sender<FrameArrival>,
+    last: Option<(u64, String)>,
+    poll: Duration,
+}
+
+impl FramePump {
+    pub async fn run<F, Fut>(&mut self, mut source: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<DeviceFrame, ()>>,
+    {
+        loop {
+            match source().await {
+                Ok(frame) => {
+                    let key = (frame.at_ms, frame.data.clone());
+                    if self.last.as_ref() != Some(&key) {
+                        self.last = Some(key);
+                        if self.tx.send(FrameArrival::Frame(frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(()) => {
+                    let _ = self.tx.send(FrameArrival::E6).await;
+                    return;
+                }
+            }
+            // THE PARK. Without this sleep a ready cast cache completes every loop iteration
+            // instantly and burns a whole tokio worker per viewer.
+            tokio::time::sleep(self.poll).await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,5 +1126,73 @@ mod tests {
         assert_eq!(next["frame"]["gen"], 2);
         assert_eq!(next["frame"]["seq"], 0);
         assert_eq!(next["frame"]["frame_id"], "dev:2:0");
+    }
+
+    /// Test mechanism: a paused Tokio clock plus an injected source that counts every cast and
+    /// yields once, so a hot loop would yield to the test instead of hanging it. With no virtual
+    /// time advanced the pump must make exactly ONE cast and then park in `sleep`; advancing one
+    /// virtual second must produce ~50 casts (20 ms cadence), not thousands. The viewer receives
+    /// one frame because identical cached casts are deduplicated, not re-sent.
+    #[tokio::test(start_paused = true)]
+    async fn cast_cache_pump_parks_instead_of_spinning() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let frame = DeviceFrame {
+            data: "QUJD".to_owned(),
+            w: 390,
+            h: 844,
+            at_ms: 1_700_000_000_000,
+        };
+        let (mut pump, mut arrivals) =
+            FrameArrivals::with_poll(4, Duration::from_millis(CAST_CACHE_POLL_MS));
+        let casts = Arc::new(AtomicUsize::new(0));
+        let counter = casts.clone();
+        let sample = frame.clone();
+        let producer = tokio::spawn(async move {
+            pump.run(|| {
+                let counter = counter.clone();
+                let sample = sample.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    // Let the test observe a spinning producer; the pump itself still parks.
+                    tokio::task::yield_now().await;
+                    Ok::<_, ()>(sample)
+                }
+            })
+            .await;
+        });
+
+        // Give the producer its first turn; virtual time has not moved, so it must be asleep.
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            casts.load(Ordering::SeqCst),
+            1,
+            "a ready cast cache must not be polled again before the park expires"
+        );
+        assert_eq!(
+            arrivals.recv().await,
+            Some(FrameArrival::Frame(frame.clone())),
+            "one new frame is delivered"
+        );
+
+        let before = casts.load(Ordering::SeqCst);
+        for _ in 0..50 {
+            tokio::time::advance(Duration::from_millis(CAST_CACHE_POLL_MS)).await;
+            tokio::task::yield_now().await;
+        }
+        let after = casts.load(Ordering::SeqCst) - before;
+        assert!(
+            (1..=50).contains(&after),
+            "50 parked 20 ms windows must cost at most 50 casts, not a hot loop: {after}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), arrivals.recv())
+                .await
+                .is_err(),
+            "identical cached frames must not be re-sent"
+        );
+        producer.abort();
     }
 }

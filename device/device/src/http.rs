@@ -1130,10 +1130,27 @@ async fn ops_frames_ws(
     upgrade
         .protocols(["ops.frames.v1"])
         .on_upgrade(move |mut socket| async move {
-            // `browser.cast` owns the one CDP `Page.startScreencast` per target; this loop only
-            // publishes its frames, never a second encoder. A repeat of the newest frame is dropped
-            // so the fps an operator reads is the frames actually produced, not poll duplicates.
+            // `browser.cast` owns the one CDP `Page.startScreencast` per target and returns its
+            // *cached newest frame immediately*. Calling it from this select loop would therefore
+            // never park and would peg a tokio worker per viewer. A parked pump reads that cache at
+            // a bounded cadence and sends only changed frames; the viewer awaits a real channel
+            // event, and `send().await` gives backpressure when a viewer is slow.
             let mut publisher = ops_frames::FramePublisher::new(1);
+            let (mut pump, mut arrivals) = ops_frames::FrameArrivals::channel(16);
+            let browser = app.browser.clone();
+            let pump_target = target.clone();
+            let producer = tokio::spawn(async move {
+                pump.run(|| {
+                    let browser = browser.clone();
+                    let target = pump_target.clone();
+                    async move {
+                        browser.cast(&target).await.map(|cast| {
+                            ops_frames::DeviceFrame::from_cast(&cast)
+                        }).map_err(|_| ())
+                    }
+                })
+                .await;
+            });
             loop {
                 tokio::select! {
                     incoming = socket.recv() => match incoming {
@@ -1160,24 +1177,25 @@ async fn ops_frames_ws(
                         Some(Ok(Message::Close(_))) | None => break,
                         _ => {}
                     },
-                    cast = app.browser.cast(&target) => match cast {
-                        Ok(frame) => {
-                            let device_frame = ops_frames::DeviceFrame::from_cast(&frame);
-                            if let Some(value) = publisher.push(&device_frame) {
+                    arrival = arrivals.recv() => match arrival {
+                        Some(ops_frames::FrameArrival::Frame(frame)) => {
+                            if let Some(value) = publisher.push(&frame) {
                                 if socket.send(Message::Text(value.to_string())).await.is_err() {
                                     break;
                                 }
                             }
                         }
-                        Err(_) => {
+                        Some(ops_frames::FrameArrival::E6) => {
                             // A missing pack or a dead browser is an E6 empty state, not silence.
                             let e6 = ops_frames::FrameEnvelope::e6().into_value();
                             let _ = socket.send(Message::Text(e6.to_string())).await;
                             break;
                         }
+                        None => break, // the producer ended without a labelled frame
                     },
                 }
             }
+            producer.abort();
         })
         .into_response()
 }
