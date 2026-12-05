@@ -15,7 +15,8 @@
 //! A missing pinned managed pack yields the closed `E6 no-managed-chrome` empty state with no dead
 //! buttons: the UI receives an empty-state frame, not a viewport that silently never fills.
 
-#![allow(dead_code)] // Staged M1 seams: the router delegate and real-device driver land with M1-T2/T3.
+// Staged M1 seams remain pending the separate split-delete batch. Each retained item carries a
+// narrow `#[allow(dead_code)]` so the compiler proves nothing else in this module relies on it.
 
 use std::fmt;
 use std::future::Future;
@@ -33,16 +34,22 @@ use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStre
 
 /// Encoded bytes on the frame channel. Decoded 1080p RGBA (~8.3 MB) and 4K (~33.2 MB) are
 /// memory-only, not this ceiling (§10). Equal to the ceiling is accepted; one byte over is a gap.
+#[allow(dead_code)]
 pub const ENCODED_FRAME_CEILING_BYTES: usize = 2 * 1024 * 1024;
 /// Hard OS memory ceiling for the whole browser tree. The guard trips *before* allocating a frame
 /// that would cross it, and publishes `degraded.reason = "rss-guard"` with a gap.
+#[allow(dead_code)]
 pub const RSS_GUARD_BYTES: u64 = 1024 * 1024 * 1024;
 /// Last-resort screenshot poll interval. Labelled "polled, not live" — never presented as live.
+#[allow(dead_code)]
 pub const POLL_INTERVAL_MS: u64 = 1500;
 /// The pinned CfT headless-shell pack this release installs on both devices.
+#[allow(dead_code)]
 pub const MANAGED_PACK_VERSION: &str = "158.0.8120.0";
 /// Bounded in-flight rings from §10: at most 4 decoded and 16 encoded frames at once.
+#[allow(dead_code)]
 pub const MAX_DECODED_IN_FLIGHT: usize = 4;
+#[allow(dead_code)]
 pub const MAX_ENCODED_IN_FLIGHT: usize = 16;
 /// Cadence at which the cast cache is re-read. `browser.cast` returns its newest frame *immediately*
 /// (`capabilities/browser.rs`), so a select loop that calls it directly never parks and pegs a
@@ -50,11 +57,13 @@ pub const MAX_ENCODED_IN_FLIGHT: usize = 16;
 /// cadence, not an artificial fps cap on the CDP stream.
 pub const CAST_CACHE_POLL_MS: u64 = 20;
 /// One CDP JSON message bound, mirroring the browse broker's own cap.
+#[allow(dead_code)]
 const CDP_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// The labelled fallback ladder (backend §3). The label is wire data: the UI shows it, so a
 /// degraded stream is never mistaken for the target envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum FallbackTier {
     /// WebCodecs + hardware H.264 — target ≈25–30 fps @ 1080p (unmeasured locally).
     WebCodecsH264,
@@ -66,6 +75,7 @@ pub enum FallbackTier {
     Poll1500,
 }
 
+#[allow(dead_code)]
 impl FallbackTier {
     /// Stable wire token for `transport` / `codec` negotiation.
     pub fn wire(self) -> &'static str {
@@ -123,6 +133,7 @@ impl FallbackTier {
 
 /// Pick the highest tier the measured capabilities allow. `no-hw-encoder` is a recorded result,
 /// never an assumed one (§10 measurement plan).
+#[allow(dead_code)]
 pub fn select_fallback(hw_encoder: bool, annexb_ok: bool, jpeg_ok: bool) -> FallbackTier {
     if hw_encoder {
         FallbackTier::WebCodecsH264
@@ -144,6 +155,7 @@ pub struct FrameGap {
     pub reason: &'static str,
 }
 
+#[allow(dead_code)]
 impl FrameGap {
     fn between(from: u64, to: u64, reason: &'static str) -> Self {
         Self {
@@ -228,6 +240,7 @@ impl FrameEnvelope {
 
     /// A dropped frame is an explicit gap message, never a silent omission: the omitted frame's seq
     /// range and the reason for the tier step-down are both on the wire.
+    #[allow(dead_code)]
     pub fn gap(tier: FallbackTier, gap: FrameGap, degraded: Degraded) -> Self {
         Self {
             frame: FrameFields {
@@ -278,18 +291,10 @@ impl FrameEnvelope {
     }
 }
 
-/// Measured numbers published alongside the frames (§10), never a promise about unmeasured hosts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct FrameMetrics {
-    pub fps: u32,
-    pub dropped: u64,
-    pub bandwidth_bytes_per_s: u64,
-    pub rss_bytes: u64,
-}
-
 /// The decision for one candidate frame. Dropping is always paired with a gap and a degradation
 /// label; acceptance may still carry a gap for a sequence discontinuity.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum FrameDecision {
     Accepted { gap: Option<FrameGap> },
     Dropped { gap: FrameGap, degraded: Degraded },
@@ -297,6 +302,7 @@ pub enum FrameDecision {
 
 /// The bounded frame budget. It enforces ceiling, guard and in-flight rings without capping fps.
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct FrameBudget {
     tier: FallbackTier,
     last_seq: Option<u64>,
@@ -305,6 +311,7 @@ pub struct FrameBudget {
     dropped: u64,
 }
 
+#[allow(dead_code)]
 impl FrameBudget {
     pub fn new(tier: FallbackTier) -> Self {
         Self {
@@ -399,30 +406,9 @@ impl FrameBudget {
     }
 }
 
-/// OS working set in bytes. `0` means "unknown" (non-Unix hosts): the guard still works with an
-/// injected measurement, and no local number is ever reported as device-verified.
-pub fn os_rss_bytes() -> u64 {
-    #[cfg(unix)]
-    {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = statm
-                .split_whitespace()
-                .nth(1)
-                .and_then(|value| value.parse::<u64>().ok())
-            {
-                return pages.saturating_mul(4096);
-            }
-        }
-        0
-    }
-    #[cfg(not(unix))]
-    {
-        0
-    }
-}
-
 /// A pack is *managed* only when the pinned headless shell is under `<install>/browser/current`.
 /// A system Chrome is never silently substituted for it (§10: system fallback is opt-in only).
+#[allow(dead_code)]
 pub fn require_managed_pack(install: Option<&Path>) -> Result<PathBuf, EmptyState> {
     let Some(install) = install else {
         return Err(E6_NO_MANAGED_CHROME);
@@ -437,6 +423,7 @@ pub fn require_managed_pack(install: Option<&Path>) -> Result<PathBuf, EmptyStat
 
 /// The version marker, when the installer laid one down. Absent means "untagged", which is not a
 /// reason to hide a working pinned pack; a *present* mismatched marker is reported to the caller.
+#[allow(dead_code)]
 pub fn pack_version(install: &Path) -> Option<String> {
     std::fs::read_to_string(install.join("browser").join("current").join("version"))
         .ok()
@@ -445,6 +432,7 @@ pub fn pack_version(install: &Path) -> Option<String> {
 
 /// What failed in the CDP driver. Each variant is a labelled degradation input, not a silent error.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum FrameError {
     WebSocket(String),
     Protocol(String),
@@ -470,6 +458,7 @@ impl std::error::Error for FrameError {}
 
 /// One `Page.screencastFrame` event, still base64 as CDP delivered it.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
 pub struct ScreencastFrame {
     pub session_id: String,
     pub data: String,
@@ -477,21 +466,25 @@ pub struct ScreencastFrame {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
 pub enum ScreencastEvent {
     Frame(ScreencastFrame),
     Error(String),
     Closed,
 }
 
+#[allow(dead_code)]
 type FrameSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// The CDP screencast session: one WebSocket, native resolution, `everyNthFrame: 1`. No fps cap
 /// is applied here; the only step-downs come from [`FrameBudget`] or a failed CDP event.
+#[allow(dead_code)]
 pub struct Screencast {
     socket: FrameSocket,
     next_id: u64,
 }
 
+#[allow(dead_code)]
 impl Screencast {
     /// Open the page endpoint and issue `Page.startScreencast`, waiting for its bounded reply.
     pub async fn start(
@@ -562,60 +555,6 @@ impl Screencast {
         }
     }
 
-    /// The next screencast event. Command replies are ignored; a CDP error event is returned as a
-    /// labelled [`ScreencastEvent::Error`] so the caller can walk the fallback ladder.
-    pub async fn next_event(&mut self) -> Result<ScreencastEvent, FrameError> {
-        loop {
-            let Some(message) = self.socket.next().await else {
-                return Ok(ScreencastEvent::Closed);
-            };
-            let message = message.map_err(|error| FrameError::WebSocket(error.to_string()))?;
-            let text = match message {
-                Message::Text(text) => text,
-                Message::Close(_) => return Ok(ScreencastEvent::Closed),
-                Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => {
-                    continue
-                }
-            };
-            if text.len() > CDP_MAX_MESSAGE_BYTES {
-                return Err(FrameError::Protocol("CDP message too large".to_owned()));
-            }
-            let value: Value = serde_json::from_str(text.as_str())
-                .map_err(|error| FrameError::Protocol(format!("CDP is not JSON: {error}")))?;
-            let Some(method) = value.get("method").and_then(Value::as_str) else {
-                continue;
-            };
-            match method {
-                "Page.screencastFrame" => {
-                    let params = &value["params"];
-                    let Some(data) = params.get("data").and_then(Value::as_str) else {
-                        return Err(FrameError::Protocol(
-                            "screencastFrame carried no data".to_owned(),
-                        ));
-                    };
-                    return Ok(ScreencastEvent::Frame(ScreencastFrame {
-                        session_id: params
-                            .get("sessionId")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        data: data.to_owned(),
-                        metadata: params.get("metadata").cloned().unwrap_or(Value::Null),
-                    }));
-                }
-                "Page.screencastError" => {
-                    return Ok(ScreencastEvent::Error(
-                        value["params"]["message"]
-                            .as_str()
-                            .unwrap_or("screencastError")
-                            .to_owned(),
-                    ));
-                }
-                _ => continue,
-            }
-        }
-    }
-
     /// CDP requires an ack per frame; without it Chromium stops emitting.
     pub async fn ack(&mut self, session_id: &str) -> Result<(), FrameError> {
         let id = self.next_id;
@@ -646,6 +585,7 @@ impl Screencast {
 /// The exact CDP command the native-resolution, uncapped stream uses. Kept as a struct so the
 /// test can assert the wire parameters without opening a real browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct ScreencastParams {
     pub format: &'static str,
     pub quality: u8,
@@ -666,6 +606,7 @@ impl Default for ScreencastParams {
     }
 }
 
+#[allow(dead_code)]
 impl ScreencastParams {
     pub fn command(self, id: u64) -> Value {
         json!({
@@ -712,6 +653,7 @@ pub struct FramePublisher {
     last: Option<(u64, String)>,
 }
 
+#[allow(dead_code)]
 impl FramePublisher {
     pub fn new(gen: u64) -> Self {
         Self {

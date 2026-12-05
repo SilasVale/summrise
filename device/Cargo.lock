@@ -4956,7 +4956,6 @@ name = "summrise-bus"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "rusqlite",
  "serde",
  "serde_json",
  "summrise-record",
@@ -5128,9 +5127,7 @@ dependencies = [
 name = "summrise-record"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "rusqlite",
- "serde_json",
 ]
 
 [[package]]
