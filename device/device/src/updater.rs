@@ -369,6 +369,45 @@ pub(crate) fn install_root_of(dir: &Path) -> PathBuf {
         .unwrap_or_else(|| dir.to_path_buf())
 }
 
+/// The one bounded HTTP fetcher for the pinned browser pack.
+///
+/// Staging and the post-swap re-check share this type, so both use the same timeouts and the same
+/// cap while the body is read. It is only built when `deliver_browser_pack` is enabled: explicit-key
+/// and mock update paths never reach the pack host.
+#[derive(Clone)]
+pub struct BrowserPackFetcher {
+    client: Client,
+}
+
+impl BrowserPackFetcher {
+    /// Build a fetcher from the update's transport bounds.
+    pub fn new(cfg: &UpdateConfig) -> Result<Self, UpdateError> {
+        Ok(Self {
+            client: build_pack_client(cfg)?,
+        })
+    }
+
+    /// A test-only seam: no request is made until [`Self::fetch`] is called.
+    #[cfg(test)]
+    pub(crate) fn from_client(client: Client) -> Self {
+        Self { client }
+    }
+
+    /// Download the pinned zip, bounded by its pinned size.
+    pub async fn fetch(&self, pin: update::BrowserPackPin) -> Result<Vec<u8>, String> {
+        let url =
+            Url::parse(&pin.url).map_err(|error| format!("invalid pinned pack URL: {error}"))?;
+        get_body(
+            &self.client,
+            &url,
+            pin.zip_bytes,
+            UpdateError::BrowserPackTooLarge,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
+}
+
 /// What one completed check decided.
 ///
 /// "Nothing to do" is an answer, not an error: the document verified, and it names the release this
@@ -517,21 +556,10 @@ pub(crate) async fn check_update_with(
     // A failure is reported, never hidden, and never makes the staged exe/install a lie.
     if cfg.deliver_browser_pack {
         let pin = update::BrowserPackPin::default();
-        let pack_client = client.clone();
+        let fetcher = BrowserPackFetcher::new(cfg)?;
         let state = update::ensure_browser_pack(install, pin, move |pin| {
-            let client = pack_client.clone();
-            async move {
-                let url = Url::parse(&pin.url)
-                    .map_err(|error| format!("invalid pinned pack URL: {error}"))?;
-                get_body(
-                    &client,
-                    &url,
-                    pin.zip_bytes,
-                    UpdateError::BrowserPackTooLarge,
-                )
-                .await
-                .map_err(|error| error.to_string())
-            }
+            let fetcher = fetcher.clone();
+            async move { fetcher.fetch(pin).await }
         })
         .await;
         eprintln!("summrise-device: managed browser pack: {state:?}");
@@ -569,6 +597,43 @@ fn build_client(cfg: &UpdateConfig) -> Result<Client, UpdateError> {
         }
     });
 
+    Client::builder()
+        .connect_timeout(cfg.connect_timeout)
+        .timeout(cfg.total_timeout)
+        .redirect(policy)
+        .build()
+        .map_err(UpdateError::Http)
+}
+
+/// The pack host serves the pinned zip through a CDN on another host (`registry.npmmirror.com`
+/// → `cdn.npmmirror.com`). The release client's same-host rule would refuse that hop and turn a
+/// healthy pack into `Missing`; the pack's trust boundary is the pinned zip *digest*, verified
+/// before a single byte is unpacked, not the host that served it. A scheme change and a chain
+/// longer than the configured cap are still refused.
+fn pack_redirect_refusal(
+    previous: &[Url],
+    next: &Url,
+    max_redirects: u8,
+) -> Option<RedirectRefusal> {
+    if previous.len() > usize::from(max_redirects) {
+        return Some(RedirectRefusal::TooMany(max_redirects));
+    }
+    let origin = previous.first()?;
+    if next.scheme() != origin.scheme() {
+        return Some(RedirectRefusal::Scheme(next.scheme().to_owned()));
+    }
+    None
+}
+
+/// The pack client: same timeouts as the release client, but with the CDN redirect above.
+fn build_pack_client(cfg: &UpdateConfig) -> Result<Client, UpdateError> {
+    let max_redirects = cfg.max_redirects;
+    let policy = Policy::custom(move |attempt| {
+        match pack_redirect_refusal(attempt.previous(), attempt.url(), max_redirects) {
+            Some(refusal) => attempt.error(refusal),
+            None => attempt.follow(),
+        }
+    });
     Client::builder()
         .connect_timeout(cfg.connect_timeout)
         .timeout(cfg.total_timeout)
@@ -745,6 +810,38 @@ mod tests {
     use summrise_release::{RevocationError, Revocations, MAX_REVOCATIONS_AGE_MS};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// The pinned pack's registry redirects to a CDN host; the digest gate makes that safe.
+    #[test]
+    fn pack_redirects_follow_the_cdn_but_refuse_a_scheme_downgrade() {
+        let origin = Url::parse("https://registry.npmmirror.com/pack.zip").unwrap();
+        let cdn = Url::parse("https://cdn.npmmirror.com/binaries/pack.zip").unwrap();
+        assert!(pack_redirect_refusal(std::slice::from_ref(&origin), &cdn, 5).is_none());
+        let downgrade = Url::parse("http://cdn.npmmirror.com/binaries/pack.zip").unwrap();
+        assert!(matches!(
+            pack_redirect_refusal(std::slice::from_ref(&origin), &downgrade, 5),
+            Some(RedirectRefusal::Scheme(_))
+        ));
+        assert!(matches!(
+            pack_redirect_refusal(&[origin], &cdn, 0),
+            Some(RedirectRefusal::TooMany(0))
+        ));
+    }
+
+    /// The pack fetcher never guesses a URL: a malformed pin is refused before any request.
+    #[tokio::test]
+    async fn browser_pack_fetcher_refuses_an_invalid_pinned_url() {
+        let fetcher = BrowserPackFetcher::from_client(reqwest::Client::new());
+        let pin = update::BrowserPackPin {
+            url: "not a url".to_owned(),
+            ..Default::default()
+        };
+        let error = fetcher
+            .fetch(pin)
+            .await
+            .expect_err("an invalid pinned URL must be refused");
+        assert!(error.contains("invalid pinned pack URL"), "{error}");
+    }
 
     use crate::test_support::{serve_release, TempDir};
     use crate::update::fixtures::TEST_SEED;

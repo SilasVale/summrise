@@ -1398,6 +1398,69 @@ where
     }
 }
 
+/// The structured event name for one managed-pack delivery attempt.
+pub const BROWSER_PACK_EVENT: &str = "browser_pack.delivery";
+
+/// Append one pack-delivery row to `<data>/events.jsonl`.
+///
+/// The row carries the version in effect, the pinned executable digest, the outcome and — for a
+/// `Missing` — the reason. `eprintln!` alone is not an audit: the device service's stderr is not
+/// persisted, which is why the 2.0.42 transition left no trace of the delivery decision. The row
+/// goes through the process-wide append lock so it cannot splice into another writer's line;
+/// `serde_json` escapes a reason containing a newline, so a fetched error cannot forge a second row.
+pub fn record_browser_pack_delivery(
+    data: &Path,
+    version: &str,
+    pin: &BrowserPackPin,
+    state: &BrowserPackState,
+) -> io::Result<()> {
+    let (outcome, reason, reason_kind) = match state {
+        BrowserPackState::Present => ("present", None, "none"),
+        BrowserPackState::Installed => ("installed", None, "none"),
+        BrowserPackState::Missing(reason) => ("missing", Some(reason.as_str()), "pack_delivery"),
+    };
+    let line = serde_json::json!({
+        "event": BROWSER_PACK_EVENT,
+        "ts_ms": now_ms(),
+        "version": version,
+        "pack_version": pin.version,
+        "exe_sha256": pin.exe_sha256,
+        "outcome": outcome,
+        "reason": reason,
+        "reason_kind": reason_kind,
+        "run_id": Option::<&str>::None,
+    });
+    let mut text = line.to_string();
+    text.push('\n');
+    fs::create_dir_all(data)?;
+    crate::event_log::append_line(&data.join("events.jsonl"), &text, None)
+}
+
+/// Check the pinned pack and persist the outcome as a delivery event.
+///
+/// This is the audited form of [`ensure_browser_pack`]. It is used at staging and, crucially, once
+/// more after a version swap is in effect: a `Present` from staging says nothing about the pack at
+/// the moment the new version starts. The check itself is idempotent — a sha match returns
+/// `Present` without a download — so calling it at both moments is safe and cheap.
+pub async fn ensure_browser_pack_audited<F, Fut>(
+    install: &Path,
+    data: &Path,
+    version: &str,
+    pin: BrowserPackPin,
+    fetch: F,
+) -> BrowserPackState
+where
+    F: FnOnce(BrowserPackPin) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let state = ensure_browser_pack(install, pin.clone(), fetch).await;
+    if let Err(error) = record_browser_pack_delivery(data, version, &pin, &state) {
+        eprintln!("summrise-device: cannot record the managed browser pack delivery: {error}");
+    }
+    eprintln!("summrise-device: managed browser pack: {state:?}");
+    state
+}
+
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::{hex_encode, sha256_hex, Manifest};
@@ -2996,5 +3059,182 @@ mod browser_pack_tests {
             fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
             old_exe
         );
+    }
+
+    /// The delivery audit is a first-class row in `events.jsonl`, not a line on service stderr.
+    fn delivery_events(data: &Path) -> Vec<serde_json::Value> {
+        let path = data.join("events.jsonl");
+        if !path.exists() {
+            return Vec::new();
+        }
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["event"] == "browser_pack.delivery")
+            .collect()
+    }
+
+    /// The staging check saw a present pack; the pack was moved away before the version swap.
+    /// The new version's unconditional start check must install it again and record the delivery.
+    #[tokio::test]
+    async fn staging_present_but_pack_deleted_before_swap_is_installed_after_swap() {
+        let dir = TempDir::new("pack-postswap-installed");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&data).unwrap();
+
+        let exe = vec![b'S'; 4096];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &exe);
+
+        // Staging: the pack is still there, so no download is needed.
+        let staging = ensure_browser_pack(&install, pin.clone(), |_| async {
+            panic!("staging must not download a verified pack")
+        })
+        .await;
+        assert_eq!(staging, BrowserPackState::Present);
+
+        // The pack is moved away between staging and the launcher's version swap.
+        fs::remove_dir_all(browser_current(&install)).unwrap();
+        assert!(!browser_pack_matches(&browser_current(&install), &pin));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let after_swap = ensure_browser_pack_audited(&install, &data, "2.0.43", pin.clone(), {
+            let zip = zip.clone();
+            move |pin| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let zip = zip.clone();
+                let pin = pin.clone();
+                async move {
+                    assert_eq!(pin.zip_bytes, zip.len() as u64);
+                    Ok(zip)
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(after_swap, BrowserPackState::Installed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(browser_pack_matches(&browser_current(&install), &pin));
+        assert!(staged_dirs(&install).is_empty());
+        let events = delivery_events(&data);
+        assert_eq!(
+            events.len(),
+            1,
+            "the swap re-check must be audited: {events:?}"
+        );
+        assert_eq!(events[0]["event"], "browser_pack.delivery");
+        assert_eq!(events[0]["outcome"], "installed");
+        assert_eq!(events[0]["version"], "2.0.43");
+        assert_eq!(events[0]["exe_sha256"], pin.exe_sha256);
+    }
+
+    /// A failed download must be persisted as a Missing event with its honest reason, and must
+    /// leave the previous browser tree untouched.
+    #[tokio::test]
+    async fn download_failure_persists_a_missing_event_and_keeps_the_old_tree() {
+        let dir = TempDir::new("pack-postswap-download-failure");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&data).unwrap();
+
+        let old_exe = vec![b'O'; 512];
+        let good_exe = vec![b'N'; 512];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &good_exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &good_exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &old_exe);
+
+        let state = ensure_browser_pack_audited(
+            &install,
+            &data,
+            "2.0.43",
+            pin,
+            fake_fetch(Err("offline".to_owned())),
+        )
+        .await;
+
+        match &state {
+            BrowserPackState::Missing(reason) => {
+                assert!(reason.contains("offline"), "honest reason: {reason}");
+            }
+            other => panic!("a failed download must report missing, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(browser_current(&install).join("chrome-headless-shell.exe")).unwrap(),
+            old_exe
+        );
+        let events = delivery_events(&data);
+        assert_eq!(events.len(), 1, "the failure must be audited: {events:?}");
+        assert_eq!(events[0]["outcome"], "missing");
+        assert_eq!(events[0]["version"], "2.0.43");
+        assert!(events[0]["reason"].as_str().unwrap().contains("offline"));
+        assert!(events[0]["reason_kind"].as_str().unwrap().contains("pack"));
+    }
+
+    /// A sha match is idempotent: the start check records Present and never fetches the zip again.
+    #[tokio::test]
+    async fn sha_match_at_start_records_present_without_a_repeat_download() {
+        let dir = TempDir::new("pack-postswap-present");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&data).unwrap();
+
+        let exe = vec![b'P'; 1024];
+        let zip = pack_zip(
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+            &exe,
+        );
+        let pin = pin_for(
+            &zip,
+            &exe,
+            "chrome-headless-shell-win64",
+            "chrome-headless-shell.exe",
+        );
+        seed_pack(&install, &pin, &exe);
+
+        let state =
+            ensure_browser_pack_audited(&install, &data, "2.0.43", pin.clone(), |_| async {
+                panic!("a verified pack already on disk must not be downloaded again")
+            })
+            .await;
+
+        assert_eq!(state, BrowserPackState::Present);
+        assert!(browser_pack_matches(&browser_current(&install), &pin));
+        let events = delivery_events(&data);
+        assert_eq!(
+            events.len(),
+            1,
+            "the start check must be audited: {events:?}"
+        );
+        assert_eq!(events[0]["outcome"], "present");
+        assert_eq!(events[0]["version"], "2.0.43");
+        assert_eq!(events[0]["exe_sha256"], pin.exe_sha256);
+        assert!(events[0].get("reason").is_none() || events[0]["reason"].is_null());
     }
 }

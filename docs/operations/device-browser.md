@@ -119,7 +119,9 @@ now heals that state itself (option B, chosen over putting a 129 MB zip in every
    zip SHA-256, zip size, executable name, executable SHA-256 and executable size are compile-time
    pins in [`update.rs`](../../device/device/src/update.rs), kept identical to the `BROWSER_PACK_*`
    pins in [`installer.yml`](../../.github/workflows/installer.yml) and the rehearsal script. The GET
-   is bounded by the pinned zip size; an overlong body is refused while it is read.
+   is bounded by the pinned zip size; an overlong body is refused while it is read. The pinned
+   registry may redirect to its CDN on another **https** host (the digest gate, not the host, is the
+   trust boundary); a scheme downgrade or a chain over the configured cap is refused.
 3. The device refuses the whole pack on a size or SHA-256 mismatch, unpacks it under a temporary
    sibling (rejecting path traversal), re-verifies the extracted executable's digest, and renames it
    into `browser/current`. An existing `current` is moved aside first and moved back if the new tree
@@ -128,9 +130,30 @@ now heals that state itself (option B, chosen over putting a 129 MB zip in every
    staged/updated device executable is still installed, and the previous browser tree is preserved.
    An offline device with a correct pack is unaffected; an offline device with no pack keeps working
    with whatever system browser discovery finds (§4), and the reason says the download failed.
+5. **The swap is not the staging.** Staging's answer is only a snapshot: in the measured 2.0.42
+   transition the 23:09 check saw a correct pack (`Present`, no download), the pack was moved away
+   at 23:27, and the 23:32 launcher swap left the new version with no pack and no delivery event.
+   Since the post-swap fix, **every service start — the first one under a new version — re-runs the
+   same check once, unconditionally**. It is idempotent: a sha match is still `Present` with no
+   download; a missing or wrong pack is fetched and verified exactly as at staging. Staging's call
+   remains as an early heal; the start call is the one that guarantees the pack at swap time.
 
-The attempt is logged as `summrise-device: managed browser pack: Present`, `Installed`, or
-`Missing(<reason>)`. This is **not** a `/api/health` field (§5); it is an update-path diagnostic.
+Each audited attempt appends one `browser_pack.delivery` row to `<data>/events.jsonl` (inside the
+same tail the panel shows), for example:
+
+```json
+{"event":"browser_pack.delivery","ts_ms":1796...,"version":"2.0.43","pack_version":"158.0.8120.0","exe_sha256":"b61a280f...","outcome":"installed","reason":null,"reason_kind":"none","run_id":null}
+```
+
+`outcome` is `present`, `installed` or `missing`; a `Missing(<reason>)` is persisted in `reason`
+with `reason_kind: "pack_delivery"`, never only on service stderr. The stderr line
+`summrise-device: managed browser pack: ...` remains as a supplementary diagnostic. This is **not** a
+`/api/health` field (§5); it is an update-path audit row.
+
+**Verification of a real transition** must assert all three, not just the version: (i) `current.txt`
+and `previous.txt` show the new and old versions; (ii) `<install>\browser\current\chrome-headless-shell.exe`
+exists and its SHA-256 equals the pinned `exe_sha256`; (iii) `events.jsonl` has a `browser_pack.delivery`
+row for the new `version` whose outcome is not `missing`. Missing any one is a FAIL.
 
 Operating constraints: the write stays under the install root, so it needs the same ACL as exe
 staging — no elevation, no user profile, no registry. Peak transient disk use is the pinned 129 MB

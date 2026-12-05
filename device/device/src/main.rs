@@ -1087,6 +1087,39 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = restarts::record(&config.data, &restart) {
         eprintln!("summrise-device: the boot journal could not be written: {error}");
     }
+    // POST-SWAP PACK GUARANTEE: a check at staging can observe `Present` while the pack is moved
+    // away before the launcher swaps the binary. This start — the first one under the new version —
+    // re-verifies the pinned pack once, unconditionally. An intact pack is a sha match with no
+    // download; a missing pack is re-fetched from the pin. Either way the outcome is appended to
+    // events.jsonl, so the swap's delivery decision is auditable even when stderr is not kept.
+    // Spawned like the start check: a slow mirror must not hold up serving.
+    let pack_cfg = updater::UpdateConfig {
+        deliver_browser_pack: true,
+        ..updater::UpdateConfig::default()
+    };
+    match updater::BrowserPackFetcher::new(&pack_cfg) {
+        Ok(fetcher) => {
+            let install = config.install.clone();
+            let data = config.data.clone();
+            let version = release.version.clone();
+            drop(tokio::spawn(async move {
+                let _state = update::ensure_browser_pack_audited(
+                    &install,
+                    &data,
+                    &version,
+                    update::BrowserPackPin::default(),
+                    move |pin| {
+                        let fetcher = fetcher.clone();
+                        async move { fetcher.fetch(pin).await }
+                    },
+                )
+                .await;
+            }));
+        }
+        Err(error) => {
+            eprintln!("summrise-device: cannot build the managed browser pack fetcher: {error}")
+        }
+    }
     // **THE ONE PROCESS A CHANNEL UPDATE REPLACES REPAIRS THE TASK.** The launcher is stable and is
     // written only by an installer, so an old installer's split-command registration survives a
     // channel update. This start is that update's first moment under the new build: a task whose
