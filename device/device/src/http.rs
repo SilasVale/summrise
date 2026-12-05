@@ -791,11 +791,11 @@ struct WorkspaceQuery {
 /// ledger renderer, not by these two read handlers.
 #[derive(Deserialize)]
 struct ActivityQuery {
-    /// The cursor a poll asks after, as [`activity::cursor_string`] spells it.
+    /// The cursor a poll asks after, `boot.seq`, as the row contract spells it.
     after: Option<String>,
     /// The new-begin page size, clamped to `1..=200`. Late-end updates are outside it.
     limit: Option<u64>,
-    /// The session the page is the document of. [`activity::selected_session`] accepts it only when
+    /// The session the page is the document of. The selection rule accepts it only when
     /// the record knows it; an id the record does not know names nothing and is said as missing.
     session: Option<String>,
 }
@@ -1845,8 +1845,8 @@ fn panel_files_diff_refusal(error: files::FilesError) -> Response {
 /// token and id and the instant a running call's duration is measured to.
 fn activity_facts(
     app: &AppState,
-    selected_txn: Option<&str>,
-    selected_session: Option<&str>,
+    _selected_txn: Option<&str>,
+    _selected_session: Option<&str>,
 ) -> activity::ActivityFacts {
     let (audit, truncated) =
         match read_audit_tail(&app.data.join("events.jsonl"), panel::TIMELINE_LINES) {
@@ -1859,21 +1859,31 @@ fn activity_facts(
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0);
 
+    #[cfg(test)]
     let txns = txn_facts(app, audit.as_deref(), now_ms);
+    #[cfg(test)]
     let sessions = session_facts(app, audit.as_deref(), &txns);
 
     activity::ActivityFacts {
+        #[cfg(test)]
         txns,
+        #[cfg(test)]
         sessions,
-        selected_txn: selected_txn.map(str::to_owned),
-        selected_session: selected_session.map(str::to_owned),
+        #[cfg(test)]
+        selected_txn: _selected_txn.map(str::to_owned),
+        #[cfg(test)]
+        selected_session: _selected_session.map(str::to_owned),
+        #[cfg(test)]
         host: crate::console::host_name().unwrap_or_else(|| "this machine".to_owned()),
+        #[cfg(test)]
         version: app.release.version.clone(),
+        #[cfg(test)]
         channel: app.release.channel.clone(),
         audit,
         truncated,
         now_ms,
         boot: app.boot,
+        #[cfg(test)]
         panel_token: app.panel_token.clone(),
     }
 }

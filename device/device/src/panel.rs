@@ -1026,6 +1026,7 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
 /// action and keeps working without JavaScript. Its destructive weight is carried by the surface's
 /// `.txn-abort` styling, and the consequence sentence is bound to the button so a screen reader
 /// announces what the action ends before it is pressed.
+#[cfg(test)]
 pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
     let hint_id = format!("txn-abort-hint-{id}");
     html! {

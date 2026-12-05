@@ -4,8 +4,8 @@
 //! session's transactions are the ledger, and everything else — the machine-scope and unreceipted
 //! transactions, the rows with no transaction — sits in a collapsed secondary
 //! section. The machine-wide counts are the header's quiet subtitle, and the call-by-call transcript
-//! is a second collapsed disclosure. [`selected_session`] is the one rule that decides which session
-//! the document is about; [`VIEW_SCRIPT`] still groups and counts nothing: every row carries the
+//! is a second collapsed disclosure. The selection rule decides which session
+//! the document is about; the view script still groups and counts nothing: every row carries the
 //! group, status, turn and label this module decided, and the script only filters, follows and
 //! expands a run through `/api/runs/:id`.
 //!
@@ -14,6 +14,7 @@
 //! the outcome the line wrote, exactly as the old transcript's addition of a lone `end` did. A
 //! `begin` whose `end` has not arrived is a running row; the page does not invent an outcome for it.
 
+#[cfg(test)]
 use maud::{html, Markup, PreEscaped, DOCTYPE};
 use serde::Serialize;
 use serde_json::Value;
@@ -29,6 +30,7 @@ const TURN_BREAK_MS: u64 = 8_000;
 
 /// The newest audit lines the transcript reads: the panel's bound, so the two surfaces of the same
 /// machine cannot disagree about how much of the record they show.
+#[cfg(test)]
 const AUDIT_LINES: usize = panel::TIMELINE_LINES;
 
 /// The largest new-begin page size (or newest-window size without a cursor). The audit window is
@@ -93,6 +95,7 @@ pub(crate) fn ui_card_for_tool(tool: &str) -> &'static str {
 }
 
 /// The transcript's stylesheet, rendered through [`summrise_ui::style`] after the shared tokens.
+#[cfg(test)]
 pub(crate) const STYLES: &str = r##"
   body.activity-page { font-size:var(--fs-md); line-height:var(--lh-body); font-variant-numeric:tabular-nums; }
   :where(body.activity-page) a { color:var(--accent); }
@@ -249,6 +252,7 @@ pub(crate) const STYLES: &str = r##"
 "##;
 
 /// The page's only script: poll, append/update, filter, follow and run expand.
+#[cfg(test)]
 pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
   "use strict";
   var feed = document.getElementById("feed");
@@ -622,22 +626,30 @@ pub(crate) struct ActivityFacts {
     /// row in this one's numbering.
     pub(crate) boot: u64,
     /// This boot's panel token; the loopback page carries it in its meta tag and Owner-abort forms.
+    #[cfg(test)]
     pub(crate) panel_token: String,
     /// Every working registry record plus the transactions the audit names: this process's retained
     /// records and, with `retained: false`, groups whose receipts are gone. Both pages share the list.
+    #[cfg(test)]
     pub(crate) txns: Vec<panel::TxnFact>,
     /// The live terminal sessions, with their holders and goals, for the rail.
+    #[cfg(test)]
     pub(crate) sessions: Vec<panel::SessionFacts>,
     /// The transaction `?txn=<id>` names, when the query carried one.
+    #[cfg(test)]
     pub(crate) selected_txn: Option<String>,
     /// The session `?session=<id>` names, before [`selected_session`] checks it against the record.
+    #[cfg(test)]
     pub(crate) selected_session: Option<String>,
     /// This machine's own name, read from the device's environment (`COMPUTERNAME`, `HOSTNAME`), or
     /// `this machine` when the process cannot read one. It is never guessed from a client's report.
+    #[cfg(test)]
     pub(crate) host: String,
     /// The running release's version: the launcher's signed facts, never `CARGO_PKG_VERSION`.
+    #[cfg(test)]
     pub(crate) version: String,
     /// The release channel the booted sidecar named.
+    #[cfg(test)]
     pub(crate) channel: String,
 }
 
@@ -768,9 +780,11 @@ pub(crate) struct ActivityPage {
     pub(crate) counts: GroupCounts,
     /// The boot this window belongs to; not part of the wire answer.
     #[serde(skip)]
+    #[cfg(test)]
     pub(crate) boot: u64,
     /// Whether the tail was cut; not part of the wire answer.
     #[serde(skip)]
+    #[cfg(test)]
     pub(crate) truncated: bool,
 }
 
@@ -1141,12 +1155,14 @@ pub(crate) fn group_counts(rows: &[ActivityRow]) -> GroupCounts {
 }
 
 /// The rows of one turn, oldest first.
+#[cfg(test)]
 struct Turn<'a> {
     label: &'a str,
     started: &'a str,
     rows: Vec<&'a ActivityRow>,
 }
 
+#[cfg(test)]
 fn turns(rows: &[ActivityRow]) -> Vec<Turn<'_>> {
     let mut turns: Vec<Turn<'_>> = Vec::new();
     for row in rows {
@@ -1184,7 +1200,7 @@ pub(crate) fn page_of(
     rows: &[ActivityRow],
     after: Option<u64>,
     limit: usize,
-    boot: u64,
+    _boot: u64,
     truncated: bool,
 ) -> ActivityPage {
     let limit = limit.clamp(1, MAX_ROWS);
@@ -1230,12 +1246,15 @@ pub(crate) fn page_of(
         next,
         more,
         counts,
-        boot,
+        #[cfg(test)]
+        boot: _boot,
+        #[cfg(test)]
         truncated,
     }
 }
 
 /// The cursor spelling: this boot's id, a dot, then the row's `seq`.
+#[cfg(test)]
 pub(crate) fn cursor_string(boot: u64, seq: u64) -> String {
     format!("{boot}.{seq}")
 }
@@ -1248,6 +1267,7 @@ pub(crate) fn parse_cursor(text: &str) -> Option<(u64, u64)> {
 
 /// One observed call inside a ledger entry. It is the row the page draws, never a summary.
 #[derive(Clone, Debug)]
+#[cfg(test)]
 struct LedgerStep {
     tool: String,
     args: String,
@@ -1264,12 +1284,14 @@ struct LedgerStep {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(test)]
 enum ProcessExecution {
     Ran,
     NotRun,
     Unknown,
 }
 
+#[cfg(test)]
 impl LedgerStep {
     fn spark_class(&self) -> &'static str {
         match self.status.as_str() {
@@ -1283,6 +1305,7 @@ impl LedgerStep {
 /// One transaction, as the record can answer it: the claim (purpose and author), the calls the
 /// bounded window observed, and the receipt the device still holds.
 #[derive(Clone, Debug)]
+#[cfg(test)]
 struct LedgerGroup {
     id: String,
     purpose: String,
@@ -1302,6 +1325,7 @@ struct LedgerGroup {
     window_refusals: usize,
 }
 
+#[cfg(test)]
 impl LedgerGroup {
     fn purpose_or_unknown(&self) -> &str {
         if self.purpose.is_empty() {
@@ -1351,6 +1375,7 @@ impl LedgerGroup {
 /// this type: there is nothing here for a later edit to read. `reason` is drawn beside the receipt
 /// in its own words and is never reworded into the hint.
 #[derive(Clone, Copy, Debug)]
+#[cfg(test)]
 pub(crate) struct ReceiptReading<'a> {
     pub(crate) state: &'a str,
     pub(crate) calls: u64,
@@ -1366,6 +1391,7 @@ pub(crate) struct ReceiptReading<'a> {
 /// refusal, and a receipt this process no longer holds. The sentence names the ending and counts
 /// only the side that disagrees; it never repeats the receipt's total and never says what the
 /// author meant.
+#[cfg(test)]
 pub(crate) fn drift(group: &ReceiptReading<'_>) -> Option<String> {
     if !group.retained {
         return None;
@@ -1393,12 +1419,14 @@ pub(crate) fn drift(group: &ReceiptReading<'_>) -> Option<String> {
 }
 
 /// `1 failed call`, `2 failed calls`: the drift sentence's adjective travels with the noun.
+#[cfg(test)]
 fn call_noun(count: u64, adjective: &str) -> String {
     count_noun(count, &format!("{adjective} call"))
 }
 
 /// The ledger's answer from one read: the transaction groups and the rows that rode no
 /// transaction. An unclassifiable row stays visible in the section that draws it, counted there.
+#[cfg(test)]
 struct Ledger {
     groups: Vec<LedgerGroup>,
     loose: Vec<LedgerStep>,
@@ -1413,6 +1441,7 @@ struct Ledger {
 /// `http::txn_facts` joined from the transaction's own `txn.begin` row in this tail, so a purpose is
 /// shown only when the record still holds it — an absent one says so. A call whose row carries no
 /// txn is not guessed into a transaction: it is drawn under "Rows with no transaction".
+#[cfg(test)]
 fn ledger(facts: &ActivityFacts) -> Ledger {
     use std::collections::BTreeMap;
 
@@ -1486,6 +1515,7 @@ fn ledger(facts: &ActivityFacts) -> Ledger {
 }
 
 /// One call pair as a ledger step, with the audit's own outcome and duration.
+#[cfg(test)]
 fn ledger_step(tool: &str, begin: &Value, end: Option<&Value>, now_ms: u64) -> LedgerStep {
     let at_ms = begin.get("ts_ms").and_then(Value::as_u64).unwrap_or(0);
     // Policy denies and unanswered approvals never dispatch. A parser failure also never starts a
@@ -1558,6 +1588,7 @@ fn ledger_step(tool: &str, begin: &Value, end: Option<&Value>, now_ms: u64) -> L
 /// The ledger's one expanded entry: `?txn` when it is among `groups`, else the working transaction,
 /// else the newest. A `?txn` the given groups do not hold expands nothing: a stale link must not
 /// show another transaction as if it were the named one.
+#[cfg(test)]
 fn expanded_id(facts: &ActivityFacts, groups: &[&LedgerGroup]) -> Option<String> {
     if let Some(selected) = &facts.selected_txn {
         return groups
@@ -1577,6 +1608,7 @@ fn expanded_id(facts: &ActivityFacts, groups: &[&LedgerGroup]) -> Option<String>
 ///
 /// One rule, five steps. A `?session` the record does not know selects nothing: the caller says it
 /// is not in this record rather than substituting another session for it.
+#[cfg(test)]
 pub(crate) fn selected_session(facts: &ActivityFacts) -> Option<String> {
     select_session(
         &facts.sessions,
@@ -1587,6 +1619,7 @@ pub(crate) fn selected_session(facts: &ActivityFacts) -> Option<String> {
 
 /// The shared Session-selection rule: explicit known Session, working live Session, newest live
 /// Session, then newest transaction-only Session. An unknown explicit id selects nothing.
+#[cfg(test)]
 pub(crate) fn select_session(
     sessions: &[panel::SessionFacts],
     txns: &[panel::TxnFact],
@@ -1612,6 +1645,7 @@ pub(crate) fn select_session(
 }
 
 /// Whether the record knows a session: a live session's own id, or a ledger group naming it.
+#[cfg(test)]
 fn record_names_session(
     sessions: &[panel::SessionFacts],
     txns: &[panel::TxnFact],
@@ -1623,6 +1657,7 @@ fn record_names_session(
 
 /// The live session with the newest `last_call_at_ms`; with `working_only`, one that has an open
 /// transaction. A session with no recorded call is the oldest, and the id breaks the tie.
+#[cfg(test)]
 fn newest_live_session(
     sessions: &[panel::SessionFacts],
     working_only: bool,
@@ -1644,6 +1679,7 @@ fn newest_live_session(
 /// `singular` is the whole noun phrase, so an adjective travels with it: `count_noun(1, "failed
 /// call")` is `1 failed call`. Every count the page prints goes through this function; the effects
 /// line is the one deliberate exception, because it names the label first and the count after it.
+#[cfg(test)]
 fn count_noun(count: u64, singular: &str) -> String {
     format!("{count} {}", plural_noun(count, singular))
 }
@@ -1652,6 +1688,7 @@ fn count_noun(count: u64, singular: &str) -> String {
 ///
 /// For a count site that already prints its number in its own element — the machine-wide line's
 /// `<b data-count-total>`, which the view script rewrites — the noun must not carry a second copy.
+#[cfg(test)]
 fn plural_noun(count: u64, singular: &str) -> String {
     if count == 1 {
         singular.to_owned()
@@ -1662,6 +1699,7 @@ fn plural_noun(count: u64, singular: &str) -> String {
 
 /// The work one transaction's steps did, as its expanded entry's effects line prints it.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg(test)]
 struct Effects {
     /// `files.write` calls that ended `ok`: a failed write wrote nothing.
     files_written: usize,
@@ -1681,6 +1719,7 @@ struct Effects {
 ///
 /// `files.read` is not an effect (a read leaves nothing), and `terminal.*` calls are session I/O,
 /// not processes: neither takes a branch. The line prints all four, zero included.
+#[cfg(test)]
 fn effects(steps: &[LedgerStep]) -> Effects {
     let mut effects = Effects::default();
     for step in steps {
@@ -1701,6 +1740,7 @@ fn effects(steps: &[LedgerStep]) -> Effects {
 
 /// The selected session's five numbers, under the goal: its transactions, the receipts' calls,
 /// failures and refusals, and the successful writes its own steps show in this window.
+#[cfg(test)]
 struct SessionTotals {
     transactions: usize,
     calls: u64,
@@ -1711,6 +1751,7 @@ struct SessionTotals {
 
 /// Sum the selected session's groups. Calls, failures and refusals are each retained receipt's own
 /// totals; a group without a retained receipt contributes only what this window observed.
+#[cfg(test)]
 fn session_totals(groups: &[&LedgerGroup]) -> SessionTotals {
     let mut totals = SessionTotals {
         transactions: groups.len(),
@@ -1743,6 +1784,7 @@ fn session_totals(groups: &[&LedgerGroup]) -> SessionTotals {
 /// transaction's purpose promoted to a goal. A selected session also gets its totals under the goal:
 /// the numbers its own transactions, receipts and writes add up to, labelled as the session's so the
 /// page cannot be read as repeating one transaction's counts at two scales.
+#[cfg(test)]
 fn goal_block(
     facts: &ActivityFacts,
     selected: Option<&str>,
@@ -1828,6 +1870,7 @@ fn goal_block(
 ///
 /// The statement is the document's `h1`, so the outline always starts with what the page is about —
 /// the goal, or the honest reason there is none — and never with the ledger's `h2`.
+#[cfg(test)]
 fn no_session_line(facts: &ActivityFacts, missing: Option<&str>) -> Markup {
     let has_rows = facts
         .audit
@@ -1855,6 +1898,7 @@ fn no_session_line(facts: &ActivityFacts, missing: Option<&str>) -> Markup {
 
 /// The state word the ledger's chip carries. A transaction without a retained receipt may not know
 /// its ending: the word lived in the receipt, so the chip says `unknown`.
+#[cfg(test)]
 fn ledger_state(group: &LedgerGroup) -> &str {
     if !group.retained || group.state.is_empty() {
         "unknown"
@@ -1866,6 +1910,7 @@ fn ledger_state(group: &LedgerGroup) -> &str {
 /// The receipt link's target: the transaction, and the session the document is about when one is
 /// selected. Without the session, reloading re-runs [`selected_session`] and can land on another
 /// session's document, so the named transaction would be neither drawn nor said to be missing.
+#[cfg(test)]
 fn receipt_href(txn: &str, selected: Option<&str>) -> String {
     match selected {
         Some(session) => format!("?session={session}&txn={txn}"),
@@ -1875,6 +1920,7 @@ fn receipt_href(txn: &str, selected: Option<&str>) -> String {
 
 /// One transaction's line and keyboard-accessible evidence. `selected` keeps receipt links in
 /// the same session; an explicit receipt deep link reveals that entry's evidence.
+#[cfg(test)]
 fn ledger_entry(
     group: &LedgerGroup,
     expanded: bool,
@@ -1955,6 +2001,7 @@ fn ledger_entry(
 /// summary at a third scale, so it is left out. A group without a receipt has no totals to compare:
 /// its summary line already says "<n> calls in this window", so only observed failures/refusals —
 /// which the summary cannot carry — earn the line.
+#[cfg(test)]
 fn work_observation(group: &LedgerGroup) -> Markup {
     let counted = effects(&group.steps);
     let window_differs = group.window_calls as u64 != group.calls
@@ -1997,6 +2044,7 @@ fn work_observation(group: &LedgerGroup) -> Markup {
 }
 
 /// The expanded entry: Said (the claim), Did (the observed rows), Left (the receipt or its absence).
+#[cfg(test)]
 fn ledger_spread(group: &LedgerGroup) -> Markup {
     html! {
         div class="ledger-spread" {
@@ -2121,6 +2169,7 @@ fn ledger_spread(group: &LedgerGroup) -> Markup {
 }
 
 /// The receipt's data attribute: the declared ending, never a verdict.
+#[cfg(test)]
 fn state_name_for_receipt(group: &LedgerGroup) -> &'static str {
     if group.state == "committed" {
         "committed"
@@ -2132,6 +2181,7 @@ fn state_name_for_receipt(group: &LedgerGroup) -> &'static str {
 }
 
 /// One row that rode no transaction: shown, and counted as unknown when this build cannot place it.
+#[cfg(test)]
 fn loose_row(step: &LedgerStep) -> Markup {
     html! {
         div
@@ -2156,6 +2206,7 @@ fn loose_row(step: &LedgerStep) -> Markup {
 /// It is the `.activity-counts` box the view script updates, so the `data-count-*` attributes it
 /// reads live here. They are on the two `<b>`s, not on the sentence: the script replaces the text of
 /// the first `[data-count-total]`, and a whole-sentence element would lose its words.
+#[cfg(test)]
 fn machine_line(counts: &GroupCounts) -> Markup {
     html! {
         p
@@ -2180,6 +2231,7 @@ fn machine_line(counts: &GroupCounts) -> Markup {
 /// The session selector: every session the record knows, linked by `?session=`, the claim/fact legend, and
 /// the record's bound. The live sessions come first; an id only a ledger group names is still a
 /// session the record can select, so it is listed too.
+#[cfg(test)]
 fn ledger_rail(facts: &ActivityFacts, selected: Option<&str>) -> Markup {
     let rows = facts.audit.as_ref().map(Vec::len).unwrap_or(0);
     let mut known: Vec<(&str, Option<&panel::SessionFacts>)> = Vec::new();
@@ -2271,6 +2323,7 @@ fn ledger_rail(facts: &ActivityFacts, selected: Option<&str>) -> Markup {
 /// The document's ledger: only the selected session's transactions, newest first, the working one
 /// (else the newest) expanded. Everything else the machine did is secondary and lives in
 /// [`other_activity`]; it is never interleaved here.
+#[cfg(test)]
 fn session_ledger(
     facts: &ActivityFacts,
     members: &[&LedgerGroup],
@@ -2329,6 +2382,7 @@ fn session_ledger(
 /// The other work on this machine — the device-scope transactions, the unreceipted transactions
 /// whose scope is unknown, and the rows with no transaction. Collapsed,
 /// because it is not the session's ledger; the summary says how much it holds so a reader decides.
+#[cfg(test)]
 fn other_activity(
     facts: &ActivityFacts,
     groups: &[&LedgerGroup],
@@ -2430,6 +2484,7 @@ fn other_activity(
 }
 
 /// `GET /activity`: the session's document, server-rendered from the audited facts.
+#[cfg(test)]
 pub(crate) fn page(facts: &ActivityFacts) -> Markup {
     let rows = facts
         .audit
@@ -2659,6 +2714,7 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
 }
 
 /// One row, drawn from the facts [`rows`] computed. Every interpolation is escaped by `maud`.
+#[cfg(test)]
 fn row_markup(row: &ActivityRow) -> Markup {
     let class = format!("activity-row status-{}", row.status);
     let glyph_class = format!("activity-glyph status-{}", row.status);
@@ -2743,6 +2799,7 @@ fn row_markup(row: &ActivityRow) -> Markup {
 }
 
 /// A duration the way both Rust pages print it: milliseconds under a second, else seconds.
+#[cfg(test)]
 pub(crate) fn duration_text(duration_ms: u64) -> String {
     if duration_ms < 1_000 {
         format!("{duration_ms}ms")
