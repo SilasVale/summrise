@@ -10,9 +10,18 @@
   eb42c2fa → 90700dc3`; those eight commits are preserved byte-for-byte (same SHAs).
 - Method: `git worktree add -b integrate/2.0.43-linear … 90700dc3`, then `git cherry-pick` in
   dependency order for the two divergent lines (layout/S5/finalizer/verifier/device baseline and the
-  four-commit console chain). All candidate objects were verified with `git cat-file -e <sha>^{commit}`
-  before use: `d82620c5`, `1e04072f`, `eb42c2fa`, `90700dc3`, `c901af6b`, `5c371f6d`, `022d6ccd`,
-  `9c2a692a`, `e6052e24`, `0efafdad` — all OK.
+  four-commit console chain), then appended the two Activity-CLS commits. All candidate objects
+  were verified with `git cat-file -e <sha>^{commit}` before use: `d82620c5`, `1e04072f`, `eb42c2fa`,
+  `90700dc3`, `c901af6b`, `5c371f6d`, `022d6ccd`, `9c2a692a`, `e6052e24`, `0efafdad`, `bb713362`,
+  `a7d78c62`, `46fb92cc` — all OK.
+- Activity-CLS route: **direct cherry-pick of `a7d78c62` + `46fb92cc`**, no local rebuild. The console
+  subtree at the mapped chain tail `41426447` was byte-identical to `0efafdad`
+  (`git diff --quiet 0efafdad 41426447 -- device/console/web/` empty; dist blob
+  `1eb961899618ab31814de24d428d3ab8d6c4641d` in both), so both patches applied cleanly; the tip's
+  console subtree is identical to the chain lane's final `46fb92cc`, with rebuilt dist blob
+  `1b6bfec1db6e5e09e22cbb4fee35587a031d0fdc`.
+- **Pending:** rebase the whole sequence onto the new main once the panel-fix SHA is supplied by the
+  lead (main will be `d82620c5` + panel fix). Do not push before that rebase.
 - **No push, no tag, no product-code edits authored here.** Only semantic rebase conflict resolution
   and this document were written.
 
@@ -37,8 +46,11 @@
 | 15 | `dd469d3ced5f7575607aa4539c787ffeeaf05d3e` → **`3a782b246948f352866745e76c6c521189232431`** | perf(console): reserve dashboard space, stop scroll thrash | 4 files, +100/−50 | chain lane `gate:browser` PASS 284 steps, Home CLS 0.0086/0.0117, terminal long task 0 ms |
 | 16 | `9ff6aa827d8c79d065732274eac046c1dbe593b1` → **`9f1475a94fd17bb0529b5bca8ede3f87f0c2492c`** | test(console): read fleet summary, not removed verdict sentence | 1 file, +23/−9 | `node --check device/console/web/scripts/browser-gate.mjs` rc=0 here; chain lane 2040/2040 |
 | 17 | `0efafdad19840049a82369b0d9b8084a1c3ddff6` → **`41426447c6ec291831ab1952f50d0377a39aed24`** | fix(console): one aria-current, 40px phone tap floor | 4 files, +16/−11 | chain lane: one visible aria-current, tap targets 40×40; local `node --check` only |
+| 18 | `a7d78c62450b33a1f64ac51f5bd022ea96b5ad01` (cherry-pick of `bb713362`) → **`29f8b63d8d325702bd62970a99e52721ac75cf28`** | perf(console): reserve the activity layout | 3 files, +19/−1 (`HomePage.tsx`, `app.css`, `styles/activity.css`) | chain lane Activity-CLS evidence; clean cherry-pick, `node --check` gates unchanged |
+| 19 | `46fb92ccdec6af6ca0b20b52ee2e7ce3b31033dd` → **`09aef00dab528f5c3f8aa8ac844b3b707d9f7db0`** | build(console): rebuild embedded page for activity layout reserves | 1 file, +2/−2 (`dist/index.html`) | embedded dist blob `1b6bfec1db6e5e09e22cbb4fee35587a031d0fdc` matches chain lane; `git status` clean, no local rebuild |
 
-This document itself is the tip commit of `integrate/2.0.43-linear`; its SHA is the reported branch tip.
+This document was first committed as `b85d1a5ece9f9cde3506829ac453ead8bf1e6b0e` and is updated by a
+follow-up doc-only commit after rows 18–19; the reported branch tip is that update commit's SHA.
 
 ## Fast-forward relationship
 
@@ -96,11 +108,25 @@ evidence.
 ## Still missing / deliberately excluded
 
 - **Panel fix** — being prepared by another lane; not merged, no SHA taken. Main must be reconciled
-  with it before this ref can advance the real main.
-- **Activity CLS (task-660)** — separate work on `dd469d3c`; not in this sequence.
+  with it before this ref can advance the real main; when the exact new main SHA arrives, rebase the
+  whole sequence onto it (pending, not yet done).
+- **console-layout-fixer follow-up** — that lane is still running and will produce one more commit
+  off `0efafdad`. **PLACEHOLDER:** `<pending SHA from console-layout-fixer → new SHA after append>`;
+  append it after the current tip once it lands, then re-run the fast checks and update this table.
 - **Second batch / remaining device items** — not approved/pushed yet; not included.
 - Originally listed as missing but now **included**: the console chain
-  (`474b68b3 → … → 0efafdad`, including `dd469d3c`) and the device baseline fix (`e6052e24`).
+  (`474b68b3 → … → 0efafdad`, including `dd469d3c`), the device baseline fix (`e6052e24`), and the
+  Activity-CLS fix (`bb713362`/`a7d78c62` + `46fb92cc`, rows 18–19).
+
+## Fast checks after the Activity-CLS append
+
+- `git diff --check` on the new commits / `git diff --check d82620c5 HEAD` — rc=0.
+- `node --check` on the JS gates and `device/console/web/scripts/browser-gate.mjs` — rc=0 (unchanged).
+- Console dist sanity: tip dist blob `1b6bfec1db6e5e09e22cbb4fee35587a031d0fdc` is identical to
+  `46fb92cc`, `git status` clean, and `git diff --quiet 46fb92cc HEAD -- device/console/web/` empty —
+  no local `npm run build` was needed because the exact rebuilt dist commit was cherry-picked.
+- `npm test -- --maxWorkers=1` was **not re-run here** (IO-starved host); relied on the console chain
+  lane's already-proven 109 files / 2040 tests serial PASS recorded in `console-chain-rebase.md`.
 
 ## Expected device-side effect of the included baseline fix (for 2.0.43 release note / acceptance)
 
