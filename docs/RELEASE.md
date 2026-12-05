@@ -18,6 +18,39 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.44 (2026-12-06) — PUBLISHED (canary / pre-release)
+
+A canary (pre-release) built from frozen `main` `be0b2af11150d7e57e2422a210db4e6aaae61e6f`, the browser-acceptance-determinism merge; attempt-1 CI `47570057560` was green 5/5 on that exact commit and the installer run `47571623851` succeeded. It carries the first Windows `VERSIONINFO` stamp: every released Rust executable now embeds `FileVersion`/`ProductVersion` `2.0.44.0` (the 2.0.43 gap is closed), alongside four merges since 2.0.43 — deterministic 200% zoom a11y (PR #109), S5 P2 visual polish (PR #111), the pty-exit projection race (PR #112) and browser-acceptance determinism (PR #113). Configurable rate limiting (CRL) was **held to 2.0.45** and is not in this canary. `SUMMRISE_OPS_STREAM` remains default off. The console and both reachable devices were rolled forward to `2.0.44`; `DESKTOP-CPH4KB2` was offline and not upgraded. The bilingual summary is in the
+[2.0.44 canary release notes](release-notes-2026-12-06-2.0.44-canary.md).
+
+| item | value |
+|---|---|
+| source / tag | frozen `main` `be0b2af11150d7e57e2422a210db4e6aaae61e6f`; annotated `v2.0.44` tag object `1cc0cb2e…`, **not signed**, peeled = source, pushed through the relay |
+| CI / installer | `47570057560` (attempt 1 success, 5/5 jobs on `be0b2af1…`) / `47571623851` (installer success) |
+| draft / release | `470681886`, 16 assets; one HOLD, one draft, one finalize → `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true`; one refused second finalize attempt changed nothing |
+| public pointer | `2.0.44`, 605 B, sha256 `7a0e05f7fe44f540177700e18521346ad324c084c0c6bd6f91416a6f459bedde` (previous 2.0.43 `654e3548…`), channel `canary`; local and public pointers identical; never hand-edited |
+| deployment / verdict | console `2.0.44` on `DESKTOP-9VH92BJ` (`.bak-2.0.43` rollback copy retained); `DESKTOP-9VH92BJ` and `DESKTOP-84T3LIN` at `2.0.44` (current/previous `2.0.44`/`2.0.43`, installed device exe sha `10998f33…`, browser pack unchanged); `DESKTOP-CPH4KB2` offline. Post-deploy `verify-release --version 2.0.44`: **41 PASS / 0 FAIL**. Wire contract re-run on both devices: (a)–(d) PASS; `versions\2.0.44\summrise-device.exe` reports `FileVersion`/`ProductVersion` `2.0.44.0` on both. |
+| known limits | root runtime exes keep empty `VersionInfo` and `SummriseDesktop.exe` stays at `2.0.19.0` (not a released Rust asset); the 84T pack-move-before-stop / `browser_pack_missing` drill was **not executed** (launcher self-applied 2.0.44 first) — recorded as a deviation in the phase-3b and phase-3c evidence; Windows cross-target compile remains unavailable on the Linux host; `SUMMRISE_OPS_STREAM` runtime enablement not claimed. |
+
+| asset (16) | bytes | sha256 |
+|---|---:|---|
+| `READY` | 65 | `39626c02088f644c4c221cfde7ba68d220c960b744acd1ab897698f41e55827c` |
+| `SHA256SUMS` | 1,405 | `61f9f764648f650cef0f5e333119a7dd37dc46155a5e2d1130707d26fb39da74` |
+| `SummriseSetup-2.0.44-canary.exe` | 187,271,335 | `3a7454447ee2b50a461920408721c2a264c72a54577c1edba9f2ddaee96c96cd` |
+| `SummriseSetup-2.0.44-canary.sidecar.json` | 276 | `dbe5b2ccb3eb2ff666cc892851bac5d597e358002c5ffc6279fdcd5a3e192585` |
+| `inventory.json` | 3,133 | `b558a9ea44359703c49c74ce3e609bf1f0976042787f446e069b033e75aaba25` |
+| `inventory.sidecar.json` | 276 | `20808201235692991472bad7c2c33e2ed575d70ed8cf3b9cd2d5e8f3f783c58e` |
+| `release-2.0.44-canary.json` | 605 | `7a0e05f7fe44f540177700e18521346ad324c084c0c6bd6f91416a6f459bedde` |
+| `release-2.0.44-canary.sidecar.json` | 276 | `4bc51e241b16e14cd494c45f1ffeb905a138e5cdf4a683fc66a5760becf2d162` |
+| `summrise-console-2.0.44-canary.exe` | 9,201,664 | `ac7f5d0533438cf9a8e93dc01ce7041d02b5043fcb4d22bbde01a9cca9375327` |
+| `summrise-console-2.0.44-canary.sidecar.json` | 276 | `803ea36c29f222690623d5997cfd5467db0dff2a3acdf492b62f0eedfacc52ea` |
+| `summrise-device-2.0.44-canary.exe` | 25,830,912 | `10998f33c75ea400a26fc2f3b5bc1c034bc11affcbe49b1c361f17658e47b7ce` |
+| `summrise-device-2.0.44-canary.sidecar.json` | 276 | `2b07b6e4a65c83ca6158ba3ff2ef1da018ed02924d3bc91e493ee732a1907101` |
+| `summrise-launch-2.0.44-canary.exe` | 1,135,616 | `39be4b34075e1ede82a7d1ce74c1a0c7e6917234e711685b4a8c2a5fab55b2c9` |
+| `summrise-launch-2.0.44-canary.sidecar.json` | 276 | `2950d4b4ef5040e0bbd68ccb07c9e8eba3a0ac32264c6d093579455fa1ef2161` |
+| `summrise-shell-2.0.44-canary.exe` | 1,783,296 | `51a3ee9e077f5df3284ce30bf28f0283a24667014b19dc9b531753d8261fa624` |
+| `summrise-shell-2.0.44-canary.sidecar.json` | 276 | `56cac6913954a6181951cbc6626fdaf028d78cbd3410554544741c2c44f3c409` |
+
 ## Release 2.0.43 (2026-12-05) — PUBLISHED (canary / pre-release)
 
 A canary (pre-release) built from frozen main at `0a91d5eff2dc08e70df9a77af8e6d291b52a39ed`, the console contrast gate fix; CI run `47523668166` was green on that exact commit. It carries the four fixes queued after 2.0.42: the post-swap fix for managed browser-pack delivery on version updates, the M1-T4 frame publisher with its hot-spin fix, the xterm v5 `setOption` re-theme fix, and the panel Overview/IA cleanup. **Terminology:** as in 2.0.42, "AI Ops" in docs and release notes is the panel's Ops + Timeline views; `SUMMRISE_OPS_STREAM` is default off and this record does not claim runtime enablement. This is a **canary / pre-release** on the `canary` channel; **the console and both reachable devices were rolled forward to 2.0.43** (console `2.0.43` verified via `/health` and the page meta; `DESKTOP-9VH92BJ` and `DESKTOP-84T3LIN` at `2.0.43` with the three install assertions; `DESKTOP-CPH4KB2` was offline and was not upgraded). The published bilingual summary and facts are in the
