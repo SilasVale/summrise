@@ -1,0 +1,790 @@
+{
+  "checks": [
+    {
+      "actual": 200,
+      "detail": "",
+      "expected": 200,
+      "group": "A-pointer",
+      "id": "pointer.status",
+      "result": "PASS"
+    },
+    {
+      "actual": 605,
+      "detail": "",
+      "expected": 605,
+      "group": "A-pointer",
+      "id": "pointer.bytes",
+      "result": "PASS"
+    },
+    {
+      "actual": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "detail": "",
+      "expected": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "group": "A-pointer",
+      "id": "pointer.sha256",
+      "result": "PASS"
+    },
+    {
+      "actual": "ok",
+      "detail": "",
+      "expected": "parseable JSON",
+      "group": "A-pointer",
+      "id": "pointer.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "2.0.42",
+      "detail": "",
+      "expected": "2.0.42",
+      "group": "A-pointer",
+      "id": "pointer.version",
+      "result": "PASS"
+    },
+    {
+      "actual": "canary",
+      "detail": "",
+      "expected": "canary",
+      "group": "A-pointer",
+      "id": "pointer.channel",
+      "result": "PASS"
+    },
+    {
+      "actual": "c6bef6719f12dc918a1af858e96df4bb269072ecef88205f1de1848c80d931da",
+      "detail": "",
+      "expected": "c6bef6719f12dc918a1af858e96df4bb269072ecef88205f1de1848c80d931da",
+      "group": "A-pointer",
+      "id": "pointer.sha256_field",
+      "result": "PASS"
+    },
+    {
+      "actual": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.exe",
+      "detail": "",
+      "expected": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.exe",
+      "group": "A-pointer",
+      "id": "pointer.artifactUrl",
+      "result": "PASS"
+    },
+    {
+      "actual": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "detail": "",
+      "expected": "current raw sha != pointer_previous",
+      "group": "A-pointer",
+      "id": "pointer.advanced",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/187174165/GET200/187174165/b3f89023caf669ebc65325f512e3785fe32010be25b949d8f4daf170344f93d0",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/SummriseSetup-2.0.42-canary.exe",
+      "expected": "HEAD200/187174165/GET200/187174165/b3f89023caf669ebc65325f512e3785fe32010be25b949d8f4daf170344f93d0",
+      "group": "B-assets",
+      "id": "asset.01.SummriseSetup-2.0.42-canary.exe",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/e1d3eafddc80cb7f1940d82ac18837f0273bb04628917e2b880cee8904692def",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/SummriseSetup-2.0.42-canary.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/e1d3eafddc80cb7f1940d82ac18837f0273bb04628917e2b880cee8904692def",
+      "group": "B-assets",
+      "id": "asset.02.SummriseSetup-2.0.42-canary.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/3133/GET200/3133/295a227740bd91567aaa757d7a304311878e6e299e72b7b73ffa13da1713fcaf",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/inventory.json",
+      "expected": "HEAD200/3133/GET200/3133/295a227740bd91567aaa757d7a304311878e6e299e72b7b73ffa13da1713fcaf",
+      "group": "B-assets",
+      "id": "asset.03.inventory.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/259397ea4a89627e5bd7ee820474a8149b6011bce268a2c2a3bc1eb5e284fce2",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/inventory.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/259397ea4a89627e5bd7ee820474a8149b6011bce268a2c2a3bc1eb5e284fce2",
+      "group": "B-assets",
+      "id": "asset.04.inventory.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/605/GET200/605/4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/release-2.0.42-canary.json",
+      "expected": "HEAD200/605/GET200/605/4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "group": "B-assets",
+      "id": "asset.05.release-2.0.42-canary.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/6c12e4ade287535743a64fec0b0fdf9fbb72a7e0fe674526b2fb983664cc4cc7",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/release-2.0.42-canary.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/6c12e4ade287535743a64fec0b0fdf9fbb72a7e0fe674526b2fb983664cc4cc7",
+      "group": "B-assets",
+      "id": "asset.06.release-2.0.42-canary.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/9005056/GET200/9005056/445c8beaec6edaaf2b56df124880f7de40f45ed9be469b9721107c12282a62a6",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-console-2.0.42-canary.exe",
+      "expected": "HEAD200/9005056/GET200/9005056/445c8beaec6edaaf2b56df124880f7de40f45ed9be469b9721107c12282a62a6",
+      "group": "B-assets",
+      "id": "asset.07.summrise-console-2.0.42-canary.exe",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/c115c9488dc84d0f83662dea3a6cde73cd87f50dbae7b6579ffcdb483f8a25e3",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-console-2.0.42-canary.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/c115c9488dc84d0f83662dea3a6cde73cd87f50dbae7b6579ffcdb483f8a25e3",
+      "group": "B-assets",
+      "id": "asset.08.summrise-console-2.0.42-canary.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/26105344/GET200/26105344/c6bef6719f12dc918a1af858e96df4bb269072ecef88205f1de1848c80d931da",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.exe",
+      "expected": "HEAD200/26105344/GET200/26105344/c6bef6719f12dc918a1af858e96df4bb269072ecef88205f1de1848c80d931da",
+      "group": "B-assets",
+      "id": "asset.09.summrise-device-2.0.42-canary.exe",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/334ba96d0f1e32c68638bec8e14877edaacca28f4a41387676f67caf8bd1749f",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/334ba96d0f1e32c68638bec8e14877edaacca28f4a41387676f67caf8bd1749f",
+      "group": "B-assets",
+      "id": "asset.10.summrise-device-2.0.42-canary.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/1134592/GET200/1134592/a78ecb6e5fcce4747ee96255e6e2ccbd77d2dd89abaf13943cc35d5a4ecd77cb",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-launch-2.0.42-canary.exe",
+      "expected": "HEAD200/1134592/GET200/1134592/a78ecb6e5fcce4747ee96255e6e2ccbd77d2dd89abaf13943cc35d5a4ecd77cb",
+      "group": "B-assets",
+      "id": "asset.11.summrise-launch-2.0.42-canary.exe",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/9a7ac0dd8248e83aaa9b313ec5b843fcacb20b49a5fab97872804e94325ecf43",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-launch-2.0.42-canary.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/9a7ac0dd8248e83aaa9b313ec5b843fcacb20b49a5fab97872804e94325ecf43",
+      "group": "B-assets",
+      "id": "asset.12.summrise-launch-2.0.42-canary.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/1782272/GET200/1782272/18c42b39c752f7322ef68b244c3bbd2c661b5e636362d7ab5e89a32c6aa69e39",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-shell-2.0.42-canary.exe",
+      "expected": "HEAD200/1782272/GET200/1782272/18c42b39c752f7322ef68b244c3bbd2c661b5e636362d7ab5e89a32c6aa69e39",
+      "group": "B-assets",
+      "id": "asset.13.summrise-shell-2.0.42-canary.exe",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/276/GET200/276/c6a8f9cd6567db6bb859e8f65bae350ef4b53744273a5201d81e2072b6461c4a",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-shell-2.0.42-canary.sidecar.json",
+      "expected": "HEAD200/276/GET200/276/c6a8f9cd6567db6bb859e8f65bae350ef4b53744273a5201d81e2072b6461c4a",
+      "group": "B-assets",
+      "id": "asset.14.summrise-shell-2.0.42-canary.sidecar.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/1405/GET200/1405/5503af0a1623d6a6523de9e00f34f726b8446a172ad23b325e26ae449b0d0ffb",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/SHA256SUMS",
+      "expected": "HEAD200/1405/GET200/1405/5503af0a1623d6a6523de9e00f34f726b8446a172ad23b325e26ae449b0d0ffb",
+      "group": "B-assets",
+      "id": "asset.15.SHA256SUMS",
+      "result": "PASS"
+    },
+    {
+      "actual": "HEAD200/65/GET200/65/b0066a48660019c430ec1da4e208931d17cebdabe5c5712e7eaaa7c95d6cc166",
+      "detail": "https://console.saisi.online/installers/releases/v2.0.42/canary/READY",
+      "expected": "HEAD200/65/GET200/65/b0066a48660019c430ec1da4e208931d17cebdabe5c5712e7eaaa7c95d6cc166",
+      "group": "B-assets",
+      "id": "asset.16.READY",
+      "result": "PASS"
+    },
+    {
+      "actual": "2.0.42",
+      "detail": "",
+      "expected": "2.0.42",
+      "group": "B-cross",
+      "id": "inventory.version",
+      "result": "PASS"
+    },
+    {
+      "actual": "be3b2697ae81b0bf76f68648e8304fdd1d430153",
+      "detail": "",
+      "expected": "be3b2697ae81b0bf76f68648e8304fdd1d430153",
+      "group": "B-cross",
+      "id": "inventory.sourceSha",
+      "result": "PASS"
+    },
+    {
+      "actual": "https://console.saisi.online/installers/releases/v2.0.42/canary",
+      "detail": "",
+      "expected": "https://console.saisi.online/installers/releases/v2.0.42/canary",
+      "group": "B-cross",
+      "id": "inventory.mirror",
+      "result": "PASS"
+    },
+    {
+      "actual": "14 entries; equal=True",
+      "detail": "",
+      "expected": "14 entries",
+      "group": "B-cross",
+      "id": "SHA256SUMS.entries",
+      "result": "PASS"
+    },
+    {
+      "actual": "5503af0a1623d6a6523de9e00f34f726b8446a172ad23b325e26ae449b0d0ffb",
+      "detail": "",
+      "expected": "5503af0a1623d6a6523de9e00f34f726b8446a172ad23b325e26ae449b0d0ffb",
+      "group": "B-cross",
+      "id": "READY.equals_sha256_of_SHA256SUMS",
+      "result": "PASS"
+    },
+    {
+      "actual": "619ceb11964f370cbd9372188e676a33684937a2",
+      "detail": "",
+      "expected": "40-hex tag object",
+      "group": "C-git",
+      "id": "git.ls_remote.tag_ref",
+      "result": "PASS"
+    },
+    {
+      "actual": "be3b2697ae81b0bf76f68648e8304fdd1d430153",
+      "detail": "",
+      "expected": "40-hex peeled commit",
+      "group": "C-git",
+      "id": "git.ls_remote.peeled_ref",
+      "result": "PASS"
+    },
+    {
+      "actual": "619ceb11964f370cbd9372188e676a33684937a2 / be3b2697ae81b0bf76f68648e8304fdd1d430153",
+      "detail": "",
+      "expected": "tag object sha != peeled sha",
+      "group": "C-git",
+      "id": "git.tag.is_annotated",
+      "result": "PASS"
+    },
+    {
+      "actual": "be3b2697ae81b0bf76f68648e8304fdd1d430153",
+      "detail": "",
+      "expected": "be3b2697ae81b0bf76f68648e8304fdd1d430153",
+      "group": "C-git",
+      "id": "git.peeled_equals_source_sha",
+      "result": "PASS"
+    },
+    {
+      "actual": "tag",
+      "detail": "",
+      "expected": "tag",
+      "group": "C-git",
+      "id": "git.cat_file.tag",
+      "result": "PASS"
+    },
+    {
+      "actual": "commit",
+      "detail": "",
+      "expected": "commit",
+      "group": "C-git",
+      "id": "git.cat_file.commit",
+      "result": "PASS"
+    },
+    {
+      "actual": 200,
+      "detail": "",
+      "expected": 200,
+      "group": "D-console",
+      "id": "console.health.status",
+      "result": "PASS"
+    },
+    {
+      "actual": "ok",
+      "detail": "",
+      "expected": "parseable JSON",
+      "group": "D-console",
+      "id": "console.health.json",
+      "result": "PASS"
+    },
+    {
+      "actual": "2.0.42",
+      "detail": "",
+      "expected": "2.0.42",
+      "group": "D-console",
+      "id": "console.health.version",
+      "result": "PASS"
+    },
+    {
+      "actual": 200,
+      "detail": "",
+      "expected": 200,
+      "group": "D-console",
+      "id": "console.page.status",
+      "result": "PASS"
+    },
+    {
+      "actual": "2.0.42",
+      "detail": "",
+      "expected": "2.0.42",
+      "group": "D-console",
+      "id": "console.page.meta_version",
+      "result": "PASS"
+    }
+  ],
+  "generated_at": "2026-12-05T09:07:32+00:00",
+  "inputs": {
+    "base_url": "https://console.saisi.online/installers/releases/v2.0.42/canary",
+    "channel": "canary",
+    "console_url": "https://console.saisi.online",
+    "git_remote": "origin",
+    "manifest": "built-in 2.0.42 self-test profile",
+    "pointer_previous": "3cc8539f39852b69f3269ba97fc580f436776afa33417f3fb7b650bba08dd146",
+    "pointer_url": "https://console.saisi.online/installers/release-canary.json",
+    "retries": 3,
+    "source_sha": "be3b2697ae81b0bf76f68648e8304fdd1d430153",
+    "tag": "v2.0.42",
+    "timeout": 120,
+    "version": "2.0.42"
+  },
+  "out": "verify-release-2.0.42-evidence.json",
+  "schema": 1,
+  "summary": {
+    "fail": 0,
+    "pass": 41,
+    "total": 41
+  },
+  "tag": "v2.0.42",
+  "tool": "scripts/verify-release.py",
+  "urls": [
+    {
+      "bytes": 605,
+      "content_length": 605,
+      "error": null,
+      "label": "public-pointer",
+      "method": "GET",
+      "sha256": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/release-canary.json"
+    },
+    {
+      "bytes": 187174165,
+      "content_length": 187174165,
+      "error": null,
+      "expected_bytes": 187174165,
+      "label": "asset-head:SummriseSetup-2.0.42-canary.exe",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/SummriseSetup-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 187174165,
+      "content_length": 187174165,
+      "error": null,
+      "expected_bytes": 187174165,
+      "expected_sha256": "b3f89023caf669ebc65325f512e3785fe32010be25b949d8f4daf170344f93d0",
+      "label": "asset-get:SummriseSetup-2.0.42-canary.exe",
+      "method": "GET",
+      "ok": true,
+      "sha256": "b3f89023caf669ebc65325f512e3785fe32010be25b949d8f4daf170344f93d0",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/SummriseSetup-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:SummriseSetup-2.0.42-canary.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/SummriseSetup-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "e1d3eafddc80cb7f1940d82ac18837f0273bb04628917e2b880cee8904692def",
+      "label": "asset-get:SummriseSetup-2.0.42-canary.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "e1d3eafddc80cb7f1940d82ac18837f0273bb04628917e2b880cee8904692def",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/SummriseSetup-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 3133,
+      "content_length": 3133,
+      "error": null,
+      "expected_bytes": 3133,
+      "label": "asset-head:inventory.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/inventory.json"
+    },
+    {
+      "bytes": 3133,
+      "content_length": 3133,
+      "error": null,
+      "expected_bytes": 3133,
+      "expected_sha256": "295a227740bd91567aaa757d7a304311878e6e299e72b7b73ffa13da1713fcaf",
+      "label": "asset-get:inventory.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "295a227740bd91567aaa757d7a304311878e6e299e72b7b73ffa13da1713fcaf",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/inventory.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:inventory.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/inventory.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "259397ea4a89627e5bd7ee820474a8149b6011bce268a2c2a3bc1eb5e284fce2",
+      "label": "asset-get:inventory.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "259397ea4a89627e5bd7ee820474a8149b6011bce268a2c2a3bc1eb5e284fce2",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/inventory.sidecar.json"
+    },
+    {
+      "bytes": 605,
+      "content_length": 605,
+      "error": null,
+      "expected_bytes": 605,
+      "label": "asset-head:release-2.0.42-canary.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/release-2.0.42-canary.json"
+    },
+    {
+      "bytes": 605,
+      "content_length": 605,
+      "error": null,
+      "expected_bytes": 605,
+      "expected_sha256": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "label": "asset-get:release-2.0.42-canary.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "4b25fdc609e527226f3641b4947f4edd504172b3a064ae5bab4e40f933c6660a",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/release-2.0.42-canary.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:release-2.0.42-canary.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/release-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "6c12e4ade287535743a64fec0b0fdf9fbb72a7e0fe674526b2fb983664cc4cc7",
+      "label": "asset-get:release-2.0.42-canary.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "6c12e4ade287535743a64fec0b0fdf9fbb72a7e0fe674526b2fb983664cc4cc7",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/release-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 9005056,
+      "content_length": 9005056,
+      "error": null,
+      "expected_bytes": 9005056,
+      "label": "asset-head:summrise-console-2.0.42-canary.exe",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-console-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 9005056,
+      "content_length": 9005056,
+      "error": null,
+      "expected_bytes": 9005056,
+      "expected_sha256": "445c8beaec6edaaf2b56df124880f7de40f45ed9be469b9721107c12282a62a6",
+      "label": "asset-get:summrise-console-2.0.42-canary.exe",
+      "method": "GET",
+      "ok": true,
+      "sha256": "445c8beaec6edaaf2b56df124880f7de40f45ed9be469b9721107c12282a62a6",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-console-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:summrise-console-2.0.42-canary.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-console-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "c115c9488dc84d0f83662dea3a6cde73cd87f50dbae7b6579ffcdb483f8a25e3",
+      "label": "asset-get:summrise-console-2.0.42-canary.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "c115c9488dc84d0f83662dea3a6cde73cd87f50dbae7b6579ffcdb483f8a25e3",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-console-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 26105344,
+      "content_length": 26105344,
+      "error": null,
+      "expected_bytes": 26105344,
+      "label": "asset-head:summrise-device-2.0.42-canary.exe",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 26105344,
+      "content_length": 26105344,
+      "error": null,
+      "expected_bytes": 26105344,
+      "expected_sha256": "c6bef6719f12dc918a1af858e96df4bb269072ecef88205f1de1848c80d931da",
+      "label": "asset-get:summrise-device-2.0.42-canary.exe",
+      "method": "GET",
+      "ok": true,
+      "sha256": "c6bef6719f12dc918a1af858e96df4bb269072ecef88205f1de1848c80d931da",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:summrise-device-2.0.42-canary.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "334ba96d0f1e32c68638bec8e14877edaacca28f4a41387676f67caf8bd1749f",
+      "label": "asset-get:summrise-device-2.0.42-canary.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "334ba96d0f1e32c68638bec8e14877edaacca28f4a41387676f67caf8bd1749f",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-device-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 1134592,
+      "content_length": 1134592,
+      "error": null,
+      "expected_bytes": 1134592,
+      "label": "asset-head:summrise-launch-2.0.42-canary.exe",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-launch-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 1134592,
+      "content_length": 1134592,
+      "error": null,
+      "expected_bytes": 1134592,
+      "expected_sha256": "a78ecb6e5fcce4747ee96255e6e2ccbd77d2dd89abaf13943cc35d5a4ecd77cb",
+      "label": "asset-get:summrise-launch-2.0.42-canary.exe",
+      "method": "GET",
+      "ok": true,
+      "sha256": "a78ecb6e5fcce4747ee96255e6e2ccbd77d2dd89abaf13943cc35d5a4ecd77cb",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-launch-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:summrise-launch-2.0.42-canary.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-launch-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "9a7ac0dd8248e83aaa9b313ec5b843fcacb20b49a5fab97872804e94325ecf43",
+      "label": "asset-get:summrise-launch-2.0.42-canary.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "9a7ac0dd8248e83aaa9b313ec5b843fcacb20b49a5fab97872804e94325ecf43",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-launch-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 1782272,
+      "content_length": 1782272,
+      "error": null,
+      "expected_bytes": 1782272,
+      "label": "asset-head:summrise-shell-2.0.42-canary.exe",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-shell-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 1782272,
+      "content_length": 1782272,
+      "error": null,
+      "expected_bytes": 1782272,
+      "expected_sha256": "18c42b39c752f7322ef68b244c3bbd2c661b5e636362d7ab5e89a32c6aa69e39",
+      "label": "asset-get:summrise-shell-2.0.42-canary.exe",
+      "method": "GET",
+      "ok": true,
+      "sha256": "18c42b39c752f7322ef68b244c3bbd2c661b5e636362d7ab5e89a32c6aa69e39",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-shell-2.0.42-canary.exe"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "label": "asset-head:summrise-shell-2.0.42-canary.sidecar.json",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-shell-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 276,
+      "content_length": 276,
+      "error": null,
+      "expected_bytes": 276,
+      "expected_sha256": "c6a8f9cd6567db6bb859e8f65bae350ef4b53744273a5201d81e2072b6461c4a",
+      "label": "asset-get:summrise-shell-2.0.42-canary.sidecar.json",
+      "method": "GET",
+      "ok": true,
+      "sha256": "c6a8f9cd6567db6bb859e8f65bae350ef4b53744273a5201d81e2072b6461c4a",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/summrise-shell-2.0.42-canary.sidecar.json"
+    },
+    {
+      "bytes": 1405,
+      "content_length": 1405,
+      "error": null,
+      "expected_bytes": 1405,
+      "label": "asset-head:SHA256SUMS",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/SHA256SUMS"
+    },
+    {
+      "bytes": 1405,
+      "content_length": 1405,
+      "error": null,
+      "expected_bytes": 1405,
+      "expected_sha256": "5503af0a1623d6a6523de9e00f34f726b8446a172ad23b325e26ae449b0d0ffb",
+      "label": "asset-get:SHA256SUMS",
+      "method": "GET",
+      "ok": true,
+      "sha256": "5503af0a1623d6a6523de9e00f34f726b8446a172ad23b325e26ae449b0d0ffb",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/SHA256SUMS"
+    },
+    {
+      "bytes": 65,
+      "content_length": 65,
+      "error": null,
+      "expected_bytes": 65,
+      "label": "asset-head:READY",
+      "method": "HEAD",
+      "ok": true,
+      "sha256": null,
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/READY"
+    },
+    {
+      "bytes": 65,
+      "content_length": 65,
+      "error": null,
+      "expected_bytes": 65,
+      "expected_sha256": "b0066a48660019c430ec1da4e208931d17cebdabe5c5712e7eaaa7c95d6cc166",
+      "label": "asset-get:READY",
+      "method": "GET",
+      "ok": true,
+      "sha256": "b0066a48660019c430ec1da4e208931d17cebdabe5c5712e7eaaa7c95d6cc166",
+      "status": 200,
+      "url": "https://console.saisi.online/installers/releases/v2.0.42/canary/READY"
+    },
+    {
+      "bytes": 121,
+      "content_length": 121,
+      "error": null,
+      "label": "console-health",
+      "method": "GET",
+      "sha256": "7767b906e3d8454e46776ec8e096cada3bb5fe195a76139bbaca8fc27e7a75ad",
+      "status": 200,
+      "url": "https://console.saisi.online/health"
+    },
+    {
+      "bytes": 1251505,
+      "content_length": 1251505,
+      "error": null,
+      "label": "console-page",
+      "method": "GET",
+      "sha256": "6f40ad649f1d0b89282222970c3f354dd817250e820acbdb8f7c3217752755c3",
+      "status": 200,
+      "url": "https://console.saisi.online/"
+    }
+  ],
+  "verdict": "PASS",
+  "version": "2.0.42"
+}
