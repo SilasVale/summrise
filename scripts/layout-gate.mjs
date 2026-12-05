@@ -190,13 +190,37 @@ const send = (method, params = {}) =>
 const probe = `(() => {
   const w = window.innerWidth;
   const doc = document.documentElement;
+  // One visibility rule for every check instead of a different ad-hoc filter per check. A closed
+  // <details> hides its disclosure body (only the summary is rendered), and a fixed layer parked
+  // wholly off screen — the console's unfocused skip link, an off-canvas drawer — is inert until
+  // something brings it in. Neither is visible body text and neither may raise a layout failure.
+  const hiddenBox = (node) => {
+    for (let a = node; a; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.clip && cs.clip.startsWith("rect(0px, 0px, 0px, 0px)")) return true;
+    }
+    return false;
+  };
+  const visible = (el) => {
+    for (let a = el; a; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (s.display === "none" || s.visibility === "hidden" || Number(s.opacity) === 0) return false;
+      if (a !== el && a.tagName === "DETAILS" && !a.open) return false;
+    }
+    if (hiddenBox(el)) return false;
+    if (getComputedStyle(el).position === "fixed") {
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= w) return false;
+    }
+    return true;
+  };
   // The shell gives the content pane its own scroll box, so a too-wide card does not widen the
   // document — it raises a horizontal scrollbar inside the pane. Both are the same failure and both
   // are measured.
   const panes = [];
   document.querySelectorAll("*").forEach((el) => {
+    if (!visible(el)) return;
     const cs = getComputedStyle(el);
-    if (cs.display === "none" || cs.visibility === "hidden") return;
     if (cs.overflowX !== "auto" && cs.overflowX !== "scroll") return;
     const over = el.scrollWidth - el.clientWidth;
     if (over > 1) {
@@ -209,13 +233,6 @@ const probe = `(() => {
   });
   // An element that neither the window nor any scroll box can reach is clipped content.
   const clipped = [];
-  const hiddenBox = (node) => {
-    for (let a = node; a; a = a.parentElement) {
-      const cs = getComputedStyle(a);
-      if (cs.clip && cs.clip.startsWith("rect(0px, 0px, 0px, 0px)")) return true;
-    }
-    return false;
-  };
   const edge = (el) => {
     for (let a = el.parentElement; a; a = a.parentElement) {
       const cs = getComputedStyle(a);
@@ -228,8 +245,7 @@ const probe = `(() => {
   };
   document.querySelectorAll("*").forEach((el) => {
     const cs = getComputedStyle(el);
-    if (cs.display === "none" || cs.visibility === "hidden" || cs.position === "fixed") return;
-    if (hiddenBox(el)) return;
+    if (!visible(el) || cs.position === "fixed") return;
     const r = el.getBoundingClientRect();
     if (r.width <= 0) return;
     const limit = edge(el);
@@ -276,18 +292,16 @@ const probe = `(() => {
   const spill = [];
   document.querySelectorAll("*").forEach((el) => {
     const cs = getComputedStyle(el);
-    if (cs.display === "none" || cs.visibility === "hidden" || cs.overflow !== "visible") return;
-    // **A CLOSED DISCLOSURE IS ONE VISIBLE CHILD, NOT MANY.** Chrome still answers with a box for
-    // the body of a closed disclosure, so one whose body is taller than its summary
-    // looked like a container painted past its own edge — reported on a menu nobody had opened.
-    // Nothing in a closed disclosure is on screen; the rule is about what is.
-    if (el.tagName === "DETAILS" && !el.open) return;
+    if (!visible(el) || cs.overflow !== "visible") return;
     const box = el.getBoundingClientRect();
     if (box.height <= 0) return;
-    let bottom = 0;
+    // Start at -Infinity, not 0: a childless box whose own bottom is above the viewport has no
+    // flow child and cannot spill; starting at 0 fabricated a skip-link spill in every console cell.
+    let bottom = -Infinity;
     for (const child of el.children) {
-      const style = getComputedStyle(child);
-      if (style.position === "absolute" || style.position === "fixed" || style.display === "none") continue;
+      const s = getComputedStyle(child);
+      if (s.position === "absolute" || s.position === "fixed") continue;
+      if (!visible(child)) continue;
       const r = child.getBoundingClientRect();
       if (r.height > 0) bottom = Math.max(bottom, r.bottom);
     }
@@ -298,6 +312,7 @@ const probe = `(() => {
   });
   const tall = [];
   document.querySelectorAll("pre, img, blockquote, .code-block").forEach((el) => {
+    if (!visible(el)) return;
     const r = el.getBoundingClientRect();
     if (r.height > innerHeight * 2) {
       const cls = String(el.className || "").trim().replace(/\\s+/g, ".");
