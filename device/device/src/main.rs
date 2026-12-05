@@ -3887,4 +3887,34 @@ mod tests {
             1
         );
     }
+
+    /// A source-reading test on purpose: the wiring lives in `run()`, which needs a live Config,
+    /// Store and DeviceLock, so a behavioural unit test could only observe it by booting the whole
+    /// service. `ignored_tests_have_a_runner.rs` already uses this source-scan style in this crate.
+    /// Reading the real `main.rs` makes a silent deletion of the audited re-check (or of its
+    /// `deliver_browser_pack` flag) fail the suite instead of leaving a green build with no proof.
+    #[test]
+    fn start_path_wires_the_post_swap_pack_audit() {
+        const MAIN: &str = include_str!("main.rs");
+        let begin = MAIN
+            .find("POST-SWAP PACK GUARANTEE")
+            .expect("the start path documents its post-swap pack guarantee");
+        let after = &MAIN[begin..];
+        let end = after
+            .find("THE ONE PROCESS A CHANNEL UPDATE REPLACES")
+            .expect("the pack block ends before the repair-task step");
+        let block = &after[..end];
+        assert!(
+            block.contains("deliver_browser_pack: true"),
+            "the start path must build its fetcher with delivery enabled: {block}"
+        );
+        assert!(
+            block.contains("update::ensure_browser_pack_audited("),
+            "the start path must re-audit the pack after the swap: {block}"
+        );
+        assert!(
+            block.contains("BrowserPackPin::default()"),
+            "the start path must pass the production pin, not a synthetic one: {block}"
+        );
+    }
 }
