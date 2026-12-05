@@ -2012,3 +2012,20 @@ test('the CI retry decision uses the actual signature and never forgives a real 
     assert.equal(driver.retryReasonFromEvidence(dir), 'chrome-startup', 'a startup failure without a report is still a named infra signature');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// --- 200% visual zoom: deterministic emulation and fail-closed measurement ---------------------
+const zoomFacts = { scale: 2, visualWidth: 640, layoutWidth: 1280, documentWidth: 1280, clientWidth: 1280 };
+const zoomOptions = { zoom: 2, cssWidth: 1280 };
+
+test('200% visual zoom is accepted only when scale and visual width both halve', () => {
+  assert.equal(driver.visualZoomFailure(zoomFacts, zoomOptions), null);
+});
+
+test('200% visual zoom rejects a runner that reports scale 1 or an unhalved visual viewport', () => {
+  assert.match(driver.visualZoomFailure({ ...zoomFacts, scale: 1 }, zoomOptions), /visual viewport scale 1/);
+  assert.match(driver.visualZoomFailure({ ...zoomFacts, visualWidth: 1280 }, zoomOptions), /visual viewport width 1280/);
+});
+
+test('200% visual zoom rejects horizontal overflow at the zoomed layout', () => {
+  assert.match(driver.visualZoomFailure({ ...zoomFacts, documentWidth: 1300 }, zoomOptions), /horizontal overflow/);
+});
