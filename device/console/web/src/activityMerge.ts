@@ -123,14 +123,14 @@ export function capSentence(
     const from = machine === null ? "" : ` from ${machine}`;
     const tail = fact === "capped" ? "; older ones are not on this page." : ".";
     return withKept(
-      `Showing the newest ${counts.drawn} lines of ${counts.fetched} fetched${from} (${withheld})${tail}`
+      `Showing the newest ${counts.drawn} records of ${counts.fetched} fetched${from} (${withheld})${tail}`
     );
   }
   if (fact === "at-limit") {
-    return withKept(`Showing the newest ${limit} lines — the window's limit.`);
+    return withKept(`Showing the newest ${limit} records — the window's limit.`);
   }
   const from = machine === null ? "" : ` from ${machine}`;
-  return withKept(`Showing the newest ${limit} lines${from}; older ones are not on this page.`);
+  return withKept(`Showing the newest ${limit} records${from}; older ones are not on this page.`);
 }
 
 /**
@@ -204,7 +204,7 @@ export function hubWindowSentence(counts: HubWindowCounts): string {
   if (counts.client > 0) buckets.push(countOf(counts.client, "client call", "client calls"));
   if (counts.console > 0) buckets.push(countOf(counts.console, "console read", "console reads"));
   if (counts.unattributed > 0) {
-    buckets.push(countOf(counts.unattributed, "unattributed", "unattributed"));
+    buckets.push(countOf(counts.unattributed, "caller not recorded", "callers not recorded"));
   }
   const withheld: string[] = [];
   if (counts.polls > 0) withheld.push(countOf(counts.polls, "poll", "polls"));
@@ -224,10 +224,10 @@ export function hubWindowSentence(counts: HubWindowCounts): string {
     .join("; ");
   const head =
     drawable === 0
-      ? "No line on this page can be drawn"
+      ? "No record on this page can be drawn"
       : shown >= drawable
-        ? `Showing all ${countOf(drawable, "line", "lines")}`
-        : `Showing the newest ${shown} of ${countOf(drawable, "line", "lines")}`;
+        ? `Showing all ${countOf(drawable, "record", "records")}`
+        : `Showing the newest ${shown} of ${countOf(drawable, "record", "records")}`;
   return `${head}${parenthetical === "" ? "" : ` (${parenthetical})`}; older ones are not on this page.`;
 }
 

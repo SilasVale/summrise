@@ -132,6 +132,21 @@ function machine(overrides: Partial<Device> = {}): Device {
   };
 }
 
+/**
+ * The fleet's totals now have ONE home: the summary cards. Tests that waited on the old
+ * "N of M online · K need attention" subline wait on those cards instead, which also pins
+ * that one computed result feeds every visible count (no second, stale sentence).
+ */
+async function fleetTotals(online: number, total: number, needing: number): Promise<void> {
+  const metrics = await screen.findByRole("region", { name: "Fleet summary" });
+  await waitFor(() => {
+    expect(within(metrics).getByText("Online").nextElementSibling).toHaveTextContent(String(online));
+    expect(within(metrics).getByText("Offline").nextElementSibling).toHaveTextContent(String(total - online));
+    expect(within(metrics).getByText("Needs attention").nextElementSibling).toHaveTextContent(String(needing));
+    expect(within(metrics).getByText("Machines").nextElementSibling).toHaveTextContent(String(total));
+  });
+}
+
 describe("Home — the fleet's installer", () => {
   beforeEach(() => {
     installerApi.installer.mockReset();
@@ -352,6 +367,25 @@ describe("Home — the verdict and what needs attention", () => {
     installerApi.installer.mockResolvedValue(installerFacts);
   });
 
+  it("states each fleet total once: the summary cards own the numbers, the drawer keeps the detail", async () => {
+    drawFleet({
+      devices: [
+        machine({ id: "a", name: "alpha" }),
+        machine({ id: "b", name: "bravo", online: false, last_frame_ms: Date.now() - 60_000 })
+      ],
+      fleetRead: { state: "ready", at: Date.now() }
+    });
+
+    await fleetTotals(1, 2, 1);
+    // The old "1 of 2 online · 1 needs attention" subline and its canvas/banner echoes are gone.
+    expect(document.querySelector(".home-fleet-verdict")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\d+ of \d+ online/);
+    // The attention block is the detail drawer: it names WHICH machine, not the totals again.
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(within(attention).getByRole("heading", { name: "bravo", level: 3 })).toBeInTheDocument();
+    expect(within(attention).queryByText(/online · \d+ (of|need)/)).toBeNull();
+  });
+
   it("says all four online and nothing to do when the fleet is healthy", async () => {
     drawFleet({
       devices: [
@@ -363,9 +397,7 @@ describe("Home — the verdict and what needs attention", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    expect(
-      await screen.findByText("4 of 4 online · nothing to do")
-    ).toBeInTheDocument();
+    await fleetTotals(4, 4, 0);
   });
 
   it("counts one offline machine in the verdict and states when it was last seen", async () => {
@@ -384,9 +416,7 @@ describe("Home — the verdict and what needs attention", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    expect(
-      await screen.findByText("3 of 4 online · 1 needs attention")
-    ).toBeInTheDocument();
+    await fleetTotals(3, 4, 1);
     // The row's heading is the machine and the problem is a line under it (audit-40 F6).
     const attention = screen.getByRole("region", { name: "Needs attention" });
     expect(
@@ -409,9 +439,7 @@ describe("Home — the verdict and what needs attention", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    expect(
-      await screen.findByText("4 of 4 online · 1 needs attention")
-    ).toBeInTheDocument();
+    await fleetTotals(4, 4, 1);
     const attention = screen.getByRole("region", { name: "Needs attention" });
     expect(within(attention).getByRole("heading", { name: "old", level: 3 })).toBeInTheDocument();
     // The release is stated once by the block; the row names the machine, its own build and the
@@ -443,9 +471,7 @@ describe("Home — the verdict and what needs attention", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    expect(
-      await screen.findByText("3 of 4 online · 1 needs attention")
-    ).toBeInTheDocument();
+    await fleetTotals(3, 4, 1);
     const attention = screen.getByRole("region", { name: "Needs attention" });
     expect(attention.querySelectorAll(".attention-row")).toHaveLength(1);
     expect(
@@ -499,9 +525,7 @@ describe("Home — the verdict and what needs attention", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    expect(
-      await screen.findByText("0 of 2 online · 2 need attention")
-    ).toBeInTheDocument();
+    await fleetTotals(0, 2, 2);
     const attention = screen.getByRole("region", { name: "Needs attention" });
     const rows = Array.from(attention.querySelectorAll(".attention-row"));
     expect(rows).toHaveLength(2);
@@ -551,7 +575,7 @@ describe("Home — the verdict and what needs attention", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    await screen.findByText("2 of 2 online · nothing to do");
+    await fleetTotals(2, 2, 0);
     expect(screen.queryByText(/client call/)).toBeNull();
     expect(screen.queryByText(/failed/)).toBeNull();
     expect(screen.queryByText("283 client calls · 38 failed")).toBeNull();
@@ -628,7 +652,7 @@ describe("Home — the selected machine", () => {
     ];
   }
 
-  it("keeps the fleet's verdict, attention and machine workspaces while a machine is selected", async () => {
+  it("keeps the fleet's counts, attention and machine workspaces while a machine is selected", async () => {
     drawFleet({
       device: workshop,
       selectedId: workshop.id,
@@ -636,7 +660,7 @@ describe("Home — the selected machine", () => {
       fleetRead: { state: "ready", at: Date.now() }
     });
 
-    expect(await screen.findByText("1 of 2 online · 1 needs attention")).toBeInTheDocument();
+    await fleetTotals(1, 2, 1);
     // 59d6b377's grouped block: one row per machine, the name as its heading and the problem as a
     // line under it. The selection must not remove it.
     const attention = screen.getByRole("region", { name: "Needs attention" });
@@ -896,11 +920,13 @@ describe("Home — the fleet's read", () => {
   it("says it is reading the machine list instead of claiming the fleet is empty", async () => {
     drawFleet({ fleetRead: { state: "reading" } });
 
-    expect(screen.getByText("Reading the machine list…")).toBeInTheDocument();
+    // The pending fleet's one claim is now the summary card's own note; the old verdict under
+    // "Your machines" used to say the same thing a second time.
+    expect(screen.getAllByText("Reading the fleet…")).toHaveLength(4);
     expect(
       screen.getByRole("status", { name: "Reading the machine list" })
     ).toBeInTheDocument();
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     expect(screen.queryByText("0 machines · 0 online")).toBeNull();
     // The reading sentence is the page's claim about the fleet; the setup doors are the account's
     // and do not wait for that claim. A person on a slow link may be adding the machine now.
@@ -930,7 +956,7 @@ describe("Home — the fleet's read", () => {
     expect(screen.getAllByText("The console could not read the machine list.")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     expect(document.body.textContent).not.toContain("Failed to fetch");
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     // The failed read states its own failure; it does not take away the next step.
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
     await waitFor(() => expect(installerApi.installer).toHaveBeenCalledTimes(1));
@@ -957,7 +983,7 @@ describe("Home — the fleet's read", () => {
     expect(screen.getByTitle("503 device_unavailable")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("503 device_unavailable");
     expect(screen.getByText("workshop")).toBeInTheDocument();
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     // A stale list is still not a clean page: the door to add another machine is there.
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
   });
@@ -966,7 +992,9 @@ describe("Home — the fleet's read", () => {
     const { onAddMachine } = drawFleet({ fleetRead: { state: "reading" } });
 
     // The read's own sentence stays: the doors are drawn beside it, not instead of it.
-    expect(screen.getByText("Reading the machine list…")).toBeInTheDocument();
+    // The pending fleet's one claim is now the summary card's own note; the old verdict under
+    // "Your machines" used to say the same thing a second time.
+    expect(screen.getAllByText("Reading the fleet…")).toHaveLength(4);
     // Neither door reads `/fleet`: adding a machine mints a code with a POST, and the installer is
     // a file this console serves. A slow list is when a person may need them most.
     const add = screen.getByRole("button", { name: "Add a machine" });
@@ -981,7 +1009,7 @@ describe("Home — the fleet's read", () => {
       "/installer/download"
     );
     // A door is not a fleet: the page still does not claim the list is empty.
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     expect(screen.queryByText("0 machines · 0 online")).toBeNull();
   });
 
@@ -1006,7 +1034,7 @@ describe("Home — the fleet's read", () => {
       "href",
       "/installer/download"
     );
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
   });
 
   it("offers enrollment only when a successful read returned no machines", async () => {
@@ -1014,7 +1042,7 @@ describe("Home — the fleet's read", () => {
 
     // THE ZERO STATE IS ONE SENTENCE. `No machines yet` and `0 machines · 0 online` said the same
     // thing twice; the fleet's size is the sentence, not a second line.
-    expect(screen.getByText("No machines yet")).toBeInTheDocument();
+    expect(screen.getByText(/No machine has enrolled yet/)).toBeInTheDocument();
     expect(screen.queryByText("0 machines · 0 online")).toBeNull();
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeInTheDocument();
     // **THE NEXT STEP IS ONE BLOCK, AND IT IS THE ONE A PERSON CAN PRESS (the fortieth list).**
@@ -1130,7 +1158,7 @@ describe("A3 fleet navigation", () => {
     expect(within(table).queryByRole("button", { name: "Open Alpha workshop" })).toBeNull();
     fireEvent.change(search, { target: { value: "no-such-machine" } });
     expect(screen.getByText("No machines match these filters.")).toBeInTheDocument();
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(search).toHaveValue("");
     expect(table.querySelectorAll("tbody tr")).toHaveLength(3);
@@ -1207,7 +1235,7 @@ describe("A3 fleet navigation", () => {
     const inventory = screen.getByRole("region", { name: "Machine inventory" });
     expect(within(inventory).queryByText(/^0 of 0 machines/)).toBeNull();
     expect(within(inventory).getByText(note)).toBeInTheDocument();
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
   });
 
   it("counts an authoritative empty inventory as zero", () => {

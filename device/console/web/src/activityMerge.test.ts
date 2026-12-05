@@ -52,17 +52,17 @@ describe("merging the fetched window with the live stream", () => {
 
   it("describes the cut as a window, never as a day", () => {
     expect(capSentence()).toBe(
-      "Showing the newest 1000 lines; older ones are not on this page."
+      "Showing the newest 1000 records; older ones are not on this page."
     );
   });
 
   it("names the machine whose window was cut, and only when the window is one machine's", () => {
     expect(capSentence(1000, "workshop")).toBe(
-      "Showing the newest 1000 lines from workshop; older ones are not on this page."
+      "Showing the newest 1000 records from workshop; older ones are not on this page."
     );
     // The fleet's window has no machine to name; the sentence stays the one it has always used.
     expect(capSentence(1000, null)).toBe(
-      "Showing the newest 1000 lines; older ones are not on this page."
+      "Showing the newest 1000 records; older ones are not on this page."
     );
   });
 
@@ -71,10 +71,10 @@ describe("merging the fetched window with the live stream", () => {
     // the sentence names the window's size and claims nothing about what is behind it. Nothing was
     // dropped from the list either, so the window has no machine to blame for a cut.
     expect(capSentence(1000, null, "at-limit")).toBe(
-      "Showing the newest 1000 lines — the window's limit."
+      "Showing the newest 1000 records — the window's limit."
     );
     expect(capSentence(1000, "workshop", "at-limit")).toBe(
-      "Showing the newest 1000 lines — the window's limit."
+      "Showing the newest 1000 records — the window's limit."
     );
   });
 
@@ -135,7 +135,7 @@ describe("what the cap sentence counts", () => {
         repeats: 17
       })
     ).toBe(
-      "Showing the newest 949 lines of 1000 fetched (34 channel events, 17 repeats not drawn)."
+      "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
     );
   });
 
@@ -149,7 +149,7 @@ describe("what the cap sentence counts", () => {
         { fetched: 1000, drawn: 977, boundaries: 6, repeats: 17 }
       )
     ).toBe(
-      "Showing the newest 977 lines of 1000 fetched from workshop (6 channel events, 17 repeats not drawn); older ones are not on this page."
+      "Showing the newest 977 records of 1000 fetched from workshop (6 channel events, 17 repeats not drawn); older ones are not on this page."
     );
   });
 
@@ -161,7 +161,7 @@ describe("what the cap sentence counts", () => {
         boundaries: 1,
         repeats: 0
       })
-    ).toBe("Showing the newest 999 lines of 1000 fetched (1 channel event not drawn).");
+    ).toBe("Showing the newest 999 records of 1000 fetched (1 channel event not drawn).");
     expect(
       capSentence(1000, null, "at-limit", {
         fetched: 1000,
@@ -169,16 +169,16 @@ describe("what the cap sentence counts", () => {
         boundaries: 0,
         repeats: 1
       })
-    ).toBe("Showing the newest 999 lines of 1000 fetched (1 repeat not drawn).");
+    ).toBe("Showing the newest 999 records of 1000 fetched (1 repeat not drawn).");
   });
 
   it("keeps the simple sentence when nothing was withheld", () => {
     const nothing = { fetched: 1000, drawn: 1000, boundaries: 0, repeats: 0 };
     expect(capSentence(1000, null, "at-limit", nothing)).toBe(
-      "Showing the newest 1000 lines — the window's limit."
+      "Showing the newest 1000 records — the window's limit."
     );
     expect(capSentence(1000, null, "capped", nothing)).toBe(
-      "Showing the newest 1000 lines; older ones are not on this page."
+      "Showing the newest 1000 records; older ones are not on this page."
     );
   });
 });
@@ -203,7 +203,7 @@ describe("the hub's window sentence", () => {
   it("counts the rows the hub's chips and fold can draw, never the fetched total", () => {
     const sentence = hubWindowSentence(measured);
     expect(sentence).toBe(
-      "Showing the newest 60 of 974 lines (283 client calls, 580 console reads, 111 unattributed; 9 channel events, 21 repeats not drawn); older ones are not on this page."
+      "Showing the newest 60 of 974 records (283 client calls, 580 console reads, 111 callers not recorded; 9 channel events, 21 repeats not drawn); older ones are not on this page."
     );
     // The fetched window was 1004; the sentence must not claim a line its controls cannot draw.
     expect(sentence).not.toContain("1004");
@@ -214,7 +214,7 @@ describe("the hub's window sentence", () => {
 
   it("says all when every drawable row is on screen", () => {
     expect(hubWindowSentence({ ...measured, shown: drawable })).toBe(
-      "Showing all 974 lines (283 client calls, 580 console reads, 111 unattributed; 9 channel events, 21 repeats not drawn); older ones are not on this page."
+      "Showing all 974 records (283 client calls, 580 console reads, 111 callers not recorded; 9 channel events, 21 repeats not drawn); older ones are not on this page."
     );
   });
 
@@ -222,7 +222,7 @@ describe("the hub's window sentence", () => {
     // A failed console poll is a row in the audit but not a read the console chip offers; naming it
     // as withheld keeps it out of the 974 while still accounting for the fetch.
     expect(hubWindowSentence({ ...measured, polls: 7, shown: drawable })).toBe(
-      "Showing all 974 lines (283 client calls, 580 console reads, 111 unattributed; 7 polls, 9 channel events, 21 repeats not drawn); older ones are not on this page."
+      "Showing all 974 records (283 client calls, 580 console reads, 111 callers not recorded; 7 polls, 9 channel events, 21 repeats not drawn); older ones are not on this page."
     );
   });
 
@@ -238,7 +238,7 @@ describe("the hub's window sentence", () => {
         shown: 60
       })
     ).toBe(
-      "Showing the newest 60 of 977 lines (977 client calls; 6 channel events, 17 repeats not drawn); older ones are not on this page."
+      "Showing the newest 60 of 977 records (977 client calls; 6 channel events, 17 repeats not drawn); older ones are not on this page."
     );
   });
 
@@ -254,7 +254,7 @@ describe("the hub's window sentence", () => {
         shown: 1
       })
     ).toBe(
-      "Showing the newest 1 of 3 lines (1 client call, 1 console read, 1 unattributed; 1 poll, 1 channel event, 1 repeat not drawn); older ones are not on this page."
+      "Showing the newest 1 of 3 records (1 client call, 1 console read, 1 caller not recorded; 1 poll, 1 channel event, 1 repeat not drawn); older ones are not on this page."
     );
   });
 
@@ -270,7 +270,7 @@ describe("the hub's window sentence", () => {
         { matched: 44, drawn: 993 }
       )
     ).toBe(
-      "Showing the newest 993 lines of 1040 fetched from workshop (47 repeats not drawn); " +
+      "Showing the newest 993 records of 1040 fetched from workshop (47 repeats not drawn); " +
         "older ones are not on this page. 44 of the 993 calls match the filters."
     );
   });
@@ -278,7 +278,7 @@ describe("the hub's window sentence", () => {
   it("says nothing extra when the filter kept every line", () => {
     expect(
       capSentence(1000, null, "at-limit", null, { matched: 1000, drawn: 1000 })
-    ).toBe("Showing the newest 1000 lines — the window's limit.");
+    ).toBe("Showing the newest 1000 records — the window's limit.");
   });
 
   it("names a filter that kept none of the window's lines", () => {
@@ -287,7 +287,7 @@ describe("the hub's window sentence", () => {
     expect(
       capSentence(1000, null, "capped", null, { matched: 0, drawn: 29 })
     ).toBe(
-      "Showing the newest 1000 lines; older ones are not on this page. " +
+      "Showing the newest 1000 records; older ones are not on this page. " +
         "0 of the 29 calls match the filters."
     );
   });

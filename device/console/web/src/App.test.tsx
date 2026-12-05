@@ -432,6 +432,17 @@ async function boot() {
 }
 
 /** Boot signed out, sign in with the operator token, and wait for the fleet on Home. */
+/** The fleet's totals have one home now: the summary cards. The removed subline is gone. */
+async function fleetCounts(online: number, total: number, needing: number): Promise<void> {
+  const metrics = await screen.findByRole("region", { name: "Fleet summary" });
+  await waitFor(() => {
+    expect(within(metrics).getByText("Online").nextElementSibling).toHaveTextContent(String(online));
+    expect(within(metrics).getByText("Offline").nextElementSibling).toHaveTextContent(String(total - online));
+    expect(within(metrics).getByText("Needs attention").nextElementSibling).toHaveTextContent(String(needing));
+    expect(within(metrics).getByText("Machines").nextElementSibling).toHaveTextContent(String(total));
+  });
+}
+
 async function bootAndSignIn() {
   const view = await boot();
   fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
@@ -709,7 +720,7 @@ describe("App", () => {
     // THE STATUS STRIP IS DELETED. The fleet count is Home's job now, and there is no bar below the
     // canvas repeating facts that already have a home.
     expect(container.querySelector(".statusbar")).toBeNull();
-    expect(screen.getByText("2 of 2 online · nothing to do")).toBeInTheDocument();
+    await fleetCounts(2, 2, 0);
     // The tab title and the address bar are both effects over the route the page has just drawn.
     await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
     await waitFor(() => expect(window.location.hash).toBe("#home"));
@@ -723,7 +734,7 @@ describe("App", () => {
       { ...attic, online: false, last_frame_ms: Date.now() - 3 * 3_600_000 }
     ]);
     await bootAndSignIn();
-    await screen.findByText("1 of 2 online · 1 needs attention");
+    await fleetCounts(1, 2, 1);
 
     fireEvent.click(screen.getByRole("button", { name: "Open machine for attic" }));
 
@@ -987,7 +998,7 @@ describe("App", () => {
     expect(screen.queryByText(/this timeline shows only calls that arrive live/)).toBeNull();
     expect(screen.getByText("Read the preserved window")).toBeInTheDocument();
     expect(screen.queryByText(/^Today \(00:00–now\):/)).toBeNull();
-    expect(screen.getByText("3 lines were dropped while this tab was behind; rereading")).toBeInTheDocument();
+    expect(screen.getByText("3 records were dropped while this tab was behind; rereading")).toBeInTheDocument();
   });
 
   it("forgets the paused window and day when another session signs in to the same App", async () => {
@@ -1382,7 +1393,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 
     const sentence =
-      "Today (00:00–now): 2 client calls, 1 failed — 1 console failure; 2 unattributed (1 failed).";
+      "Today (00:00–now): 2 client calls, 1 failed — 1 console failure; 2 callers not recorded (1 failed).";
     expect(await screen.findByText(sentence)).toBeInTheDocument();
 
     // Activity is the audit: every caller is drawn by default, and the hub's console-reads fold is
@@ -1483,7 +1494,7 @@ describe("App", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Showing the newest 949 lines of 1000 fetched (34 channel events, 17 repeats not drawn)."
+        "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
       )
     ).toBeInTheDocument();
   });
@@ -2498,7 +2509,7 @@ describe("App", () => {
 
     expect(
       await screen.findByText(
-        "Showing the newest 1000 lines from workshop; older ones are not on this page."
+        "Showing the newest 1000 records from workshop; older ones are not on this page."
       )
     ).toBeInTheDocument();
 
@@ -2506,7 +2517,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Table" }));
     expect(
       screen.getByText(
-        "Showing the newest 1000 lines from workshop; older ones are not on this page."
+        "Showing the newest 1000 records from workshop; older ones are not on this page."
       )
     ).toBeInTheDocument();
 
@@ -2514,7 +2525,7 @@ describe("App", () => {
     fireEvent.click(within(scope).getByRole("button", { name: "All machines" }));
     expect(
       await screen.findByText(
-        "Showing the newest 1000 lines; older ones are not on this page."
+        "Showing the newest 1000 records; older ones are not on this page."
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/from workshop/)).toBeNull();
@@ -2537,11 +2548,11 @@ describe("App", () => {
 
 
     expect(
-      await screen.findByText("Showing the newest 1000 lines — the window's limit.")
+      await screen.findByText("Showing the newest 1000 records — the window's limit.")
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Table" }));
     expect(
-      screen.getByText("Showing the newest 1000 lines — the window's limit.")
+      screen.getByText("Showing the newest 1000 records — the window's limit.")
     ).toBeInTheDocument();
 
     // One line fewer is not the limit: the same page must not keep claiming it. The scope change
@@ -2554,7 +2565,7 @@ describe("App", () => {
     );
     await waitFor(() =>
       expect(
-        screen.queryByText("Showing the newest 1000 lines — the window's limit.")
+        screen.queryByText("Showing the newest 1000 records — the window's limit.")
       ).toBeNull()
     );
   }, 20_000);
@@ -2568,14 +2579,14 @@ describe("App", () => {
 
     expect(
       await screen.findByText(
-        "Showing the newest 949 lines of 1000 fetched (34 channel events, 17 repeats not drawn)."
+        "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
       )
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Table" }));
     expect(
       screen.getByText(
-        "Showing the newest 983 lines of 1000 fetched (17 repeats not drawn)."
+        "Showing the newest 983 records of 1000 fetched (17 repeats not drawn)."
       )
     ).toBeInTheDocument();
   }, 20_000);
@@ -2586,7 +2597,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     expect(
       await screen.findByText(
-        "Showing the newest 949 lines of 1000 fetched (34 channel events, 17 repeats not drawn)."
+        "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
       )
     ).toBeInTheDocument();
 
@@ -2610,16 +2621,16 @@ describe("App", () => {
     // The frozen list is still the window it froze: four numbers, not the live one's five.
     expect(
       screen.getByText(
-        "Showing the newest 949 lines of 1000 fetched (34 channel events, 17 repeats not drawn)."
+        "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
       )
     ).toBeInTheDocument();
-    expect(screen.queryByText(/950 lines of 1001 fetched/)).toBeNull();
+    expect(screen.queryByText(/950 records of 1001 fetched/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /^Resume/ }));
     // The live line joins the merge: 1001 fetched, 34 boundaries, 17 repeats, 950 drawn.
     expect(
       await screen.findByText(
-        "Showing the newest 950 lines of 1001 fetched (34 channel events, 17 repeats not drawn)."
+        "Showing the newest 950 records of 1001 fetched (34 channel events, 17 repeats not drawn)."
       )
     ).toBeInTheDocument();
     // Two full windows (949 rows, then 950) in jsdom: the default five seconds cannot hold both,
@@ -2767,7 +2778,7 @@ describe("App", () => {
     expect(limit).toBe(1000);
     // The sentence names the range the page asked for, in the range's own words: at 00:30 that is
     // "23:30–00:30" across two local days, and the page must not pretend the hour stayed on one.
-    await screen.findByText(`Showing ${rangeText(range)}, 1 line`);
+    await screen.findByText(`Showing ${rangeText(range)}, 1 record`);
     await waitFor(() =>
       expect(window.location.hash).toBe(`#activity?from=${range.from}&to=${range.to}`)
     );
@@ -2791,7 +2802,7 @@ describe("App", () => {
     // range's sentence, and the request is the fragment's own two moments.
     await screen.findByRole("heading", { name: "Activity", level: 1 });
     await screen.findByRole("tab", { name: "Table" });
-    expect(await screen.findByText(/^Showing .*, 1 line$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Showing .*, 1 record$/)).toBeInTheDocument();
     expect(mocks.auditRange).toHaveBeenCalledWith({ from, to }, undefined, 1000);
     expect(window.location.hash).toBe(`#activity?from=${from}&to=${to}`);
   });
@@ -3106,7 +3117,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     // A whole sign-in is session, fleet, audit and tokens; the default one second has flaked in a
     // full run before (see the legacy-alias test above).
-    await screen.findByText("1 of 2 online · 1 needs attention", {}, { timeout: 3000 });
+    await fleetCounts(1, 2, 1);
     selectDevice("workshop");
 
     fireEvent.click(screen.getByRole("button", { name: "Device" }));
@@ -3203,7 +3214,7 @@ describe("App", () => {
     expect(window.location.hash).toBe("#signin");
     expect(document.title).toBe("Sign in · Summrise console");
     expect(screen.queryByText("workshop")).not.toBeInTheDocument();
-    expect(screen.queryByText("2 of 2 online · nothing to do")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Fleet summary" })).not.toBeInTheDocument();
   });
 
   it("signs a proxy identity out of the tab without offering a token it cannot use", async () => {
@@ -3244,7 +3255,7 @@ describe("App", () => {
     expect(mocks.logout).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("heading", { name: "Sign in to the console" })).toBeInTheDocument();
     expect(screen.queryByText("workshop")).not.toBeInTheDocument();
-    expect(screen.queryByText("2 of 2 online · nothing to do")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Fleet summary" })).not.toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Grant what the console may do on workshop" })
     ).not.toBeInTheDocument();
@@ -3353,7 +3364,7 @@ describe("App", () => {
     // The number and the reread are one fact: the page may not say it is following a record with a
     // known hole in it.
     expect(
-      await screen.findByText("3 lines were dropped while this tab was behind; rereading")
+      await screen.findByText("3 records were dropped while this tab was behind; rereading")
     ).toBeInTheDocument();
     await waitFor(() => expect(mocks.audit).toHaveBeenCalledTimes(readsBefore + 1));
     expect(mocks.audit).toHaveBeenLastCalledWith(1000);
@@ -3371,7 +3382,7 @@ describe("App", () => {
       });
     });
     expect(
-      screen.getByText("3 lines were dropped while this tab was behind; rereading")
+      screen.getByText("3 records were dropped while this tab was behind; rereading")
     ).toBeInTheDocument();
     expect(mocks.audit).toHaveBeenCalledTimes(readsBefore + 1);
 
@@ -3730,7 +3741,7 @@ describe("App", () => {
     // `p.hint` on the Device page alone; it is the contract's `loading` atom now, and the sentence is the
     // `aria-label` the atom carries — so both readings of "the read has not answered" are true at once.
     expect(screen.getAllByLabelText("Reading the machine list").length).toBeGreaterThan(0);
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     expect(screen.queryByText("0 machines · 0 online")).toBeNull();
     // The reading sentence is the fleet's state; the setup door is the account's and does not wait
     // for it (task 72). Neither it nor the installer reads `/fleet`.
@@ -3741,8 +3752,8 @@ describe("App", () => {
     await act(async () => {
       answer.resolve([workshop, attic]);
     });
-    expect(await screen.findByText("2 of 2 online · nothing to do")).toBeInTheDocument();
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    await fleetCounts(2, 2, 0);
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     view.unmount();
   });
 
@@ -3786,7 +3797,7 @@ describe("App", () => {
     expect(screen.getAllByText("The console could not read the machine list.")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     expect(document.body.textContent).not.toContain("Failed to fetch");
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
     // The failed read is stated; the next step is still reachable.
     expect(
       within(screen.getByRole("main")).getByRole("button", { name: "Add a machine" })
@@ -3803,12 +3814,12 @@ describe("App", () => {
     expect(screen.getAllByText("The console could not read the machine list.")).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-    expect(screen.queryByText("No machines yet")).toBeNull();
+    expect(screen.queryByText(/No machine has enrolled yet/)).toBeNull();
 
     // Retry is the page's own read, and its answer puts the fleet back.
     mocks.devices.mockResolvedValue([workshop, attic]);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("2 of 2 online · nothing to do")).toBeInTheDocument();
+    await fleetCounts(2, 2, 0);
     expect(screen.queryByText(/could not read the machine list/)).toBeNull();
     expect(
       within(screen.getByRole("main")).getByRole("button", { name: "Add a machine" })
@@ -3857,7 +3868,7 @@ describe("App", () => {
     mocks.devices.mockResolvedValue([workshop, attic]);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByText(/could not read the machine list/)).toBeNull());
-    expect(await screen.findByText("2 of 2 online · nothing to do")).toBeInTheDocument();
+    await fleetCounts(2, 2, 0);
     view.unmount();
   });
 
@@ -3956,7 +3967,7 @@ describe("App", () => {
     mocks.devices.mockResolvedValue([]);
     const view = await signInWithoutFleet();
 
-    expect(await screen.findByText("No machines yet")).toBeInTheDocument();
+    expect(await screen.findByText(/No machine has enrolled yet/)).toBeInTheDocument();
     expect(screen.queryByText("0 machines · 0 online")).toBeNull();
     expect(screen.getByRole("heading", { name: "Add your first machine" })).toBeInTheDocument();
     expect(

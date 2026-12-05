@@ -83,6 +83,32 @@ describe("DeviceCard — one row on the fleet", () => {
     expect(container.querySelector(".card-details-body")).toBeNull();
   });
 
+  it("has one action entry with a consistent aria-expanded state, and each action once", () => {
+    const { container } = render(
+      <table>
+        <tbody>
+          <DeviceCard device={device} selected={false} {...callbacks} />
+          <DeviceCard device={{ ...device, id: "dev-2", name: "attic" }} selected={false} {...callbacks} />
+        </tbody>
+      </table>
+    );
+
+    const openers = container.querySelectorAll("details.row-menu > summary");
+    expect(openers).toHaveLength(2); // exactly one ⋯ per device row
+    expect(Array.from(openers, (opener) => opener.getAttribute("aria-expanded"))).toEqual([
+      "false", "false"
+    ]);
+    for (const label of ["Copy diagnostics", "Rename", "Remove", "Watch a service", "Read its memory"]) {
+      // One entry per action in each row's menu; no duplicate menu on the same device.
+      expect(screen.getAllByRole("button", { name: label })).toHaveLength(2);
+    }
+    fireEvent.click(openers[0]);
+    expect(openers[0]).toHaveAttribute("aria-expanded", "true");
+    expect(openers[1]).toHaveAttribute("aria-expanded", "false");
+    fireEvent.keyDown(openers[0], { key: "Escape" });
+    expect(openers[0]).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("is one table row with a cell per column", () => {
     const { container } = draw();
 

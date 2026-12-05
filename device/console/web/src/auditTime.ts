@@ -116,8 +116,8 @@ function grouped(count: number): string {
   return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-function lines(count: number): string {
-  return `${grouped(count)} ${count === 1 ? "line" : "lines"}`;
+function records(count: number): string {
+  return `${grouped(count)} ${count === 1 ? "record" : "records"}`;
 }
 
 /** How many of the drawn lines a table filter kept, and how many were drawn before it. */
@@ -155,12 +155,12 @@ export function rangeSentence(
 ): string {
   const atLimit = facts?.at_limit === true;
   const head = atLimit
-    ? `Showing the newest ${lines(count)} of ${rangeText(range)} — the window's limit`
-    : `Showing ${rangeText(range)}, ${lines(count)}`;
+    ? `Showing the newest ${records(count)} of ${rangeText(range)} — the window's limit`
+    : `Showing ${rangeText(range)}, ${records(count)}`;
   const clauses: string[] = [];
   if (facts?.since_ms != null) clauses.push(`since ${monthDayTime(facts.since_ms)}`);
   if (facts?.bounded === true) {
-    clauses.push(`the ${grouped(facts.scan_limit ?? 50_000)}-line scan bound cut it`);
+    clauses.push(`the ${grouped(facts.scan_limit ?? 50_000)}-record scan bound cut it`);
   }
   // **THE RANGE SAYS HOW MANY OF ITS LINES THE FILTER KEPT.** The measured 390 shape read
   // `29 lines` over `No calls match …`; the count is the range's answer, and the filter's own

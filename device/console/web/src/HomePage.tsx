@@ -3,6 +3,7 @@ import type { LiveLine, StartedCall } from "./liveActivity";
 import { useEffect, useRef, useState } from "react";
 import { api, type Device, type Installer } from "./api";
 import { DeviceCard } from "./DeviceCard";
+import { fleetFacts } from "./fleetFacts";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { copyText } from "./copy";
 import { presenceText, seenAgo, shortId } from "./format";
@@ -296,27 +297,6 @@ function attentionMachines(problems: readonly AttentionProblem[]): AttentionMach
     group.problems.push(problem);
   }
   return [...groups.values()];
-}
-
-/**
- * The page's one sentence about the fleet: online count and how many machines need a person.
- *
- * "Needs attention" counts machines, not rows: an offline machine that is also behind is one
- * machine to fix. A machine behind the staged installer counts even while it is online — it is the
- * one fact on this page that means an action without a failed connection. When nothing is wrong
- * the sentence is the operator's calm one: "nothing to do".
- */
-function verdictSentence(
-  devices: readonly Device[],
-  problems: readonly AttentionProblem[]
-): string {
-  const online = devices.filter((device) => device.online).length;
-  const needing = new Set(problems.map((problem) => problem.device.id)).size;
-  const attention =
-    needing === 0
-      ? "nothing to do"
-      : `${needing} ${needing === 1 ? "needs" : "need"} attention`;
-  return `${online} of ${devices.length} online · ${attention}`;
 }
 
 /** The fleet read's age, as the calm attention block states it. */
@@ -753,22 +733,18 @@ function FleetHome(props: HomePageProps) {
     if (ageMs > 120_000 || ageMs < -60_000) return null;
     return { line: newest, ageMs };
   })();
-  const verdict =
-    fleet.state === "reading"
-      ? "Reading the machine list…"
-      : fleet.state === "failed"
-        ? null
-        : empty
-          ? "No machines yet"
-          : verdictSentence(props.devices, problems);
+  // **ONE SOURCE FOR THE FLEET'S NUMBERS.** The summary cards below are the only place that
+  // states the totals. A second sentence under "Your machines" used to say "N of M online · K
+  // need attention", and the attention block made a third claim about the same fleet; a reader
+  // could not tell which was current. The counts now come from one helper and one surface owns
+  // them; the side drawer keeps the DETAIL (which machines, which fault), not the totals again.
+  const facts = fleetFacts(props.devices, problems.map((problem) => problem.device.id));
   const machinesView = props.view === "machines";
-  const online = props.devices.filter((device) => device.online).length;
-  const needing = new Set(problems.map((problem) => problem.device.id)).size;
   const metrics = [
-    { label: "Online", value: online, note: "Available to work" },
-    { label: "Offline", value: props.devices.length - online, note: "Last known presence" },
-    { label: "Needs attention", value: needing, note: "Machines to check" },
-    { label: "Machines", value: props.devices.length, note: "Enrolled in this workspace" }
+    { label: "Online", value: facts.online, note: "Available to work" },
+    { label: "Offline", value: facts.offline, note: "Last known presence" },
+    { label: "Needs attention", value: facts.needing, note: "Machines to check" },
+    { label: "Machines", value: facts.total, note: "Enrolled in this workspace" }
   ];
   const setup = (
     <section className="card home-setup" aria-label="Connection setup">
@@ -878,7 +854,6 @@ function FleetHome(props: HomePageProps) {
               <div className="section-heading home-section-heading">
                 <div>
                   <h2 id="home-machines-heading">Your machines</h2>
-                  {verdict !== null && <p className="hint home-fleet-verdict">{verdict}</p>}
                 </div>
                 <a className="btn" href="#machines">View all machines <span aria-hidden="true">→</span></a>
               </div>

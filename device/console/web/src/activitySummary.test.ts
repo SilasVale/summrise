@@ -176,11 +176,11 @@ describe("activityCountSentence", () => {
   };
 
   it("states the AI's calls and failures first, then the console's failures and the unknown", () => {
-    // The measured header read "301 client calls · 55 failed · 21 unattributed"; 18 of those 55 were
+    // The measured header read "301 client calls · 55 failed · 21 callers not recorded"; 18 of those 55 were
     // not the AI's (15 console, 2 unattributed). The number after "client calls" is now the AI's
     // failures only, and the console's are named for what they are.
     expect(activityCountSentence(counts)).toBe(
-      "Today (00:00–now): 301 client calls, 37 failed — 15 console failures; 21 unattributed (2 failed)."
+      "Today (00:00–now): 301 client calls, 37 failed — 15 console failures; 21 callers not recorded (2 failed)."
     );
   });
 
@@ -189,7 +189,7 @@ describe("activityCountSentence", () => {
     // the console's, and it is not folded into the number beside the client calls.
     expect(activityCountSentence(counts)).not.toContain("55 failed");
     expect(activityCountSentence({ ...counts, consoleFailed: 0 })).toBe(
-      "Today (00:00–now): 301 client calls, 37 failed — 21 unattributed (2 failed)."
+      "Today (00:00–now): 301 client calls, 37 failed — 21 callers not recorded (2 failed)."
     );
   });
 
@@ -280,7 +280,7 @@ describe("activityCountSentence", () => {
       unattributedFailed: 0
     };
     expect(activityCountSentence(day)).toBe(
-      "Today (00:00–now): 495 client calls, 29 failed — 27 console failures; 34 unattributed."
+      "Today (00:00–now): 495 client calls, 29 failed — 27 console failures; 34 callers not recorded."
     );
     expect(activityCountSentence(day)).not.toMatch(/poll/i);
   });
@@ -301,7 +301,7 @@ describe("activityCountSentence", () => {
     };
     const sentence = activityCountSentence(measured);
     expect(sentence).toBe(
-      "Today (00:00–now): 495 client calls, 29 failed — 27 console failures; 1 poll failure; 34 unattributed."
+      "Today (00:00–now): 495 client calls, 29 failed — 27 console failures; 1 poll failure; 34 callers not recorded."
     );
     expect(sentence.match(/client calls?/g)).toHaveLength(1);
     expect(sentence.startsWith("Today (00:00–now): 495 client calls, 29 failed — 27 console failures")).toBe(
@@ -355,13 +355,13 @@ describe("activityCountSentence", () => {
     };
     expect(activityDaySentence(day)).toBe(
       "Today (00:00–now): 649 client calls, 74 failed — 2 console failures; 41 poll failures; " +
-        "3 unattributed (1 failed)."
+        "3 callers not recorded (1 failed)."
     );
     // The filter no longer changes this sentence: it is the day's, and the filter's own count is
     // labelled with its own window. A day with no console failure is the same shape minus that
     // clause.
     expect(activityDaySentence({ ...day, console_failed: 0 })).toBe(
-      "Today (00:00–now): 649 client calls, 74 failed — 41 poll failures; 3 unattributed (1 failed)."
+      "Today (00:00–now): 649 client calls, 74 failed — 41 poll failures; 3 callers not recorded (1 failed)."
     );
   });
 

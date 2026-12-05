@@ -70,8 +70,8 @@ describe("the range sentence", () => {
 
   it("names the range it drew and how many lines it holds", () => {
     expect(rangeText(range)).toBe("09:00–17:00 of 11-05");
-    expect(rangeSentence(range, 342)).toBe("Showing 09:00–17:00 of 11-05, 342 lines");
-    expect(rangeSentence(range, 1)).toBe("Showing 09:00–17:00 of 11-05, 1 line");
+    expect(rangeSentence(range, 342)).toBe("Showing 09:00–17:00 of 11-05, 342 records");
+    expect(rangeSentence(range, 1)).toBe("Showing 09:00–17:00 of 11-05, 1 record");
   });
 
   it("names a range that crosses a local day by both ends", () => {
@@ -82,7 +82,7 @@ describe("the range sentence", () => {
   it("states where coverage starts when the range begins before the file", () => {
     const since = local(2026, 10, 22, 10, 55);
     expect(rangeSentence(range, 342, { since_ms: since })).toBe(
-      "Showing 09:00–17:00 of 11-05, 342 lines; since 10-22 10:55"
+      "Showing 09:00–17:00 of 11-05, 342 records; since 10-22 10:55"
     );
   });
 
@@ -90,24 +90,24 @@ describe("the range sentence", () => {
     expect(
       rangeSentence(range, 342, { bounded: true, scan_limit: 50_000 })
     ).toBe(
-      "Showing 09:00–17:00 of 11-05, 342 lines; the 50,000-line scan bound cut it"
+      "Showing 09:00–17:00 of 11-05, 342 records; the 50,000-record scan bound cut it"
     );
   });
 
   it("names the window's limit when the range held more lines than the page drew", () => {
     expect(rangeSentence(range, 1_000, { at_limit: true })).toBe(
-      "Showing the newest 1,000 lines of 09:00–17:00 of 11-05 — the window's limit"
+      "Showing the newest 1,000 records of 09:00–17:00 of 11-05 — the window's limit"
     );
   });
 
   it("counts the filter's matches when a filter narrows the range's rows", () => {
-    // The measured 390 shape: `29 lines` above `No calls match … failed calls`. The range still
-    // held 29 lines; the filter kept none of them, and the sentence says both numbers.
+    // The measured 390 shape: `29 records` above `No calls match … failed calls`. The range still
+    // held 29 records; the filter kept none of them, and the sentence says both numbers.
     expect(rangeSentence(range, 29, null, { matched: 0, drawn: 29 })).toBe(
-      "Showing 09:00–17:00 of 11-05, 29 lines; 0 of the 29 calls match the filters"
+      "Showing 09:00–17:00 of 11-05, 29 records; 0 of the 29 calls match the filters"
     );
     expect(rangeSentence(range, 29, null, { matched: 29, drawn: 29 })).toBe(
-      "Showing 09:00–17:00 of 11-05, 29 lines"
+      "Showing 09:00–17:00 of 11-05, 29 records"
     );
   });
 
@@ -119,7 +119,7 @@ describe("the range sentence", () => {
       at_limit: true
     });
     expect(sentence).toContain("since 10-22 10:55");
-    expect(sentence).toContain("50,000-line scan bound cut it");
+    expect(sentence).toContain("50,000-record scan bound cut it");
     expect(sentence).toContain("the window's limit");
   });
 });

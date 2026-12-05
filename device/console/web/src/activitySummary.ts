@@ -214,7 +214,9 @@ function activitySentenceBody(counts: ActivityCounts, direct: DirectDayCalls | n
   if (counts.unattributed > 0) {
     const failed =
       counts.unattributedFailed > 0 ? ` (${counts.unattributedFailed} failed)` : "";
-    clauses.push(`${counts.unattributed} unattributed${failed}`);
+    clauses.push(
+      `${counts.unattributed} ${counts.unattributed === 1 ? "caller" : "callers"} not recorded${failed}`
+    );
   }
   if (clauses.length > 0) sentence += ` — ${clauses.join("; ")}`;
   return sentence;

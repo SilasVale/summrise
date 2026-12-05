@@ -1102,7 +1102,7 @@ describe("ActivityTimeline", () => {
     // The list spans days, so the sentence names the window and never "of today": the rows behind
     // the cut can be yesterday's, and that word would then be false.
     expect(
-      screen.getByText("Showing the newest 1000 lines; older ones are not on this page.")
+      screen.getByText("Showing the newest 1000 records; older ones are not on this page.")
     ).toBeInTheDocument();
     expect(screen.queryByText(/of today/)).toBeNull();
   });
@@ -1110,7 +1110,7 @@ describe("ActivityTimeline", () => {
   it("names the machine whose window was cut", () => {
     render(<ActivityTimeline lines={[fromAlpha]} devices={devices} capped cappedMachine="Alpha" />);
     expect(
-      screen.getByText("Showing the newest 1000 lines from Alpha; older ones are not on this page.")
+      screen.getByText("Showing the newest 1000 records from Alpha; older ones are not on this page.")
     ).toBeInTheDocument();
   });
 
@@ -1122,7 +1122,7 @@ describe("ActivityTimeline", () => {
     // claim older lines exist. The table view reads the same fact.
     rerender(<ActivityTimeline lines={[fromAlpha]} devices={[]} atLimit />);
     expect(
-      screen.getByText("Showing the newest 1000 lines — the window's limit.")
+      screen.getByText("Showing the newest 1000 records — the window's limit.")
     ).toBeInTheDocument();
   });
 
@@ -1136,7 +1136,7 @@ describe("ActivityTimeline", () => {
 
     expect(
       screen.getByText(
-        "Showing the newest 949 lines of 1000 fetched (34 channel events, 17 repeats not drawn)."
+        "Showing the newest 949 records of 1000 fetched (34 channel events, 17 repeats not drawn)."
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/the window's limit/)).toBeNull();
@@ -1189,7 +1189,7 @@ describe("ActivityTimeline", () => {
 
     expect(
       screen.getByText(
-        "Showing the newest 949 lines of 1000 fetched from Alpha (34 channel events, 17 repeats not drawn); older ones are not on this page."
+        "Showing the newest 949 records of 1000 fetched from Alpha (34 channel events, 17 repeats not drawn); older ones are not on this page."
       )
     ).toBeInTheDocument();
   });
@@ -1407,7 +1407,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     // the first day label where the rows it counts begin (backlog item 2).
     expect(timeline?.querySelector(".timeline-capped")).not.toBeNull();
     expect(timeline?.querySelector(".audit-source")).toBeNull();
-    expect(capped).toHaveTextContent("Showing the newest 1000 lines — the window's limit.");
+    expect(capped).toHaveTextContent("Showing the newest 1000 records — the window's limit.");
     expect(footer?.querySelector(".audit-source")).toHaveTextContent(/^Reading audit\.jsonl/);
   });
 });

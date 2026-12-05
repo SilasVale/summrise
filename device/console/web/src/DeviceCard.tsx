@@ -1,6 +1,7 @@
 import type { ChannelActivity, DeviceUpdate, HostFacts } from "./api";
 import type { LastAttempt } from "./attempt";
 import { presenceText, shortId } from "./format";
+import { RowMenu } from "./RowMenu";
 import { startedStory, processStartMs } from "./updateStory";
 
 export type Device = {
@@ -162,30 +163,27 @@ export function DeviceCard({
         )}
       </td>
       <td className="fleet-actions">
-        <details className="row-menu">
-          <summary aria-label={`More actions for ${label}`} title={`More actions for ${label}`}>⋯</summary>
-          <div className="row-menu-pop">
-            <button type="button" onClick={onDiagnostics}>
-              Copy diagnostics
-            </button>
-            {onOpenTab !== undefined && (
-              <>
-                <button type="button" onClick={() => onOpenTab("machine")}>
-                  Watch a service
-                </button>
-                <button type="button" onClick={() => onOpenTab("memory")}>
-                  Read its memory
-                </button>
-              </>
-            )}
-            <button type="button" onClick={onRename}>
-              Rename
-            </button>
-            <button type="button" className="danger" onClick={onRemove}>
-              Remove
-            </button>
-          </div>
-        </details>
+        <RowMenu label={`More actions for ${label}`}>
+          <button type="button" onClick={onDiagnostics}>
+            Copy diagnostics
+          </button>
+          {onOpenTab !== undefined && (
+            <>
+              <button type="button" onClick={() => onOpenTab("machine")}>
+                Watch a service
+              </button>
+              <button type="button" onClick={() => onOpenTab("memory")}>
+                Read its memory
+              </button>
+            </>
+          )}
+          <button type="button" onClick={onRename}>
+            Rename
+          </button>
+          <button type="button" className="danger" onClick={onRemove}>
+            Remove
+          </button>
+        </RowMenu>
       </td>
     </tr>
   );

@@ -1739,6 +1739,9 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
   gap: var(--sp-0-5); padding: var(--sp-1); background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius); box-shadow: var(--shadow-pop);
 }
+/* The author `display:grid` above otherwise beats the UA rule that hides a closed <details>,
+   leaving the popup laid out off-screen while aria-expanded says false. Closed means closed. */
+.row-menu:not([open]) > .row-menu-pop { display: none; }
 .row-menu-pop button {
   border: 0; border-radius: var(--radius-xs); background: transparent; text-align: left;
   padding: var(--sp-1-5) var(--sp-2); font-size: var(--fs-sm);

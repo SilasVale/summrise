@@ -14,6 +14,7 @@ import { Modal } from "./Modal";
 import { useRequestGate } from "./requests";
 import { callTool, ToolError, type Grant } from "./terminal";
 import { RecoveryLine } from "./RecoveryLine";
+import { RowMenu } from "./RowMenu";
 import { StartedLine } from "./StartedLine";
 import { updateRows } from "./updateCard";
 import { useInstaller } from "./useInstaller";
@@ -837,28 +838,24 @@ export function SystemPage({
                         // a table of 235 rows should not offer 222 of them as buttons. The `⋯`
                         // opens the same menu Home's fleet rows use, and the dialog it opens still
                         // names the pid and the process before anything happens.
-                        <details className="row-menu system-row-menu">
-                          <summary
-                            aria-label={`Actions for PID ${process.pid} (${process.name})`}
-                            title={`Actions for PID ${process.pid}`}
+                        <RowMenu
+                          className="system-row-menu"
+                          label={`Actions for PID ${process.pid} (${process.name})`}
+                          title={`Actions for PID ${process.pid}`}
+                        >
+                          <button
+                            type="button"
+                            className="danger"
+                            disabled={killing || offline}
+                            onClick={() => {
+                              if (offline) return;
+                              setKillError(null);
+                              setKillTarget(process);
+                            }}
                           >
-                            ⋯
-                          </summary>
-                          <div className="row-menu-pop">
-                            <button
-                              type="button"
-                              className="danger"
-                              disabled={killing || offline}
-                              onClick={() => {
-                                if (offline) return;
-                                setKillError(null);
-                                setKillTarget(process);
-                              }}
-                            >
-                              Kill PID {process.pid}
-                            </button>
-                          </div>
-                        </details>
+                            Kill PID {process.pid}
+                          </button>
+                        </RowMenu>
                       )}
                     </td>
                   </tr>

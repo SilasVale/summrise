@@ -22,7 +22,7 @@ function exportAnswer(body: string, headers: Record<string, string>, status = 20
 
 /** The sentence a range too large to export gets back from the console's 413 answer. */
 const refusalMessage =
-  "the range needs more than the 50,000-line scan bound; ask for a narrower range";
+  "the range needs more than the 50,000-record scan bound; ask for a narrower range";
 
 /** The console's refusal of a range the scan bound cannot prove, as `api.auditExport` reads one. */
 function refusedExport(message: string): Response {
@@ -216,12 +216,12 @@ it("says so when the window it was given was cut", () => {
   }));
   const { rerender } = render(<AuditTable lines={lines} devices={devices} tokens={[]} capped />);
   expect(
-    screen.getByText("Showing the newest 1000 lines; older ones are not on this page.")
+    screen.getByText("Showing the newest 1000 records; older ones are not on this page.")
   ).toBeInTheDocument();
 
   rerender(<AuditTable lines={lines} devices={devices} tokens={[]} />);
   expect(
-    screen.queryByText("Showing the newest 1000 lines; older ones are not on this page.")
+    screen.queryByText("Showing the newest 1000 records; older ones are not on this page.")
   ).not.toBeInTheDocument();
   expect(full).toHaveLength(1000);
 });
@@ -229,7 +229,7 @@ it("says so when the window it was given was cut", () => {
 it("names the machine whose window was cut", () => {
   render(<AuditTable lines={lines} devices={devices} tokens={[]} capped cappedMachine="Alpha" />);
   expect(
-    screen.getByText("Showing the newest 1000 lines from Alpha; older ones are not on this page.")
+    screen.getByText("Showing the newest 1000 records from Alpha; older ones are not on this page.")
   ).toBeInTheDocument();
 });
 
@@ -284,7 +284,7 @@ it("says the window's limit when the request came back full", () => {
   // must not say one does; it names the window instead.
   rerender(<AuditTable lines={lines} devices={devices} tokens={[]} atLimit />);
   expect(
-    screen.getByText("Showing the newest 1000 lines — the window's limit.")
+    screen.getByText("Showing the newest 1000 records — the window's limit.")
   ).toBeInTheDocument();
 });
 
@@ -303,7 +303,7 @@ it("counts the rows the table draws, which include the channel boundaries the ti
 
   expect(
     screen.getByText(
-      "Showing the newest 983 lines of 1000 fetched (17 repeats not drawn)."
+      "Showing the newest 983 records of 1000 fetched (17 repeats not drawn)."
     )
   ).toBeInTheDocument();
 });
@@ -322,12 +322,12 @@ it("counts the rows a filter kept, not only the window it kept them from", () =>
   );
 
   expect(
-    screen.getByText("Showing the newest 3 lines of 1000 fetched (47 repeats not drawn); older ones are not on this page.")
+    screen.getByText("Showing the newest 3 records of 1000 fetched (47 repeats not drawn); older ones are not on this page.")
   ).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "failed" } });
   expect(
     screen.getByText(
-      "Showing the newest 3 lines of 1000 fetched (47 repeats not drawn); older ones are not " +
+      "Showing the newest 3 records of 1000 fetched (47 repeats not drawn); older ones are not " +
         "on this page. 1 of the 3 calls match the filters."
     )
   ).toBeInTheDocument();
@@ -346,13 +346,13 @@ it("counts a range's matching rows when the filter hides them all", () => {
   // One failed line of the three, then a filter that keeps none of the three: the first assertion
   // is the count with a match, the second is the measured `29 lines` / no-match disagreement.
   expect(
-    screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines; 1 of the 3 calls match the filters")
+    screen.getByText("Showing 09:00–17:00 of 11-05, 3 records; 1 of the 3 calls match the filters")
   ).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "ok" } });
   fireEvent.change(screen.getByLabelText("What happened"), { target: { value: "no-such-tool" } });
   expect(
-    screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines; 0 of the 3 calls match the filters")
+    screen.getByText("Showing 09:00–17:00 of 11-05, 3 records; 0 of the 3 calls match the filters")
   ).toBeInTheDocument();
   expect(
     screen.getByText(/^No calls match the search “no-such-tool”, succeeded calls and the range/)
@@ -597,7 +597,7 @@ describe("AuditTable", () => {
 
     // The range's own sentence says it is empty; both controls must agree with it rather than
     // offer a press that could only download a zero-byte file.
-    expect(screen.getByText(/0 lines/)).toBeInTheDocument();
+    expect(screen.getByText(/0 records/)).toBeInTheDocument();
     const jsonl = screen.getByRole("button", { name: /^Export JSONL: the drawn range/ });
     const csv = screen.getByRole("button", { name: "Export CSV" });
     expect(jsonl).toBeDisabled();
@@ -670,7 +670,7 @@ describe("AuditTable", () => {
       screen.getByRole("button", { name: /^Export JSONL: the drawn range/ })
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-line scan bound");
+    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-record scan bound");
     expect(downloadFile).not.toHaveBeenCalled();
   });
 
@@ -707,7 +707,7 @@ describe("AuditTable", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /^Export JSONL: the drawn range/ })
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-line scan bound");
+    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-record scan bound");
 
     fireEvent.change(screen.getByLabelText("When"), { target: { value: "hour" } });
 
@@ -759,7 +759,7 @@ describe("AuditTable", () => {
     });
     openExportMenu();
     fireEvent.click(button);
-    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-line scan bound");
+    expect(await screen.findByRole("alert")).toHaveTextContent("50,000-record scan bound");
 
     openExportMenu();
     fireEvent.click(button);
@@ -828,7 +828,7 @@ describe("AuditTable", () => {
     );
     expect(screen.getByLabelText("When")).toHaveValue("window");
     expect(screen.getByRole("option", { name: "Newest window" })).toBeInTheDocument();
-    expect(screen.queryByText(/^Showing .*lines?$/)).toBeNull();
+    expect(screen.queryByText(/^Showing .*records?$/)).toBeNull();
     expect(screen.getByText("old.tool")).toBeInTheDocument();
 
     const before = Date.now();
@@ -878,7 +878,7 @@ describe("AuditTable", () => {
     );
 
     expect(
-      screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines")
+      screen.getByText("Showing 09:00–17:00 of 11-05, 3 records")
     ).toBeInTheDocument();
     expect(screen.getByLabelText("When")).toHaveValue("custom");
 
@@ -913,7 +913,7 @@ describe("AuditTable", () => {
 
     const sentence = screen.getByText(/^Showing 09:00/).textContent ?? "";
     expect(sentence).toContain("since 10-22 10:55");
-    expect(sentence).toContain("the 50,000-line scan bound cut it");
+    expect(sentence).toContain("the 50,000-record scan bound cut it");
   });
 
   it("opens scoped to the selected machine and can widen to the fleet", () => {

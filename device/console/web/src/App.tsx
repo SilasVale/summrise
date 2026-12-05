@@ -815,7 +815,7 @@ export function App() {
    */
   const activityStatus: string | null =
     live.lagged > 0
-      ? `${live.lagged} lines were dropped while this tab was behind; rereading`
+      ? `${live.lagged} records were dropped while this tab was behind; rereading`
       : activityPaused
         ? "View paused — the stream is still running; Resume shows what arrived."
         : auditRead.state === "failed"
