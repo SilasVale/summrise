@@ -1260,7 +1260,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
   await page.keyboard.press('Tab');
   await first.focus();
   await first.scrollIntoViewIfNeeded();
-  const { value: facts, evidence: textPaintScope } = await withAuthorPaintScope(page, (authorPaintScope) => page.evaluate(({ surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope }) => {
+  const { value: facts, evidence: textPaintScope } = await withAuthorPaintScope(page, (authorPaintScope) => page.evaluate(async ({ surface, density, overlay, selector, expectedMachine, requiredText, authorPaintScope }) => {
     const visible = (el) => el.getClientRects().length > 0 &&
       el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
       !el.closest('[hidden], [aria-hidden="true"]');
@@ -1511,7 +1511,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
         return ((dx - radius.x) / radius.x) ** 2 + ((dy - radius.y) / radius.y) ** 2 <= 1;
       }));
     };
-    const shadowShapes = new WeakMap();
+    let shadowShapes = new WeakMap();
     const shadowShape = (node) => {
       if (shadowShapes.has(node)) return shadowShapes.get(node);
       if (node === document.documentElement || node === document.body || node.getClientRects().length !== 1) throw new Error('contrast: unsupported root/fragmented shadow owner');
@@ -1701,32 +1701,66 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       }
       return ratio + .005 < minimum ? [sample] : [];
     });
-    const nonTextContrast = controls.flatMap((el) => {
+    const afterFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    // A painted control can sit past the fold of its own scroller: at 390 the runs form's command
+    // input is reachable by scrolling `main.workspace-content`, yet its paint region was cropped by
+    // that very scroller and reported as a contrast failure. Reveal ONLY a control cropped by an
+    // ancestor that can actually scroll; a fixed overlay or an overflow:hidden box is not a
+    // scroller, so those remain real failures. Every scroll offset is restored after the sample.
+    const revealScrollableClip = (node) => {
+      const owners = [];
+      for (let current = node.parentElement; current && current !== document.documentElement; current = current.parentElement) {
+        const cs = getComputedStyle(current);
+        if (!['auto', 'scroll'].includes(cs.overflowY) && !['auto', 'scroll'].includes(cs.overflowX)) continue;
+        const outer = current.getBoundingClientRect(), inner = node.getBoundingClientRect();
+        if (inner.top < outer.top - .5 || inner.bottom > outer.bottom + .5 || inner.left < outer.left - .5 || inner.right > outer.right + .5) owners.push(current);
+      }
+      if (!owners.length) return null;
+      const offsets = [];
+      for (const current of [...owners, document.scrollingElement].filter(Boolean)) offsets.push([current, current.scrollTop, current.scrollLeft]);
+      node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      shadowShapes = new WeakMap(); // cached shadow geometry belongs to the pre-scroll frame
+      return () => {
+        for (const [current, top, left] of offsets) { current.scrollTop = top; current.scrollLeft = left; }
+        shadowShapes = new WeakMap();
+      };
+    };
+    const nonTextContrast = [];
+    for (const el of controls) {
       const cs = style(el);
-      if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return []; // Inactive controls retain the separate text/size checks.
+      if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') continue; // Inactive controls retain the separate text/size checks.
       // The rendered matrix measures PAINT, so only a control inside the current viewport has a
       // complete boundary to composite. A control scrolled out of (or across) the frame is covered
       // by the size, overflow and hit-area checks instead; cropping its paint here was a stale
       // expectation, not a contrast failure. On-screen controls are still measured without waiver.
       const painted = el.getBoundingClientRect();
-      if (painted.top - 2 < 0 || painted.left - 2 < 0 || painted.bottom + 2 > innerHeight || painted.right + 2 > innerWidth) return [];
+      if (painted.top - 2 < 0 || painted.left - 2 < 0 || painted.bottom + 2 > innerHeight || painted.right + 2 > innerWidth) continue;
       const field = el.matches('input:not([type="checkbox"]):not([type="radio"]), select, textarea');
       const primary = el.matches('button.primary, a.btn.primary');
-      if (!field && !primary) return [];
-      if (primary && forced) {
-        return ['Top', 'Right', 'Bottom', 'Left'].flatMap((side) => {
-          const pixels = compositePixels(el, rgba(cs[`border${side}Color`]), true, 'control');
+      if (!field && !primary) continue;
+      const restore = revealScrollableClip(el);
+      if (restore) await afterFrame();
+      try {
+        if (primary && forced) {
+          for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+            const pixels = compositePixels(el, rgba(cs[`border${side}Color`]), true, 'control');
+            const ratio = contrast(pixels.foreground, pixels.background);
+            if (parseFloat(cs[`border${side}Width`]) < 1 || cs[`border${side}Style`] !== 'solid' || ratio + .005 < 3) {
+              nonTextContrast.push({ name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 50), side, ratio, minimum: 3, kind: 'primary control boundary' });
+            }
+          }
+        } else {
+          const color = field ? cs.borderTopColor : cs.backgroundColor;
+          const pixels = compositePixels(el, rgba(color), true, 'control');
           const ratio = contrast(pixels.foreground, pixels.background);
-          return parseFloat(cs[`border${side}Width`]) < 1 || cs[`border${side}Style`] !== 'solid' || ratio + .005 < 3
-            ? [{ name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 50), side, ratio, minimum: 3, kind: 'primary control boundary' }] : [];
-        });
+          if ((field && (parseFloat(cs.borderTopWidth) < 1 || cs.borderTopStyle !== 'solid')) || ratio + .005 < 3) {
+            nonTextContrast.push({ name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 50), ratio, minimum: 3, kind: field ? 'input boundary' : 'primary control fill' });
+          }
+        }
+      } finally {
+        if (restore) { restore(); await afterFrame(); }
       }
-      const color = field ? cs.borderTopColor : cs.backgroundColor;
-      const pixels = compositePixels(el, rgba(color), true, 'control');
-      const ratio = contrast(pixels.foreground, pixels.background);
-      return (field && (parseFloat(cs.borderTopWidth) < 1 || cs.borderTopStyle !== 'solid')) || ratio + .005 < 3
-        ? [{ name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 50), ratio, minimum: 3, kind: field ? 'input boundary' : 'primary control fill' }] : [];
-    });
+    }
     const paintedTextNodes = text.filter((el) => measuredShadowRegions(el, 'text').length > 0).length;
     const paintedControls = controls.filter((el) => clipPaintRegions(el, [rectValue(el.getBoundingClientRect(), el, 'text', 'control census')], 'text').length > 0).length;
     if (!paintedTextNodes || !paintedControls) throw new Error('Active scene has no actually painted text or controls');
@@ -8196,6 +8230,68 @@ try {
     if (matrixFailures.length) {
       throw new Error(`Rendered UI matrix failed ${matrixFailures.length}/${matrixResults.length} measurements:\n${matrixFailures.map((result) => `${result.label}: ${result.error.message}`).join("\n")}`);
     }
+
+    // **FIXTURES: THE PAINT MEASUREMENT MAY REVEAL ONLY A SCROLLER CAN SHOW.** The same
+    // `renderedAcceptance` that produced the 156 matrix results is used here, never a hand-built
+    // snapshot. A spacer in the scrollable `main` reproduces the CI fold crop and must PASS after
+    // the reveal; an overflow:hidden box or a fixed overlay truly clips the same control and must
+    // still FAIL with the clipped-paint diagnostic. The DOM and scroll offsets are restored after
+    // each case, so no later leg sees the fixture.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openSurface(scene('tools'));
+    const clipFixtures = [];
+    for (const mode of ['scrollable', 'hidden', 'fixed-overlay']) {
+      await page.evaluate((kind) => {
+        const input = document.querySelector('#runs-command');
+        if (!input) throw new Error('contrast clip fixture has no runs-command control');
+        const main = document.querySelector('main#main');
+        if (kind === 'scrollable') {
+          const spacer = document.createElement('div');
+          spacer.id = 'contrast-clip-fixture';
+          spacer.style.height = '26px';
+          document.querySelector('.device-page')?.prepend(spacer);
+          main.scrollTop = 0;
+        } else {
+          main.scrollTop = 0;
+          const rect = input.getBoundingClientRect();
+          const wrapper = document.createElement('div');
+          wrapper.id = 'contrast-clip-fixture';
+          // The fixed overlay sits exactly where the control was: only the real clip changes,
+          // not the control's geometry or its shadow context.
+          wrapper.style.cssText = kind === 'hidden'
+            ? 'overflow:hidden;height:20px'
+            : `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:20px;overflow:hidden;z-index:99`;
+          input.replaceWith(wrapper);
+          wrapper.append(input);
+        }
+      }, mode);
+      let failure = null;
+      try {
+        await renderedAcceptance(`contrast-clip-${mode}-390`, 'tools', 'overview');
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+      }
+      const shouldFail = mode !== 'scrollable';
+      if (shouldFail !== !!failure) {
+        throw new Error(`contrast clip fixture ${mode}: expected ${shouldFail ? 'failure' : 'pass'}, got ${JSON.stringify(failure)}`);
+      }
+      if (shouldFail && !failure.includes('clipped control paint region')) {
+        throw new Error(`contrast clip fixture ${mode}: wrong failure ${JSON.stringify(failure)}`);
+      }
+      clipFixtures.push({ mode, pass: !shouldFail, failure });
+      step(`contrast clip fixture ${mode}: ${shouldFail ? `still fails (${failure.slice(0, 64)}…)` : 'passes after the scroller reveals the control'}`);
+      await page.evaluate(() => {
+        const marker = document.getElementById('contrast-clip-fixture');
+        const input = document.querySelector('#runs-command');
+        if (marker) {
+          if (input?.parentElement === marker) marker.replaceWith(input);
+          else marker.remove();
+        }
+        const main = document.querySelector('main#main');
+        if (main) main.scrollTop = 0;
+      });
+    }
+    await writeFile(path.join(OUT, 'contrast-clip-fixtures.json'), JSON.stringify(clipFixtures, null, 2) + '\n');
   } finally {
     state.memoryRefused = false;
     DEVICE.host.sessions = originalSessions;
