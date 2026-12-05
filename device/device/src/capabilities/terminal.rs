@@ -121,6 +121,13 @@ const READ_CHUNK_BYTES: usize = 8192;
 /// How long the reader waits after a `WouldBlock` (the patched ConPTY reader's no-data answer).
 const WOULD_BLOCK_POLL_MS: u64 = 10;
 
+/// How long the reader keeps looking for a child's exit status once its pty reaches EOF. EOF can
+/// arrive a moment before the child is reapable; one poll at that instant loses the code for ever.
+const EXIT_STATUS_GRACE_MS: u64 = 250;
+
+/// The interval between those polls; the same cadence as the ConPTY no-data poll.
+const EXIT_STATUS_POLL_MS: u64 = WOULD_BLOCK_POLL_MS;
+
 /// The device's clock, in Unix milliseconds, as a value a test can replace.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -2125,15 +2132,43 @@ fn drain_reader(
         // shell's — but only if this is a natural exit, not an explicit close: the child lock makes
         // the check and the close one step, and `Session::drop` takes the same lock before its
         // `try_wait`, so exactly one path closes the session while the pid is still ours.
-        let mut child = lock(&child);
+        let mut child_guard = lock(&child);
         if !lock(&output).closed {
             close_session(pid);
         }
         // The ConPTY would-block path may have reaped the child already; this call then has no status
         // to give, and the one captured above is the child's own.
         if status.is_none() {
-            if let Ok(Some(exit)) = child.try_wait() {
+            if let Ok(Some(exit)) = child_guard.try_wait() {
                 status = Some(exit);
+            }
+        }
+        drop(child_guard);
+        // The Unix master can report EOF before `try_wait` sees the exit: a shell closes its pty
+        // handle a moment before it is reaped. A single poll at EOF then leaves `status` empty, and
+        // this is the only place that writes `Output::end` — so the view would report `alive: false`
+        // with no exit code for ever. Keep polling briefly for the status already on its way; the
+        // bound stops a child that outlives its pty from holding the reader.
+        if status.is_none() {
+            let deadline = Instant::now() + Duration::from_millis(EXIT_STATUS_GRACE_MS);
+            loop {
+                let polled = {
+                    let mut child = lock(&child);
+                    child.try_wait()
+                };
+                match polled {
+                    Ok(Some(exit)) => {
+                        status = Some(exit);
+                        break;
+                    }
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(EXIT_STATUS_POLL_MS));
+                    }
+                    Err(_) => break, // another path reaped the child; no status is obtainable
+                }
             }
         }
     }
@@ -5728,6 +5763,80 @@ mod end_facts {
         let facts = EndFacts::default();
         assert_eq!(facts.exit_code, None);
         assert_eq!(facts.signal, None);
+    }
+
+    /// EOF on the pty master can be observed before the child is reapable: the shell closes its
+    /// handle just before it exits. The reader takes one `try_wait` at that point; when it is too
+    /// early the status is lost for ever, because no later path writes `Output::end`. This drives
+    /// the real reader with a child whose status appears on the poll just after EOF — the window
+    /// that made `panel_terminal_read_exposes_a_real_temporary_pty_exit` see `alive: false` with a
+    /// null exit code in CI.
+    #[test]
+    fn an_exit_observed_just_after_eof_still_reaches_the_view() {
+        #[derive(Debug)]
+        struct StatusAfterEof {
+            polls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl portable_pty::ChildKiller for StatusAfterEof {
+            fn kill(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(StatusAfterEof {
+                    polls: Arc::clone(&self.polls),
+                })
+            }
+        }
+
+        impl Child for StatusAfterEof {
+            fn try_wait(&mut self) -> io::Result<Option<portable_pty::ExitStatus>> {
+                if self.polls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(None) // the poll at EOF, before the child is reapable
+                } else {
+                    Ok(Some(portable_pty::ExitStatus::with_exit_code(7)))
+                }
+            }
+            fn wait(&mut self) -> io::Result<portable_pty::ExitStatus> {
+                Ok(portable_pty::ExitStatus::with_exit_code(7))
+            }
+            fn process_id(&self) -> Option<u32> {
+                None
+            }
+            #[cfg(windows)]
+            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+                None
+            }
+        }
+
+        struct ImmediateEof;
+        impl Read for ImmediateEof {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Output {
+            ring: Ring::new(BUFFER_BYTES),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            eof: false,
+            closed: false,
+            end: EndFacts::default(),
+        }));
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let child: Arc<Mutex<Box<dyn Child + Send + Sync>>> =
+            Arc::new(Mutex::new(Box::new(StatusAfterEof {
+                polls: Arc::clone(&polls),
+            })));
+        drain_reader(Box::new(ImmediateEof), Arc::clone(&output), child, None);
+
+        let (answer, _) = read_output(&output, 0, None).expect("the ended session reads");
+        assert!(!answer.alive, "the reader saw EOF");
+        assert_eq!(
+            answer.end.exit_code,
+            Some(7),
+            "a status that arrives just after EOF must reach the view"
+        );
     }
 }
 
