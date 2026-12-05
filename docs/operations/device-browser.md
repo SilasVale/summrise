@@ -134,12 +134,16 @@ now heals that state itself (option B, chosen over putting a 129 MB zip in every
    transition the 23:09 check saw a correct pack (`Present`, no download), the pack was moved away
    at 23:27, and the 23:32 launcher swap left the new version with no pack and no delivery event.
    Since the post-swap fix, **every service start — the first one under a new version — re-runs the
-   same check once, unconditionally**. It is idempotent: a sha match is still `Present` with no
+   same check once, unconditionally** (one exception: if `BrowserPackFetcher::new` cannot build the
+   transport client, the start logs that on stderr and no check runs). It is idempotent: a sha match is still `Present` with no
    download; a missing or wrong pack is fetched and verified exactly as at staging. Staging's call
-   remains as an early heal; the start call is the one that guarantees the pack at swap time.
+   remains an early heal; the start call guarantees only that the delivery decision is re-checked
+   and audited, not that a pack is on disk. The task is a detached spawn, not awaited: an offline
+   device with a missing pack ends as `Missing`, and the event can appear minutes after the start.
 
 Each audited attempt appends one `browser_pack.delivery` row to `<data>/events.jsonl` (inside the
-same tail the panel shows), for example:
+same tail the panel shows; an append failure is logged on stderr and does not stop the check), for
+example:
 
 ```json
 {"event":"browser_pack.delivery","ts_ms":1796...,"version":"2.0.43","pack_version":"158.0.8120.0","exe_sha256":"b61a280f...","outcome":"installed","reason":null,"reason_kind":"none","run_id":null}
@@ -153,7 +157,12 @@ with `reason_kind: "pack_delivery"`, never only on service stderr. The stderr li
 **Verification of a real transition** must assert all three, not just the version: (i) `current.txt`
 and `previous.txt` show the new and old versions; (ii) `<install>\browser\current\chrome-headless-shell.exe`
 exists and its SHA-256 equals the pinned `exe_sha256`; (iii) `events.jsonl` has a `browser_pack.delivery`
-row for the new `version` whose outcome is not `missing`. Missing any one is a FAIL.
+row for the new `version` whose `ts_ms` is not earlier than `state.json`'s `service.startedAt`
+(converted to ms), whose outcome is `present` or `installed`, and whose `exe_sha256` equals
+`b61a280fd7c690eb5d1d7f28bde3473ea1286c4657e96c5696aabafda94be665`; and **no** `missing` row for
+that version at or after that start. A `browser_pack_missing` observation is an `ApiError` code
+from a `browser.*` call ([`broker.rs`](../../device/device/src/browse/broker.rs)), not a numeric
+field named `browser_pack_missing=1`. Missing any one assertion is a FAIL.
 
 Operating constraints: the write stays under the install root, so it needs the same ACL as exe
 staging — no elevation, no user profile, no registry. Peak transient disk use is the pinned 129 MB
@@ -161,6 +170,16 @@ zip plus the unpacked tree (~326 MB) while the old `current` is still present; a
 fail-closed write error with the old tree intact. `UpdateConfig::deliver_browser_pack` gates the
 fetch so explicit-key/mock update paths do not contact the pack host; the device's production paths
 enable it.
+
+**Hidden costs of the start re-check.** `browser_pack_matches` reads the whole ~225 MB pinned
+executable and hashes it on every start ([`update.rs`](../../device/device/src/update.rs)), occupying
+one runtime worker for seconds. With an intact pack there is zero network traffic. With a missing
+pack the detached task may spend up to the 10-minute `DEFAULT_TOTAL_TIMEOUT` (10 s connect) fetching;
+serving is not blocked, but the delivery event can lag — possibly past a quick restart — and the
+task is cancelled if the process exits first. The in-service start check
+([`main.rs`](../../device/device/src/main.rs)) also enables `deliver_browser_pack`, so if it finds a
+new release at the same moment both paths may install the same pack concurrently (unique temporary
+directories, no mutex between them).
 
 ## 4. Discovery order
 
