@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { RUN_LIMITATIONS, runLimitation } from "./runHonesty";
+import { RUN_LIMITATIONS, RUN_LIMIT_DETAILS, runLimitDetail, runLimitation } from "./runHonesty";
 
 describe("client-facing run limitation copy", () => {
   it("accepted copy says the result is not durable", () => {
@@ -41,5 +42,41 @@ describe("client-facing run limitation copy", () => {
         expect(sentence.toLowerCase()).not.toContain(leak.toLowerCase());
       }
     }
+  });
+
+  // The resolved variants are the ones chosen by the files at this base:
+  // runs_dedupe.rs / runs_pending.rs / runs_exit.rs are all present.
+  // Literal path from this package's cwd (device/console/web), which is where vitest runs.
+  const fixture = JSON.parse(
+    readFileSync("../../../device/run-limits/v1.json", "utf8")
+  ) as {
+    stable: Record<string, string>;
+    variants: Record<string, Record<string, string>>;
+  };
+
+  it("the_details_are_the_exact_contract_sentences", () => {
+    expect(RUN_LIMIT_DETAILS.accepted).toBe(fixture.stable.accepted);
+    expect(RUN_LIMIT_DETAILS.unknown).toBe(fixture.stable.unknown);
+    expect(RUN_LIMIT_DETAILS.replayed).toBe(fixture.stable.replayed);
+    expect(RUN_LIMIT_DETAILS.finalRecord).toBe(fixture.stable.finalRecord);
+    expect(RUN_LIMIT_DETAILS.dedupe).toBe(fixture.variants.dedupe.durable512);
+    expect(RUN_LIMIT_DETAILS.exit).toBe(fixture.variants.exit.supervisor);
+    expect(RUN_LIMIT_DETAILS.worker).toBe(fixture.variants.worker.typedRefusal);
+  });
+
+  it("a_terminal_result_carries_no_detail", () => {
+    expect(runLimitDetail("succeeded")).toBe("");
+    expect(runLimitDetail("failed")).toBe("");
+  });
+
+  it("detail_never_borrows_an_exit_or_a_retry_instruction", () => {
+    const all = Object.values(RUN_LIMIT_DETAILS).join(" ");
+    expect(all).not.toContain("exit 0");
+    expect(all).toContain("run it again");
+    for (const [key, sentence] of Object.entries(RUN_LIMIT_DETAILS)) {
+      if (key === "unknown") expect(sentence).toContain("run it again");
+      else expect(sentence).not.toContain("run it again");
+    }
+    expect(runLimitDetail("unknown").match(/run it again/g)).toHaveLength(1);
   });
 });

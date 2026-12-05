@@ -12,7 +12,7 @@
 
 import { chromium } from 'playwright';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -592,6 +592,22 @@ function pushEvent(name, data) {
 const unhandledRequests = [];
 /** How many bounded `runs.status` reads the recovery case's one "Check status" press made. */
 let statusReads = 0;
+// The disclosure assertions read the one contract instead of keeping a second copy of the
+// sentences here. Variants resolve from the same on-disk sentinels as scripts/check-run-limits.mjs.
+const RUN_LIMIT_FIXTURE = JSON.parse(
+  readFileSync(path.resolve(WEB, '../../../device/run-limits/v1.json'), 'utf8')
+);
+const RUN_LIMIT_VARIANTS = {
+  dedupe: existsSync(path.resolve(WEB, '../../../device/device/src/runs_dedupe.rs'))
+    ? 'durable512'
+    : 'bootScoped64',
+  exit: existsSync(path.resolve(WEB, '../../../device/device/src/runs_pending.rs'))
+    ? 'supervisor'
+    : 'detached',
+  worker: existsSync(path.resolve(WEB, '../../../device/device/src/runs_pending.rs'))
+    ? 'typedRefusal'
+    : 'threadFallback'
+};
 const json = (body, status = 200) => ({ status, body });
 /** A reply that is not JSON: the export's JSON Lines body and its download headers. */
 const ndjson = (body, headers, status = 200) => ({ status, body, raw: body, headers });
@@ -5397,6 +5413,38 @@ try {
   if ((await statusPanel.locator('p.chip-warn').count()) !== 1) {
     throw new Error('the unknown status was not drawn as a neutral warning chip');
   }
+  // THE WHOLE DISCLOSURE, NOT A SECOND CAVEAT: one paragraph from the same contract, in the same
+  // fixed order, sitting beside the short state sentence. The fixture's status is `unknown`.
+  const historyDetails = statusPanel.locator('[data-run-limit="history"]');
+  const historyDetailCount = await historyDetails.count();
+  if (historyDetailCount !== 1) {
+    throw new Error(
+      `the history status card drew ${historyDetailCount} disclosure paragraph(s), not one`
+    );
+  }
+  const historyDetail = (await historyDetails.innerText()).replace(/\s+/g, ' ').trim();
+  const stableSentence = RUN_LIMIT_FIXTURE.stable.unknown;
+  const variantSentences = [
+    RUN_LIMIT_FIXTURE.variants.dedupe[RUN_LIMIT_VARIANTS.dedupe],
+    RUN_LIMIT_FIXTURE.variants.exit[RUN_LIMIT_VARIANTS.exit],
+    RUN_LIMIT_FIXTURE.variants.worker[RUN_LIMIT_VARIANTS.worker]
+  ];
+  if (!historyDetail.includes(stableSentence)) {
+    throw new Error('the history disclosure omitted the resolved unknown stable sentence');
+  }
+  const missingVariantSentences = variantSentences.filter(
+    (sentence) => !historyDetail.includes(sentence)
+  );
+  if (missingVariantSentences.length !== 0) {
+    throw new Error(
+      `the history disclosure omitted ${missingVariantSentences.length} resolved variant sentence(s)`
+    );
+  }
+  step(
+    `the history status card's one [data-run-limit="history"] paragraph carries the stable ` +
+      `sentence plus dedupe=${RUN_LIMIT_VARIANTS.dedupe} exit=${RUN_LIMIT_VARIANTS.exit} ` +
+      `worker=${RUN_LIMIT_VARIANTS.worker} from the one contract`
+  );
   if ((await statusPanel.locator('.runs-status-exit').count()) !== 0) {
     throw new Error('an unknown status drew an observed exit line');
   }
@@ -5406,6 +5454,18 @@ try {
   if (statusReads !== 1) {
     throw new Error(`one status press made ${statusReads} bounded runs.status reads, not one`);
   }
+  // The caveat is fixed copy: it carries no operator token, no command payload, no host path and
+  // no observed exit — the recovery leg stays one read, not a second output channel.
+  const statusPanelText = await statusPanel.innerText();
+  for (const leak of [TOKEN, LONG_PAYLOAD, LONG_LINE, 'C:\\', '/tmp/status-check', 'Observed exit']) {
+    if (statusPanelText.includes(leak)) {
+      throw new Error(`the status panel leaked a token, command, path or exit: ${JSON.stringify(leak)}`);
+    }
+  }
+  step(
+    `the disclosure carried no token, command, path or observed exit and the one press made ` +
+      `${statusReads} bounded runs.status read`
+  );
   step(
     `Check status on the uncertain run answered once and drew "${statusText}" in a warning chip ` +
       'with no exit or success wording'

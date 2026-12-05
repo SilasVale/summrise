@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunForm } from "./RunForm";
+import { RUN_LIMIT_DETAILS, runLimitDetail } from "./runHonesty";
 import type { Grant } from "./terminal";
 
 // Mock only the wire: the MCP decoder, ToolError and form stay production code.
@@ -250,9 +251,12 @@ describe("Check status after an uncertain answer", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
     expect(await screen.findByText("The device accepted this run; the result is not recorded yet"))
       .toBeInTheDocument();
-    for (const word of ["exit", "Duration", "Output", "stdout", "succeeded", "failed"]) {
+    // The fixed caveat honestly says "not exit-durable"/"no exit code"; what is forbidden is an
+    // observed exit box or a result panel, not the denial of an exit.
+    for (const word of ["Duration", "Output", "stdout", "succeeded", "failed"]) {
       expect(screen.queryByText(new RegExp(word, "i"))).not.toBeInTheDocument();
     }
+    expect(screen.queryByText(/Observed exit/i)).not.toBeInTheDocument();
     expect(screen.queryByText("Result", { exact: true })).not.toBeInTheDocument();
     // `accepted` is not terminal: the operator may check again, but never re-run to find out.
     expect(screen.getByRole("button", { name: "Check status" })).toBeInTheDocument();
@@ -288,5 +292,49 @@ describe("Check status after an uncertain answer", () => {
     await act(async () => { finish(statusAnswer(SUCCEEDED_READ)); });
     expect(screen.queryByText("The run completed with exit 0")).not.toBeInTheDocument();
     expect(screen.queryByText(/srm_secret/)).not.toBeInTheDocument();
+  });
+
+  /** Count only bounded status reads, not the earlier uncertain `runs.exec` send. */
+  function statusCalls() {
+    return wire.mock.calls.filter((call) => {
+      const body = JSON.parse(String((call as [string, RequestInit])[1].body));
+      return body?.request?.params?.name === "runs.status";
+    });
+  }
+
+  it("an_accepted_status_in_the_run_form_shows_the_full_limitation", async () => {
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockResolvedValueOnce(statusAnswer({ id: "run-uncertain", state: "accepted", accepted: true }));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    const card = (await screen.findByText("Status")).closest("section.runs-status") as HTMLElement;
+    const detail = card.querySelector('[data-run-limit="form"]');
+    expect(detail).not.toBeNull();
+    expect(detail?.textContent).toBe(runLimitDetail("accepted"));
+    expect(detail?.textContent).toContain(RUN_LIMIT_DETAILS.accepted);
+    expect(detail?.textContent).toContain(RUN_LIMIT_DETAILS.dedupe);
+    expect(detail?.textContent).toContain(RUN_LIMIT_DETAILS.exit);
+    expect(detail?.textContent).toContain(RUN_LIMIT_DETAILS.worker);
+    expect(detail?.textContent).not.toContain(RUN_LIMIT_DETAILS.replayed);
+    // No result panel: no observed exit, duration or output box borrowed from an earlier run.
+    expect(screen.queryByText(/Observed exit/i)).not.toBeInTheDocument();
+    expect(card.textContent).not.toMatch(/Duration|Output|stdout/i);
+    expect(screen.queryByText("Result", { exact: true })).not.toBeInTheDocument();
+    expect(statusCalls()).toHaveLength(1);
+  });
+
+  it("a_terminal_status_in_the_run_form_shows_no_detail", async () => {
+    wire.mockResolvedValueOnce(uncertainAnswer("run-uncertain"))
+      .mockResolvedValueOnce(statusAnswer(SUCCEEDED_READ));
+    render(<RunForm grant={GRANT} />);
+
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
+    expect(await screen.findByText("The run completed with exit 0")).toBeInTheDocument();
+    // An observed result needs no caveat; neither the card nor the page may add one.
+    expect(document.querySelector('[data-run-limit="form"]')).toBeNull();
+    expect(statusCalls()).toHaveLength(1);
   });
 });

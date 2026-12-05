@@ -10,8 +10,30 @@ pub const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_LIST_LIMIT: usize = 20;
 pub const MAX_LIST_LIMIT: usize = 100;
 
+/// The seven byte-exact client limitation sentences resolved for this base: four
+/// stable facts plus the selected dedupe/exit/worker variants. No interpolation.
+pub const LIMITATION_SENTENCES: &[&str] = &[
+    "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row.",
+    "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead.",
+    "A replay names the original run but carries no exit code; it is not a new result and adds no exit fact.",
+    "A finished record lives in runs.get on this run id; until you see that row, nothing here is a durable result.",
+    "Dedupe is a bounded 512-row digest ledger on the device: after the oldest rows are evicted, a retry can still start a second process with side effects.",
+    "A graceful device stop drains the worker within a bounded deadline and closes an unfinished run as interrupted with no exit code; a forced exit or a deadline overrun can still leave only an interrupted record, never an observed success, and writes already made are not undone.",
+    "If the worker thread cannot be created, the device stops the child and refuses the call; no accepted answer is returned without an owning worker.",
+];
+
 /// The manual entry, rendered into the guide beside the tool list.
-pub const GUIDE: &str = "The runs capability runs one command and keeps its history. runs.exec takes an argv array (or a shell line with shell true), an optional cwd inside the files root, a timeout (default 60 s, at most 10 min) and up to 32 environment variables; stdout and stderr keep 1 MiB each, and a run that does not start or does not exit zero is a refusal naming why. runs.list returns the recent rows newest first (default 20, at most 100; output bodies are not stored, and the history keeps 10 000 rows per file), and runs.get returns one row by id. runs.exec also takes an optional idempotency_key (at most 128 bytes) that the executor confirms: a retry with the same key and an identical request returns the original run id without starting a second process, while reusing a key for a different request is refused. Set wait to false to accept a run and get its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. runs.status is read-only: it pages a live run's captured output by id with an optional byte cursor, and never starts, stops or mutates a run; a run whose terminal state cannot be confirmed is reported as unknown, never as success, and no exit code is invented.";
+pub const GUIDE: &str = concat!(
+    "The runs capability runs one command and keeps its history. runs.exec takes an argv array (or a shell line with shell true), an optional cwd inside the files root, a timeout (default 60 s, at most 10 min) and up to 32 environment variables; stdout and stderr keep 1 MiB each, and a run that does not start or does not exit zero is a refusal naming why. runs.list returns the recent rows newest first (default 20, at most 100; output bodies are not stored, and the history keeps 10 000 rows per file), and runs.get returns one row by id. runs.exec also takes an optional idempotency_key (at most 128 bytes) that the executor confirms: a retry with the same key and an identical request returns the original run id without starting a second process, while reusing a key for a different request is refused. Set wait to false to accept a run and get its id immediately instead of waiting for the command; the executor still reaps the child and records its history row. runs.status is read-only: it pages a live run's captured output by id with an optional byte cursor, and never starts, stops or mutates a run; a run whose terminal state cannot be confirmed is reported as unknown, never as success, and no exit code is invented.",
+    "\n\nClient limits: ",
+    "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row. ",
+    "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead. ",
+    "A replay names the original run but carries no exit code; it is not a new result and adds no exit fact. ",
+    "A finished record lives in runs.get on this run id; until you see that row, nothing here is a durable result. ",
+    "Dedupe is a bounded 512-row digest ledger on the device: after the oldest rows are evicted, a retry can still start a second process with side effects. ",
+    "A graceful device stop drains the worker within a bounded deadline and closes an unfinished run as interrupted with no exit code; a forced exit or a deadline overrun can still leave only an interrupted record, never an observed success, and writes already made are not undone. ",
+    "If the worker thread cannot be created, the device stops the child and refuses the call; no accepted answer is returned without an owning worker."
+);
 
 /// This capability's declaration: the one place its tools and their schemas are written down.
 pub const CAPABILITY: Capability = Capability {
@@ -21,7 +43,14 @@ pub const CAPABILITY: Capability = Capability {
         ToolDef {
             name: "runs.exec",
             destructive: true,
-            description: "Run a command once and return its captured output; command and args are an argv array with no shell unless shell is true. cwd must be inside the files root (where the process starts, not a jail), stdout and stderr keep 1 MiB each, timeout_ms defaults to 60 seconds and is at most 10 minutes, and env is at most 32 variables of 4 KiB each.",
+            description: concat!(
+                "Run a command once and return its captured output; command and args are an argv array with no shell unless shell is true. cwd must be inside the files root (where the process starts, not a jail), stdout and stderr keep 1 MiB each, timeout_ms defaults to 60 seconds and is at most 10 minutes, and env is at most 32 variables of 4 KiB each.",
+                "\n\nClient limits: ",
+                "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row. ",
+                "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead. ",
+                "Dedupe is a bounded 512-row digest ledger on the device: after the oldest rows are evicted, a retry can still start a second process with side effects. ",
+                "A graceful device stop drains the worker within a bounded deadline and closes an unfinished run as interrupted with no exit code; a forced exit or a deadline overrun can still leave only an interrupted record, never an observed success, and writes already made are not undone."
+            ),
             schema: Some(exec_schema),
         },
         ToolDef {
@@ -140,4 +169,75 @@ fn status_schema() -> Value {
             "required": ["id"],
             "additionalProperties": false
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The seven byte-exact literals resolved at this base: four stable sentences plus
+    /// durable512 / supervisor / typedRefusal (the dedupe/pending/exit files are present).
+    const RESOLVED: [&str; 7] = [
+        "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row.",
+        "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead.",
+        "A replay names the original run but carries no exit code; it is not a new result and adds no exit fact.",
+        "A finished record lives in runs.get on this run id; until you see that row, nothing here is a durable result.",
+        "Dedupe is a bounded 512-row digest ledger on the device: after the oldest rows are evicted, a retry can still start a second process with side effects.",
+        "A graceful device stop drains the worker within a bounded deadline and closes an unfinished run as interrupted with no exit code; a forced exit or a deadline overrun can still leave only an interrupted record, never an observed success, and writes already made are not undone.",
+        "If the worker thread cannot be created, the device stops the child and refuses the call; no accepted answer is returned without an owning worker.",
+    ];
+
+    #[test]
+    fn a_runs_description_carries_the_resolved_limit_sentences() {
+        assert_eq!(
+            LIMITATION_SENTENCES,
+            RESOLVED.as_slice(),
+            "the declaration must carry exactly the seven resolved literals"
+        );
+
+        // runs.status is declared at this base, alongside exec/list/get.
+        assert_eq!(CAPABILITY.tools.len(), 4);
+
+        let exec = CAPABILITY
+            .tools
+            .iter()
+            .find(|tool| tool.name == "runs.exec")
+            .expect("runs.exec must be declared");
+
+        for sentence in RESOLVED {
+            assert!(
+                CAPABILITY.guide.contains(sentence),
+                "guide is missing a resolved limitation sentence: {sentence}"
+            );
+        }
+
+        // A tools/list-only reader sees at least accepted, unknown, dedupe and exit.
+        for sentence in [RESOLVED[0], RESOLVED[1], RESOLVED[4], RESOLVED[5]] {
+            assert!(
+                exec.description.contains(sentence),
+                "runs.exec description is missing a resolved limitation sentence: {sentence}"
+            );
+        }
+
+        let schema = exec_schema();
+        let properties = schema["properties"]
+            .as_object()
+            .expect("exec schema has a properties object");
+        let mut keys = properties.keys().cloned().collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "args",
+                "command",
+                "cwd",
+                "env",
+                "idempotency_key",
+                "shell",
+                "timeout_ms",
+                "wait",
+            ],
+            "no limitation key belongs in the exec schema"
+        );
+    }
 }

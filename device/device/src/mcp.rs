@@ -3605,6 +3605,95 @@ mod tests {
         }
     }
 
+    // T6's real-wire witness is nested under capabilities::runs so the plan's
+    // `capabilities::runs` filter selects it alongside the existing run tests.
+    mod capabilities {
+        mod runs {
+            use super::super::*;
+            use summrise_core::capabilities::runs::LIMITATION_SENTENCES;
+
+            #[tokio::test]
+            async fn the_runs_exec_description_on_the_wire_carries_the_limit_sentences() {
+                let device = start("mcp-runs-limit-wire").await;
+                let mut client = Client::authorized(&device);
+                client.initialize().await;
+
+                let response = client.request("tools/list", json!({})).await;
+                assert_eq!(response.status(), 200);
+                let message = message_json(response).await;
+                let tools = message["result"]["tools"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("tools/list answers tools: {message}"));
+                let exec = tools
+                    .iter()
+                    .find(|tool| tool["name"] == "runs.exec")
+                    .expect("runs.exec is served");
+                let description = exec["description"]
+                    .as_str()
+                    .expect("runs.exec has a description");
+
+                // The four sentences T2 assigns to the exec description.
+                for sentence in [
+                    LIMITATION_SENTENCES[0],
+                    LIMITATION_SENTENCES[1],
+                    LIMITATION_SENTENCES[4],
+                    LIMITATION_SENTENCES[5],
+                ] {
+                    assert!(
+                        description.contains(sentence),
+                        "runs.exec wire description is missing: {sentence}"
+                    );
+                }
+
+                assert_eq!(
+                    exec["annotations"]["destructiveHint"].as_bool(),
+                    Some(true),
+                    "runs.exec stays destructive on the wire: {exec}"
+                );
+
+                let properties = exec["inputSchema"]["properties"]
+                    .as_object()
+                    .expect("the exec schema has properties");
+                let mut keys = properties.keys().cloned().collect::<Vec<_>>();
+                keys.sort();
+
+                // The declared keys, plus the pre-existing wire-level transaction override
+                // that `with_working_txn_arg` injects for Required-policy tools. Nothing else
+                // (in particular no limitation key) may appear in the advertised schema.
+                let declared = summrise_core::registry::tool("runs.exec")
+                    .expect("runs.exec is declared")
+                    .schema
+                    .expect("runs.exec has a schema")();
+                let mut expected = declared["properties"]
+                    .as_object()
+                    .expect("the declared schema has properties")
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if summrise_core::registry::txn_policy("runs.exec")
+                    == Some(summrise_core::registry::TxnPolicy::Required)
+                {
+                    expected.push(summrise_core::registry::WORKING_TXN_ARG.to_owned());
+                }
+                expected.sort();
+                assert_eq!(
+                    keys, expected,
+                    "the disclosure adds no schema property: {exec}"
+                );
+
+                let guide = summrise_core::registry::guide();
+                assert!(
+                    guide.contains(LIMITATION_SENTENCES[0]),
+                    "the guide carries the accepted limitation"
+                );
+                assert!(
+                    guide.contains(LIMITATION_SENTENCES[4]),
+                    "the guide carries the dedupe limitation"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn state_get_returns_the_document_and_health_over_mcp() {
         let device = start("mcp-state-get").await;

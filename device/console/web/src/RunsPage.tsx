@@ -20,7 +20,7 @@ import {
   spellDuration,
   type RunRecord
 } from "./runFormat";
-import { runLimitation } from "./runHonesty";
+import { runLimitDetail, runLimitation } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
 
 /**
@@ -497,6 +497,13 @@ export function RunsPage({
                 {status.next_action && <p className="hint">{status.next_action}</p>}
                 {runLimitation(status.state) !== "" && (
                   <p className="hint">{runLimitation(status.state)}</p>
+                )}
+                {/* The short state sentence stays; this is the whole fixed caveat for a state that
+                    still carries one. An observed terminal result closes it. */}
+                {!isTerminalRunState(status.state) && (
+                  <p className="hint" data-run-limit="history">
+                    {runLimitDetail(status.state)}
+                  </p>
                 )}
               </section>
             )}
