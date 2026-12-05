@@ -2029,3 +2029,38 @@ test('200% visual zoom rejects a runner that reports scale 1 or an unhalved visu
 test('200% visual zoom rejects horizontal overflow at the zoomed layout', () => {
   assert.match(driver.visualZoomFailure({ ...zoomFacts, documentWidth: 1300 }, zoomOptions), /horizontal overflow/);
 });
+
+// --- current-page marker settle: the rendered nav owns the token before layout capture ----------
+// Artifact 47560980526 attempt-1: panel-files-failed at 390px reported ops-app-bar-current after a
+// 1280px→390px viewport change; the resize-driven syncCurrentPage had not yet moved the single
+// aria-current="page" token from the hidden desktop rail to the phone app bar.
+const settledPhone = { narrow: true, appBar: 1, rail: 0, menu: 0, pageTokens: 1 };
+const transientAfterResize = { narrow: true, appBar: 0, rail: 1, menu: 0, pageTokens: 1 };
+
+test('phone current-page marker is settled only when the app bar owns the single token', () => {
+  assert.equal(driver.currentPageMarkerFailure(settledPhone, 390), null);
+});
+
+test('a token left on the hidden rail after resize is detected as unsettled', () => {
+  assert.match(driver.currentPageMarkerFailure(transientAfterResize, 390), /phone app bar/);
+});
+
+test('desktop rail ownership is the settled wide-width state', () => {
+  assert.equal(driver.currentPageMarkerFailure({ narrow: false, appBar: 0, rail: 1, menu: 0, pageTokens: 1 }, 1280), null);
+  assert.match(driver.currentPageMarkerFailure({ narrow: false, appBar: 1, rail: 0, menu: 0, pageTokens: 1 }, 1280), /desktop rail/);
+});
+
+test('two current-page tokens are never settled', () => {
+  assert.match(driver.currentPageMarkerFailure({ narrow: true, appBar: 2, rail: 0, menu: 0, pageTokens: 2 }, 390), /2 current-page tokens/);
+});
+
+test('current-page marker wait polls until settled and reports last facts when it times out', async () => {
+  const samples = [transientAfterResize, transientAfterResize, settledPhone];
+  const cdp = { evaluate: async () => samples.shift() };
+  const result = await driver.waitForCurrentPageMarker(cdp, 390, { timeout: 1000, interval: 1 });
+  assert.equal(result.failure, null);
+  assert.equal(result.attempts, 3);
+  const stuck = { evaluate: async () => transientAfterResize };
+  await assert.rejects(() => driver.waitForCurrentPageMarker(stuck, 390, { timeout: 20, interval: 1 }),
+    /current-page marker did not settle.*rail=1/);
+});

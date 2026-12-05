@@ -932,6 +932,58 @@ async function navigateDocument(cdp, url) {
 async function viewport(cdp, width) {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
 }
+// A device-metrics change reaches the page as an async `resize` event. panel-workspace.js moves
+// the single aria-current="page" token in its resize handler (syncCurrentPage), so a layout
+// snapshot taken between the override and that event sees the token still owned by the nav that
+// is now hidden — CI artifact 47560980526 attempt-1: panel-files-failed at 390px, one page token
+// on the hidden rail, zero on the phone app bar, gate check `ops-app-bar-current`. Poll the
+// rendered ownership facts before capturing; never relax the "exactly one visible marker" check.
+const CURRENT_PAGE_MARKER_EXPRESSION = `(() => {
+  const tokens = selector => [...document.querySelectorAll(selector)]
+    .filter(link => link.getAttribute('aria-current') === 'page').length;
+  return {
+    narrow: matchMedia('(max-width: 700px)').matches,
+    appBar: tokens('nav.local-tabbar a'),
+    rail: tokens('aside.local-sidebar > nav.local-nav a'),
+    menu: tokens('details.local-mobile-menu > nav.local-nav a'),
+    pageTokens: tokens('[aria-current="page"]'),
+  };
+})()`;
+
+/** Fail-closed decision for one current-page marker sample after a viewport change. */
+export function currentPageMarkerFailure(facts, width) {
+  if (!facts || typeof facts !== 'object' || !Number.isFinite(facts.pageTokens)) {
+    return 'current-page marker facts were not captured';
+  }
+  const narrow = width <= 700;
+  if (facts.narrow !== narrow) return `media query reports ${facts.narrow ? 'phone' : 'wide'} for ${width}px`;
+  if (facts.pageTokens !== 1) return `document has ${facts.pageTokens} current-page tokens; expected exactly one`;
+  const owner = narrow ? facts.appBar : facts.rail;
+  const other = narrow ? facts.rail + facts.menu : facts.appBar + facts.menu;
+  if (owner !== 1 || other !== 0) {
+    return `current-page marker not owned by the rendered ${narrow ? 'phone app bar' : 'desktop rail'} (appBar=${facts.appBar}, rail=${facts.rail}, menu=${facts.menu})`;
+  }
+  return null;
+}
+
+/** Bound the wait for the shell's resize-driven current-page sync; surface last facts on timeout. */
+export async function waitForCurrentPageMarker(cdp, width, { timeout = 5000, interval = 60 } = {}) {
+  const end = Date.now() + timeout;
+  let facts;
+  let failure;
+  let attempts = 0;
+  do {
+    facts = await cdp.evaluate(CURRENT_PAGE_MARKER_EXPRESSION);
+    failure = currentPageMarkerFailure(facts, width);
+    attempts += 1;
+    if (!failure) return { facts, failure: null, attempts };
+    if (Date.now() + interval > end) break;
+    await delay(interval);
+  } while (Date.now() < end);
+  throw Object.assign(new Error(`current-page marker did not settle at ${width}px: ${failure}; last facts ${JSON.stringify(facts)}`),
+    { audit: { check: 'ops-app-bar-current-settle', detail: failure, facts, attempts } });
+}
+
 // Page scale is reset by EVERY device-metrics override, so the override must come first.
 // mobile:true makes the page zoomable even when its document has no viewport meta (the Rust
 // panel has none); without it some Chrome builds silently keep visualViewport.scale at 1.
@@ -2327,6 +2379,9 @@ async function filesInteractions({ cdp, baseUrl, record, network, runDir, helper
   const semantics = [];
   const assertState = async (label, { path, rows, status, state, width = 390, retryHidden, focusId = 'files-status' }) => {
     await viewport(cdp, width);
+    // The viewport override is delivered as an async resize; wait for the shell to move the
+    // current-page token before measuring it. The layout assertion below stays unchanged.
+    await waitForCurrentPageMarker(cdp, width);
     const observed = await filesObservation(cdp);
     requireFilesListing(observed, { path, rows, status, state });
     requireThat(observed.focusId === focusId, `${label}: unexpected Files keyboard focus`);
