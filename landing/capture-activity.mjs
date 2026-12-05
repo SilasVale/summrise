@@ -24,7 +24,7 @@ const worktree = resolve(root, "..");
 const work = resolve(worktree, "device/target/landing-activity-capture");
 const fixtures = resolve(work, "fixtures");
 const served = resolve(fixtures, "panel");
-const out = resolve(root, "public/assets/activity-redacted.png");
+const out = resolve(root, "public/assets/activity-redacted.b8776750c3.png");
 
 const cargo = process.env.CARGO || resolve(process.env.HOME || "", ".cargo/bin/cargo");
 const chrome = process.env.CHROME || "/home/zss/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome";

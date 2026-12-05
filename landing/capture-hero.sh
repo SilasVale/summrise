@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Produce the hero's product image from a REAL panel render, redacted, offline.
 #
-#   ./capture-hero.sh                 # writes public/assets/panel-hero-redacted.png
+#   ./capture-hero.sh                 # writes public/assets/panel-hero-redacted.7e1c26301f.png
 #   CHROME=/path/to/chrome ./capture-hero.sh
 #
 # Steps (all local; no device, no console login, no network beyond loopback):
@@ -53,7 +53,7 @@ fi
 [ -n "$chrome" ] || { echo "capture-hero: no Chrome/Chromium (set CHROME=)" >&2; exit 2; }
 
 # Chromium will not overwrite an existing --screenshot path, and can linger after writing.
-out="$PWD/public/assets/panel-hero-redacted.png"
+out="$PWD/public/assets/panel-hero-redacted.7e1c26301f.png"
 rm -f "$out"
 timeout 45 "$chrome" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
   --no-proxy-server --no-first-run --user-data-dir="$work/chrome-profile" \
@@ -62,5 +62,5 @@ timeout 45 "$chrome" --headless=new --no-sandbox --disable-gpu --disable-dev-shm
   --screenshot="$out" \
   "http://127.0.0.1:$port/panel/panel.html" >/dev/null 2>&1 || true
 
-[ -s public/assets/panel-hero-redacted.png ] || { echo "capture-hero: no screenshot was written" >&2; exit 1; }
-echo "capture-hero: wrote public/assets/panel-hero-redacted.png"
+[ -s public/assets/panel-hero-redacted.7e1c26301f.png ] || { echo "capture-hero: no screenshot was written" >&2; exit 1; }
+echo "capture-hero: wrote public/assets/panel-hero-redacted.7e1c26301f.png"

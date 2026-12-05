@@ -15,22 +15,28 @@ a check that runs where the other end runs — is `check.mjs`, wired into `ci.ym
 
 ```
 public/
-  index.html         the page: English in the markup, so it renders without JavaScript
-  assets/site.css    the stylesheet; tokens match device/ui so the two cannot drift apart
-  assets/site.js     the language switch, the newest-release lookup, the sticky-nav hairline
-  assets/lang-zh.js  the Chinese strings, one dictionary
-  assets/console-home.png  the console's Home, captured from the screenshot harness
-  assets/panel-hero-redacted.png  the hero's real active panel render, redacted (capture-hero.sh)
-  assets/activity-redacted.png  a real AI-activity crop, redacted (capture-activity.mjs)
-  assets/og.png      1200x630 social card, rendered from og.html (S5, same hero copy)
-  _headers           cache policy: the page revalidates, the assets may sit for an hour
-check.mjs            the gate: translations, anchors, assets, contrast, social card
-render-og.sh         re-renders public/assets/og.png from og.html
-capture-hero.sh      regenerates the hero image from the real panel, offline
-capture-activity.mjs regenerates the activity crop from the same real panel, offline
-redact-panel.mjs     redaction + S5 skin; refuses to emit a credential-shaped capture
-wrangler.jsonc       the Worker: static assets only, plus the custom domain
+  index.html          the page: English in the markup, so it renders without JavaScript
+  assets/site.0cac9e4dbd.css     the stylesheet; light and dark tokens match device/ui
+  assets/site.c05990a2de.js      language switch, newest-release lookup, per-file size/version, sticky nav
+  assets/lang-zh.fecb6ed977.js   the Chinese strings, one dictionary
+  assets/console-home.47f21fcaba.png       the console's Home, captured from the live console, labelled sample data
+  assets/console-home-720.6f6c3876b7.webp  small-screen variant (srcset; loading="lazy")
+  assets/panel-hero-redacted.7e1c26301f.png  the hero's real active panel render, redacted (capture-hero.sh)
+  assets/activity-redacted.b8776750c3.png  a real AI-activity crop, redacted (capture-activity.mjs)
+  assets/og.e72552478f.png       1200x630 social card, rendered from og.html
+  assets/manifest.json  content-addressed name map (written by fingerprint.mjs)
+  _headers            cache policy: the page revalidates, assets are immutable
+check.mjs             the gate: translations, anchors, assets, contrast (light+dark), social card
+fingerprint.mjs       content-addresses the assets and rewrites every reference
+render-og.sh          re-renders public/assets/og.e72552478f.png from og.html
+capture-hero.sh       regenerates the hero image from the real panel, offline
+capture-activity.mjs  regenerates the activity crop from the same real panel, offline
+redact-panel.mjs      redaction + S5 skin; refuses to emit a credential-shaped capture
+wrangler.jsonc        the Worker: static assets only, plus the custom domain
 ```
+
+The filenames shown here are the source names. After `node fingerprint.mjs` they carry a
+`<sha256:10>` infix; `manifest.json` records the mapping.
 
 ## Preview it
 
@@ -51,7 +57,8 @@ node check.mjs
 It fails on: a string that exists in only one language (either direction), a duplicate id, an anchor
 that points at nothing, a referenced file that is missing, a missing title or description, a
 placeholder left in the page, a text colour under WCAG AA 4.5:1 on the surface it is actually drawn
-on, or a social card that is not 1200x630.
+on (in **both** light and dark tokens), a missing download row / lazy console image / no-JS pending
+state, or a social card that is not 1200x630.
 
 The contrast list is not decoration. Before it existed, `--faint` measured **3.31:1** on the paper —
 the meta line, the kickers and the captions, all of them small text. The measurement is what moved it
@@ -59,72 +66,80 @@ to `#6f6a60` (4.90:1), and re-introducing `#8a867d` fails the gate with that num
 
 ## Change the copy
 
-English is the default and lives in `index.html`; Chinese lives in `assets/lang-zh.js`. A translatable
+English is the default and lives in `index.html`; Chinese lives in `assets/lang-zh.fecb6ed977.js`. A translatable
 element carries `data-i18n="key"`, and the gate refuses a key on only one side:
 
 1. add `data-i18n="section.thing"` to the element in `index.html`, with its English text as content;
-2. add `"section.thing": "……"` to `lang-zh.js`.
+2. add `"section.thing": "……"` to `lang-zh.fecb6ed977.js`.
 
 HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's
 `<span class="sun">` survive translation. The document title and meta description are the two
-strings the switch cannot reach through the markup; they live in `lang-zh.js` as `meta.title` and
-`meta.description` and `site.js` applies them.
+strings the switch cannot reach through the markup; they live in `lang-zh.fecb6ed977.js` as `meta.title` and
+`meta.description` and `site.c05990a2de.js` applies them.
+
+The page's story is deliberately **what ships today**: signed published releases, a local-first
+device with one MCP endpoint, terminal/files/browser tools, a call record and takeover, and a
+separate console operator view. It does not advertise features gated behind `SUMMRISE_OPS_STREAM`
+(off by default), nor claim the managed-pack-on-update defect is fixed.
 
 ## Nothing is a hardcoded number that can be fetched
 
-The download block asks `api.github.com` for the newest **published** release and fills the version,
-the installer and the checksum links from it. If the API is unreachable, the links point at the
-releases page and the version line says so — a page that prints `0.3.152` because somebody typed it
-is a page that lies after the next release.
+The download block asks `api.github.com` for the newest **non-draft** release and fills the version,
+the exact asset names, their sizes and their links from it. The fetch is bounded (8 s). If the API
+is unreachable, every link still points at the releases page and the status says so — a page that
+prints a version somebody typed would lie after the next release.
 
-**Known gap, measured 2026-10-28:** the newest published GitHub release is `v0.3.12` (a prerelease),
-while the fleet runs `0.3.152` from the console mirror. The page is honest about what it links to;
-publishing the current build is a separate step, and until it happens the download button leads to
-releases that are older than the product.
+Measured 2026-12-05: the newest non-draft release is **v2.0.42** (canary, published 2026-12-04),
+whose setup asset is `SummriseSetup-2.0.42-canary.exe` (187,174,165 B ≈ 178.5 MB). The page never
+hardcodes either number; the screenshot fixture used for review mirrors these API facts.
+
+## Fingerprint and cache
+
+```bash
+node fingerprint.mjs     # hashes asset bytes, renames files, rewrites references, writes manifest.json
+```
+
+Run it **after any CSS/JS/image edit** and commit the rewritten references together with the new
+asset names. `_headers` gives `/assets/*` a year of immutable caching and keeps `/index.html` on
+`must-revalidate`; without the hash, an immutable cache would pin an old stylesheet forever.
+Re-running with unchanged bytes is a no-op.
 
 ## Render the social card
 
 ```bash
-./render-og.sh          # needs Chrome/Chromium; writes public/assets/og.png
+./render-og.sh          # needs Chrome/Chromium; writes public/assets/og.e72552478f.png
 ```
 
 `og.html` carries the page's S5 tokens and the current hero copy, with the logo unchanged. The
-meta block in `index.html` points at `/assets/og.png` and declares 1200x630 plus an image alt.
+meta block in `index.html` points at `/assets/og.e72552478f.png` and declares 1200x630 plus an image alt.
+Re-run `fingerprint.mjs` after regenerating it.
 
-## Capture the hero image
+## Capture the images
 
 ```bash
-./capture-hero.sh       # writes public/assets/panel-hero-redacted.png
+./capture-hero.sh       # writes public/assets/panel-hero-redacted.7e1c26301f.png
+node capture-activity.mjs     # writes public/assets/activity-redacted.b8776750c3.png
 ```
 
 The hero no longer uses an illustrative mock, and it no longer shows an empty overview. The
-script renders the **`working` variant** of the product's own `render_panel_for_review` test —
+hero script renders the **`working` variant** of the product's own `render_panel_for_review` test —
 an attached pty session with a recorded call — using the same renderer as `scripts/panel-preview.sh`.
 It needs no device, console login or network beyond loopback; it needs the Rust toolchain (found
 under `~/.cargo/bin` too), Node, Python and Chrome/Chromium (`CHROME=/path/to/chrome` overrides
-discovery). `redact-panel.mjs --static` removes the fixture console token, binary digest,
-loopback port, token file path and bearer placeholder, injects the S5 preview skin, and removes
-the workspace poller so the screenshot cannot flip the rendered "Live" chip to "Live updates
+discovery). `redact-panel.mjs --static` removes the fixture console token, binary digest, loopback
+port, token file path and bearer placeholder, injects the S5 preview skin, and removes the
+workspace poller so the screenshot cannot flip the rendered "Live" chip to "Live updates
 disconnected". It **fails closed** on any credential-shaped survivor, and `capture-hero.sh`
-additionally refuses an empty call record. Headless Chrome screenshots the result at the hero's
-native 1155x778. The terminal canvas in that fixture is still unattached — the capture does not
-pretend a session was attached to it; the workspace above it shows the real active session.
-
-```bash
-node capture-activity.mjs     # writes public/assets/activity-redacted.png
-```
+additionally refuses an empty call record.
 
 The record section uses a real crop of that same panel's AI-activity section, taken at 2x so the
-small text is readable. A live `console.saisi.online` capture is **not** reachable from an
-offline checkout (its 7738 upstream is not on this host), so the section is labelled as a redacted
-local panel render with a fixture session — never as a live fleet or with invented machine names.
-`PLAYWRIGHT_CORE=/path/to/playwright-core` overrides the toolchain path if needed.
+small text is readable. Both in-page captures are labelled as redacted local panel renders with a
+fixture session — never as a live fleet or with invented machine names.
 
-The hero thumbnail is also linked to its full-size image ("Open full size ↗"), so the small
-text in the panel is not the only way to read the capture.
-
-If the toolchain or Chrome is unavailable, keep the labelled captures already committed rather
-than substituting a mock; the labels and captions state exactly what the images are.
+`assets/console-home.47f21fcaba.png` is different: it is captured from the current public console's Workspace
+overview and explicitly labelled **example data** in both the image and its caption. Its 720 px WebP
+sibling is the mobile `srcset` choice; the 1440 px PNG is `loading="lazy"` and only fetched when the
+section is near the viewport.
 
 ## Deploy
 
