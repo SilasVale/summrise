@@ -1019,25 +1019,6 @@ pub(crate) fn holder_label(holder: &summrise_core::Holder) -> String {
     }
 }
 
-/// The shared Owner recovery form for the Activity ledger. A transaction is a
-/// record, not an atomic operation: the button ends the record; it does not roll work back.
-///
-/// The form is one native POST — no confirmation dialog, so the Owner's one action stays one
-/// action and keeps working without JavaScript. Its destructive weight is carried by the surface's
-/// `.txn-abort` styling, and the consequence sentence is bound to the button so a screen reader
-/// announces what the action ends before it is pressed.
-#[cfg(test)]
-pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
-    let hint_id = format!("txn-abort-hint-{id}");
-    html! {
-        form method="post" action=(format!("/api/panel/txns/{id}/abort")) class="txn-abort" {
-            input type="hidden" name="panel_token" value=(panel_token);
-            p class="hint" id=(hint_id.clone()) { "Ends this working transaction record. It does not undo work already done." }
-            button type="submit" aria-describedby=(hint_id) { "Abort transaction" }
-        }
-    }
-}
-
 /// Everything the panel shows, read from the same sources `/api/panel` reads.
 #[derive(Debug)]
 pub(crate) struct PanelFacts {
@@ -3362,8 +3343,13 @@ mod tests {
         );
         assert!(
             rule(phone, ".local-workspace main")
-                .contains("padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))"),
-            "the last card has breathing room after it"
+                .contains("padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))"),
+            "the last card clears the in-flow bar with a full bar-height of room"
+        );
+        assert!(
+            rule(phone, ".local-workspace-body")
+                .contains("scroll-padding-bottom:calc(80px + env(safe-area-inset-bottom,0px))"),
+            "an in-column jump lands above the bar, not under it"
         );
         assert!(
             rule(phone, ".final-mobile-summary").contains("padding:4px 16px"),
@@ -4829,5 +4815,25 @@ mod final_view_tests {
             text.contains("last verdict: verified"),
             "the raw verdict stays in the copy payload"
         );
+    }
+}
+
+// Legacy Activity ledger fixtures: kept only for the gated renderer tests.
+/// The shared Owner recovery form for the Activity ledger. A transaction is a
+/// record, not an atomic operation: the button ends the record; it does not roll work back.
+///
+/// The form is one native POST — no confirmation dialog, so the Owner's one action stays one
+/// action and keeps working without JavaScript. Its destructive weight is carried by the surface's
+/// `.txn-abort` styling, and the consequence sentence is bound to the button so a screen reader
+/// announces what the action ends before it is pressed.
+#[cfg(test)]
+pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
+    let hint_id = format!("txn-abort-hint-{id}");
+    html! {
+        form method="post" action=(format!("/api/panel/txns/{id}/abort")) class="txn-abort" {
+            input type="hidden" name="panel_token" value=(panel_token);
+            p class="hint" id=(hint_id.clone()) { "Ends this working transaction record. It does not undo work already done." }
+            button type="submit" aria-describedby=(hint_id) { "Abort transaction" }
+        }
     }
 }

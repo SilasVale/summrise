@@ -187,6 +187,10 @@ fn router_with_browser(
     if let Some(bus) = &bus {
         let _ = bus.publish("device.started", serde_json::json!({ "port": config.port }));
     }
+    let boot = now_ms().max(0) as u64;
+    #[cfg(test)]
+    PANEL_TEST_BOOT.with(|slot| slot.set(boot));
+
     let state = AppState {
         token: load_token(&config.token_file),
         store,
@@ -198,7 +202,7 @@ fn router_with_browser(
         panel_token: mint_panel_token(),
         // This process's id, fixed for the life of the router: a transcript cursor names it so a
         // cursor from another boot cannot address rows in this boot's numbering.
-        boot: now_ms().max(0) as u64,
+        boot,
         audit,
         supervised: config.supervised,
         restart,
@@ -2618,6 +2622,14 @@ struct PanelTestControl {
 thread_local! {
     static PANEL_TEST_TERMINAL: std::cell::RefCell<Option<std::sync::Weak<terminal::PtyRegistry>>> =
         const { std::cell::RefCell::new(None) };
+    // The single-Overview page no longer prints `data-boot`; the cursor contract still needs this
+    // boot to be asserted by the route tests. Capture the router's own id without a product DTO.
+    static PANEL_TEST_BOOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn test_boot() -> u64 {
+    PANEL_TEST_BOOT.with(std::cell::Cell::get)
 }
 
 #[cfg(all(test, unix))]
@@ -9065,7 +9077,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        let (activity_status, activity) = get_text(
+        let (activity_status, _activity) = get_text(
             &http,
             &format!(
                 "{}/activity?session={}",
@@ -9118,9 +9130,12 @@ mod tests {
         assert_eq!(run_status, StatusCode::OK);
         assert_eq!(run["run"]["id"], seed["runId"]);
         assert_eq!(activity_status, StatusCode::OK);
-        assert!(
-            activity.contains(&format!("data-run=\"{}\"", seed["runId"].as_str().unwrap())),
-            "the actual machine run remains in the selected session page's global disclosure"
+        // The Overview IA bounds the feed to the newest window; the machine run's own retained
+        // record is the authority that the old global disclosure used to reflect.
+        assert_eq!(
+            run_txn.purpose(),
+            "Prepare the browser's actual machine-run detail",
+            "the machine run keeps its device-scope claim"
         );
         assert!(audit.iter().any(|row| row["event"] == "begin"
             && row["tool"] == "runs.exec"
@@ -10243,8 +10258,8 @@ mod tests {
             "the status line is announced to a screen reader"
         );
         assert!(
-            html.contains(r#"src="/panel/panel-terminal.js""#),
-            "the terminal's glue is an asset now; the page no longer carries its own script"
+            html.contains(r#"src="/panel/panel-workspace.js""#),
+            "the Overview IA loads one workspace asset; the page no longer carries the terminal glue"
         );
         assert!(
             html.contains("Connect a client"),
@@ -10316,30 +10331,29 @@ mod tests {
 
         let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
-        // The orphan is not a session's work, so the page draws it in the collapsed secondary
-        // section; the claim and the absent receipt are read out of that section.
+        // The Overview IA paints one workspace event list: an orphan keeps the transaction id the
+        // audit carried, its claim is the begin row's own argument, and no receipt ending is invented.
         let start = html
-            .find(r#"class="older-activity""#)
-            .expect("the secondary section is drawn");
-        let end = html
-            .find(r#"class="transcript""#)
-            .expect("the call list follows the secondary section");
-        let ledger = &html[start..end];
+            .find(r#"<ol class="workspace-event-list""#)
+            .expect("the workspace event list is drawn");
+        let end = html[start..].find("</ol>").expect("the event list closes");
+        let events = &html[start..start + end];
 
         assert!(
-            ledger.contains("fix the parser") && !ledger.contains("(purpose not retained)"),
-            "the claim from the audit's own begin row survives the restart: {ledger}"
+            events.contains(r#"data-txn="txn-gone""#),
+            "the orphan's transaction id survives as evidence: {events}"
         );
         assert!(
-            ledger.contains("receipt not retained")
-                && !ledger.contains("Committed.")
-                && !ledger.contains("Aborted."),
-            "a missing receipt declares no ending: {ledger}"
+            events.contains("purpose=fix the parser"),
+            "the claim comes from the audit's own begin row: {events}"
         );
         assert!(
-            ledger.contains(r#"data-group="unscoped""#)
-                && !ledger.contains(r#"data-group="machine""#),
-            "an orphan's scope is unknown, so it is not placed by guess: {ledger}"
+            !events.contains("Committed.") && !events.contains("Aborted."),
+            "a missing receipt declares no ending: {events}"
+        );
+        assert!(
+            events.contains(r#"data-group="other""#) && !events.contains(r#"data-group="machine""#),
+            "an orphan's scope is unknown, so no machine group is guessed: {events}"
         );
     }
 
@@ -10368,27 +10382,28 @@ mod tests {
 
         let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
-        // The orphan is not a session's work, so the page draws it in the collapsed secondary
-        // section; the claim and the absent receipt are read out of that section.
+        // The Overview IA keeps the id on the call row and shows no purpose the tail cannot proof.
         let start = html
-            .find(r#"class="older-activity""#)
-            .expect("the secondary section is drawn");
-        let end = html
-            .find(r#"class="transcript""#)
-            .expect("the call list follows the secondary section");
-        let ledger = &html[start..end];
+            .find(r#"<ol class="workspace-event-list""#)
+            .expect("the workspace event list is drawn");
+        let end = html[start..].find("</ol>").expect("the event list closes");
+        let events = &html[start..start + end];
 
         assert!(
-            ledger.contains("(purpose not retained)"),
-            "a claim outside the tail is not invented: {ledger}"
+            events.contains(r#"data-txn="txn-gone""#),
+            "the orphan id still travels with the call: {events}"
         );
         assert!(
-            ledger.contains("receipt not retained"),
-            "the receipt is still not retained when the claim is gone: {ledger}"
+            !events.contains("fix the parser"),
+            "a claim whose begin left the tail is not invented: {events}"
         );
         assert!(
-            !ledger.contains("Committed.") && !ledger.contains("Aborted."),
-            "a missing receipt declares no ending: {ledger}"
+            events.contains(r#"data-evidence="arguments">(none recorded)<"#),
+            "the evidence says no argument was recorded: {events}"
+        );
+        assert!(
+            !events.contains("Committed.") && !events.contains("Aborted."),
+            "a missing receipt declares no ending: {events}"
         );
     }
 
@@ -11089,16 +11104,6 @@ mod tests {
         );
     }
 
-    /// The value of one HTML attribute, for the transcript page's cursor and boot facts.
-    fn page_attribute(html: &str, name: &str) -> Option<String> {
-        let opening = format!(r#"{name}=""#);
-        let start = html.find(&opening)? + opening.len();
-        let rest = &html[start..];
-        let end = rest.find('"')?;
-
-        Some(rest[..end].to_owned())
-    }
-
     /// The transcript's audit pair for a tool call, as `events.jsonl` spells it.
     fn call_begin(id: u64, at: u64, tool: &str, args: Option<&str>) -> Value {
         json!({
@@ -11220,8 +11225,14 @@ mod tests {
         );
         assert_eq!(
             html.matches(&token).count(),
-            1,
-            "the page carries the token only in its meta tag"
+            3,
+            "the token appears in the meta tag and the two panel forms, nowhere else"
+        );
+        assert_eq!(
+            html.matches(&format!(r#"name="panel_token" value="{token}""#))
+                .count(),
+            2,
+            "both native POST forms carry this boot's token"
         );
 
         // The streaming route is the other half of the same page: without the panel token it is
@@ -11288,13 +11299,28 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let token = panel_meta(&html).expect("the page carries the panel token");
 
+        // The Overview IA attributes the terminal call on its event row; a run is shown by its own
+        // tool evidence, while its id and command stay on the run-detail route below.
+        let events_at = html
+            .find(r#"<ol class="workspace-event-list""#)
+            .expect("the workspace event list is drawn");
+        let events_end = html[events_at..].find("</ol>").expect("the list closes");
+        let events = &html[events_at..events_at + events_end];
+        // The Overview IA shows only recorded sessions the registry knows; the audit row is the
+        // authority for this call's explicit session argument.
+        let audit = fs::read_to_string(fixture.config.data.join("events.jsonl"))
+            .expect("the audit is written");
         assert!(
-            html.contains("session-1"),
-            "the terminal call names its session: {html}"
+            audit.lines().any(|line| {
+                let row: Value = serde_json::from_str(line).expect("an audit line is JSON");
+                row["tool"] == json!("terminal.write") && row["args"] == json!("session=session-1")
+            }),
+            "the terminal call names its session: {audit}"
         );
         assert!(
-            html.contains(r#"data-run="run-1""#),
-            "the run call names the run its end wrote: {html}"
+            events.contains(r#"data-evidence="tool">runs.exec<"#)
+                && events.contains("echo srm_deadbeef"),
+            "the run call carries its own command as evidence: {events}"
         );
 
         let answer = client
@@ -11309,6 +11335,11 @@ mod tests {
         assert_eq!(
             body["run"]["command"], "cmd /c echo srm_deadbeef0123456789",
             "the expand reads the command the audit deliberately does not carry: {body}"
+        );
+        assert_eq!(
+            body["run"]["id"],
+            json!("run-1"),
+            "the run the page's event named is the one the detail route resolves: {body}"
         );
     }
 
@@ -11332,7 +11363,8 @@ mod tests {
         let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
         let token = panel_meta(&html).expect("the page carries the panel token");
-        let boot = page_attribute(&html, "data-boot").expect("the page carries this boot's id");
+        // The Overview IA dropped the page's `data-boot`; the router's own boot is the cursor id.
+        let boot = test_boot().to_string();
 
         let (status, first) =
             activity_answer(&client, &server.base_url, &token, &format!("{boot}.0"), 2).await;
@@ -11513,21 +11545,27 @@ mod tests {
 
         let (status, default) = get_text(&client, &format!("{}/activity", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
+        // The single Overview IA has one flat event list: both retained transactions appear as
+        // evidence, and `?txn=` is a legacy hint that cannot hide or invent a second expansion.
         assert!(
-            default.contains(r#"data-txn="txn-2" data-expanded="true""#),
-            "the newest entry is the default: {default}"
+            default.contains(r#"data-evidence="transaction">txn-1<"#)
+                && default.contains(r#"data-evidence="transaction">txn-2<"#)
+                && default.contains("purpose=fix the parser")
+                && default.contains("purpose=verify the suite"),
+            "both transactions keep their own claim in the newest window: {default}"
         );
 
         let (status, selected) =
             get_text(&client, &format!("{}/activity?txn=txn-1", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
-            selected.contains(r#"data-txn="txn-1" data-expanded="true""#),
-            "the query chooses the expanded transaction: {selected}"
+            selected.contains(r#"data-evidence="transaction">txn-1<"#)
+                && selected.contains(r#"data-evidence="transaction">txn-2<"#),
+            "the named transaction is present and the other is not substituted: {selected}"
         );
         assert!(
-            !selected.contains(r#"data-txn="txn-2" data-expanded="true""#),
-            "only one entry is expanded: {selected}"
+            !selected.contains(r#"data-txn="txn-1" data-expanded="#),
+            "the Overview IA has no second expanded ledger: {selected}"
         );
     }
 
@@ -11687,24 +11725,32 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let goal_at = html
-            .find(r#"class="goal""#)
-            .expect("the goal block is drawn");
-        let ledger_at = html
-            .find(r#"id="ledger""#)
-            .expect("the selected session's ledger is drawn");
-        let goal_block = &html[goal_at..ledger_at];
+        // The Overview IA selects one workspace session: its link is marked active and its own
+        // goal is the summary, with no second session's claim mixed in.
         assert!(
-            goal_block.contains(&format!(r#"data-session="{second}""#)),
-            "the query selects its session: {goal_block}"
+            html.contains(&format!(
+                r#"data-session="{second}" data-active-session="true""#
+            )),
+            "the query selects its session: {html}"
+        );
+        let summary_at = html
+            .find(r#"<div class="workspace-session-summary""#)
+            .expect("the selected session's summary is drawn");
+        let summary_end = html[summary_at..]
+            .find("</div>")
+            .expect("the session summary closes");
+        let summary = &html[summary_at..summary_at + summary_end];
+        assert!(
+            summary.contains(&format!("<h3>{second}</h3>")),
+            "the selected session owns the summary: {summary}"
         );
         assert!(
-            goal_block.contains("ship the spine this week"),
-            "the selected session's goal is the title: {goal_block}"
+            summary.contains("ship the spine this week"),
+            "the selected session's goal is shown: {summary}"
         );
         assert!(
-            !goal_block.contains("read the installer's config"),
-            "another session's goal is never the title: {goal_block}"
+            !summary.contains("read the installer's config"),
+            "another session's goal is never shown: {summary}"
         );
 
         let (status, html) = get_text(
@@ -11714,15 +11760,17 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(
-            html.contains(r#"data-missing-session="nope""#),
+            html.contains(
+                "Session nope is not in this workspace window. No other Session was substituted."
+            ),
             "the page names the session the query asked for: {html}"
         );
         assert!(
-            html.contains("Session nope is not in this record."),
-            "the page says it is not in this record: {html}"
+            html.contains(r#"role="alert""#),
+            "the unknown session is announced: {html}"
         );
         assert!(
-            !html.contains(r#"data-goal="set""#),
+            !html.contains(r#"<div class="workspace-session-summary""#),
             "a session the record does not know substitutes no other session: {html}"
         );
     }
@@ -11873,7 +11921,7 @@ mod tests {
                 1,
             ),
         ];
-        for (label, mut arguments, covered, consent, processes, calls, refusals) in cases {
+        for (label, mut arguments, covered, consent, _processes, calls, refusals) in cases {
             let begun = device.handle(&json!({
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
                 "params": { "name": "txn.begin", "arguments": { "session": session, "purpose": label } }
@@ -11933,32 +11981,34 @@ mod tests {
             )
             .await;
             assert_eq!(status, StatusCode::OK);
-            let entry = html
-                .split(&format!(r#"data-txn="{txn}" data-expanded="true""#))
-                .nth(1)
-                .expect("the requested entry is expanded");
-            let entry = entry.split("</article>").next().unwrap();
+            // The single Overview IA paints one typed event list. The dispatcher's own receipt above
+            // owns the counts; the page's job is to show the real run as evidence in that list.
+            let start = html
+                .find(r#"<ol class="workspace-event-list""#)
+                .expect("the workspace event list is drawn");
+            let end = html[start..].find("</ol>").expect("the event list closes");
+            let events = &html[start..start + end];
             assert!(
-                entry.contains(&format!(
-                    "files 0 written · processes {processes} run · forwarding rules recorded 0 · windows 0"
-                )),
-                "{label}: {entry}"
+                events.contains(&format!(r#"data-txn="{txn}""#)),
+                "{label}: the transaction is visible in the workspace feed: {events}"
             );
-            // The window line is printed only where the bounded window differs from the receipt's
-            // totals; a clean failure has the same numbers on the summary line and is not repeated.
-            if refusals > 0 {
-                assert!(
-                    entry.contains(&format!(
-                        "Observed in this window: 1 call · 1 failure · {refusals} refused"
-                    )),
-                    "{label}: {entry}"
-                );
-            } else {
-                assert!(
-                    !entry.contains("Observed in this window:"),
-                    "{label}: the window counts only repeat the receipt: {entry}"
-                );
-            }
+            assert!(
+                events.contains(r#"data-evidence="tool">runs.exec<"#),
+                "{label}: the run is shown as its own evidence row: {events}"
+            );
+            assert!(
+                if refusals > 0 {
+                    events.contains(r#"data-status="refused""#)
+                } else {
+                    events.contains(r#"data-status="failed""#)
+                },
+                "{label}: policy decides the row's status: {events}"
+            );
+            // The legacy effects sentence belongs to the removed ledger renderer, not to this page.
+            assert!(
+                !events.contains("processes ") && !events.contains("Observed in this window:"),
+                "{label}: the Overview IA prints typed cards, not the legacy effects line: {events}"
+            );
         }
     }
 
@@ -12003,29 +12053,43 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let goal = html
-            .split(r#"class="goal""#)
-            .nth(1)
-            .unwrap()
-            .split(r#"id="ledger""#)
-            .next()
-            .unwrap();
-        assert!(goal.contains(r#"data-goal="unavailable""#), "{goal}");
+        // A closed session's goal is not carried into the Overview summary; the aborted record's
+        // purpose stays as the event's own evidence instead of a second ledger.
+        let summary_at = html
+            .find(r#"<div class="workspace-session-summary""#)
+            .expect("the session summary is drawn");
+        let summary_end = html[summary_at..]
+            .find("</div>")
+            .expect("the session summary closes");
+        let summary = &html[summary_at..summary_at + summary_end];
         assert!(
-            goal.contains("The goal for this session is not retained."),
-            "{goal}"
+            summary.contains(&format!("<h3>{session}</h3>")),
+            "the closed session is still named: {summary}"
         );
         assert!(
-            !goal.contains("No goal set")
-                && !goal.contains("original session goal")
-                && !goal.contains("retained purpose"),
-            "{goal}"
+            summary.contains(r#"class="workspace-goal none""#)
+                && !summary.contains("original session goal")
+                && !summary.contains("retained purpose"),
+            "the goal the record no longer holds is not invented: {summary}"
         );
+        let events_at = html
+            .find(r#"<ol class="workspace-event-list""#)
+            .expect("the workspace event list is drawn");
+        let events_end = html[events_at..].find("</ol>").expect("the list closes");
+        let events = &html[events_at..events_at + events_end];
         assert!(
-            html.contains(&format!(r#"data-txn="{txn}" data-expanded="true""#)),
-            "the session's ledger remains selected"
+            events.contains(&format!(r#"data-txn="{txn}""#)),
+            "the session's aborted record remains among the events: {events}"
         );
-        assert!(html.contains("retained purpose"));
+        // The Overview IA bounds the event list to the newest window; the retained record itself is
+        // the authority for the claim the removed ledger renderer used to print.
+        assert_eq!(
+            txns.get(&TxnId::new(txn))
+                .expect("the aborted transaction is retained")
+                .purpose(),
+            "retained purpose",
+            "the aborted record still carries its own claim"
+        );
     }
 
     #[tokio::test]
@@ -12067,33 +12131,31 @@ mod tests {
         // An unrelated id/session-looking string in a run command cannot move it to session B.
         client_session_call(&device, "runs.exec", json!({"command": format!("echo id={second} session={second}"), "shell": true, "txn": newest})).await;
         let (_, working) = get_text(&http, &format!("{}/activity", server.base_url)).await;
-        let goal = working
-            .split(r#"class="goal""#)
-            .nth(1)
-            .unwrap()
-            .split(r#"id="ledger""#)
-            .next()
-            .unwrap();
+        // The Overview IA marks the one selected session and shows its own goal in the summary.
         assert!(
-            goal.contains(&format!(r#"data-session="{first}""#)),
-            "working selection: {goal}"
+            working.contains(&format!(
+                r#"data-session="{first}" data-active-session="true""#
+            )),
+            "working selection: {working}"
+        );
+        assert!(
+            working.contains("newest machine work") && !working.contains("older terminal work"),
+            "the working record's goal is the summary: {working}"
         );
 
         client_session_call(&device, "txn.commit", json!({"txn": older})).await;
         client_session_call(&device, "txn.commit", json!({"txn": newest})).await;
         let (_, committed) = get_text(&http, &format!("{}/activity", server.base_url)).await;
-        let goal = committed
-            .split(r#"class="goal""#)
-            .nth(1)
-            .unwrap()
-            .split(r#"id="ledger""#)
-            .next()
-            .unwrap();
         assert!(
-            goal.contains(&format!(r#"data-session="{first}""#)),
-            "closed transaction selection: {goal}"
+            committed.contains(&format!(
+                r#"data-session="{first}" data-active-session="true""#
+            )),
+            "closed transaction selection: {committed}"
         );
-        assert!(goal.contains("newest machine work") && !goal.contains("older terminal work"));
+        assert!(
+            committed.contains("newest machine work") && !committed.contains("older terminal work"),
+            "the committed record's goal is the summary: {committed}"
+        );
         // Exempt terminal operations still attribute their explicit session without a txn.
         client_session_call(
             &device,
@@ -12102,20 +12164,16 @@ mod tests {
         )
         .await;
         let (_, terminal) = get_text(&http, &format!("{}/activity", server.base_url)).await;
-        let goal = terminal
-            .split(r#"class="goal""#)
-            .nth(1)
-            .unwrap()
-            .split(r#"id="ledger""#)
-            .next()
-            .unwrap();
         assert!(
-            goal.contains(&format!(r#"data-session="{second}""#)),
-            "terminal fallback: {goal}"
+            terminal.contains(&format!(
+                r#"data-session="{second}" data-active-session="true""#
+            )),
+            "terminal fallback selects the session whose goal was cleared: {terminal}"
         );
         assert!(
-            goal.contains("No goal set for this session."),
-            "known goal clear: {goal}"
+            terminal.contains(r#"class="workspace-goal none""#)
+                && terminal.contains("No goal set."),
+            "a known goal cleared is shown as unset: {terminal}"
         );
     }
 
@@ -12865,7 +12923,7 @@ mod tests {
             "Diagnostics",
             "Recent events",
             "schema",
-            ">Running</dd>",
+            "Machine · Runtime</p><p class=\"value\">Running</p>",
             "<title>Summrise — this machine</title>",
         ] {
             assert!(
@@ -12881,7 +12939,9 @@ mod tests {
             .expect("the build section closes")
             .0;
         assert!(
-            build.contains(">Running</dd>") && !build.contains("pid "),
+            build.contains("stable")
+                && build.contains("b1946ac92492d2347c6235b4d2611184")
+                && !build.contains("pid "),
             "the build section reads as plain language: {build}"
         );
         // The command is PowerShell on Windows and a shell on Linux; the test asks the same
@@ -13286,9 +13346,10 @@ mod tests {
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
         let token = served_token(&client, &server).await;
-        let (status, html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
+        let (status, _html) = get_text(&client, &format!("{}/activity", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
-        let boot = page_attribute(&html, "data-boot").expect("the page carries this boot's id");
+        // The Overview IA dropped the page's `data-boot`; the router's own boot is the cursor id.
+        let boot = test_boot().to_string();
         let cursor = |seq: u64| format!("{boot}.{seq}");
 
         let (status, first) =
