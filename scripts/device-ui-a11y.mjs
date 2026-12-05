@@ -249,6 +249,44 @@ export function captureDeviceUiSnapshot(options = {}) {
 }
 
 /**
+ * Browser-side live hit test for one control, used by the rendered gate on the unscrolled page.
+ * Deliberately self-contained so `fn.toString()` can serialise it into CDP. It shares the rule
+ * with captureA11yExtensionSnapshot's hit(): an off-screen centre is scrolled into view, measured
+ * there, and every scroll offset is restored; a control that is already in view is never moved, so
+ * a genuine overlay still fails. Only a structural selector, sizes and booleans leave the page.
+ */
+export function hitTestLiveControl(options = {}) {
+  const nodes = [...document.querySelectorAll(options.selector)];
+  if (nodes.length !== 1) return { count: nodes.length };
+  const el = nodes[0], parts = [];
+  for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+    const tag = node.localName;
+    const siblings = node.parentElement ? [...node.parentElement.children].filter(s => s.localName === tag) : [node];
+    parts.unshift(`${tag}:nth-of-type(${siblings.indexOf(node) + 1})`);
+  }
+  const offsets = [];
+  for (let node = el; node; node = node.parentElement) offsets.push([node, node.scrollTop, node.scrollLeft]);
+  const doc = document.scrollingElement;
+  if (doc && !offsets.some(([node]) => node === doc)) offsets.push([doc, doc.scrollTop, doc.scrollLeft]);
+  try {
+    const before = el.getBoundingClientRect();
+    const cx = before.left + before.width / 2, cy = before.top + before.height / 2;
+    if (!(cx >= 0 && cx <= innerWidth && cy >= 0 && cy <= innerHeight)) {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      el.getBoundingClientRect(); // force the new offsets into layout before the hit test
+    }
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      count: 1, selector: parts.join('>'), width: r.width, height: r.height, hitTested: true,
+      hittable: !!top && (top === el || el.contains(top) || top.contains(el)),
+    };
+  } finally {
+    for (const [node, top, left] of offsets) { node.scrollTop = top; node.scrollLeft = left; }
+  }
+}
+
+/**
  * Extra a11y evidence the main snapshot does not carry: xterm theme tokens, disabled paint,
  * card radius and interactive hit boxes. Serialized by the driver like captureDeviceUiSnapshot:
  * every DOM helper stays inside this function, and no text, URL or attribute value is returned.
@@ -275,10 +313,34 @@ export function captureA11yExtensionSnapshot(options = {}) {
     // A bounding box alone cannot see an overlay: ask the document what actually receives a click
     // at the centre. hitTested distinguishes "measured" from "occluded", and the containment test
     // accepts a child/text node that belongs to the control without echoing any of its content.
+    // A painted control can sit past the fold of its own scroller: the mobile panel body is taller
+    // than the window, so its centre is outside the viewport and elementFromPoint can only return
+    // null there. That is a false occlusion, not an overlay. Bring such a control into view first,
+    // hit-test the control at its scrolled centre, then put every scroll offset back. Controls whose
+    // centre is already in the viewport are never moved, so a real overlay over them still fails.
+    // `behavior:'instant'` makes the scroll and the layout it causes synchronous; this capture is
+    // serialised into CDP and must return a plain object, so it cannot await a frame or a Promise.
     const hit = el => {
-      const r = el.getBoundingClientRect();
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return { ...size(el), hitTested: true, hittable: !!top && (top === el || el.contains(top) || top.contains(el)) };
+      const offsets = [];
+      for (let node = el; node; node = node.parentElement) offsets.push([node, node.scrollTop, node.scrollLeft]);
+      const doc = document.scrollingElement;
+      if (doc && !offsets.some(([node]) => node === doc)) offsets.push([doc, doc.scrollTop, doc.scrollLeft]);
+      const restore = () => {
+        for (const [node, top, left] of offsets) { node.scrollTop = top; node.scrollLeft = left; }
+      };
+      try {
+        const before = el.getBoundingClientRect();
+        const cx = before.left + before.width / 2, cy = before.top + before.height / 2;
+        if (!(cx >= 0 && cx <= innerWidth && cy >= 0 && cy <= innerHeight)) {
+          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          el.getBoundingClientRect(); // force the new offsets into layout before the hit test
+        }
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { ...size(el), hitTested: true, hittable: !!top && (top === el || el.contains(top) || top.contains(el)) };
+      } finally {
+        restore();
+      }
     };
     const visible = el => {
       const cs = getComputedStyle(el), r = size(el);

@@ -167,24 +167,11 @@ before(async () => {
         pair[scheme] = await evaluate(`(${audit.captureA11yExtensionSnapshot.toString()})()`);
         // Identify the phone-width CTA by its own link, not by a font-dependent pixel band: the
         // old 115-125px band matched a different ~117.6px control locally (the "Open Live view"
-        // CTA itself measured 127.875x32) and matched nothing on the CI runner. Query the live
-        // DOM with the same selector/hit-test rules as captureA11yExtensionSnapshot instead.
-        cta[scheme] = await evaluate(`(() => {
-          const links = [...document.querySelectorAll('a.final-btn[href*="view=live"]')];
-          if (links.length !== 1) return { count: links.length };
-          const el = links[0], r = el.getBoundingClientRect(), parts = [];
-          for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
-            const tag = node.localName;
-            const siblings = node.parentElement
-              ? [...node.parentElement.children].filter(s => s.localName === tag) : [node];
-            parts.unshift(tag + ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')');
-          }
-          const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-          return {
-            count: 1, selector: parts.join('>'), width: r.width, height: r.height,
-            hitTested: true, hittable: !!top && (top === el || el.contains(top) || top.contains(el)),
-          };
-        })()`);
+        // CTA itself measured 127.875x32) and matched nothing on the CI runner. The owned live
+        // helper uses the same structural selector and scroll-aware hit test as the serialized
+        // capture: at 390px the CTA centre can sit a fraction past the fold, where an unscrolled
+        // elementFromPoint always misses. A real overlay still makes hittable false.
+        cta[scheme] = await evaluate(`(${audit.hitTestLiveControl.toString()})(${JSON.stringify({ selector: 'a.final-btn[href*="view=live"]' })})`);
         computedTokens[scheme] = await evaluate(`(() => {
           const body = getComputedStyle(document.body), root = getComputedStyle(document.documentElement);
           const token = name => body.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();

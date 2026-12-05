@@ -618,3 +618,86 @@ test('extension capture serializes into Chromium and reads computed theme facts'
   assert.equal(snap.hitAreas.length, 2);
   assert.ok(snap.hitAreas.every(area => area.hitTested && area.hittable), 'hit boxes must carry a real elementFromPoint result');
 });
+
+// Below-fold hit testing: the rendered panel's own scroller is taller than the viewport, so a
+// painted, reachable control can sit past the fold. The gate must scroll it into view, hit-test
+// the control there, and leave the document scroll exactly as it found it. These fixtures use the
+// real serialized capture in Chromium, never a hand-built snapshot.
+const foldCapture = (markup, selector = '.below') => captureInChrome(markup, {
+  expression: `(() => {
+    const scroller = document.querySelector('.scroller');
+    const before = scroller.scrollTop;
+    const snap = (${audit.captureA11yExtensionSnapshot.toString()})();
+    const afterSnap = scroller.scrollTop;
+    const live = (${audit.hitTestLiveControl.toString()})({ selector: ${JSON.stringify(selector)} });
+    return { snap, live, before, afterSnap, after: scroller.scrollTop };
+  })()`,
+});
+
+test('a below-fold control passes after the gate scrolls it into view and restores scroll', async t => {
+  const capture = await foldCapture('<style>.scroller{height:120px;overflow-y:auto;border:1px solid #000}.spacer{height:900px}.below{display:inline-block;width:80px;height:40px;background:#fff;border:1px solid #000}</style><div class="scroller"><div class="spacer"></div><button class="below">Open Terminal</button></div>');
+  assert.equal(capture.snap.captureError, undefined, 'the real capture must finish');
+  assert.equal(capture.snap.hitAreas.length, 1, 'the reachable control is the only painted hit target');
+  const [area] = capture.snap.hitAreas;
+  assert.equal(area.hitTested, true);
+  assert.deepEqual({ width: area.width, height: area.height }, { width: 80, height: 40 });
+  assert.equal(area.hittable, true, 'a painted control past the fold is hit-tested at its scrolled centre');
+  assert.equal(capture.afterSnap, capture.before, 'serialized capture must restore the scroller offset');
+  assert.equal(capture.after, capture.before, 'live DOM hit test must restore the scroller offset too');
+  assert.equal(capture.live.count, 1);
+  assert.equal(capture.live.hitTested, true);
+  assert.equal(capture.live.hittable, true, 'the rendered gate live hit test also scrolls past the fold');
+  assert.deepEqual(audit.checkHitAreas({ light: capture.snap, dark: { ...capture.snap, scheme: 'dark' } }).failures, [],
+    'a scrolled-to control must not produce an occlusion failure');
+  t.diagnostic(JSON.stringify({ scrollerHeight: 120, spacerHeight: 900, scrollBefore: capture.before, scrollAfter: capture.after, area }));
+});
+
+test('a fixed element that covers a control still fails, in view and past the fold', async t => {
+  const blocker = '<div class="blocker" style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:99;background:rgba(0,0,0,.3)"></div>';
+  const observations = [];
+  for (const [name, markup] of [
+    ['in-view', `<style>.below{display:inline-block;width:80px;height:40px;background:#fff}</style><button class="below">Covered</button>${blocker}`],
+    ['below-fold', `<style>.scroller{height:120px;overflow-y:auto;border:1px solid #000}.spacer{height:900px}.below{display:inline-block;width:80px;height:40px;background:#fff}</style><div class="scroller"><div class="spacer"></div><button class="below">Covered</button></div>${blocker}`],
+  ]) {
+    const capture = name === 'below-fold' ? await foldCapture(markup) : await captureInChrome(markup, {
+      expression: `(() => {
+        const snap = (${audit.captureA11yExtensionSnapshot.toString()})();
+        const live = (${audit.hitTestLiveControl.toString()})({ selector: '.below' });
+        return { snap, live };
+      })()`,
+    });
+    assert.equal(capture.snap.hitAreas.length, 1, `${name} control is still painted evidence`);
+    const area = capture.snap.hitAreas[0];
+    assert.equal(area.hitTested, true, `${name} control is still hit-tested`);
+    assert.equal(area.hittable, false, `${name} control covered by a fixed element must stay a failure`);
+    const pair = { light: capture.snap, dark: { ...capture.snap, scheme: 'dark' } };
+    assert.equal(has(audit.checkHitAreas(pair), 'hit-area-occluded'), true,
+      `${name} real occlusion must still fail the gate`);
+    assert.equal(capture.live.hitTested, true, `${name} live CTA hit test still measures the control`);
+    assert.equal(capture.live.hittable, false, `${name} real occlusion must fail the live hit test too`);
+    observations.push({ name, hittable: area.hittable, liveHittable: capture.live.hittable });
+  }
+  t.diagnostic(JSON.stringify(observations));
+});
+
+test('hidden, transparent and closed-menu content stays out of hit-area evidence', async t => {
+  const result = await captureInChrome('<style>.scroller{height:120px;overflow-y:auto;border:1px solid #000}.spacer{height:900px}.below{display:inline-block;width:80px;height:40px}</style><div class="scroller"><div class="spacer"></div><button class="below">Open Terminal</button><button style="display:none">Gone</button><button style="visibility:hidden">Invisible</button><button style="opacity:0">Faded</button></div><details><summary>Menu</summary><nav style="display:none"><a href="/panel">This machine</a></nav></details>', {
+    expression: `(() => {
+      const snap = (${audit.captureA11yExtensionSnapshot.toString()})();
+      const all = [...document.querySelectorAll('button,a[href],summary')];
+      const painted = all.filter(el => {
+        const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0
+          && el.getClientRects().length > 0 && r.width > 0 && r.height > 0;
+      }).length;
+      return { snap, total: all.length, painted };
+    })()`,
+  });
+  assert.equal(result.snap.captureError, undefined);
+  assert.equal(result.total, 6, 'six controls exist in the fixture DOM');
+  assert.equal(result.painted, 2, 'only the reachable button and the summary are painted');
+  assert.equal(result.snap.hitAreas.length, 2, 'capture excludes hidden and closed controls');
+  assert.ok(result.snap.hitAreas.every(area => area.hitTested && area.hittable),
+    'the two painted controls are both reachable after measurement');
+  t.diagnostic(JSON.stringify({ total: result.total, painted: result.painted, measured: result.snap.hitAreas.length }));
+});
