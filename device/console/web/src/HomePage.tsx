@@ -995,8 +995,10 @@ function FleetHome(props: HomePageProps) {
             </section>
           </div>
           <aside className="dashboard-aside">
-            {ready && props.devices.length > 0 && <AttentionBlock problems={problems} fleet={fleet} release={release} onOpen={props.onOpenMachine} />}
+            {/* Setup is present from the first paint; the attention block arrives with the fleet read.
+                Keeping the stable card above the late insert stops the aside from shifting (CLS). */}
             {!empty && setup}
+            {ready && props.devices.length > 0 && <AttentionBlock problems={problems} fleet={fleet} release={release} onOpen={props.onOpenMachine} />}
           </aside>
         </div>
       )}

@@ -79,6 +79,12 @@ main.terminal-main { display: grid; grid-template-rows: auto minmax(0, 1fr); ali
 .page { width: 100%; max-width: 1440px; margin: 0 auto; padding: var(--sp-6); display: grid; gap: var(--sp-5); align-content: start; min-width: 0; }
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-4); min-width: 0; }
 .page-head > div:first-child { min-width: 0; }
+/* The Activity header's count, context and status arrive with the audit read, after first paint.
+   Reserve the height they need so the late insert cannot push the record down the page (CLS). */
+.activity-page .page-head > div:first-child { min-height: 180px; }
+@media (min-width: 640px) {
+  .activity-page .page-head > div:first-child { min-height: 148px; }
+}
 .page-sub { margin: 0; max-width: var(--measure); font-size: var(--fs-md); line-height: var(--lh-body); color: var(--muted); }
 .page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); flex: 0 0 auto; }
 .device-head { display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; min-width: 0; }
@@ -199,6 +205,11 @@ main[data-ui-density="workspace"] .page { max-width: none; }
    height means the swap changes neither `.dashboard-grid`'s start position nor its box, so a late
    `/fleet` answer cannot shift the page (CLS). The skeleton is a child of the same slot. */
 .machine-work-slot { min-height: 264px; min-width: 0; }
+/* On wide screens the machine grid is taller than one card. Reserve its landed height so the
+   recent-context section below it does not move when the fleet read fills the slot (CLS). */
+@media (min-width: 1100px) {
+  .dashboard-grid .machine-work-slot { min-height: 566px; }
+}
 .machine-work-skeleton { min-height: inherit; align-content: start; }
 .dashboard-aside { display: grid; align-content: start; gap: var(--sp-5); min-width: 0; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; min-width: 0; }

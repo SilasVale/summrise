@@ -23,6 +23,11 @@
 }
 .activity-timeline .timeline-search input { width: 100%; }
 .activity-timeline .activity-filterbar > .filter-count { max-width: var(--measure); margin: 0; }
+/* The window count arrives with the audit read. At phone widths its sentence wraps to two lines;
+   reserve that height from first paint so the filter bar cannot push the record down (CLS). */
+@media (max-width: 639px) {
+  .activity-timeline .activity-filterbar > .filter-count { min-height: 2.5rem; }
+}
 .activity-timeline > .activity-layout,
 .audit-view > .activity-layout {
   display: grid;
