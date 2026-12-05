@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use summrise_core::{State, UpdateOutcome, VerdictOutcome};
 
+use crate::store::{read_pointer, PointerVersion, PREVIOUS_POINTER, VERSIONS_DIR, VERSION_SIDECAR};
 use crate::update::{swap_result_path, SwapOutcome, SwapResult};
 
 /// The launcher's baseline layout, relative to the install root. The writer's spelling of these
@@ -242,10 +243,12 @@ fn update_outcome(outcome: UpdateOutcome) -> &'static str {
 /// is `{version, channel}` from `<install>/versions/<name>/summrise-device.json`, where `<name>` is
 /// named by the pointer — the baseline generation sidecar is deliberately not used there, because a
 /// pointer-only upgrade leaves it frozen at an older release. A legacy flat install (no pointer)
-/// keeps reporting the launcher's `baseline/current/baseline.json` generation. `previous` and
-/// `pending` remain baseline generations: a pair a failed update returns to and a pair staged and
-/// not yet proven, from `<install>/baseline/<generation>/baseline.json`. Only `version` and
-/// `channel` are read from a sidecar.
+/// keeps reporting the launcher's `baseline/current/baseline.json` generation. `previous` follows
+/// the launcher's real rollback pointer `<install>/previous.txt` instead: the legacy
+/// `baseline/previous/baseline.json` is a generation that forward-only version swaps never rotate,
+/// so it would report a version the launcher can no longer boot. `pending` remains a baseline
+/// generation: a pair staged and not yet proven. Only `version` and `channel` are read from a
+/// sidecar; the shape of the block is unchanged.
 ///
 /// `last_swap` is the launcher's last swap result and `repairs` the newest restores it made from a
 /// baseline generation; both are read from the launcher's files under the install root.
@@ -259,7 +262,7 @@ fn update_outcome(outcome: UpdateOutcome) -> &'static str {
 fn update_state(install: &Path) -> serde_json::Value {
     serde_json::json!({
         "current": current_state(install),
-        "previous": generation_state(install, "previous"),
+        "previous": previous_state(install),
         "pending": generation_state(install, "pending"),
         "last_swap": last_swap(install),
         "repairs": repairs(install),
@@ -451,6 +454,46 @@ fn pointer_version_name(text: &str) -> Option<String> {
         return None;
     }
     Some(name.to_owned())
+}
+
+/// The rollback target the launcher will actually use, from `<install>/previous.txt`.
+///
+/// The pointer is the launcher's own record, so a forward-only version swap moves it even though
+/// the legacy `baseline/previous/baseline.json` stays behind. The channel comes from the named
+/// version's sidecar; the legacy generation is only consulted for a channel when that sidecar is
+/// absent. The legacy generation supplies the whole answer only when the pointer file is absent —
+/// a pre-versioned install. A pointer that exists but is unusable is `null`: the device cannot say,
+/// rather than reporting a version it does not have.
+fn previous_state(install: &Path) -> serde_json::Value {
+    match read_pointer(install, PREVIOUS_POINTER) {
+        PointerVersion::Missing => generation_state(install, "previous"),
+        PointerVersion::Version(version) => {
+            let channel = version_channel(install, &version).or_else(|| {
+                generation_state(install, "previous")
+                    .get("channel")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+            match channel {
+                Some(channel) => serde_json::json!({ "version": version, "channel": channel }),
+                None => serde_json::Value::Null,
+            }
+        }
+        PointerVersion::Unusable => serde_json::Value::Null,
+    }
+}
+
+/// The channel the launcher's version sidecar names, or `None` when it cannot be read.
+fn version_channel(install: &Path, version: &str) -> Option<String> {
+    let text = std::fs::read_to_string(
+        install
+            .join(VERSIONS_DIR)
+            .join(version)
+            .join(VERSION_SIDECAR),
+    )
+    .ok()?;
+    let sidecar: serde_json::Value = serde_json::from_str(&text).ok()?;
+    sidecar.get("channel")?.as_str().map(str::to_owned)
 }
 
 /// The session a process is in — where the helper landed, and what a capture would target.
@@ -782,6 +825,39 @@ mod tests {
                 "last_swap": null,
                 "repairs": [],
             })
+        );
+    }
+
+    /// The launcher's rollback target is previous.txt; baseline/previous/baseline.json is a legacy
+    /// generation that forward-only version swaps never rotate. The field must follow the pointer.
+    #[test]
+    fn previous_is_the_pointer_version_not_the_stale_baseline_sidecar() {
+        let dir = TempDir::new("update-state-previous-pointer");
+        let install = dir.join("install");
+        write_sidecar(
+            &install,
+            "previous",
+            r#"{"version":"2.0.17","channel":"stable","sha256":"00","signature":"00"}"#,
+        );
+        std::fs::write(install.join("previous.txt"), b"2.0.41\n").expect("the pointer is writable");
+        let version_dir = install.join("versions").join("2.0.41");
+        std::fs::create_dir_all(&version_dir).expect("the version dir is creatable");
+        std::fs::write(
+            version_dir.join("summrise-device.json"),
+            r#"{"version":"2.0.41","channel":"canary","sha256":"00","signature":"00"}"#,
+        )
+        .expect("the version sidecar is writable");
+
+        assert_eq!(
+            update_state(&install),
+            serde_json::json!({
+                "current": null,
+                "previous": { "version": "2.0.41", "channel": "canary" },
+                "pending": null,
+                "last_swap": null,
+                "repairs": [],
+            }),
+            "the wire shape is unchanged; only the previous values follow the pointer"
         );
     }
 

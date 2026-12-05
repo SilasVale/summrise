@@ -78,6 +78,18 @@ pub const STATE_FILE: &str = "state.json";
 /// The app binary's file name inside the generation the launcher boots.
 pub const BASELINE_EXE: &str = "summrise-device.exe";
 
+/// The launcher's mutable pointer to the version directory it boots (`device/launch/src/paths.rs`).
+pub const CURRENT_POINTER: &str = "current.txt";
+
+/// The launcher's rollback pointer: the version `current.txt` named before the last switch.
+pub const PREVIOUS_POINTER: &str = "previous.txt";
+
+/// One immutable directory per release, under the install root.
+pub const VERSIONS_DIR: &str = "versions";
+
+/// The signed sidecar inside a version directory.
+pub const VERSION_SIDECAR: &str = "summrise-device.json";
+
 /// The supervisor's answer to a swap request, relative to the install root (fix design F1).
 pub const SWAP_RESULT_FILE: &str = "swap.result.json";
 
@@ -149,6 +161,63 @@ pub struct Store {
     release: Release,
 }
 
+/// One launcher pointer line, as it exists on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PointerVersion {
+    /// The pointer file is absent: a pre-versioned (flat) install.
+    Missing,
+    /// A usable version name, with the optional `versions/` prefix removed.
+    Version(String),
+    /// The pointer exists but names no usable version: the install cannot be located from it.
+    Unusable,
+}
+
+/// Read one launcher pointer (`current.txt` / `previous.txt`), matching the launcher's own parsing:
+/// one line, optionally spelled `versions/<name>` or `versions\\<name>` (`launch/src/lib.rs`).
+pub(crate) fn read_pointer(install: &Path, file: &str) -> PointerVersion {
+    let text = match fs::read_to_string(install.join(file)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return PointerVersion::Missing,
+        Err(_) => return PointerVersion::Unusable,
+    };
+    let line = text.trim();
+    if line.is_empty() || line.chars().any(|c| c == '\n' || c == '\r') {
+        return PointerVersion::Unusable;
+    }
+    // Only the last component of the layout's spelling is a version name.
+    let name = match line.get(..VERSIONS_DIR.len()) {
+        Some(head) if head.eq_ignore_ascii_case(VERSIONS_DIR) => {
+            let rest = &line[VERSIONS_DIR.len()..];
+            rest.strip_prefix('/')
+                .or_else(|| rest.strip_prefix('\\'))
+                .unwrap_or(rest)
+        }
+        _ => line,
+    };
+    let name = name.trim_start_matches(['/', '\\']);
+    if name.is_empty() || name == "." || name == ".." || name.chars().any(|c| c == '/' || c == '\\')
+    {
+        return PointerVersion::Unusable;
+    }
+    PointerVersion::Version(name.to_owned())
+}
+
+/// The exe a versioned install actually boots: `<install>/versions/<current.txt>/<exe>`.
+///
+/// `legacy` is the pre-versioned `<install>/baseline/current/<exe>` path, used only when there is
+/// no pointer. A pointer that exists but is unusable resolves to a path that cannot name a file, so
+/// a missing version is reported as a missing file rather than silently matched against a stale
+/// legacy baseline binary.
+pub fn baseline_exe_for(install: &Path, legacy: &Path) -> PathBuf {
+    match read_pointer(install, CURRENT_POINTER) {
+        PointerVersion::Version(version) => {
+            install.join(VERSIONS_DIR).join(version).join(BASELINE_EXE)
+        }
+        PointerVersion::Missing => legacy.to_path_buf(),
+        PointerVersion::Unusable => install.join(VERSIONS_DIR),
+    }
+}
+
 impl Store {
     /// A store for the device installed at `install`, writing under `data`, started as `release`.
     pub fn new(install: impl Into<PathBuf>, data: impl Into<PathBuf>, release: Release) -> Self {
@@ -169,12 +238,21 @@ impl Store {
         &self.data
     }
 
-    /// The generation the launcher boots: `<install>/baseline/current/summrise-device.exe`.
+    /// The install root the launcher owns.
+    pub fn install_dir(&self) -> &Path {
+        &self.install
+    }
+
+    /// The exe the launcher boots: `<install>/versions/<current.txt>/summrise-device.exe` for a
+    /// versioned install, or the legacy `<install>/baseline/current/summrise-device.exe` when there
+    /// is no pointer (a pre-versioned flat install).
     pub fn baseline_exe_path(&self) -> PathBuf {
-        self.install
+        let legacy = self
+            .install
             .join("baseline")
             .join("current")
-            .join(BASELINE_EXE)
+            .join(BASELINE_EXE);
+        baseline_exe_for(&self.install, &legacy)
     }
 
     /// Whether a state file exists yet.
@@ -1297,6 +1375,42 @@ mod tests {
             "release facts are refreshed; sessions are the document's other writer-free facts"
         );
         assert_eq!(stale.service.pid, std::process::id());
+    }
+
+    /// The recorded baseline path must name the release the pointer boots. On a versioned install
+    /// the legacy `baseline/current` exe is stale, so writing it into state makes every later hash
+    /// disagree with the refreshed digest.
+    #[test]
+    fn the_baseline_exe_follows_the_current_version_pointer() {
+        let dir = TempDir::new("baseline-pointer");
+        let install = dir.join("install");
+        let version_dir = install.join("versions").join("2.0.42");
+        std::fs::create_dir_all(&version_dir).expect("the version dir is creatable");
+        let versioned = version_dir.join(BASELINE_EXE);
+        std::fs::write(&versioned, b"the booted build").expect("the exe is writable");
+        let legacy = install.join("baseline").join("current").join(BASELINE_EXE);
+        std::fs::create_dir_all(legacy.parent().unwrap()).expect("the legacy dir is creatable");
+        std::fs::write(&legacy, b"the stale build").expect("the stale exe is writable");
+        std::fs::write(install.join("current.txt"), b"2.0.42\n").expect("the pointer is writable");
+
+        let store = Store::new(&install, dir.join("data"), release("2.0.42", "ab"));
+        assert_eq!(store.baseline_exe_path(), versioned);
+        assert_eq!(
+            store.initial().baseline.exe,
+            versioned.display().to_string()
+        );
+
+        // A pre-versioned install has no pointer: the legacy layout is still the answer.
+        let flat = TempDir::new("baseline-legacy");
+        let flat_install = flat.join("install");
+        let flat_store = Store::new(&flat_install, flat.join("data"), release("0.3.289", "cd"));
+        assert_eq!(
+            flat_store.baseline_exe_path(),
+            flat_install
+                .join("baseline")
+                .join("current")
+                .join(BASELINE_EXE)
+        );
     }
 
     /// **THE DOCUMENT NAMES THE TREE THIS PROCESS RUNS FROM.** The measured 2.0.10 device still said
