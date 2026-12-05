@@ -668,6 +668,20 @@ describe("A3 light layout contract", () => {
     expect(css()).toContain(`var(${contract.elevation.pane})`);
   });
 
+  it("keeps the S5 card shadow's inset top highlight and its single component seam", () => {
+    // s5-visual-gap-audit-round14 R1: console --shadow had the two ambient layers but not the
+    // inset white top highlight the panel already paints. The audit id is kept in the test so a
+    // future token edit cannot silently drop the layer again.
+    const overlay = readSource("s5-tokens.css");
+    const shadow = declared(overlay, "shadow");
+    expect(shadow).toContain("0 8px 30px rgba(17,17,26,.06)");
+    expect(shadow).toContain("0 2px 8px rgba(17,17,26,.04)");
+    expect(shadow).toContain("inset 0 1px 0 rgba(255,255,255,.9)");
+    expect(valueFor(css(), ".card", "box-shadow")).toBe("var(--shadow)");
+    for (const alias of ["shadow-pop", "shadow-2", "elev-2"])
+      expect(declared(overlay, alias)).toBe("var(--shadow)");
+  });
+
   it("announces loading, preserves failed-read recovery and does not call an unread fleet empty", () => {
     const reading = dom(createElement(DevicePicker, { devices: [], onChoose: () => {}, fleetRead: { state: "reading" } }));
     const status = within(reading).getByRole(contract.loading.role);

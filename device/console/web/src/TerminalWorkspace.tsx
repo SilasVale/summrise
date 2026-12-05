@@ -305,7 +305,7 @@ function token(name: string, fallback: string): string {
  * black-terminal-on-a-white-page defect the canonical palette's header records.
  */
 function terminalTheme() {
-  const canvas = token("--term-canvas", "#fbf9f4");
+  const canvas = token("--term-canvas", "#ffffff");
   const ink = token("--ink", "#1d1c1a");
   return {
     background: canvas,

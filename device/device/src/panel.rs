@@ -208,7 +208,12 @@ html { -webkit-text-size-adjust:100%; }
   --nav-hover:rgba(0,0,0,.05);
   --surface:var(--panel); --surface-chip:var(--panel-3); --hover:var(--panel-2);
   --surface-recessed:var(--panel-2);
+  /* S5 "White + Soft Card" source literals, promoted here so the scoped S5 sheet below reads one
+     set of values. The legacy defaults above stay untouched: surfaces outside body.local-workspace
+     keep their byte-identical computed values, and dark keeps its own scoped overrides. */
   --device-gutter:20px;
+  --s5-bg:#fff; --s5-line:#ececf0; --s5-card-radius:20px;
+  --s5-shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 #fff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -474,20 +479,20 @@ pub(crate) const MACOS_V2_LAYOUT: &str = r##"
 pub(crate) const FINAL_S5: &str = r##"
 @media (prefers-color-scheme: light) {
   body.local-workspace {
-    --bg:#fff; --panel:#fff; --panel-2:#fff; --panel-3:#fafafa; --sidebar:#fff;
+    --bg:var(--s5-bg); --panel:var(--s5-bg); --panel-2:var(--s5-bg); --panel-3:#fafafa; --sidebar:var(--s5-bg);
     /* S5 adaptation: the base sheet's --faint #8b8b90 is 3.39:1 on this white canvas.
        This documented local exception is 4.72:1 and keeps the same quiet hierarchy. */
     --ink:#1d1d1f; --muted:#5d5d63; --faint:#737378;
-    --disabled-fg:#737378; --disabled-bg:#fff;
-    --line:#ececf0; --line-strong:#d9d9de; --line-soft:#ececf0;
-    --card-radius:20px;
-    --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 #fff;
+    --disabled-fg:#737378; --disabled-bg:var(--s5-bg);
+    --line:var(--s5-line); --line-strong:#d9d9de; --line-soft:var(--s5-line);
+    --card-radius:var(--s5-card-radius);
+    --shadow:var(--s5-shadow);
     --accent:#1d1d1f; --accent-hover:#1d1d1f; --accent-solid:#1d1d1f; --accent-fg:#fff;
     --accent-soft:#f5f5f7; --accent-on-soft:#1d1d1f; --focus-ring:#1d1d1f;
     --sidebar-selected:#fff; --nav-hover:rgba(0,0,0,.045);
     --ok:#1a7138; --warn:#7d5800; --danger:#a52a22;
-    --term-bg:#fff; --term-canvas:#fff; --term-ink:#1d1d1f; --term-fg:#1d1d1f;
-    --term-muted:#6e6e73; --term-border:#ececf0; --term-cta-bg:#fff; --term-cta-hover:#f5f5f7;
+    --term-bg:var(--s5-bg); --term-canvas:var(--s5-bg); --term-ink:#1d1d1f; --term-fg:#1d1d1f;
+    --term-muted:#6e6e73; --term-border:var(--s5-line); --term-cta-bg:var(--s5-bg); --term-cta-hover:#f5f5f7;
     --term-cta-border:#d9d9de; --term-green:#1a7f37; --term-red:#c0392b;
     --term-blue:#0b62c4; --term-yellow:#8a5a00; --term-magenta:#8331a0; --term-cyan:#0e7490;
     /* All 16 ANSI roles are >=4.5:1 on #fff (green 5.08, cyan 5.36, magenta 7.21). */
@@ -504,7 +509,7 @@ pub(crate) const FINAL_S5: &str = r##"
     --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
     --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
     /* Every S5 surface keeps the same radius in both schemes; dark must not reset the token. */
-    --card-radius:20px;
+    --card-radius:var(--s5-card-radius);
     --shadow:0 8px 30px rgba(0,0,0,.34), 0 2px 8px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.05);
     --accent:#f5f5f7; --accent-hover:#f5f5f7; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
     --accent-soft:#3a3a3c; --accent-on-soft:#f5f5f7; --focus-ring:#f5f5f7;
@@ -4495,8 +4500,13 @@ mod final_view_tests {
     #[test]
     fn s5_is_light_first_and_dark_only_follows_the_system() {
         let css = style_sheet();
-        assert!(css.contains("--card-radius:20px"));
-        assert!(css.contains("0 8px 30px rgba(17,17,26,.06)"));
+        // R2: S5 literals live once at :root; the scoped rules read them, so computed output is
+        // unchanged and the light/dark card radius can no longer drift apart.
+        assert!(css.contains("--s5-bg:#fff"));
+        assert!(css.contains("--s5-card-radius:20px"));
+        assert!(css.contains("--s5-shadow:0 8px 30px rgba(17,17,26,.06)"));
+        assert!(css.contains("--card-radius:var(--s5-card-radius)"));
+        assert!(css.contains("--shadow:var(--s5-shadow)"));
         assert!(css.contains("@media (prefers-color-scheme: dark)"));
         assert!(css.contains("@media (max-width:700px)"));
         assert!(
@@ -4538,8 +4548,8 @@ mod final_view_tests {
             .next()
             .unwrap();
         assert!(
-            dark.contains("--card-radius:20px"),
-            "dark cards must keep the light 20px radius: {dark}"
+            dark.contains("--card-radius:var(--s5-card-radius)"),
+            "dark cards must keep the light 20px radius from the root token: {dark}"
         );
     }
 
@@ -4564,8 +4574,8 @@ mod final_view_tests {
                 .next()
                 .unwrap(),
         ] {
-            let value = |name: &str| -> String {
-                scope
+            let declared = |sheet: &str, name: &str| -> String {
+                sheet
                     .split(';')
                     .find_map(|decl| {
                         decl.trim()
@@ -4573,7 +4583,14 @@ mod final_view_tests {
                             .map(str::trim)
                             .map(str::to_owned)
                     })
-                    .unwrap_or_else(|| panic!("{name} is declared in {scope}"))
+                    .unwrap_or_else(|| panic!("{name} is declared in {sheet}"))
+            };
+            let value = |name: &str| -> String {
+                let raw = declared(scope, name);
+                match raw.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+                    Some(root_name) => declared(MACOS_V2, root_name),
+                    None => raw,
+                }
             };
             let (fg, bg) = (value("--disabled-fg"), value("--disabled-bg"));
             let ratio = contrast_ratio(&fg, &bg);
