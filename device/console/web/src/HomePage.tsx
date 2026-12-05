@@ -802,12 +802,6 @@ function FleetHome(props: HomePageProps) {
           <button type="button" onClick={() => props.onRetryFleet?.()}>Retry</button>
         </div>
       )}
-      {fleet.state === "reading" && props.devices.length === 0 && (
-        <div className="skeleton-list" aria-label="Reading the machine list" role="status">
-          {[0, 1, 2].map((row) => <div className="skeleton-row" key={row}><span className="skeleton skeleton-name" /><span className="skeleton skeleton-line" /></div>)}
-        </div>
-      )}
-
       {machinesView ? (
         <>
           <FleetInventory props={props} problems={problems} ready={ready} />
@@ -857,12 +851,24 @@ function FleetHome(props: HomePageProps) {
                 </div>
                 <a className="btn" href="#machines">View all machines <span aria-hidden="true">→</span></a>
               </div>
-              {props.devices.length > 0 && (
-                <div className="machine-work-grid" aria-label="Machine workspaces">
-                  {props.devices.map((device) => <MachineWorkCard key={device.id} device={device}
-                    selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} onFacts={() => props.onOpenMachine(device.id)} />)}
-                </div>
-              )}
+              {/* **THE SKELETON LIVES WHERE ITS REPLACEMENT WILL LIVE.** It used to sit above
+                  `.dashboard-grid`, so the `/fleet` answer removed 200 px above the grid and pushed
+                  the whole dashboard up in one frame (CLS 0.1716 at 390). Both states now occupy the
+                  same slot inside `.home-machines`: the grid's start position never moves, and the
+                  slot's reserved height keeps its box stable when the cards arrive. */}
+              <div className="machine-work-slot">
+                {fleet.state === "reading" && props.devices.length === 0 && (
+                  <div className="skeleton-list machine-work-skeleton" aria-label="Reading the machine list" role="status">
+                    {[0, 1, 2].map((row) => <div className="skeleton-row" key={row}><span className="skeleton skeleton-name" /><span className="skeleton skeleton-line" /></div>)}
+                  </div>
+                )}
+                {props.devices.length > 0 && (
+                  <div className="machine-work-grid" aria-label="Machine workspaces">
+                    {props.devices.map((device) => <MachineWorkCard key={device.id} device={device}
+                      selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} onFacts={() => props.onOpenMachine(device.id)} />)}
+                  </div>
+                )}
+              </div>
               {empty && <section
               className="card first-run"
               aria-labelledby="first-run-title"

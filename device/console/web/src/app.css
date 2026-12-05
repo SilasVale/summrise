@@ -195,6 +195,11 @@ main[data-ui-density="workspace"] .page { max-width: none; }
 .metric-note { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-body); color: var(--faint); }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--sp-5); align-items: start; min-width: 0; }
 .dashboard-main { display: grid; align-content: start; gap: var(--sp-5); min-width: 0; }
+/* The fleet read swaps a skeleton for the machine cards in this one slot. Reserving the card
+   height means the swap changes neither `.dashboard-grid`'s start position nor its box, so a late
+   `/fleet` answer cannot shift the page (CLS). The skeleton is a child of the same slot. */
+.machine-work-slot { min-height: 264px; min-width: 0; }
+.machine-work-skeleton { min-height: inherit; align-content: start; }
 .dashboard-aside { display: grid; align-content: start; gap: var(--sp-5); min-width: 0; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; min-width: 0; }
 .section-heading h3, .card .section-heading h3, .card.machine-work-card h3 {
@@ -2128,6 +2133,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 }
 @media (max-width: 1100px) {
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
+  .machine-work-slot { min-height: 284px; }
   .activity-layout { grid-template-columns: minmax(0, 1fr); }
   .activity-inspector { position: relative; }
 }
@@ -2337,6 +2343,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   .page { padding: var(--sp-4); gap: var(--sp-5); }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
   .metric-card { padding: var(--sp-4); }
+  .machine-work-slot { min-height: 332px; }
   .device-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
   .device-nav { position: relative; flex-direction: row; overflow-x: auto; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
   .device-nav button { white-space: nowrap; flex: 0 0 auto; min-height: 40px; }

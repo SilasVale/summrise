@@ -51,6 +51,23 @@ export function DevicePageShell({
   const tabStrip = useRef<HTMLElement>(null);
   const activeTab = useRef<HTMLButtonElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
+  // Edge changes measured inside the layout effect are committed on the next frame, so React does
+  // not synchronously re-render (and re-measure) inside the same commit. `syncEdges` below stays
+  // synchronous for scroll events — those are outside the layout effect and are what the tests see.
+  const pendingEdges = useRef<{ left: boolean; right: boolean } | null>(null);
+  const edgesFrame = useRef<number | null>(null);
+  const queueEdges = useCallback((left: boolean, right: boolean) => {
+    pendingEdges.current = { left, right };
+    if (edgesFrame.current !== null) return;
+    edgesFrame.current = window.requestAnimationFrame(() => {
+      edgesFrame.current = null;
+      const next = pendingEdges.current;
+      pendingEdges.current = null;
+      if (next) setEdges((previous) =>
+        previous.left === next.left && previous.right === next.right ? previous : next
+      );
+    });
+  }, []);
 
   // Which edges hold a tab the band cannot show. The strip is the scroll container; its own
   // `scrollWidth`/`clientWidth` say how much travel exists, and `scrollLeft` says where the band is.
@@ -78,22 +95,39 @@ export function DevicePageShell({
   // affordance follows `scrollLeft`/`scrollWidth`, so it appears on either side only when that side
   // really holds a tab. A few pixels of slack are not a hidden tab: `bring()` can leave the active
   // tab's edge a pixel or two past the band, and a chevron over it would cover the tab it names.
+  // **ONE SYNCHRONOUS ALIGNMENT, THEN LAZY ONES.** The selected tab must be inside the band on the
+  // first paint, so the initial `bring()` stays in the layout effect; every later pass is a frame or
+  // an event away. The old effect read a rect, wrote `scrollLeft`, then read `offsetWidth` and the
+  // scroll metrics again — four interleaved forced layouts in one commit. All reads are now one
+  // batch before the single write, and the edge state is committed on the next frame.
   useLayoutEffect(() => {
     const strip = tabStrip.current;
     const current = activeTab.current;
     if (!strip || !current) return;
     const bring = () => {
+      // **READ PHASE: every geometry read, then one write.** The old bring read a rect, wrote
+      // `scrollLeft`, then read `offsetWidth` and the scroll metrics again — a forced synchronous
+      // layout inside React's commit (the 860 ms / 1,565 ms console long task). Under load the one
+      // layout grew to 1.5 s. Everything the decision needs comes from this one snapshot now.
       const band = strip.getBoundingClientRect();
       const tab = current.getBoundingClientRect();
       // **THE CHEVRON IS DRAWN OVER THE BAND, SO IT MUST NOT COVER THE ACTIVE TAB (the hundred-and-eighty-ninth list).**
       // Measured at 390 x 844 with `Memory` selected: the chip's right edge sat under the right chevron and the label read
       // `Memor›` — a tab the page had just brought into view, hidden by the control that brought it. The scroll keeps clear of the
       // chevron's width when one is shown, and falls back to the plain edge once nothing is to the right.
-      const nudge = (strip.parentElement?.querySelector<HTMLElement>(".device-tabs-nudge.right")?.offsetWidth ?? 0);
-      if (tab.left < band.left) strip.scrollLeft -= band.left - tab.left;
-      else if (tab.right > band.right - nudge && nudge > 0) strip.scrollLeft += tab.right - (band.right - nudge);
-      else if (tab.right > band.right) strip.scrollLeft += tab.right - band.right;
-      syncEdges();
+      const nudge = strip.parentElement?.querySelector<HTMLElement>(".device-tabs-nudge.right")?.offsetWidth ?? 0;
+      const scrollLeft = strip.scrollLeft;
+      const travel = Math.max(0, strip.scrollWidth - strip.clientWidth);
+      let target = scrollLeft;
+      if (tab.left < band.left) target = scrollLeft - (band.left - tab.left);
+      else if (tab.right > band.right - nudge && nudge > 0) target = scrollLeft + (tab.right - (band.right - nudge));
+      else if (tab.right > band.right) target = scrollLeft + (tab.right - band.right);
+      // jsdom reports 0 for both scroll metrics, so clamp only when the strip can really travel;
+      // otherwise a valid scroll would be pinned to zero and the selected tab left off the band.
+      target = travel > 0 ? Math.max(0, Math.min(travel, target)) : Math.max(0, target);
+      // WRITE PHASE: one scroll write, and the edge state from the same snapshot on the next frame.
+      if (target !== scrollLeft) strip.scrollLeft = target;
+      queueEdges(target > EDGE_SLACK, travel - target > EDGE_SLACK);
     };
     bring();
     // The first pass runs before the chevron exists (it is drawn by `syncEdges`); the frame after it, `bring` can measure it.
@@ -102,10 +136,13 @@ export function DevicePageShell({
     strip.addEventListener("scroll", syncEdges, { passive: true });
     return () => {
       window.cancelAnimationFrame(settled);
+      if (edgesFrame.current !== null) window.cancelAnimationFrame(edgesFrame.current);
+      edgesFrame.current = null;
+      pendingEdges.current = null;
       window.removeEventListener("resize", bring);
       strip.removeEventListener("scroll", syncEdges);
     };
-  }, [tab, chosen, syncEdges]);
+  }, [tab, chosen, queueEdges, syncEdges]);
 
   // One page of tabs, or one tab's width when the strip is narrower than that: enough to reach the
   // tabs the chevron announced without jumping past them.
