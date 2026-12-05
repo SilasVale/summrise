@@ -932,6 +932,39 @@ async function navigateDocument(cdp, url) {
 async function viewport(cdp, width) {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
 }
+// Page scale is reset by EVERY device-metrics override, so the override must come first.
+// mobile:true makes the page zoomable even when its document has no viewport meta (the Rust
+// panel has none); without it some Chrome builds silently keep visualViewport.scale at 1.
+// The resulting facts are read back so a runner that ignores emulation cannot pass as a product.
+const ZOOM_FACTS_EXPRESSION = `(() => ({
+  scale: visualViewport?.scale || 1, visualWidth: visualViewport?.width || innerWidth,
+  layoutWidth: innerWidth, documentWidth: document.documentElement.scrollWidth,
+  clientWidth: document.documentElement.clientWidth,
+}))()`;
+
+/** Fail-closed decision for one 200% visual-zoom sample: scale AND a layout consequence. */
+export function visualZoomFailure(facts, { zoom = 2, cssWidth = 1280 } = {}) {
+  const scale = facts?.scale, visualWidth = facts?.visualWidth, layoutWidth = facts?.layoutWidth;
+  if (!Number.isFinite(scale) || Math.abs(scale - zoom) > 0.01) return `visual viewport scale ${scale} is not ${zoom} (page scale was not applied)`;
+  const expectedVisualWidth = cssWidth / zoom;
+  if (!Number.isFinite(visualWidth) || Math.abs(visualWidth - expectedVisualWidth) > 2) return `visual viewport width ${visualWidth} is not ${expectedVisualWidth} at ${zoom * 100}-percent zoom`;
+  if (!Number.isFinite(layoutWidth) || Math.abs(layoutWidth - cssWidth) > 1) return `layout viewport width ${layoutWidth} is not ${cssWidth}`;
+  if (facts.documentWidth > facts.clientWidth + 1) return `horizontal overflow ${facts.documentWidth}px exceeds ${facts.clientWidth}px at ${zoom * 100}-percent zoom`;
+  return null;
+}
+
+/** Establish 200% zoom deterministically, then measure it; never report an unapplied scale as pass. */
+export async function applyVisualZoom(cdp, { zoom = 2, cssWidth = 1280, height = 900 } = {}) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: cssWidth, height, deviceScaleFactor: 1, mobile: true });
+  let facts;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: zoom });
+    facts = await cdp.evaluate(ZOOM_FACTS_EXPRESSION);
+    if (!visualZoomFailure(facts, { zoom, cssWidth })) return { facts, failure: null };
+  }
+  return { facts, failure: visualZoomFailure(facts, { zoom, cssWidth }) };
+}
+
 async function key(cdp, keyName, code = keyName, virtualKey = 0) {
   const text = keyName === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {};
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: keyName, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode: virtualKey, ...text });
@@ -1409,9 +1442,9 @@ export async function runAcceptance({ baseUrl, out }, chrome = findChrome()) {
         checked = await snapshot(cdp, helper, { viewportWidth: 640, expectedRoute });
         requireAudit(checked, '200-percent equivalent layout reflow failed');
         await screenshot(cdp, join(runDir, kind + '-zoom-layout-640.png'));
-        await viewport(cdp, 1280);
-        await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
+        const zoom = await applyVisualZoom(cdp, { zoom: 2, cssWidth: 1280 });
         try {
+          requireThat(!zoom.failure, `200-percent visual zoom check failed: ${zoom.failure}`);
           checked = await snapshot(cdp, helper, { viewportWidth: 1280, zoom: 2, expectedRoute });
           requireAudit(checked, '200-percent visual zoom check failed');
           await screenshot(cdp, join(runDir, kind + '-zoom-visual-200.png'));
