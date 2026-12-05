@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "stable": {
+    "accepted": "The device accepted this run in memory for this boot only; the answer is not exit-durable, and the result is not recorded until you observe a terminal status or a history row.",
+    "unknown": "The result is not confirmed: it is never a success, a failure, or a zero exit, and no exit code has been verified. Do not run it again to find out; check the run id instead.",
+    "replayed": "A replay names the original run but carries no exit code; it is not a new result and adds no exit fact.",
+    "finalRecord": "A finished record lives in runs.get on this run id; until you see that row, nothing here is a durable result."
+  },
+  "variants": {
+    "dedupe": {
+      "bootScoped64": "Dedupe is held in 64 boot-scoped memory entries: a device restart or eviction of the oldest key discards it, and a lost-response retry can start a second process with side effects.",
+      "durable512": "Dedupe is a bounded 512-row digest ledger on the device: after the oldest rows are evicted, a retry can still start a second process with side effects."
+    },
+    "exit": {
+      "detached": "This accepted run is owned by a detached worker that device shutdown does not join. If the device exits between accept and reap, the terminal live state and the durable runs.jsonl row are not guaranteed to be written; on Linux the child may be reparented to init and outlive the device, and on Windows device exit does not kill it.",
+      "supervisor": "A graceful device stop drains the worker within a bounded deadline and closes an unfinished run as interrupted with no exit code; a forced exit or a deadline overrun can still leave only an interrupted record, never an observed success, and writes already made are not undone."
+    },
+    "worker": {
+      "threadFallback": "If the worker thread cannot be created, the device reaps the command synchronously through the same finish seam, so an accurate wait:false answer can still block under resource pressure.",
+      "typedRefusal": "If the worker thread cannot be created, the device stops the child and refuses the call; no accepted answer is returned without an owning worker."
+    }
+  },
+  "source": "verbatim excerpt recorded from .superpowers/sdd/RUNS-CLOSURE.md:69-73; provenance only, never rendered"
+}

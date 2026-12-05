@@ -13,6 +13,7 @@ import {
   spellDuration,
   type RunResult
 } from "./runFormat";
+import { runLimitDetail } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
 
 /**
@@ -289,6 +290,11 @@ export function RunForm({
           </header>
           <p>{runStateSentence(statusRead.state)}</p>
           {statusRead.next_action && <p className="hint">{statusRead.next_action}</p>}
+          {/* The short state sentence stays; the whole fixed caveat belongs to a state that still
+              carries one. An observed terminal result closes it — no second output channel. */}
+          {!isTerminalRunState(statusRead.state) && (
+            <p className="hint" data-run-limit="form">{runLimitDetail(statusRead.state)}</p>
+          )}
         </section>
       )}
 

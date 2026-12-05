@@ -5,7 +5,7 @@ import { copyText } from "./copy";
 import { age } from "./age";
 import { clockTime, clockTimeSeconds, exactMoment, isoDate } from "./format";
 import { commandLine, runStateSentence, shortCommand } from "./runFormat";
-import { RUN_LIMITATIONS, runLimitation } from "./runHonesty";
+import { RUN_LIMITATIONS, RUN_LIMIT_DETAILS, runLimitDetail, runLimitation } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
 import { callTool, type Grant } from "./terminal";
 
@@ -788,7 +788,9 @@ describe("RunsPage", () => {
     const panel = await within(detail).findByRole("region", { name: "Run status" });
     expect(panel.textContent).not.toContain(MULTILINE_COMMAND);
     expect(panel.textContent).not.toContain("echo first");
-    expect(panel.textContent).not.toContain("second");
+    // The third command line must not leak as its own node. The fixed caveat legitimately says
+    // "a second process", so a bare substring check here would forbid honest contract copy.
+    expect([...panel.querySelectorAll("p")].some((p) => p.textContent?.trim() === "second")).toBe(false);
     expect(panel.textContent).not.toContain("/tmp");
     expect(panel.textContent).not.toMatch(/stdout|stderr|output/i);
     expect(panel.querySelector("pre, textarea, input")).toBeNull();
@@ -962,6 +964,40 @@ describe("RunsPage", () => {
       // A result state with no confirmed exit cannot print one.
       const { panel, view } = await openStatus({ ...ACCEPTED_STATUS, state: "succeeded", exit_code: null });
       expect(panel.textContent).not.toContain("Observed exit");
+      view.unmount();
+    }
+  });
+
+  it("the_history_status_card_shows_the_same_full_limitation", async () => {
+    const { panel, view } = await openStatus(ACCEPTED_STATUS);
+    const details = panel.querySelectorAll('[data-run-limit="history"]');
+    expect(details).toHaveLength(1);
+    const detail = details[0];
+    expect(detail.textContent).toBe(runLimitDetail("accepted"));
+    // The accepted stable sentence then the three resolved variants, in that fixed order.
+    expect(detail.textContent).toBe(
+      [
+        RUN_LIMIT_DETAILS.accepted,
+        RUN_LIMIT_DETAILS.dedupe,
+        RUN_LIMIT_DETAILS.exit,
+        RUN_LIMIT_DETAILS.worker
+      ].join(" ")
+    );
+    // The short state sentence stays alongside the disclosure, but no exit box is added.
+    expect(panel.textContent).toContain(runStateSentence("accepted"));
+    expect(panel.textContent).not.toContain("Observed exit");
+    view.unmount();
+  });
+
+  it("a_terminal_history_row_has_no_detail", async () => {
+    for (const read of [
+      { ...ACCEPTED_STATUS, state: "succeeded" as const, exit_code: 0 },
+      { ...ACCEPTED_STATUS, state: "failed" as const, exit_code: 2 },
+      { ...ACCEPTED_STATUS, state: "no_such_run" as const, exit_code: null }
+    ]) {
+      const { panel, view } = await openStatus(read);
+      expect(panel.querySelector('[data-run-limit="history"]')).toBeNull();
+      expect(panel.textContent).not.toContain(RUN_LIMIT_DETAILS.dedupe);
       view.unmount();
     }
   });
