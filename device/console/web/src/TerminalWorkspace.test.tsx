@@ -622,9 +622,9 @@ describe("TerminalWorkspace tab names", () => {
     await startPtyTab();
     await screen.findByRole("tab", { name: /pty · / });
 
-    // jsdom loads no sheet, so the seam's fallback is what it sees; the point is that it is the
-    // page's sheet (#fbf9f4) the canonical palette names, not the old hardcoded #10151c.
-    expect(mockedXterm.instances[0].options.theme).toMatchObject({ background: "#fbf9f4" });
+    // jsdom loads no sheet, so the seam's fallback is what it sees. s5-visual-gap-audit-round14 R3:
+    // the fallback is now the S5 white canvas (#ffffff), not the stale warm #fbf9f4 or #10151c.
+    expect(mockedXterm.instances[0].options.theme).toMatchObject({ background: "#ffffff" });
   });
 
   it("keeps the session's secondary actions in one menu", async () => {
@@ -1962,7 +1962,7 @@ describe("TerminalWorkspace display", () => {
 
   it("the terminal canvas is the page", async () => {
     // One palette: the terminal reads the page's tokens and nothing else, so no OS scheme is asked
-    // for and the canvas is the sheet the page draws on (#fbf9f4), not a near-black pane.
+    // for and the canvas is the S5 white sheet (s5-visual-gap-audit-round14 R3), not a near-black pane.
     const media = vi.fn(() => ({
       matches: false,
       addEventListener: vi.fn(),
@@ -1973,7 +1973,7 @@ describe("TerminalWorkspace display", () => {
     try {
       render(<TerminalWorkspace grant={GRANT} />);
       await startPtyTab();
-      expect(mockedXterm.instances[0].options.theme).toMatchObject({ background: "#fbf9f4" });
+      expect(mockedXterm.instances[0].options.theme).toMatchObject({ background: "#ffffff" });
       expect(media).not.toHaveBeenCalled();
     } finally {
       restoreGlobal(window, "matchMedia", descriptor);
