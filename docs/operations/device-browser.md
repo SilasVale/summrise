@@ -135,7 +135,9 @@ staging-time check below (option B, chosen over putting a 129 MB zip in every up
    pins in [`installer.yml`](../../.github/workflows/installer.yml) and the rehearsal script. The GET
    is bounded by the pinned zip size; an overlong body is refused while it is read. The pinned
    registry may redirect to its CDN on another **https** host (the digest gate, not the host, is the
-   trust boundary); a scheme downgrade or a chain over the configured cap is refused.
+   trust boundary); a scheme downgrade or a chain over the configured cap is refused. This cross-host
+   redirect allowance is **2.0.43, not shipped in 2.0.42** — see the 2.0.42 release notes (~line 85);
+   in 2.0.42 a cross-host CDN redirect was still refused.
 3. The device refuses the whole pack on a size or SHA-256 mismatch, unpacks it under a temporary
    sibling (rejecting path traversal), re-verifies the extracted executable's digest, and renames it
    into `browser/current`. An existing `current` is moved aside first and moved back if the new tree

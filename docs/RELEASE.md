@@ -473,7 +473,7 @@ scripts/publish-canary.bash \
     --mirror-dir /path/that/the/mirror/serves \
     --launcher-key …/launcher.seed --release-key …/release.seed \
     --out /tmp/canary-mirror \
-    --console http://127.0.0.1:19000        # optional: verify the world at the end
+    --console http://<console-host>:19000   # optional: verify the world at the end
 ```
 
 For a hand-built installer the browser pack is optional but is the supported clean-machine path;
@@ -850,7 +850,7 @@ deliberate act, not an accident of the configuration.
 ```bash
 scripts/verify-release.sh 0.3.21 \
     --mirror http://<dev-box>:18100 \
-    --console http://<canary>:19000 \
+    --console http://<console-host>:19000 \
     --console-version 0.3.21
 ```
 
