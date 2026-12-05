@@ -9,7 +9,10 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+include!("../build/versioninfo.rs");
+
 fn main() {
+    emit_versioninfo();
     println!("cargo:rerun-if-env-changed=SUMMRISE_BUILD_VERSION");
     let version = env::var("SUMMRISE_BUILD_VERSION").unwrap_or_else(|_| {
         env::var("CARGO_PKG_VERSION").expect("cargo always sets CARGO_PKG_VERSION")
