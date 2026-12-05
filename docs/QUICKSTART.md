@@ -14,15 +14,17 @@ Install from the release; the assets, the silent flags and the uninstall are in
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 ```
 
-Since 2.0.0 the setup file is channel-qualified; the live canary asset measured 2026-12-02 is
-`SummriseSetup-2.0.31-canary.exe` (older releases used the unqualified name). The public canary
-pointer `https://console.saisi.online/installers/release-canary.json` names 2.0.31/canary.
+Since 2.0.0 the setup file is channel-qualified (older releases used the unqualified name). The
+version to install is whatever `https://console.saisi.online/installers/release-canary.json` reports —
+at 2.0.42 it names 2.0.42, so the example asset is `SummriseSetup-2.0.42-canary.exe`. Do not treat a
+version pinned in these docs as current; read the pointer first.
 
 The device's own panel is loopback only and has no login — if you can read it, you are on the box.
-The compiled default port is **7737**, but the installer passes the port the publish baked in (the
-canary builds so far use **18090**), so `http://127.0.0.1:7737` is expected to refuse on those
-installs. The service is up when `curl http://127.0.0.1:18090/api/health` answers; from another
-machine neither port is reachable, and the console is the remote surface.
+Published canary devices listen on `127.0.0.1:18090`; the compiled default **7737** and the old
+**18080** default are refused on those builds (18080 was the pre-1.3 installer default). The
+authoritative value is the port in `<data>\device.port` (`%ProgramData%\Summrise\device.port`): the
+service is up when `curl http://127.0.0.1:<port>/api/health` answers (`18090` on today's canary).
+From another machine neither port is reachable, and the console is the remote surface.
 
 The tray finds the port without a constant: the device writes `<data>\device.port` (SYSTEM-only)
 **and** `%ProgramData%\SummriseHelper\device.port`, which inherits ProgramData's user-read ACL; the
@@ -34,8 +36,8 @@ neither dials 7737 — the symptom that looks like "the tray is dead and 7737 do
 In the console, **Machines → Add a machine**. It mints a one-time code (15 minutes) and prints the
 command that spends it. Either path spends the code once:
 
-- **At the machine:** in the panel, open **Console link → Enrol this machine**, paste the console URL
-  and the code, and press **Enroll**. Tick **Replace an existing enrollment** only to rotate this
+- **At the machine:** in the panel, open **Machine → Machine details → Replace the console link →
+  Enrol this machine**, paste the console URL and the code, and press **Enroll**. Tick **Replace an existing enrollment** only to rotate this
   machine's token. A panel enrollment on a supervised install asks the launcher to restart the app;
   the page says so.
 - **From an elevated command line:**
@@ -63,7 +65,7 @@ the session while it is valid.
 The global destinations are **Overview**, **Machines**, **Activity** and **Access**. Overview shows
 the fleet at a glance; Machines lists each machine, its build and when it was last seen. Choose a
 machine to open **Device → Overview**. Its workspace has **Overview**, **Terminal**, **Screen**,
-**Files**, **Runs**, **Tools**, **Memory** and **Machine** sections.
+**Files**, **Runs**, **Tools**, **Memory**, **Machine** and **Events** sections.
 
 Device Overview shows the machine's state, build, activity and tool counts. **Connect a client**
 opens the quick sheet from Overview, Device or the account menu; **All activity** opens the full
@@ -253,8 +255,9 @@ need a working transaction. The install owner may begin a device-scope transacti
 transaction. The file is protected to the service account and administrators; treat it as this
 machine's password.
 
-The panel's **Use this machine** section shows the loopback endpoint
-(`http://127.0.0.1:18080/mcp`), the token file's path and read command, and a client configuration with
+The panel's **Use this machine** section shows the loopback endpoint, built from the device's actual
+port (`http://127.0.0.1:<port>/mcp` — `18090` on the published canary builds, not the old `18080`
+default), the token file's path and read command, and a client configuration with
 the value left out — the page is served to anyone on loopback, so it does not print the secret. Send
 the 64 characters as the bearer, without the file's trailing newline:
 

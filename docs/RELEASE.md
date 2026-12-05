@@ -22,7 +22,9 @@ facts straight (see "Proving it landed").
 
 The first release whose tag tree carries M0 T1–T6 (AI-Ops event / timeline / typed cards / panel
 parity) and M1 T1–T2 (frame channel / viewport / takeover), both behind `SUMMRISE_OPS_STREAM` and
-**default off**. Browse P1, update-delivered managed pack (plan B), panel/a11y gates and the finalize
+**default off**. **Terminology:** "AI Ops" in docs and release notes is the panel's **Ops + Timeline**
+views; that stream is behind `SUMMRISE_OPS_STREAM`, **default off**.
+Browse P1, update-delivered managed pack (plan B), panel/a11y gates and the finalize
 authority precheck are in the tag tree. Finalize ran once, cleanly, with no Refusal. The honest
 deployment record — including a **FAILED** real-device pack-delivery-on-update test on 84T, whose
 post-swap fix is queued for 2.0.43 — is in the
@@ -674,7 +676,7 @@ pointer.
 copy console.exe  C:\SummriseConsole\summrise-console.exe
 taskkill /F /IM summrise-console.exe
 C:\SummriseConsole\run-console.cmd     # or: schtasks /run /tn SummriseConsole
-curl http://127.0.0.1:19000/health
+curl http://<console-host>:19000/health   # console binds 100.74.250.98:19000; loopback is refused
 ```
 
 The version comes from the build (`build.rs` reads `SUMMRISE_BUILD_VERSION`), not from a flag: a label
@@ -714,7 +716,7 @@ identity: a redeploy replaces the **binary**, never the script.
 taskkill /F /IM summrise-console.exe
 copy /Y C:\SummriseConsole\summrise-console.exe.bak-<old> C:\SummriseConsole\summrise-console.exe
 C:\SummriseConsole\run-console.cmd
-curl http://127.0.0.1:19000/health   # the old version answers
+curl http://<console-host>:19000/health   # the old version answers
 ```
 
 ### Proving the standard MCP endpoint after a deploy
@@ -722,10 +724,11 @@ curl http://127.0.0.1:19000/health   # the old version answers
 The console binary carries the page and, for every registered device, the standard MCP endpoint
 `/mcp/<device-id>`. After a redeploy, prove all three without an AI client:
 
-1. `curl http://127.0.0.1:19000/health` — the version must be the one just built, and `devices` the
-   registry size.
-2. The page at `http://127.0.0.1:19000/`: sign in, open **Home → Connect a client** (or the account
-   menu) and use the **Tokens** section's **Create token**; it shows the endpoint and the header once.
+1. `curl http://<console-host>:19000/health` — the version must be the one just built, and `devices`
+   the registry size. The console binds `100.74.250.98:19000`; loopback is refused (`os error 10061`),
+   so use that bind address or the public console URL — never `127.0.0.1`.
+2. The page at `http://<console-host>:19000/` (or `https://console.saisi.online/`): sign in, open
+   **Home → Connect a client** (or the account menu) and use the **Tokens** section's **Create token**; it shows the endpoint and the header once.
    A session grant is the same call through `POST /grants`, not a page.
 3. The endpoint: use the card's header (or a grant minted through the loopback `/grants`) and send
    `initialize`, `tools/list` and one `tools/call`. The data directory's `audit.jsonl` records

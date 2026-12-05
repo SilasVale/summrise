@@ -34,7 +34,7 @@ The console has four global destinations and a workspace for the selected machin
 | **Machines** | The fleet list, machine selection and **Add a machine**. |
 | **Activity** | The record: every call, its sentence, its device and its result; a row opens the evidence behind it. |
 | **Access** | **Endpoint**, **Clients** and **Tokens** for connecting clients and managing their credentials. |
-| **Device** | The selected machine's workspace: **Overview** · Terminal · Screen · Files · Runs · **Tools** · Memory · Machine. **Tools** is the whole catalogue — built-in and plugin, grouped by capability — with the plugin list as a section of the same page. |
+| **Device** | The selected machine's workspace: **Overview** · Terminal · Screen · Files · Runs · **Tools** · Memory · Machine · **Events**. **Tools** is the whole catalogue — built-in and plugin, grouped by capability — with the plugin list as a section of the same page. |
 
 **Connect a client** is also a quick sheet with **Endpoint**, **Clients** and **Tokens**. It opens
 from Overview, Device and the account menu. The account menu holds the console version, the console
@@ -204,22 +204,24 @@ A release carries the installer, the app binary and the signed release document:
 | `release-<version>.json` | the signed document the updater verifies |
 | `SHA256SUMS` | checking what you downloaded |
 
-Since 2.0.0 the installer name includes the channel (e.g. `SummriseSetup-2.0.31-canary.exe`); older
-releases used the unqualified `SummriseSetup-<version>.exe`.
+Since 2.0.0 the installer name includes the channel; older releases used the unqualified
+`SummriseSetup-<version>.exe`. The version is whatever `release-canary.json` reports — at 2.0.42 the
+example asset is `SummriseSetup-2.0.42-canary.exe`.
 
 ```bat
 :: interactive, or silent into a chosen directory (/D= must be last and unquoted)
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
-:: verify
-curl http://127.0.0.1:18080/api/health
+:: verify — <port> is the value in <data>\device.port (18090 on published canary builds)
+curl http://127.0.0.1:<port>/api/health
 summrise-launch.exe --self-check C:\SummriseInstall --data C:\ProgramData\Summrise
 ```
 
 Defaults: install `%ProgramFiles%\Summrise`, data `%ProgramData%\Summrise`, service
-`SummriseLaunch`, port 18080 (canary builds published so far use 18090 so they can coexist with the
-pre-1.3 agent). Uninstall from Add/Remove Programs or `uninstall.exe /S`; it removes the service and
-asks about the data directory only when interactive.
+`SummriseLaunch`. **Port:** published canary devices listen on `127.0.0.1:18090` — read the live
+value from `<data>\device.port`. `18080` was the pre-1.3/legacy-installer default and is refused on
+those builds, where it would collide with the pre-1.3 agent. Uninstall from Add/Remove Programs or
+`uninstall.exe /S`; it removes the service and asks about the data directory only when interactive.
 
 A device updates itself once it is given a source, and never without a verified document:
 
@@ -238,10 +240,11 @@ The console's **Machines → Add a machine** mints a one-time code for this mach
 for 15 minutes) and prints the command. Either path spends that code once and writes `console.json`
 and `console-token.json` under the data directory. The running app builds its console link at boot.
 
-- **From the panel (a person at the machine).** Open `http://127.0.0.1:<port>/` on the device — 18080
-  for a stable install, 18090 for the canary builds published so far — and paste the console URL and
-  the code under **Console link → Enrol this machine**, then press **Enroll**. The page is served on
-  loopback only and carries a per-boot token the endpoint requires, so enrollment needs no command
+- **From the panel (a person at the machine).** Open `http://127.0.0.1:<port>/` on the device, where
+  `<port>` is the value in `<data>\device.port` (`18090` on the published canary builds; `18080` was
+  the legacy pre-1.3 default). In the panel go to **Machine → Machine details → Replace the console
+  link → Enrol this machine**, paste the console URL and the code there, then press **Enroll**. The
+  page is served on loopback only and carries a per-boot token the endpoint requires, so enrollment needs no command
   line and no login. Tick **Replace an existing enrollment** only to rotate this machine's token: the
   old token stops working. On a supervised install, the panel asks the launcher to restart the app
   and says so on the page.

@@ -10,7 +10,8 @@ headless unless someone asks to watch").
 **Scope of this document:** what ships today is the installer-bundled browser pack plus the single-process
 CDP path in [`browser.rs`](../../device/device/src/capabilities/browser.rs). The separate Rust broker /
 sidecar lifecycle work is **PENDING — not shipped** (see the last section). Do not plan operations around
-it yet.
+it yet. **Known defect in 2.0.42: managed pack delivery on a version transition fails; fixed only in
+post-tag 2.0.43 work** — see §3 (PB-1/PB-2).
 
 ## 1. Managed pack layout
 
@@ -50,10 +51,14 @@ The real makensis call passes the extracted directory as `-DBROWSER_SOURCE`.
 | Source zip | `https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8120.0/win64/chrome-headless-shell-win64.zip` |
 | SHA-256 | `1bdd1b02c008e69d8fdf013a2832fb0ff637a96f4b18e58f46a7ae07b28cc736` |
 
-**Size consequence:** budget **~+100 MB** on the setup. Measured on 0.3.254: 100,152,244 B with the
-pack versus ~6.8 MB without; about 326 MB installed. Chrome for Testing is Chrome-branded and used for
-the internal canary; a public distribution should substitute a redistributable Chromium build. The
-runtime contract does not change — a headless Chromium with CDP under `browser/current`.
+**Size consequence:** **historical (0.3.254)** figures: 100,152,244 B with the pack versus ~6.8 MB
+without; about 326 MB installed. **Current (2.0.42)** figures, from the
+[2.0.42 release notes](../release-notes-2026-12-05-2.0.42.md) and the published asset list: pack zip
+**129,166,143 B**, setup `SummriseSetup-2.0.42-canary.exe` **187,174,165 B**, pack executable
+**224,965,632 B** (~225 MB). Budget roughly +129 MB of zip / +225 MB of exe over a packless build.
+Chrome for Testing is Chrome-branded and used for the internal canary; a public distribution should
+substitute a redistributable Chromium build. The runtime contract does not change — a headless
+Chromium with CDP under `browser/current`.
 
 The P0 pack pipeline landed on `main` as `2094257e` (`build(installer): always carry the pinned
 headless-shell browser pack`); the local build/hash/unzip dry run and the fail-closed check are recorded
@@ -76,9 +81,11 @@ the installer is built.
 Run the channel-qualified setup as an administrator, for example:
 
 ```powershell
-SummriseSetup-0.3.254-canary.exe /S /D=C:\SummriseInstall
+SummriseSetup-2.0.42-canary.exe /S /D=C:\SummriseInstall
 ```
 
+The example names the current 2.0.42 canary asset; install whatever `release-canary.json` names
+when you run this. The 0.3.254 example in earlier revisions was historical.
 Every CI-built setup is the clean-machine story: the pack is already inside the installer's LZMA
 payload, so no separate browser download or system Chrome is required. Verify after install that
 `C:\SummriseInstall\browser\current\chrome-headless-shell.exe` exists and that the device answers
@@ -107,10 +114,17 @@ system browser (§4–§7). That is a developer's own-machine path, not a suppor
 
 ### Auto-update delivery of the pack
 
+> **Known defect in 2.0.42: managed pack delivery on a version transition fails; fixed only in
+> post-tag 2.0.43 work.** In the real 2.0.41→2.0.42 test on `DESKTOP-84T3LIN` the version changed but
+> the pack stayed missing and no delivery event was written. Do not expect a 2.0.42 device to heal a
+> missing pack after an update; restore the pack by hand or reinstall the pack-carrying setup. These
+> are PB-1 (delivery fails) and PB-2 (the failure is not durable in `<data>/events.jsonl`).
+
 The update payload itself is unchanged: it still carries only the signed device exe and sidecar. Since
 2.0.40 the **setup** bundles the pack, but a 2.0.37→2.0.40 **auto-update** only replaced exe/json, so
-`<install>\browser\current` never appeared and the device reported `browser_pack_missing`. The device
-now heals that state itself (option B, chosen over putting a 129 MB zip in every update payload):
+`<install>\browser\current` never appeared and the device reported `browser_pack_missing`. The
+staging-time check below (option B, chosen over putting a 129 MB zip in every update payload) is what
+2.0.42 runs — it is **not** sufficient on a version transition:
 
 1. After a release is verified and staged, the device checks `<install>/browser/current`. It hashes
    the installed executable and compares both size and SHA-256 with the pin. A match means
@@ -130,31 +144,35 @@ now heals that state itself (option B, chosen over putting a 129 MB zip in every
    staged/updated device executable is still installed, and the previous browser tree is preserved.
    An offline device with a correct pack is unaffected; an offline device with no pack keeps working
    with whatever system browser discovery finds (§4), and the reason says the download failed.
-5. **The swap is not the staging.** Staging's answer is only a snapshot: in the measured 2.0.42
-   transition the 23:09 check saw a correct pack (`Present`, no download), the pack was moved away
-   at 23:27, and the 23:32 launcher swap left the new version with no pack and no delivery event.
-   Since the post-swap fix, **every service start — the first one under a new version — re-runs the
-   same check once, unconditionally** (one exception: if `BrowserPackFetcher::new` cannot build the
-   transport client, the start logs that on stderr and no check runs). It is idempotent: a sha match is still `Present` with no
-   download; a missing or wrong pack is fetched and verified exactly as at staging. Staging's call
-   remains an early heal; the start call guarantees only that the delivery decision is re-checked
-   and audited, not that a pack is on disk. The task is a detached spawn, not awaited: an offline
-   device with a missing pack ends as `Missing`, and the event can appear minutes after the start.
+5. **2.0.43, not shipped in 2.0.42 — the post-swap / start-recheck.** Staging's answer is only a
+   snapshot: in the measured 2.0.42 transition the 23:09 check saw a correct pack (`Present`, no
+   download), the pack was moved away at 23:27, and the 23:32 launcher swap left the new version with
+   no pack and no delivery event. **In 2.0.42 there is no re-check after the swap.** The post-tag
+   (2.0.43) work adds: **every service start — the first one under a new version — re-runs the same
+   check once, unconditionally** (one exception: if `BrowserPackFetcher::new` cannot build the
+   transport client, the start logs that on stderr and no check runs). It is idempotent: a sha match
+   is still `Present` with no download; a missing or wrong pack is fetched and verified exactly as at
+   staging. Staging's call remains an early heal; the 2.0.43 start call guarantees only that the
+   delivery decision is re-checked and audited, not that a pack is on disk. The task is a detached
+   spawn, not awaited: an offline device with a missing pack ends as `Missing`, and the event can
+   appear minutes after the start. **None of this paragraph describes shipping 2.0.42 behavior.**
 
-Each audited attempt appends one `browser_pack.delivery` row to `<data>/events.jsonl` (inside the
-same tail the panel shows; an append failure is logged on stderr and does not stop the check), for
-example:
+**2.0.43, not shipped in 2.0.42:** each audited attempt appends one `browser_pack.delivery` row to
+`<data>/events.jsonl` (inside the same tail the panel shows; an append failure is logged on stderr
+and does not stop the check), for example:
 
 ```json
 {"event":"browser_pack.delivery","ts_ms":1796...,"version":"2.0.43","pack_version":"158.0.8120.0","exe_sha256":"b61a280f...","outcome":"installed","reason":null,"reason_kind":"none","run_id":null}
 ```
 
 `outcome` is `present`, `installed` or `missing`; a `Missing(<reason>)` is persisted in `reason`
-with `reason_kind: "pack_delivery"`, never only on service stderr. The stderr line
-`summrise-device: managed browser pack: ...` remains as a supplementary diagnostic. This is **not** a
-`/api/health` field (§5); it is an update-path audit row.
+with `reason_kind: "pack_delivery"`, never only on service stderr. **Known defect PB-2 in 2.0.42:**
+no `browser_pack.delivery` row is written at all, so the failure is invisible in
+`<data>/events.jsonl`; on 2.0.42 the `summrise-device: managed browser pack: ...` stderr line is the
+only trace. This is **not** a `/api/health` field (§5); it is an update-path audit row.
 
-**Verification of a real transition** must assert all three, not just the version: (i) `current.txt`
+**Verification of a real transition (2.0.43, not shipped in 2.0.42)** must assert all three, not just
+the version: (i) `current.txt`
 and `previous.txt` show the new and old versions; (ii) `<install>\browser\current\chrome-headless-shell.exe`
 exists and its SHA-256 equals the pinned `exe_sha256`; (iii) `events.jsonl` has a `browser_pack.delivery`
 row for the new `version` whose `ts_ms` is not earlier than `state.json`'s `service.startedAt`
@@ -162,7 +180,9 @@ row for the new `version` whose `ts_ms` is not earlier than `state.json`'s `serv
 `b61a280fd7c690eb5d1d7f28bde3473ea1286c4657e96c5696aabafda94be665`; and **no** `missing` row for
 that version at or after that start. A `browser_pack_missing` observation is an `ApiError` code
 from a `browser.*` call ([`broker.rs`](../../device/device/src/browse/broker.rs)), not a numeric
-field named `browser_pack_missing=1`. Missing any one assertion is a FAIL.
+field named `browser_pack_missing=1`. Missing any one assertion is a FAIL. **On 2.0.42 this
+verification FAILS:** the version changes but the pack stays missing (PB-1) and no
+`browser_pack.delivery` row exists (PB-2).
 
 Operating constraints: the write stays under the install root, so it needs the same ACL as exe
 staging — no elevation, no user profile, no registry. Peak transient disk use is the pinned 129 MB
@@ -171,7 +191,8 @@ fail-closed write error with the old tree intact. `UpdateConfig::deliver_browser
 fetch so explicit-key/mock update paths do not contact the pack host; the device's production paths
 enable it.
 
-**Hidden costs of the start re-check.** `browser_pack_matches` reads the whole ~225 MB pinned
+**Hidden costs of the 2.0.43 start re-check (not shipped in 2.0.42).**
+`browser_pack_matches` reads the whole ~225 MB pinned
 executable and hashes it on every start ([`update.rs`](../../device/device/src/update.rs)), occupying
 one runtime worker for seconds. With an intact pack there is zero network traffic. With a missing
 pack the detached task may spend up to the 10-minute `DEFAULT_TOTAL_TIMEOUT` (10 s connect) fetching;
@@ -230,10 +251,13 @@ operator's session and falls back to headless if the helper cannot start it. The
 
 ## 5. Health and failure classes
 
-There is no browser-specific block in `/api/health` in the shipped build: health answers `ok` for the
-device process even when a browser call will fail. Diagnose a browse failure by making a browser tool
-call (e.g. `browser.open`) and reading the typed error that comes back; the tool's error text is the
-rendered `BrowserError` from [`browser.rs`](../../device/device/src/capabilities/browser.rs).
+The shipped 2.0.42 build **does** have a minimal `browse` block in `/api/health`:
+`{"browse":{"mode":"off","state":"off","pid":null,"rss_mb":null,"contexts":0,"pages":0,"last_error":null}}`
+— the fields are null/zero when the broker is off. It reports the capability surface, not success:
+health still answers `ok` for the device process even when a browser call will fail. The full
+sidecar/context/takeover surface is **PENDING** (§7). Diagnose a browse failure by making a browser
+tool call (e.g. `browser.open`) and reading the typed error that comes back; the tool's error text is
+the rendered `BrowserError` from [`browser.rs`](../../device/device/src/capabilities/browser.rs).
 
 | Class | What it means | Error text |
 |---|---|---|
@@ -280,8 +304,10 @@ this document does not claim operational support for it:
   session its own `BrowserContext` on one long-lived headless shell, with idle (60 s) and hard (15 min)
   deadlines, a 1 GB OS-enforced limit (Windows Job Object / Linux cgroup v2), one crash restart, and a
   per-boot loopback token (`SUMMRISE_BROWSE_BROKER` / `SUMMRISE_BROWSE_TOKEN`).
-* A `browse` block on `/api/health` (`state`, `pid`, `rss_mb`, `contexts`, `pages`, `last_error`) and
-  `browser_pack_missing` / `browse_*` journal diagnostics.
+* The **full** browse surface beyond the shipped minimal block: live `state`, `pid`, `rss_mb`,
+  `contexts`, `pages`, `last_error` values (`/api/health` ships null/zero values when the broker is
+  off), plus `browser_pack_missing` / `browse_*` journal diagnostics and sidecar-owned context
+  takeover.
 * Layered routing (`browse.fetch` / `browse.read` / session tools / `browse.attach`) with a11y snapshots
   as the default response.
 
