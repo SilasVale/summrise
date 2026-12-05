@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline fixture tests for the release finalizer's write order and receipts."""
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 import tempfile
@@ -26,6 +27,10 @@ class ReleaseFixture:
         self.pointer_mismatch = False
         self.promote_error = False
         self.snapshot_main_sha = None
+        self.stage_error = None
+        self.download_error = None
+        self.download_calls = 0
+        self.stage_calls = 0
         self.pointer = root / 'pointer.json'
         self.pointer.write_bytes(b'previous pointer')
         self.artifact_root = root / 'mirror'
@@ -91,7 +96,10 @@ class ReleaseFixture:
                         'prerelease': self.published, 'assets': config['expected_assets']},
         }
 
-    def download_asset(self, ident, size):
+    def download_asset(self, ident, size, transport=None):
+        self.download_calls += 1
+        if self.download_error is not None:
+            raise self.download_error
         return self.files[self.config['expected_assets'][ident - 1]['name']]
 
     def publish(self, config):
@@ -102,7 +110,7 @@ class ReleaseFixture:
     def public_asset(self, url, size, name=None, assets=None, expected_sha=None, sources=None):
         if not self.published:
             raise AssertionError('anonymous download attempted before publication')
-        name = url.removeprefix(self.config['proof_base'] + '/')
+        name = name or url.removeprefix(self.config['proof_base'] + '/')
         raw = self.files[name]
         if sources is not None:
             sources[name] = {'endpoint': 'web', 'asset_id': None,
@@ -117,7 +125,10 @@ class ReleaseFixture:
         return {file.name: finalizer.pin(file) for file in bundle.iterdir()}
 
     def stage_verified(self, bundle, **kwargs):
+        self.stage_calls += 1
         self.events.append(('stage', bundle.name))
+        if self.stage_error is not None:
+            raise self.stage_error
         files = {}
         for source in bundle.iterdir():
             target = self.artifact_root / source.name
@@ -482,6 +493,119 @@ class PublicAssetFallbackTests(unittest.TestCase):
         authed = [c for c in self.transport.calls if 'Authorization' in c['headers']]
         self.assertEqual(len(authed), 1)
         self.assertEqual(authed[0]['url'], self.API_URL)
+# Rebase resolution: the source line's finalizer self-tests were an older, shorter suite. Keep the
+# richer precheck/fallback tests already on this line and add the proven-revision cases the source
+# commit uniquely contributes: signature defaults, refusal paths, destination-exists and adapter pin.
+class ProvenRevisionTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.fixture = ReleaseFixture(Path(scratch.name).resolve())
+
+    def test_run_exposes_four_proven_defaults(self):
+        parameters = list(inspect.signature(finalizer.run).parameters.values())
+        self.assertEqual([p.name for p in parameters[-4:]],
+                         ['execute', 'phase', 'transport', 'skip_authority_precheck'])
+        self.assertEqual([p.default for p in parameters[-4:]],
+                         [False, 'finalize', finalizer.http_transport, False])
+
+    def test_stale_live_authority_refuses_before_any_download(self):
+        f = self.fixture
+        f.config['authority'] = {
+            'main_sha': 'a' * 40, 'tag_sha': 'a' * 40,
+            'draft_target_commitish': 'a' * 40,
+        }
+        f.snapshot_main_sha = 'c' * 40
+        with self.assertRaisesRegex(finalizer.Refusal, 'refusing before any asset download'):
+            f.run()
+        self.assertEqual(f.download_calls, 0)
+        self.assertNotIn(('publish',), f.events)
+        self.assertIs(f.receipt('failure')['no_old_files_deleted'], True)
+
+    def test_public_asset_falls_back_to_api_only_on_transport_refusal(self):
+        raw = b'inventory bytes'
+        expected_sha = finalizer.sha(raw)
+        assets = [{'id': 7, 'name': 'inventory.json', 'size': len(raw), 'state': 'uploaded'}]
+
+        class Transport:
+            def __init__(self, fail_web):
+                self.fail_web = fail_web
+                self.urls = []
+
+            def __call__(self, method, url, headers, body, limit):
+                self.urls.append(url)
+                if self.fail_web and 'api.github.com' not in url:
+                    raise finalizer.TransportRefusal('web endpoint unreachable')
+                return 200, {}, raw
+
+        fallback = Transport(fail_web=True)
+        api = finalizer.GitHubAPI('fixture/release', 'token', transport=fallback)
+        sources = {}
+        out = api.public_asset('https://proof.example/inventory.json', len(raw),
+                               'inventory.json', assets, expected_sha, sources)
+        self.assertEqual(out, raw)
+        self.assertEqual(sources['inventory.json']['endpoint'], 'api')
+        self.assertEqual(sources['inventory.json']['asset_id'], 7)
+        self.assertTrue(any('api.github.com' in url for url in fallback.urls))
+
+        direct = Transport(fail_web=False)
+        api = finalizer.GitHubAPI('fixture/release', 'token', transport=direct)
+        sources = {}
+        self.assertEqual(api.public_asset('https://proof.example/inventory.json', len(raw),
+                                          'inventory.json', assets, expected_sha, sources), raw)
+        self.assertEqual(sources['inventory.json']['endpoint'], 'web')
+        self.assertFalse(any('api.github.com' in url for url in direct.urls))
+
+    def test_public_asset_does_not_fall_back_on_plain_refusal(self):
+        class PlainRefusalTransport:
+            def __call__(self, method, url, headers, body, limit):
+                raise finalizer.Refusal('plain refusal, not a transport failure')
+
+        api = finalizer.GitHubAPI('fixture/release', 'token', transport=PlainRefusalTransport())
+        with self.assertRaisesRegex(finalizer.Refusal, 'plain refusal, not a transport failure'):
+            api.public_asset('https://proof.example/inventory.json', 4, 'inventory.json',
+                             [{'id': 7, 'name': 'inventory.json', 'size': 4, 'state': 'uploaded'}],
+                             '0' * 64, {})
+
+    def test_refusal_stops_phase_without_retry_or_resume(self):
+        f = self.fixture
+        f.download_error = finalizer.Refusal('download refused by fixture')
+        with self.assertRaisesRegex(finalizer.Refusal, 'download refused by fixture'):
+            f.run()
+        self.assertEqual(f.download_calls, 1)
+        self.assertEqual(f.stage_calls, 0)
+        self.assertNotIn(('publish',), f.events)
+        failure = f.receipt('failure')
+        self.assertEqual(failure['state'], 'STOPPED')
+        self.assertIs(failure['no_old_files_deleted'], True)
+        self.assertEqual(f.pointer.read_bytes(), b'previous pointer')
+
+    def test_destination_exists_stops_without_deleting_or_retrying(self):
+        f = self.fixture
+        existing = f.artifact_root / 'v2.0.987' / 'canary'
+        existing.mkdir(parents=True)
+        marker = existing / 'keep-me'
+        marker.write_bytes(b'preexisting')
+        f.stage_error = finalizer.Refusal('DESTINATION_EXISTS: ' + str(existing))
+        with self.assertRaisesRegex(finalizer.Refusal, 'DESTINATION_EXISTS'):
+            f.run()
+        self.assertEqual(f.stage_calls, 1)
+        self.assertEqual(marker.read_bytes(), b'preexisting')
+        self.assertTrue(existing.is_dir())
+        self.assertIs(f.receipt('failure')['no_old_files_deleted'], True)
+        self.assertNotIn(('publish',), f.events)
+
+    def test_frozen_adapter_hashes_then_moves_without_delete(self):
+        adapter = finalizer.E / 'native-artifact-static-delivery' / 'mirror_adapter.py'
+        self.assertEqual(finalizer.sha(adapter.read_bytes()), finalizer.FROZEN_ADAPTER_SHA)
+        source = adapter.read_text()
+        self.assertIn('RENAME_NOREPLACE', source)
+        self.assertLess(source.index('require(not target.exists()'),
+                        source.index('atomic_new(staged, target, identity)'))
+        self.assertLess(source.index('COPY_HASH'),
+                        source.index('atomic_new(staged, target, identity)'))
+        self.assertNotIn('shutil.rmtree', source)
+        self.assertNotIn('target.unlink', source)
 
 
 if __name__ == '__main__':
