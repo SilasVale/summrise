@@ -18,6 +18,21 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.43 (2026-12-05) — PUBLISHED (canary / pre-release)
+
+A canary (pre-release) built from frozen main at `0a91d5eff2dc08e70df9a77af8e6d291b52a39ed`, the console contrast gate fix; CI run `47523668166` was green on that exact commit. It carries the four fixes queued after 2.0.42: the post-swap fix for managed browser-pack delivery on version updates, the M1-T4 frame publisher with its hot-spin fix, the xterm v5 `setOption` re-theme fix, and the panel Overview/IA cleanup. **Terminology:** as in 2.0.42, "AI Ops" in docs and release notes is the panel's Ops + Timeline views; `SUMMRISE_OPS_STREAM` is default off and this record does not claim runtime enablement. This is a **canary / pre-release** on the `canary` channel; **the console and both reachable devices were rolled forward to 2.0.43** (console `2.0.43` verified via `/health` and the page meta; `DESKTOP-9VH92BJ` and `DESKTOP-84T3LIN` at `2.0.43` with the three install assertions; `DESKTOP-CPH4KB2` was offline and was not upgraded). The published bilingual summary and facts are in the
+[2.0.43 canary release notes](release-notes-2026-12-05-2.0.43-canary.md).
+
+| item | value |
+|---|---|
+| source / tag | frozen `main` `0a91d5eff2dc08e70df9a77af8e6d291b52a39ed` (console contrast gate fix); annotated `v2.0.43` tag created with `-a`, **not signed**, pushed through the relay (`* [new tag] v2.0.43 -> v2.0.43`); commit verification `verified=false` |
+| CI / installer | `47523668166` (attempt 1 success, 5/5 jobs green on `0a91d5ef…`) / `47524862060` (installer success) |
+| draft / release | `470354487`, 16 assets; published `2026-12-05T15:35:06Z` as a pre-release/canary; setup sha `41c367ec…`; device exe `6e097a8f…`; console exe `27c67e4e…` |
+| finalize | one draft then one finalize → `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true` (evidence `evidence-2.0.43/release-final-4_c3kjma/result.json`); the frozen finalizer ran unmodified (`finalize-release.py` sha256 `f60e3d2e…`, config `7ab14a97…`) under a transport-injection wrapper against a one-time prefetch cache whose 16 assets (225,391,419 B) were each sha256-verified against the draft's GitHub digests; the cache-backed transport is disclosed in the round-12 ledger, and the published bytes were independently re-verified over public HTTPS from a Windows device |
+| public pointer | `2.0.43`, 605 B, sha256 `654e35483b344e1ef7c3340ce13095548d68215648ddc9968a1ee708c95ff32d` (previous 2.0.42 `4b25fdc6…`), channel `canary`, `min_version` `0.1.0`; release-body API digests match all 16 assets |
+| deployment / verdict | console `2.0.43` deployed on `DESKTOP-9VH92BJ` (`.bak-2.0.42` rollback copy retained) and public `/health` + page meta read `2.0.43`; `DESKTOP-9VH92BJ` and `DESKTOP-84T3LIN` upgraded to `2.0.43` (current/previous `2.0.43`/`2.0.42`, service running, device exe sha256 `6e097a8f…`); `DESKTOP-CPH4KB2` offline and not upgraded. Post-release `verify-release --version 2.0.43`: **41 PASS / 0 FAIL**; release-body known limits retained (Windows cross-target compile unavailable on this Linux host, local-only `panel_browser_api::*` failures, M1 frame-channel measured evidence absent from the v13.2 pack) |
+| post-tag backlog | none claimed for this canary; the four items queued in the 2.0.42 record — pack post-swap fix, M1-T4 frame publisher + hot-spin fix, xterm v5 `setOption` fix, panel Overview/IA cleanup — are the fixes carried in this release body |
+
 ## Release 2.0.42 (2026-12-05) — PUBLISHED
 
 The first release whose tag tree carries M0 T1–T6 (AI-Ops event / timeline / typed cards / panel
