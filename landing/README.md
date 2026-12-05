@@ -16,7 +16,7 @@ a check that runs where the other end runs — is `check.mjs`, wired into `ci.ym
 ```
 public/
   index.html          the page: English in the markup, so it renders without JavaScript
-  assets/site.0cac9e4dbd.css     the stylesheet; light and dark tokens match device/ui
+  assets/site.b0bf89190f.css     the stylesheet; light and dark tokens match device/ui
   assets/site.c05990a2de.js      language switch, newest-release lookup, per-file size/version, sticky nav
   assets/lang-zh.fecb6ed977.js   the Chinese strings, one dictionary
   assets/console-home.47f21fcaba.png       the console's Home, captured from the live console, labelled sample data

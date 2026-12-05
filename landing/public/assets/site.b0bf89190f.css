@@ -55,6 +55,13 @@ a:hover { text-decoration-thickness: 2px; }
 button { font: inherit; }
 img, svg, picture { display: block; max-width: 100%; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+/* Touch floor: every real control is at least 44px in both axes, at every width.
+   The layout gate only sweeps taps at <=768px; this keeps the 40px floor on
+   desktop too. min-* is ignored on non-replaced inline links, so prose links
+   keep their flow. Component rules already use 44px: this is a guard, not a
+   visual change. */
+a[href], button, [role="button"], input:not([type="hidden"]), select, textarea, summary,
+[role="tab"], [role="link"] { min-width: 44px; min-height: 44px; }
 .skip { position: absolute; left: -9999px; top: 12px; z-index: 30; display: inline-flex; align-items: center; min-height: 44px; padding: 12px 18px; color: var(--on-accent); background: var(--ink); border-radius: 8px; }
 .skip:focus { left: 16px; }
 .measure { width: min(1080px, calc(100% - 64px)); margin-inline: auto; }

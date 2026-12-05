@@ -507,7 +507,7 @@ async function browserGate() {
       }
       if (url.origin !== origin) { external.push(url.href); await route.abort("blockedbyclient"); return; }
       const pathname = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-      const types = { "index.html": "text/html", "assets/site.0cac9e4dbd.css": "text/css", "assets/site.c05990a2de.js": "application/javascript", "assets/lang-zh.fecb6ed977.js": "application/javascript", "assets/favicon.743ebf7365.svg": "image/svg+xml", "assets/console-home.47f21fcaba.png": "image/png" };
+      const types = { "index.html": "text/html", "assets/site.b0bf89190f.css": "text/css", "assets/site.c05990a2de.js": "application/javascript", "assets/lang-zh.fecb6ed977.js": "application/javascript", "assets/favicon.743ebf7365.svg": "image/svg+xml", "assets/console-home.47f21fcaba.png": "image/png" };
       if (!types[pathname]) { unknown.push(url.href); await route.fulfill({ status: 404, body: "Local fixture: unknown request" }); return; }
       if (missingScreenshot && pathname === "assets/console-home.47f21fcaba.png") { await route.fulfill({ status: 404, body: "Local fixture: asset unavailable" }); return; }
       await route.fulfill({ status: 200, contentType: types[pathname], body: readFileSync(fileURLToPath(new URL(pathname, publicDir))) });
