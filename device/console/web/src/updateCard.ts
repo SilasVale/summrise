@@ -140,7 +140,7 @@ export function updateRows(
     }
     rows.push({
       key: "verdict",
-      label: "Verdict",
+      label: "Result",
       text:
         `${verdict.outcome} · ` +
         (startedLine(update, { startedAtMs, shownVersion: device.version, nowMs }) ?? detail)

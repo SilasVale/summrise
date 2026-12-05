@@ -1,3 +1,5 @@
+// ux-interaction-a11y.md F3: exactly one aria-current (page/true) marker per document; selection uses aria-pressed/expanded.
+// Copy expectation updated per ux-copy-audit.md #3, #9, #18; ux-audit-console.md P2.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -488,7 +490,7 @@ async function openOverview() {
   // named for the machine it opens, like the fleet row and the picker.
   fireEvent.click(within(summary).getByRole("button", { name: /^Open / }));
   expect(
-    await screen.findByRole("heading", { name: "Overview", level: 2 })
+    await screen.findByRole("heading", { name: "At a glance", level: 2 })
   ).toBeInTheDocument();
   await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
 }
@@ -742,7 +744,7 @@ describe("App", () => {
 
     await waitFor(() => expect(window.location.hash).toBe("#device/overview"));
     expect(
-      await screen.findByRole("heading", { name: "Overview", level: 2 })
+      await screen.findByRole("heading", { name: "At a glance", level: 2 })
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
   });
@@ -959,7 +961,7 @@ describe("App", () => {
     // The row the window carried is still the record.
     expect(await screen.findByText("Read a file")).toBeInTheDocument();
     // And the header invents nothing in the day's place.
-    expect(screen.queryByText(/^Today:/)).toBeNull();
+    expect(screen.queryByText(/^Today \(00:00–now\):/)).toBeNull();
   });
 
   it("keeps a successfully read window after a failed reread when the day never answered", async () => {
@@ -970,7 +972,7 @@ describe("App", () => {
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     expect(await screen.findByText("Read the preserved window")).toBeInTheDocument();
-    expect(screen.queryByText(/^Today:/)).toBeNull();
+    expect(screen.queryByText(/^Today \(00:00–now\):/)).toBeNull();
 
     // The same scope already has rows. Losing its next read cannot turn that successful window
     // into a live-only record merely because its optional day count has never been available.
@@ -984,7 +986,7 @@ describe("App", () => {
     expect(failure.closest(".notice")).toHaveTextContent("the rows below are the last read");
     expect(screen.queryByText(/this timeline shows only calls that arrive live/)).toBeNull();
     expect(screen.getByText("Read the preserved window")).toBeInTheDocument();
-    expect(screen.queryByText(/^Today:/)).toBeNull();
+    expect(screen.queryByText(/^Today \(00:00–now\):/)).toBeNull();
     expect(screen.getByText("3 lines were dropped while this tab was behind; rereading")).toBeInTheDocument();
   });
 
@@ -999,7 +1001,7 @@ describe("App", () => {
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     expect(await screen.findByText("Read the previous session's notes")).toBeInTheDocument();
-    expect(document.querySelector(".activity-today")).toHaveTextContent("Today: 2 client calls.");
+    expect(document.querySelector(".activity-today")).toHaveTextContent("Today (00:00–now): 2 client calls.");
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     expect(screen.getByRole("button", { name: /^Resume/ })).toBeInTheDocument();
 
@@ -1027,8 +1029,8 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
     expect(await screen.findByText("Read the current session's notes")).toBeInTheDocument();
     expect(screen.queryByText("Read the previous session's notes")).toBeNull();
-    expect(document.querySelector(".activity-today")).toHaveTextContent("Today: 7 client calls.");
-    expect(screen.queryByText(/Paused — the stream is still running/)).toBeNull();
+    expect(document.querySelector(".activity-today")).toHaveTextContent("Today (00:00–now): 7 client calls.");
+    expect(screen.queryByText(/View paused — the stream is still running/)).toBeNull();
   });
 
   describe("authenticated Activity ownership", () => {
@@ -1174,7 +1176,7 @@ describe("App", () => {
       expect(screen.queryByRole("button", { name: /^Resume/ })).toBeNull();
       expect(await screen.findByText("Accepted replacement row")).toBeInTheDocument();
       expect(screen.queryByText("Previous credential frozen row")).toBeNull();
-      expect(document.querySelector(".activity-today")).toHaveTextContent("Today: 7 client calls.");
+      expect(document.querySelector(".activity-today")).toHaveTextContent("Today (00:00–now): 7 client calls.");
       expect(oldSource.closed).toBe(true);
       expect(TestEventSource.instances).toHaveLength(2);
     });
@@ -1286,7 +1288,7 @@ describe("App", () => {
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 
-    const dayLine = await screen.findByText("Today: 2 client calls.");
+    const dayLine = await screen.findByText("Today (00:00–now): 2 client calls.");
     const day = dayLine.closest(".activity-today");
     expect(day?.getAttribute("data-interval-kind")).toBe("day");
     expect(Number(day?.getAttribute("data-interval-from"))).toBe(midnight.getTime());
@@ -1380,7 +1382,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 
     const sentence =
-      "Today: 2 client calls, 1 failed — 1 console failure; 2 unattributed (1 failed).";
+      "Today (00:00–now): 2 client calls, 1 failed — 1 console failure; 2 unattributed (1 failed).";
     expect(await screen.findByText(sentence)).toBeInTheDocument();
 
     // Activity is the audit: every caller is drawn by default, and the hub's console-reads fold is
@@ -1395,7 +1397,7 @@ describe("App", () => {
     // from `midnight + 10 s` to `midnight + 60 s`, so the sentence says where the read begins — the
     // fact that reconciles a window's count with the day's when the two disagree.
     expect(
-      screen.getByText(/2 client calls in this window · from .+, spanning 50 s/)
+      screen.getByText(/2 client calls in the loaded window · from .+, spanning 50 s/)
     ).toBeInTheDocument();
 
     // The control draws the client subset; the header stays the day's sentence. Its own count says
@@ -1453,7 +1455,7 @@ describe("App", () => {
     await bootAndSignIn();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 
-    expect(await screen.findByText("Today: 10 client calls, 1 failed.")).toBeInTheDocument();
+    expect(await screen.findByText("Today (00:00–now): 10 client calls, 1 failed.")).toBeInTheDocument();
     // The window still holds three rows; the header's ten is the day, and the cap sentence (absent
     // here because the window is not cut) remains the only place a window count is named.
     await waitFor(() => expect(document.querySelectorAll(".timeline-row")).toHaveLength(3));
@@ -1477,7 +1479,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 
     expect(
-      await screen.findByText("Today: 649 client calls, 74 failed — 2 console failures.")
+      await screen.findByText("Today (00:00–now): 649 client calls, 74 failed — 2 console failures.")
     ).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -1505,7 +1507,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 
     expect(
-      await screen.findByText("Today: 10 client calls, 1 failed · since 03:12.")
+      await screen.findByText("Today (00:00–now): 10 client calls, 1 failed · since 03:12.")
     ).toBeInTheDocument();
   });
 
@@ -1734,7 +1736,7 @@ describe("App", () => {
 
     expect(
       await screen.findByText(
-        "Today: 3 client calls, 3 failed — 2 console failures; 41 poll failures."
+        "Today (00:00–now): 3 client calls, 3 failed — 2 console failures; 41 poll failures."
       )
     ).toBeInTheDocument();
 
@@ -1785,6 +1787,8 @@ describe("App", () => {
       { name: "Overview" }
     );
     expect(railHome).toHaveAttribute("aria-current", "page");
+    // ux-interaction-a11y.md F3: exactly one current-page marker in the rendered shell.
+    expect(document.querySelectorAll('[aria-current="page"],[aria-current="true"]')).toHaveLength(1);
     expect(heading.textContent).toBe("Overview");
     await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
     expect(document.title).toBe(`${heading.textContent} · Summrise console`);
@@ -2210,7 +2214,7 @@ describe("App", () => {
     // The day sentence adds both machines' direct calls and keeps the plural.
     await waitFor(() =>
       expect(document.querySelector(".activity-today")).toHaveTextContent(
-        "Today: 3 client calls — 3 straight to the machines."
+        "Today (00:00–now): 3 client calls — 3 straight to the machines."
       )
     );
   });
@@ -2314,7 +2318,7 @@ describe("App", () => {
     // and the footer says whose record is missing and why.
     await waitFor(() =>
       expect(document.querySelector(".activity-today")).toHaveTextContent(
-        "Today: 2 client calls, 1 failed — at least 2 straight to the machines (1 failed)."
+        "Today (00:00–now): 2 client calls, 1 failed — at least 2 straight to the machines (1 failed)."
       )
     );
     await waitFor(() =>
@@ -2371,7 +2375,7 @@ describe("App", () => {
     // failures: the sentence is the machine's day, the clause says which share it never proxied.
     await waitFor(() =>
       expect(document.querySelector(".activity-today")).toHaveTextContent(
-        "Today: 3 client calls, 1 failed — 2 straight to this machine (1 failed)."
+        "Today (00:00–now): 3 client calls, 1 failed — 2 straight to this machine (1 failed)."
       )
     );
     // The day's own number and the machine's day are one sentence, not two numbers.
@@ -2391,7 +2395,7 @@ describe("App", () => {
     await screen.findByRole("heading", { name: "Activity", level: 1 });
 
     await waitFor(() =>
-      expect(document.querySelector(".activity-today")).toHaveTextContent("Today: 1 client call.")
+      expect(document.querySelector(".activity-today")).toHaveTextContent("Today (00:00–now): 1 client call.")
     );
     await waitFor(() =>
       expect(document.querySelector(".activity-direct")).toHaveTextContent(
@@ -2443,7 +2447,7 @@ describe("App", () => {
     await screen.findByRole("heading", { name: "Activity", level: 1 });
     await waitFor(() =>
       expect(document.querySelector(".activity-today")).toHaveTextContent(
-        "Today: 2 client calls — 1 straight to this machine."
+        "Today (00:00–now): 2 client calls — 1 straight to this machine."
       )
     );
 
@@ -2452,7 +2456,7 @@ describe("App", () => {
     selectDevice("attic");
     await waitFor(() =>
       expect(document.querySelector(".activity-today")).toHaveTextContent(
-        "Today: 2 client calls — 1 straight to this machine."
+        "Today (00:00–now): 2 client calls — 1 straight to this machine."
       )
     );
     expect(screen.queryByText(/9 straight to this machine/)).toBeNull();
@@ -2938,7 +2942,7 @@ describe("App", () => {
     expect(summary).not.toHaveTextContent("Running");
     const card = screen.getByRole("article", { name: "workshop" });
     expect(card).toHaveClass("is-current");
-    expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-current", "true");
+    expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-pressed", "true");
     // One rail item, one title: the selection does not rename the destination.
     await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
     expect(screen.getByLabelText("Machine: workshop")).toBeInTheDocument();
@@ -3434,7 +3438,7 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     // The subheading says the page is paused, not that it is still following the stream.
-    expect(screen.getByText(/Paused — the stream is still running/)).toBeInTheDocument();
+    expect(screen.getByText(/View paused — the stream is still running/)).toBeInTheDocument();
 
     // One call arrives after the freeze. Its console clock is the fact the count reads, and it is
     // strictly after the moment of pausing (the two events can land in the same millisecond).
@@ -3754,7 +3758,7 @@ describe("App", () => {
     // sentence is still there — as the atom's `aria-label` — so both the machine and a person still read it, and
     // the page now reserves the shape of the three rows that are about to arrive instead of drawing one line.
     expect(screen.getByLabelText("Reading the machine list")).toBeInTheDocument();
-    expect(screen.queryByText(/No devices are enrolled yet/)).toBeNull();
+    expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
 
     await act(async () => {
       answer.resolve([workshop]);

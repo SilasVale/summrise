@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #12; ux-audit-console.md P1.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLine, Device, LiveTool } from "./api";
@@ -161,7 +162,7 @@ describe("Device overview — the machine's live page", () => {
     // The Device shell owns the destination's one h1 ("Overview"); this page names the machine
     // it is about and states its status.
     expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Overview", level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "At a glance", level: 2 })).toBeInTheDocument();
     expect(await screen.findByText("online")).toBeInTheDocument();
     // The console's build belongs to the Account menu; the subtitle says what the machine is.
     expect(screen.queryByText(/console v/)).toBeNull();
@@ -196,7 +197,7 @@ describe("Device overview — the machine's live page", () => {
 
     const head = document.querySelector(".overview-head");
     if (!(head instanceof HTMLElement)) throw new Error("the machine head is not on the page");
-    const name = screen.getByRole("heading", { name: "Overview", level: 2 });
+    const name = screen.getByRole("heading", { name: "At a glance", level: 2 });
     const line = within(head).getByText("started 1d 1h ago (updated 12m ago)");
     expect(line).toHaveAttribute("title", exactMoment(startedAt));
     // The name is read first: the line follows it in the document, not the other way round.
@@ -1048,7 +1049,7 @@ describe("Device overview — the machine's live page", () => {
     expect(document.querySelectorAll(".timeline-row")).toHaveLength(0);
   });
 
-  it("draws no Unattributed chip", async () => {
+  it("draws no Not recorded chip", async () => {
     draw({ audit: [
       ...Array.from({ length: 3 }, (_, index) =>
         call({ ts_ms: Date.now() - index * 1_000, caller: "client", tool: `client.${index}` })
@@ -1059,7 +1060,7 @@ describe("Device overview — the machine's live page", () => {
     ] });
 
     expect(await screen.findByText(/^Today 3 client calls/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Unattributed/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Not recorded/ })).toBeNull();
     expect(document.querySelectorAll(".timeline-row")).toHaveLength(0);
   });
 

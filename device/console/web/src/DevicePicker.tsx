@@ -73,7 +73,7 @@ export function DevicePicker({
     // then what to do (the sentence), at the atom's gap u2014 which is what the card's 16 px was always waiting for.
     return (
       <div className="picker-empty">
-        <h2 className="picker-empty-title">No devices are enrolled yet</h2>
+        <h2 className="picker-empty-title">No machines are enrolled yet</h2>
         <p className="hint">Add one from Home, and it appears here with its own address and version.</p>
       </div>
     );

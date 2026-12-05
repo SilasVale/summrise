@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #6 (one noun: call).
 import { describe, expect, it } from "vitest";
 import {
   capActivity,
@@ -270,7 +271,7 @@ describe("the hub's window sentence", () => {
       )
     ).toBe(
       "Showing the newest 993 lines of 1040 fetched from workshop (47 repeats not drawn); " +
-        "older ones are not on this page. 44 of the 993 lines match the filters."
+        "older ones are not on this page. 44 of the 993 calls match the filters."
     );
   });
 
@@ -287,7 +288,7 @@ describe("the hub's window sentence", () => {
       capSentence(1000, null, "capped", null, { matched: 0, drawn: 29 })
     ).toBe(
       "Showing the newest 1000 lines; older ones are not on this page. " +
-        "0 of the 29 lines match the filters."
+        "0 of the 29 calls match the filters."
     );
   });
 });

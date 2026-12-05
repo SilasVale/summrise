@@ -184,7 +184,7 @@ export function activityCounts(lines: readonly AuditLine[], now = Date.now()): A
  */
 function activitySentenceBody(counts: ActivityCounts, direct: DirectDayCalls | null = null): string {
   const calls = counts.client === 1 ? "client call" : "client calls";
-  let sentence = `Today: ${counts.client} ${calls}`;
+  let sentence = `Today (00:00–now): ${counts.client} ${calls}`;
   if (counts.clientFailed > 0) sentence += `, ${counts.clientFailed} failed`;
   const clauses: string[] = [];
   // A zero is not a fact: a machine with no direct calls in the day says nothing about them.

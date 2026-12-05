@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #16.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FilesPage } from "./FilesPage";
@@ -78,7 +79,7 @@ describe("FilesPage listing", () => {
     // last-seen and that nothing on the page can reach it; this tab's line names only the absence.
     expect(screen.getByText("Its files cannot be read.")).toBeInTheDocument();
     expect(screen.queryByText(/machine is offline/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Refresh list" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
     expect(screen.getByLabelText("Upload a file")).toBeDisabled();
   });
@@ -92,7 +93,7 @@ describe("FilesPage listing", () => {
     await act(async () => { resolveList(JSON.stringify(ROOT)); await pending; });
     expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
     expect(screen.getByText("Its files cannot be read.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Refresh list" })).toBeDisabled();
   });
 
   it("keeps an unconfigured shared root refusal separate from workspace files", async () => {
@@ -198,7 +199,7 @@ describe("FilesPage listing", () => {
         "New folder and Upload a file are unavailable until this root can be listed; Refresh tries again."
       )
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Refresh list" })).toBeEnabled();
   });
 
   it("keeps the write controls live when the root is readable", async () => {

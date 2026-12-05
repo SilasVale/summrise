@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #6 (one noun: call).
 import { describe, expect, it } from "vitest";
 import {
   dateTimeInputValue,
@@ -103,7 +104,7 @@ describe("the range sentence", () => {
     // The measured 390 shape: `29 lines` above `No calls match … failed calls`. The range still
     // held 29 lines; the filter kept none of them, and the sentence says both numbers.
     expect(rangeSentence(range, 29, null, { matched: 0, drawn: 29 })).toBe(
-      "Showing 09:00–17:00 of 11-05, 29 lines; 0 of the 29 lines match the filters"
+      "Showing 09:00–17:00 of 11-05, 29 lines; 0 of the 29 calls match the filters"
     );
     expect(rangeSentence(range, 29, null, { matched: 29, drawn: 29 })).toBe(
       "Showing 09:00–17:00 of 11-05, 29 lines"

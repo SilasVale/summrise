@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #5, #9.
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Device } from "./api";
@@ -344,7 +345,7 @@ describe("DevicePageShell without a machine", () => {
     );
 
     expect(screen.getByRole("status")).toHaveTextContent("The machine list could not be read.");
-    expect(screen.queryByText(/No devices are enrolled yet/)).toBeNull();
+    expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetryFleet).toHaveBeenCalledTimes(1);
   });

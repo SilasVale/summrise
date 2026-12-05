@@ -1,3 +1,5 @@
+// ux-interaction-a11y.md F3: exactly one aria-current (page/true) marker per document; selection uses aria-pressed/expanded.
+// Copy expectation updated per ux-copy-audit.md #6, #8.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLine, Device, TokenMeta } from "./api";
@@ -159,17 +161,17 @@ describe("A3 selected audit evidence", () => {
     const first = disclosureOf(rowOf("memory.export"));
     fireEvent.click(first);
     const inspector = screen.getByRole("complementary", { name: "Selected activity evidence" });
-    const record = screen.getByRole("region", { name: "Activity record" });
+    const record = screen.getByRole("region", { name: "Evidence" });
     expect(within(inspector).getByText("wrote 3 entries")).toBeInTheDocument();
     expect(within(record).queryByText("wrote 3 entries")).not.toBeInTheDocument();
-    expect(first).toHaveAttribute("aria-current", "true");
+    expect(first).toHaveAttribute("aria-expanded", "true");
 
     const second = disclosureOf(rowOf("terminal.write"));
     fireEvent.click(second);
     expect(within(inspector).queryByText("wrote 3 entries")).not.toBeInTheDocument();
     expect(within(inspector).getByText("terminal.write")).toBeInTheDocument();
     expect(first).toHaveAttribute("aria-expanded", "false");
-    expect(second).toHaveAttribute("aria-current", "true");
+    expect(second).toHaveAttribute("aria-expanded", "true");
   });
 
   it("closes the selected inspector with its control and Escape and restores row focus", () => {
@@ -326,7 +328,7 @@ it("counts the rows a filter kept, not only the window it kept them from", () =>
   expect(
     screen.getByText(
       "Showing the newest 3 lines of 1000 fetched (47 repeats not drawn); older ones are not " +
-        "on this page. 1 of the 3 lines match the filters."
+        "on this page. 1 of the 3 calls match the filters."
     )
   ).toBeInTheDocument();
   expect(auditRows()).toHaveLength(1);
@@ -344,13 +346,13 @@ it("counts a range's matching rows when the filter hides them all", () => {
   // One failed line of the three, then a filter that keeps none of the three: the first assertion
   // is the count with a match, the second is the measured `29 lines` / no-match disagreement.
   expect(
-    screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines; 1 of the 3 lines match the filters")
+    screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines; 1 of the 3 calls match the filters")
   ).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "ok" } });
   fireEvent.change(screen.getByLabelText("What happened"), { target: { value: "no-such-tool" } });
   expect(
-    screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines; 0 of the 3 lines match the filters")
+    screen.getByText("Showing 09:00–17:00 of 11-05, 3 lines; 0 of the 3 calls match the filters")
   ).toBeInTheDocument();
   expect(
     screen.getByText(/^No calls match the search “no-such-tool”, succeeded calls and the range/)

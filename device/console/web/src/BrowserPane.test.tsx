@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #5.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPane } from "./BrowserPane";
@@ -449,7 +450,7 @@ describe("BrowserPane", () => {
     render(<BrowserPane grant={grant} />);
     // The initial status is the same sentence, so wait for the answer itself before asserting on it.
     await waitFor(() => expect(callToolMock).toHaveBeenCalledWith(grant, "browser.list", {}));
-    const empty = await screen.findByText(/No browser is open on this device/);
+    const empty = await screen.findByText(/No browser is open on this machine/);
     expect(empty).toHaveTextContent(/Open new tab/);
 
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "https://b.test" } });
@@ -533,7 +534,7 @@ describe("BrowserPane", () => {
       expect(callToolMock).toHaveBeenCalledWith(grant, "browser.shutdown", {})
     );
 
-    const stopped = await screen.findByText(/No browser is open on this device/);
+    const stopped = await screen.findByText(/No browser is open on this machine/);
     expect(stopped).toHaveTextContent(/browser is stopped/i);
     expect(stopped).toHaveTextContent(/Open new tab/);
     expect(container.querySelector(".browser-shot")).toBeNull();
@@ -752,7 +753,7 @@ describe("BrowserPane", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(screen.getByText(/No browser is open on this device/)).toBeInTheDocument();
+      expect(screen.getByText(/No browser is open on this machine/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Start live view" })).toBeInTheDocument();
       await tick(6_000);
       expect(shotCalls()).toHaveLength(1);

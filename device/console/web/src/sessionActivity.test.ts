@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #12.
 import { describe, expect, it } from "vitest";
 import type { LiveLine, StartedCall } from "./liveActivity";
 import { actorOf, outcomeOf, sessionActivity, sessionOf, toneOf } from "./sessionActivity";
@@ -281,7 +282,7 @@ describe("the session's activity", () => {
     expect(result.withheld).toBe(0);
   });
 
-  it("names the actor from the record: You, the token, its short id, or Unattributed", () => {
+  it("names the actor from the record: You, the token, its short id, or Not recorded", () => {
     const names = new Map([["token-1", "gate-laptop"]]);
     const unknown = "c".repeat(64);
 
@@ -294,7 +295,7 @@ describe("the session's activity", () => {
       label: `${"c".repeat(12)}…`,
       kind: "client"
     });
-    expect(actorOf({}, names)).toMatchObject({ label: "Unattributed", kind: "unknown" });
+    expect(actorOf({}, names)).toMatchObject({ label: "Not recorded", kind: "unknown" });
 
     // A token is a credential, not proof of a person or a model: the tooltip says so, and no label
     // claims one.

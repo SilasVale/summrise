@@ -79,9 +79,9 @@ const SESSION_ACTOR: Actor = {
 };
 
 const UNATTRIBUTED: Actor = {
-  label: "Unattributed",
+  label: "Not recorded",
   kind: "unknown",
-  title: "The record names no caller, so this row is attributed to neither you nor a client."
+  title: "Attribution is not recorded for this call; the record names no caller."
 };
 
 /** A client whose token the page does not know, or a client with no token record at all. */

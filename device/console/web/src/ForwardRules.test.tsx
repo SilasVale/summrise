@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #16.
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ForwardRules } from "./ForwardRules";
@@ -186,7 +187,7 @@ describe("ForwardRules", () => {
     expect(screen.getByText(/forwards\.json/)).toBeTruthy();
     // A catalogue of things is not a state: no Refresh is offered for a list that cannot be read
     // into anything.
-    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh rules" })).toBeNull();
   });
 
   it("offers no way to create or remove a rule, because the device has none", async () => {
@@ -198,7 +199,7 @@ describe("ForwardRules", () => {
     expect(section.queryByRole("button", { name: "Add a rule" })).toBeNull();
     expect(section.queryByRole("button", { name: /Remove/ })).toBeNull();
     // Only the read is offered, and it is a read.
-    expect(section.getByRole("button", { name: "Refresh" })).toBeTruthy();
+    expect(section.getByRole("button", { name: "Refresh rules" })).toBeTruthy();
   });
 
   it("says an OLDER build cannot carry rules, instead of a refusal with a Retry", async () => {
@@ -332,7 +333,7 @@ describe("ForwardRules", () => {
     await act(async () => { finish(answer([LIVE])); });
 
     expect(screen.getByText(/The machine is offline/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh rules" })).not.toBeInTheDocument();
     expect(called("forward.list")).toHaveLength(1);
   });
 
@@ -341,7 +342,7 @@ describe("ForwardRules", () => {
     const view = render(<ForwardRules grant={GRANT} deviceId="device-1" deviceOnline />);
     await screen.findByText("console");
     view.rerender(<ForwardRules grant={GRANT} deviceId="device-1" deviceOnline={false} />);
-    const refresh = screen.getByRole("button", { name: "Refresh" });
+    const refresh = screen.getByRole("button", { name: "Refresh rules" });
     expect(refresh).toBeDisabled();
     fireEvent.click(refresh);
     expect(called("forward.list")).toHaveLength(1);

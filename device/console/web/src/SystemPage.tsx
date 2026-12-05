@@ -746,13 +746,13 @@ export function SystemPage({
             disabled={loading || offline}
             title={offline ? "The machine is offline; the list refreshes when it reconnects" : undefined}
           >
-            {loading ? "Reading…" : "Refresh"}
+            {loading ? "Reading…" : "Refresh list"}
           </button>
         </form>
         <p className="hint">{note}</p>
         {filterPending && (
           <p className="hint">
-            The device applies the filter, so the table still shows the previous read. Press Refresh
+            The machine applies the filter, so the table still shows the previous read. Press Refresh list
             (or Enter) to ask it for this one.
           </p>
         )}
@@ -761,7 +761,7 @@ export function SystemPage({
         {outcome && (
           <section className="card system-kill">
             <header>
-              <strong>Kill result</strong>
+              <strong>Processes ended</strong>
               <div className="actions">
                 <button type="button" className="mini" onClick={() => setOutcome(null)}>
                   Dismiss
@@ -829,7 +829,7 @@ export function SystemPage({
                         // The measured page printed `Protected` in 13 of its 235 rows; the other 222
                         // carried a `Kill` button 33 x 28 px wide, so the Machine tab's most
                         // repeated control was "kill this process" (the twenty-eighth list, item 3).
-                        <span className="hint" title="The device refuses to end an operating-system process">
+                        <span className="hint" title="The machine refuses to end an operating-system process. Check its policy, then choose a different process.">
                           Protected
                         </span>
                       ) : (

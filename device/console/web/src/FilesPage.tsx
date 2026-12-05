@@ -475,7 +475,7 @@ export function FilesPage({
             title={offline ? "The machine is offline; the list refreshes when it reconnects" : undefined}
             onClick={() => void read(dir)}
           >
-            {loadingDir ? "Reading…" : "Refresh"}
+            {loadingDir ? "Reading…" : "Refresh list"}
           </button>
         </div>
         }

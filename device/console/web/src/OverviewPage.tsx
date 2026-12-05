@@ -444,7 +444,7 @@ export function OverviewPage(props: OverviewPageProps) {
 
   return (
     <div className="overview-page">
-      <PageHeading level={2} title="Overview" description="Live state, available tools and the work recorded for this machine." />
+      <PageHeading level={2} title="At a glance" description="Live state, available tools and the work recorded for this machine." />
       {notice && (
         <div className="notice" role="status" title={live.error ?? undefined}>
           <span>

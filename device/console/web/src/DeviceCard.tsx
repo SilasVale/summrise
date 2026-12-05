@@ -119,7 +119,7 @@ export function DeviceCard({
   return (
     <tr className={"fleet-row" + (selected ? " is-current" : "")}>
       <td className="fleet-machine">
-        <button type="button" className="fleet-open" aria-label={`Open ${label}`} aria-current={selected ? "true" : undefined} onClick={onSelect}>
+        <button type="button" className="fleet-open" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onSelect}>
           <span className="fleet-name">{label}</span>
           <span className="fleet-chevron" aria-hidden="true">›</span>
         </button>
@@ -163,7 +163,7 @@ export function DeviceCard({
       </td>
       <td className="fleet-actions">
         <details className="row-menu">
-          <summary aria-label={`More about ${label}`} title={`More about ${label}`}>⋯</summary>
+          <summary aria-label={`More actions for ${label}`} title={`More actions for ${label}`}>⋯</summary>
           <div className="row-menu-pop">
             <button type="button" onClick={onDiagnostics}>
               Copy diagnostics

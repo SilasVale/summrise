@@ -685,7 +685,6 @@ function Row(props: {
           type="button"
           className="timeline-line"
           aria-expanded={props.open}
-          aria-current={props.open ? "true" : undefined}
           aria-controls={props.open ? props.inspectorId : undefined}
           onClick={(event) => props.onToggle(event.currentTarget)}
         >
@@ -770,7 +769,7 @@ function machineOptions(
       known: false,
       title:
         age === null
-          ? `not in the fleet: ${id}; no line in this window`
+          ? `not in the fleet: ${id}; no line in the loaded window`
           : `not in the fleet: ${id}; newest line ${age}`
     };
   });
@@ -1269,7 +1268,7 @@ export function ActivityTimeline(props: {
                       <>
                         {needle !== "" ? " matching the search" : ""}
                         {scope !== "" ? ` on ${deviceLabel}` : ""}
-                        {" in this window"}
+                        {" in the loaded window"}
                       </>
                     ) : (
                       <>
@@ -1280,7 +1279,7 @@ export function ActivityTimeline(props: {
                             a 12 h 15 m window read at 19:48 STARTS AT 07:33, so it never crosses midnight
                             and the day's 206 cannot be a subset of it. A span alone cannot say that; the
                             START can, and it is the fact that reconciles the two numbers. */}
-                        {" in this window"}
+                        {" in the loaded window"}
                         {windowSpan !== null
                           ? ` · from ${clockTime(windowSpan.oldest_ts_ms)}` +
                             (windowSpanMs > 0 ? `, spanning ${spanText(windowSpanMs)}` : "")
@@ -1301,7 +1300,7 @@ export function ActivityTimeline(props: {
       </div>
       )}
       <div className="activity-layout">
-        <section ref={record} className="panel activity-record" role="region" aria-label="Activity record" tabIndex={-1}>
+        <section ref={record} className="panel activity-record" role="region" aria-label="Evidence" tabIndex={-1}>
           <header className="activity-record-head">
             <h2>Chronological record</h2>
             <span className="hint">Select a call to inspect its evidence</span>
@@ -1337,11 +1336,11 @@ export function ActivityTimeline(props: {
               {status !== "all"
                 ? `No ${status === "failed" ? "failed" : "successful"} ${clientsOnly ? "client calls" : "activity"}${
                     needle !== "" ? ` matching “${query.trim()}”` : ""
-                  }${device !== "" ? ` on ${deviceLabel}` : ""} in this window.`
+                  }${device !== "" ? ` on ${deviceLabel}` : ""} in the loaded window.`
                 : clientsOnly
                 ? `No client calls${needle !== "" ? ` match “${query.trim()}”` : ""}${
                     device !== "" ? ` on ${deviceLabel}` : ""
-                  } in this window.`
+                  } in the loaded window.`
                 : needle !== ""
                   ? `No activity matches “${query.trim()}”${device !== "" ? ` on ${deviceLabel}` : ""}.`
                   : `No activity on ${deviceLabel}.`}

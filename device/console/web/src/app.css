@@ -1726,9 +1726,10 @@ button.files-name:hover { background: transparent; color: var(--accent); text-de
 .devices-page { display: grid; gap: var(--sp-4); min-width: 0; }
 .row-menu { position: relative; display: flex; align-items: center; padding-right: var(--sp-2); }
 .row-menu > summary {
-  list-style: none; width: 32px; height: 32px; display: grid; place-items: center;
+  /* ux-interaction-a11y.md F2: the row overflow control measured 32x40 at 390, below the 40px floor. */
+  list-style: none; width: 40px; height: 40px; display: grid; place-items: center;
   border-radius: var(--radius-xs); color: var(--ink-muted); cursor: pointer; font-size: var(--fs-md);
-  line-height: var(--lh-mark); min-height: var(--control-h); min-width: var(--control-h);
+  line-height: var(--lh-mark); min-height: 40px; min-width: 40px;
 }
 .row-menu > summary::-webkit-details-marker { display: none; }
 .row-menu > summary:hover { background: var(--panel-3); color: var(--ink); }
@@ -2284,7 +2285,8 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   main .tab-main { min-height: 40px; }
   main .row-menu > summary { min-height: 40px; }
   main .fleet-open { min-height: 40px; }
-  main .seg button { min-height: 40px; }
+  /* ux-interaction-a11y.md F2: "All" measured 35x40 at 390; name the object and meet the 40px floor. */
+  main .seg button { min-height: 40px; min-width: 40px; }
   main .audit-filter-summary { min-height: 40px; }
   main .audit-export-summary { min-height: 40px; }
   [role="dialog"] button { min-height: 40px; }
@@ -2343,6 +2345,20 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   textarea { min-height: 40px; }
   input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; }
   .check { min-height: 40px; }
+}
+/* ux-audit-console.md P0/P1 and ux-responsive-matrix.md: at 320/390 the Device tab strip hid
+   Tools, Memory and Machine behind a hidden scrollbar, content sat under the fixed bottom rail,
+   and "exit 0" / "42 ms" / "pty" broke one character per line. */
+@media (max-width: 480px) {
+  .device-tabs { flex-wrap: wrap; overflow-x: visible; overflow-y: visible; }
+  .device-tab { flex: 1 1 calc(50% - var(--sp-1)); min-width: 0; text-align: center; }
+  .device-tabs-nudge { display: none; }
+  /* Put the rail clearance inside the scrolled content so nested panes cannot sit under it. */
+  .workspace-content { padding-bottom: 0; }
+  .page { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+  .runs-history .chip,
+  .runs-history .runs-duration { white-space: nowrap; }
+  .picker li > span.mono { flex: 0 0 auto; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet { animation: none; }

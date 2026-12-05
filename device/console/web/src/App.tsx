@@ -817,7 +817,7 @@ export function App() {
     live.lagged > 0
       ? `${live.lagged} lines were dropped while this tab was behind; rereading`
       : activityPaused
-        ? "Paused — the stream is still running; Resume shows what arrived."
+        ? "View paused — the stream is still running; Resume shows what arrived."
         : auditRead.state === "failed"
           ? null
           : auditReadingFirst
@@ -1614,7 +1614,7 @@ export function App() {
           </button>}
           <div className="workspace-breadcrumb" aria-label="Current location">
             <span>Workspace</span><span aria-hidden="true"> / </span>
-            <strong>{page === "device" ? chosen ? DEVICE_TAB_LABELS[tab] : "Choose a machine" : PAGE_LABELS[page]}</strong>
+            <strong>{page === "device" ? chosen ? chosen.name ?? shortId(chosen.id) : "Choose a machine" : PAGE_LABELS[page]}</strong>
           </div>
           <MachineMenu devices={devices} chosen={chosen} onChoose={choose} onAddMachine={addMachine} />
           <div className="topbar-actions">{account}</div>

@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #5, #16.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect } from "react";
@@ -115,7 +116,7 @@ describe("SystemPage", () => {
     expect(screen.queryByText("nginx")).not.toBeInTheDocument();
     expect(screen.queryByText("1 process on this machine, by pid.")).not.toBeInTheDocument();
     expect(screen.getByText("The machine is offline; its processes cannot be read until it reconnects.")).toBeInTheDocument();
-    const refresh = screen.getByRole("button", { name: "Refresh" });
+    const refresh = screen.getByRole("button", { name: "Refresh list" });
     expect(refresh).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Reading…" })).not.toBeInTheDocument();
     fireEvent.submit(refresh.closest("form")!);
@@ -345,7 +346,7 @@ describe("SystemPage", () => {
     expect(
       screen.getByText("The machine is offline; its processes cannot be read until it reconnects.")
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Refresh list" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Restart app" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
   });
@@ -1060,7 +1061,7 @@ describe("SystemPage", () => {
     const rows = gridRows(container);
     expect(rows[0]).toMatchObject({ label: "Running", value: "0.3.280 · release unknown" });
     expect(rows.find((row) => row.label === "Channel")?.value).toBe("canary");
-    expect(rows.find((row) => row.label === "Verdict")?.value).toMatch(
+    expect(rows.find((row) => row.label === "Result")?.value).toMatch(
       /^ok · started 7h ago$/
     );
     expect(rows.some((row) => row.value === "not reported")).toBe(false);
@@ -1231,9 +1232,9 @@ describe("SystemPage", () => {
     // The box is only a draft: the filter takes effect when the device is asked for it, trimmed.
     fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "  nginx  " } });
     expect(
-      screen.getByText(/The device applies the filter, so the table still shows the previous read/)
+      screen.getByText(/The machine applies the filter, so the table still shows the previous read/)
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
 
     await vi.waitFor(() =>
       expect(mocked).toHaveBeenCalledWith(GRANT, "system.process_list", { name: "nginx" })
@@ -1245,7 +1246,7 @@ describe("SystemPage", () => {
 
     // An empty box is the whole list; the page does not send a name it does not have.
     fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
 
     await vi.waitFor(() => expect(called("system.process_list")).toHaveLength(3));
     expect(called("system.process_list")[2][2]).toEqual({});

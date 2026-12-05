@@ -1,3 +1,5 @@
+// ux-interaction-a11y.md F3: exactly one aria-current (page/true) marker per document; selection uses aria-pressed/expanded.
+// Copy expectation updated per ux-copy-audit.md #6, #8; ux-audit-console.md P2.
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLine, AuditSource, Device, TokenMeta } from "./api";
@@ -97,16 +99,16 @@ describe("A3 selected activity evidence", () => {
     fireEvent.click(firstButton);
 
     const inspector = screen.getByRole("complementary", { name: "Selected activity evidence" });
-    const record = screen.getByRole("region", { name: "Activity record" });
+    const record = screen.getByRole("region", { name: "Evidence" });
     expect(within(inspector).getByText("inspector-first.txt")).toBeInTheDocument();
     expect(within(record).queryByText("inspector-first.txt")).not.toBeInTheDocument();
-    expect(firstButton).toHaveAttribute("aria-current", "true");
+    expect(firstButton).toHaveAttribute("aria-expanded", "true");
 
     fireEvent.click(secondButton);
     expect(within(inspector).queryByText("inspector-first.txt")).not.toBeInTheDocument();
     expect(within(inspector).getByText("inspector-second.txt")).toBeInTheDocument();
-    expect(firstButton).not.toHaveAttribute("aria-current");
-    expect(secondButton).toHaveAttribute("aria-current", "true");
+    expect(firstButton).not.toHaveAttribute("aria-expanded", "true");
+    expect(secondButton).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
   });
 
@@ -403,7 +405,7 @@ describe("ActivityTimeline ids the fleet no longer lists", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true");
     expect(chip).toHaveAttribute(
       "title",
-      `not in the fleet: ${retiredHex}; no line in this window`
+      `not in the fleet: ${retiredHex}; no line in the loaded window`
     );
     expect(screen.getByText("No activity on fe209fc2c119….")).toBeInTheDocument();
   });
@@ -810,7 +812,7 @@ describe("ActivityTimeline", () => {
 
   it("says the day's calls are a subset when the window reaches past the cut", () => {
     // **THE ONE FACT THAT RECONCILES TWO COUNTS (the hundred-and-twentieth list).** Measured live on
-    // `0.3.273-ux192`: `Today: 543 client calls` over `939 client calls in this window · from 09:40, spanning
+    // `0.3.273-ux192`: `Today (00:00–now): 543 client calls` over `939 client calls in the loaded window · from 09:40, spanning
     // 19 h 32 m`. A reader has to subtract to learn that 09:40 + 19 h 32 m reaches past midnight; the page can
     // state the conclusion in one clause, and it does — but ONLY when the answer published the cut.
     const cut = Date.UTC(2026, 10, 5, 0, 0, 0);
@@ -961,7 +963,7 @@ describe("ActivityTimeline", () => {
 
     const chip = screen.getByRole("button", { name: "Clients only" });
     expect(chip).toHaveAttribute("aria-pressed", "false");
-    expect(chip).toHaveAccessibleDescription("2 client calls in this window · from 09:00, spanning 3 m");
+    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 3 m");
     // **AND IT SAYS NOTHING ABOUT A CUT IT WAS NOT TOLD ABOUT (the hundred-and-twentieth list).** The clause
     // `— the day's calls are a subset of these` appears only when the answer PUBLISHED a cut the window reaches
     // past; with no `dayStartMs` the page does not invent one. A gate that always fires would be worse than
@@ -975,7 +977,7 @@ describe("ActivityTimeline", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true");
     // Pressed, the subset is the list, so the count's noun is `rows` — the same number and window,
     // named for what is now drawn rather than for the caller filter that selected it.
-    expect(chip).toHaveAccessibleDescription("2 rows in this window · from 09:00, spanning 3 m");
+    expect(chip).toHaveAccessibleDescription("2 rows in the loaded window · from 09:00, spanning 3 m");
     expect(document.querySelectorAll(".timeline-row")).toHaveLength(2);
     expect(screen.getByText("Read notes.txt")).toBeInTheDocument();
     expect(screen.getByText("Ran a command")).toBeInTheDocument();
@@ -1253,7 +1255,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     const chip = screen.getByRole("button", { name: "Clients only" });
     expect(chip).toHaveTextContent(/^Clients only$/);
     expect(chip).not.toHaveTextContent(/client calls/i);
-    expect(chip).toHaveAccessibleDescription("2 client calls in this window · from 09:00, spanning 1 m");
+    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 1 m");
 
     // The count follows the machine filter: it is the subset the control would draw from this
     // machine's window. **AND IT NAMES THAT SET (the thirty-seventh list).** With a scope active the
@@ -1261,15 +1263,15 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     // the whole read, so stating it beside a narrowed count joined two different measurements.
     fireEvent.click(within(machines).getByRole("button", { name: "Beta" }));
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAccessibleDescription(
-      "1 client call on Beta in this window"
+      "1 client call on Beta in the loaded window"
     );
   });
 
   it("names the set a narrowed count is of, and withholds the span that belongs to the read", () => {
     // **MEASURED AFTER A SEARCH THAT MATCHED NOTHING (the thirty-seventh list).** The page stated
-    // `0 client calls in this window · spanning 10 h 50 m`: the `0` was the SEARCH-FILTERED
+    // `0 client calls in the loaded window · spanning 10 h 50 m`: the `0` was the SEARCH-FILTERED
     // client-call count and the span was the UNFILTERED window's, joined by a `·` that read as "the
-    // span of the zero" — under a head that still said `Today: 876 client calls`. Three numbers,
+    // span of the zero" — under a head that still said `Today (00:00–now): 876 client calls`. Three numbers,
     // three different sets, no sign of which was which.
     // A client call is one whose caller says so or one that carries a token; both are needed for the
     // count to be non-zero before the search narrows it.
@@ -1295,14 +1297,14 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
 
     const chip = screen.getByRole("button", { name: "Clients only" });
     // Unfiltered: the window's own count and its own span, as before.
-    expect(chip).toHaveAccessibleDescription("2 client calls in this window · from 09:00, spanning 1 m");
+    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 1 m");
 
     const search = screen.getByRole("searchbox", { name: "Search activity" });
     fireEvent.change(search, { target: { value: "no-such-line" } });
     // Narrowed: the sentence names the set and the span is gone — the span belongs to the read, and
     // the read is not what the reader is looking at.
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAccessibleDescription(
-      "0 client calls matching the search in this window"
+      "0 client calls matching the search in the loaded window"
     );
     expect(screen.getByRole("button", { name: "Clients only" }).getAttribute("aria-describedby")).toBe(
       "timeline-clients-window"
@@ -1310,7 +1312,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     // And clearing the search puts both back.
     fireEvent.change(search, { target: { value: "" } });
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAccessibleDescription(
-      "2 client calls in this window · from 09:00, spanning 1 m"
+      "2 client calls in the loaded window · from 09:00, spanning 1 m"
     );
   });
 
@@ -1350,7 +1352,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
   });
 
   it("names the fetched window's span beside the rows it counts", () => {
-    // The measured Activity page put `Today: 18 client calls` over `486 rows in this window`; the
+    // The measured Activity page put `Today (00:00–now): 18 client calls` over `486 rows in the loaded window`; the
     // window was 24 h 37 m and the span was stated nowhere, so the two counts read as a
     // contradiction. The filter's own count now names the window it counted.
     const newest = line({
@@ -1370,12 +1372,12 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     render(<ActivityTimeline lines={[newest, oldest]} devices={devices} />);
 
     // **AND IT SAYS WHERE THE WINDOW STARTS (the forty-third list).** Measured live: the header read
-    // `Today: 206 client calls` over `629 client calls in this window · spanning 12 h 15 m`, and both
+    // `Today (00:00–now): 206 client calls` over `629 client calls in the loaded window · spanning 12 h 15 m`, and both
     // were true — 629 > 206 because a 12 h 15 m window read at 19:48 starts at 07:33 and never crosses
     // midnight. A span alone cannot say that; the START can, and it is the one fact that reconciles
     // the two numbers a reader is looking at together.
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAccessibleDescription(
-      "1 client call in this window · from 08:23, spanning 24 h 37 m"
+      "1 client call in the loaded window · from 08:23, spanning 24 h 37 m"
     );
   });
 
@@ -1620,7 +1622,7 @@ describe("ActivityTimeline's day door", () => {
     fireEvent.click(control);
 
     expect(screen.queryByText(/No activity yet\./)).not.toBeInTheDocument();
-    expect(screen.getByText("No failed activity in this window.")).toBeInTheDocument();
+    expect(screen.getByText("No failed activity in the loaded window.")).toBeInTheDocument();
     expect(screen.queryByText("A call that worked")).not.toBeInTheDocument();
 
     fireEvent.click(control);

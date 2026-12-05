@@ -83,7 +83,7 @@ export function MachineMenu({
       <div className="machine-pop" aria-label="Machines">
         <button
           type="button"
-          aria-current={!chosen ? "true" : undefined}
+          aria-pressed={chosen === null}
           onClick={() => pick(() => onChoose(null))}
         >
           All machines
@@ -96,7 +96,7 @@ export function MachineMenu({
             <button
               key={device.id}
               type="button"
-              aria-current={chosen?.id === device.id ? "true" : undefined}
+              aria-pressed={chosen?.id === device.id}
               onClick={() => pick(() => onChoose(device.id))}
             >
                 <span

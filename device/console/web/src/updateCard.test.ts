@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #10.
 import { describe, expect, it } from "vitest";
 import { exactMoment, isoDate, clockTimeSeconds } from "./format";
 import { updateRows } from "./updateCard";
@@ -243,7 +244,7 @@ describe("updateRows — the panel's UPDATES grid, one version per row", () => {
 
     expect(rows.map((row) => row.label)).toEqual([
       "Running",
-      "Verdict",
+      "Result",
       "Last check",
       "Channel"
     ]);

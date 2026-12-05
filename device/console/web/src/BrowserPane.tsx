@@ -24,9 +24,9 @@ const LIVE_MS = 1_500;
 const LIVE_LABEL = `Live · ${LIVE_MS / 1_000} s`;
 /** No browser, or no usable page: the address form below is what starts one. */
 const NO_BROWSER =
-  "No browser is open on this device. Type an address below and choose Open new tab to start one.";
+  "No browser is open on this machine. Type an address below and choose Open new tab to start one.";
 const NO_PAGE =
-  "No browser page is open on this device. Type an address below and choose Open new tab to start one.";
+  "No browser page is open on this machine. Type an address below and choose Open new tab to start one.";
 /** A down machine cannot list or open a browser; the empty state must not invite the click. */
 const OFFLINE = "The machine is offline; its browser cannot be listed or opened until it reconnects.";
 

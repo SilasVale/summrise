@@ -574,7 +574,6 @@ export function AuditTable({
       className="audit-disclosure"
       aria-expanded={isOpen}
       aria-label={`${isOpen ? "Hide" : "Show"} the record for ${line.tool ?? line.kind}`}
-      aria-current={isOpen ? "true" : undefined}
       aria-controls={isOpen ? inspectorId : undefined}
       onClick={(event) => toggle(key, event.currentTarget)}
     >
@@ -804,9 +803,9 @@ export function AuditTable({
       )}
 
       <div className="activity-layout">
-        <section ref={record} className="panel activity-record" role="region" aria-label="Activity record" tabIndex={-1}>
+        <section ref={record} className="panel activity-record" role="region" aria-label="Evidence" tabIndex={-1}>
           <header className="activity-record-head">
-            <h2>Audit record</h2>
+            <h2>Record</h2>
             <span className="hint">Select a row to inspect its evidence</span>
           </header>
       {/* **A RANGE'S SENTENCE IS THE FETCH'S, NOT THE FILTERS'.** It stays above the empty state

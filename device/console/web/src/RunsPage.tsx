@@ -359,7 +359,7 @@ export function RunsPage({
                       </td>
                       <td className="runs-fact">
                         <span className="runs-fact-label">Duration</span>
-                        <span>{spellDuration(row.duration_ms)}</span>
+                        <span className="runs-duration">{spellDuration(row.duration_ms)}</span>
                       </td>
                       <td className="runs-fact">
                         <span className="runs-fact-label">Started</span>

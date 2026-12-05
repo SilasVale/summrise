@@ -152,7 +152,8 @@ describe("MachineMenu — a switcher, not a second fleet table", () => {
     draw([chosen, device({ id: "dev-attic", name: "attic" })], chosen);
 
     expect(screen.queryByRole("button", { name: /^workshop/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^attic/ })).not.toHaveAttribute("aria-current");
+    // ux-interaction-a11y.md F3: menu selection is aria-pressed, not a second aria-current marker.
+    expect(screen.getByRole("button", { name: /^attic/ })).not.toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "All machines" })).toBeInTheDocument();
     // The summary still names the machine in force, so nothing is lost by hiding the echo. A
     // `<summary>` is not a button; its accessible name is the one the aria-label gives it.
@@ -170,7 +171,7 @@ describe("MachineMenu — a switcher, not a second fleet table", () => {
     expect(rows.some((row) => /^workshop/.test(row))).toBe(true);
     expect(rows.some((row) => /^attic/.test(row))).toBe(true);
     expect(screen.getByRole("button", { name: "All machines" })).toHaveAttribute(
-      "aria-current",
+      "aria-pressed",
       "true"
     );
   });

@@ -547,7 +547,7 @@ function MachineWorkCard({ device, selected, onOpen, onFacts }: {
         <div><dt>Workspace</dt><dd>{selected ? "Selected machine" : "Ready to open"}</dd></div>
       </dl>
       <footer>
-        <button type="button" className="primary" aria-label={`Open ${label}`} aria-current={selected ? "true" : undefined} onClick={onOpen}>
+        <button type="button" className="primary" aria-label={`Open ${label}`} aria-pressed={selected} onClick={onOpen}>
           Open workspace <span aria-hidden="true">→</span>
         </button>
         <button type="button" className="link" onClick={onFacts}>Machine details</button>

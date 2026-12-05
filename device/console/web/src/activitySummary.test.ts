@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #18 / ux-audit-console.md P2.
 import { describe, expect, it } from "vitest";
 import type { AuditLine } from "./api";
 import {
@@ -157,7 +158,7 @@ describe("activityCounts", () => {
       unattributedFailed: 0
     });
     expect(activityCountSentence(counts)).toBe(
-      "Today: 2 client calls, 1 failed — 1 console failure; 2 poll failures."
+      "Today (00:00–now): 2 client calls, 1 failed — 1 console failure; 2 poll failures."
     );
   });
 });
@@ -179,7 +180,7 @@ describe("activityCountSentence", () => {
     // not the AI's (15 console, 2 unattributed). The number after "client calls" is now the AI's
     // failures only, and the console's are named for what they are.
     expect(activityCountSentence(counts)).toBe(
-      "Today: 301 client calls, 37 failed — 15 console failures; 21 unattributed (2 failed)."
+      "Today (00:00–now): 301 client calls, 37 failed — 15 console failures; 21 unattributed (2 failed)."
     );
   });
 
@@ -188,12 +189,12 @@ describe("activityCountSentence", () => {
     // the console's, and it is not folded into the number beside the client calls.
     expect(activityCountSentence(counts)).not.toContain("55 failed");
     expect(activityCountSentence({ ...counts, consoleFailed: 0 })).toBe(
-      "Today: 301 client calls, 37 failed — 21 unattributed (2 failed)."
+      "Today (00:00–now): 301 client calls, 37 failed — 21 unattributed (2 failed)."
     );
   });
 
   it("gives the console's failures their noun instead of a bare number after the dash", () => {
-    // The measured header read `Today: 1 client call — 2 from the console.` while the day held 59
+    // The measured header read `Today (00:00–now): 1 client call — 2 from the console.` while the day held 59
     // console reads: the 2 are the console's failures, and the sentence never said so (audit-40
     // F9). The number and its noun are the same fact, singular or plural.
     const one = {
@@ -206,10 +207,10 @@ describe("activityCountSentence", () => {
       unattributed: 0,
       unattributedFailed: 0
     };
-    expect(activityCountSentence(one)).toBe("Today: 1 client call — 2 console failures.");
+    expect(activityCountSentence(one)).toBe("Today (00:00–now): 1 client call — 2 console failures.");
     expect(activityCountSentence(one)).not.toContain("from the console");
     expect(activityCountSentence({ ...one, consoleFailed: 1 })).toBe(
-      "Today: 1 client call — 1 console failure."
+      "Today (00:00–now): 1 client call — 1 console failure."
     );
   });
 
@@ -227,7 +228,7 @@ describe("activityCountSentence", () => {
         unattributed: 0,
         unattributedFailed: 0
       })
-    ).toBe("Today: 495 client calls, 29 failed — 27 console failures.");
+    ).toBe("Today (00:00–now): 495 client calls, 29 failed — 27 console failures.");
   });
 
   it("reads the day header for the measured shape: three client failures, two console, 41 poll", () => {
@@ -246,7 +247,7 @@ describe("activityCountSentence", () => {
         unattributedFailed: 0
       })
     ).toBe(
-      "Today: 3 client calls, 3 failed — 2 console failures; 41 poll failures."
+      "Today (00:00–now): 3 client calls, 3 failed — 2 console failures; 41 poll failures."
     );
   });
 
@@ -264,7 +265,7 @@ describe("activityCountSentence", () => {
         unattributed: 0,
         unattributedFailed: 0
       })
-    ).toBe("Today: 10 client calls.");
+    ).toBe("Today (00:00–now): 10 client calls.");
   });
 
   it("omits the poll clause when no poll failed", () => {
@@ -279,7 +280,7 @@ describe("activityCountSentence", () => {
       unattributedFailed: 0
     };
     expect(activityCountSentence(day)).toBe(
-      "Today: 495 client calls, 29 failed — 27 console failures; 34 unattributed."
+      "Today (00:00–now): 495 client calls, 29 failed — 27 console failures; 34 unattributed."
     );
     expect(activityCountSentence(day)).not.toMatch(/poll/i);
   });
@@ -300,10 +301,10 @@ describe("activityCountSentence", () => {
     };
     const sentence = activityCountSentence(measured);
     expect(sentence).toBe(
-      "Today: 495 client calls, 29 failed — 27 console failures; 1 poll failure; 34 unattributed."
+      "Today (00:00–now): 495 client calls, 29 failed — 27 console failures; 1 poll failure; 34 unattributed."
     );
     expect(sentence.match(/client calls?/g)).toHaveLength(1);
-    expect(sentence.startsWith("Today: 495 client calls, 29 failed — 27 console failures")).toBe(
+    expect(sentence.startsWith("Today (00:00–now): 495 client calls, 29 failed — 27 console failures")).toBe(
       true
     );
   });
@@ -320,7 +321,7 @@ describe("activityCountSentence", () => {
         unattributed: 0,
         unattributedFailed: 0
       })
-    ).toBe("Today: 1 client call.");
+    ).toBe("Today (00:00–now): 1 client call.");
     expect(
       activityCountSentence({
         client: 2,
@@ -332,11 +333,11 @@ describe("activityCountSentence", () => {
         unattributed: 0,
         unattributedFailed: 0
       })
-    ).toBe("Today: 2 client calls, 1 failed — 1 poll failure.");
+    ).toBe("Today (00:00–now): 2 client calls, 1 failed — 1 poll failure.");
   });
 
   it("reads its sentence from the window and the clock", () => {
-    expect(activityCountLine([line({ caller: "client" })], NOW)).toBe("Today: 1 client call.");
+    expect(activityCountLine([line({ caller: "client" })], NOW)).toBe("Today (00:00–now): 1 client call.");
   });
 
   it("states the day's route counts, even when its window holds fewer", () => {
@@ -353,14 +354,14 @@ describe("activityCountSentence", () => {
       unattributed_failed: 1
     };
     expect(activityDaySentence(day)).toBe(
-      "Today: 649 client calls, 74 failed — 2 console failures; 41 poll failures; " +
+      "Today (00:00–now): 649 client calls, 74 failed — 2 console failures; 41 poll failures; " +
         "3 unattributed (1 failed)."
     );
     // The filter no longer changes this sentence: it is the day's, and the filter's own count is
     // labelled with its own window. A day with no console failure is the same shape minus that
     // clause.
     expect(activityDaySentence({ ...day, console_failed: 0 })).toBe(
-      "Today: 649 client calls, 74 failed — 41 poll failures; 3 unattributed (1 failed)."
+      "Today (00:00–now): 649 client calls, 74 failed — 41 poll failures; 3 unattributed (1 failed)."
     );
   });
 
@@ -376,21 +377,21 @@ describe("activityCountSentence", () => {
       unattributed_failed: 0
     };
     expect(activityDaySentence(day, { calls: 2, failed: 1, more: false })).toBe(
-      "Today: 12 client calls, 2 failed — 2 straight to this machine (1 failed)."
+      "Today (00:00–now): 12 client calls, 2 failed — 2 straight to this machine (1 failed)."
     );
     // A single direct call, and a failure clause only when there is one.
     expect(activityDaySentence(day, { calls: 1, failed: 0, more: false })).toBe(
-      "Today: 11 client calls, 1 failed — 1 straight to this machine."
+      "Today (00:00–now): 11 client calls, 1 failed — 1 straight to this machine."
     );
     // The machine's scan was cut: the number is a floor and says so.
     expect(activityDaySentence(day, { calls: 3, failed: 0, more: true })).toBe(
-      "Today: 13 client calls, 1 failed — at least 3 straight to this machine."
+      "Today (00:00–now): 13 client calls, 1 failed — at least 3 straight to this machine."
     );
     // A machine that counted nothing adds nothing: a zero is not a clause.
     expect(activityDaySentence(day, { calls: 0, failed: 0, more: false })).toBe(
-      "Today: 10 client calls, 1 failed."
+      "Today (00:00–now): 10 client calls, 1 failed."
     );
-    expect(activityDaySentence(day, null)).toBe("Today: 10 client calls, 1 failed.");
+    expect(activityDaySentence(day, null)).toBe("Today (00:00–now): 10 client calls, 1 failed.");
   });
 
   it("names the fleet's direct calls as the machines' share, with the same floor rule", () => {
@@ -405,18 +406,18 @@ describe("activityCountSentence", () => {
       unattributed_failed: 0
     };
     expect(activityDaySentence(day, { calls: 2, failed: 1, more: false, scope: "fleet" })).toBe(
-      "Today: 12 client calls, 2 failed — 2 straight to the machines (1 failed)."
+      "Today (00:00–now): 12 client calls, 2 failed — 2 straight to the machines (1 failed)."
     );
     expect(activityDaySentence(day, { calls: 1, failed: 0, more: false, scope: "fleet" })).toBe(
-      "Today: 11 client calls, 1 failed — 1 straight to a machine."
+      "Today (00:00–now): 11 client calls, 1 failed — 1 straight to a machine."
     );
     // A machine that was not read makes the fleet's number a floor too, even without a cut scan.
     expect(
       activityDaySentence(day, { calls: 3, failed: 0, more: false, scope: "fleet", unread: 1 })
-    ).toBe("Today: 13 client calls, 1 failed — at least 3 straight to the machines.");
+    ).toBe("Today (00:00–now): 13 client calls, 1 failed — at least 3 straight to the machines.");
     // A cut scan alone is still a floor.
     expect(activityDaySentence(day, { calls: 3, failed: 0, more: true, scope: "fleet" })).toBe(
-      "Today: 13 client calls, 1 failed — at least 3 straight to the machines."
+      "Today (00:00–now): 13 client calls, 1 failed — at least 3 straight to the machines."
     );
   });
 
@@ -434,11 +435,11 @@ describe("activityCountSentence", () => {
       since_ms: since
     };
     expect(activityDaySentence(day)).toBe(
-      "Today: 10 client calls, 1 failed · since 03:12."
+      "Today (00:00–now): 10 client calls, 1 failed · since 03:12."
     );
     // The bound is a second way a day is partial, and it is stated with its name.
     expect(activityDaySentence({ ...day, bounded: true, scan_limit: 50_000 })).toBe(
-      "Today: 10 client calls, 1 failed · since 03:12 · first 50,000 lines."
+      "Today (00:00–now): 10 client calls, 1 failed · since 03:12 · first 50,000 lines."
     );
   });
 });

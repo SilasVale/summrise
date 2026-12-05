@@ -2048,8 +2048,8 @@ export function TerminalWorkspace({
       if (announce) {
         setStatus(
           sessions.length === 0
-            ? "No open session on this device."
-            : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this device.`
+            ? "No open session on this machine."
+            : `${sessions.length} session${sessions.length === 1 ? "" : "s"} on this machine.`
         );
       }
     } catch (cause) {
@@ -2434,11 +2434,11 @@ export function TerminalWorkspace({
               // The sentence above the work already says the machine is down; this one must not
               // promise an action the page has just disabled.
               <p className="hint">
-                No session is open on this device. A shell can start when the machine reconnects.
+                No session is open on this machine. A shell can start when the machine reconnects.
               </p>
             ) : (
               <p className="hint">
-                No session is open on this device. <strong>New session</strong> opens a shell; it
+                No session is open on this machine. <strong>New session</strong> opens a shell; it
                 appears here once it is running.
               </p>
             )}

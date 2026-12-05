@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #5.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { readFileSync } from "node:fs";
@@ -504,7 +505,7 @@ describe("TerminalWorkspace tab names", () => {
 
   it("reads the session list again when the tab becomes visible", async () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    await screen.findByText(/No session is open on this device/);
+    await screen.findByText(/No session is open on this machine/);
     const lists = () =>
       callToolMock.mock.calls.filter(([, name]) => name === "terminal.list").length;
     const before = lists();
@@ -591,7 +592,7 @@ describe("TerminalWorkspace tab names", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(screen.getByText(/No session is open on this device/)).toBeInTheDocument();
+      expect(screen.getByText(/No session is open on this machine/)).toBeInTheDocument();
 
       listed = JSON.stringify([{ id: "late-1", kind: "pty" }]);
       await act(async () => {
@@ -772,7 +773,7 @@ describe("TerminalWorkspace tab names", () => {
 
   it("shows no tab label when no session is attached", async () => {
     render(<TerminalWorkspace grant={GRANT} />);
-    expect(await screen.findByText(/No session is open on this device/)).toBeInTheDocument();
+    expect(await screen.findByText(/No session is open on this machine/)).toBeInTheDocument();
 
     // There is no session, so there is no kind or age to claim.
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -2313,7 +2314,7 @@ describe("TerminalWorkspace session card", () => {
 
     // The page used to print the empty state twice, 108 px apart: a card at the top and the session
     // list below it. The sentence that names the action is the one next to the list.
-    expect(await screen.findByText(/No session is open on this device/)).toBeInTheDocument();
+    expect(await screen.findByText(/No session is open on this machine/)).toBeInTheDocument();
     expect(screen.getAllByText(/No session is open/)).toHaveLength(1);
     expect(screen.queryByText("No session is open on this machine.")).toBeNull();
 

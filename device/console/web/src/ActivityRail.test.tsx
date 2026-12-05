@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #12.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -116,7 +117,7 @@ describe("ActivityRail", () => {
     expect(within(rail).getByText(`${"c".repeat(12)}…`)).toBeInTheDocument();
   });
 
-  it("labels a session event Session and a callerless call Unattributed", () => {
+  it("labels a session event Session and a callerless call Not recorded", () => {
     renderRail({
       lines: [
         line({
@@ -137,7 +138,7 @@ describe("ActivityRail", () => {
     const rail = screen.getByRole("complementary", { name: "Session activity" });
     expect(within(rail).getByText("Session")).toBeInTheDocument();
     // A call's caller is absent in this fixture because only its evidence proves the session.
-    expect(within(rail).getByText("Unattributed")).toBeInTheDocument();
+    expect(within(rail).getByText("Not recorded")).toBeInTheDocument();
     expect(within(rail).getByText("terminal session-1 opened on device-1")).toBeInTheDocument();
   });
 

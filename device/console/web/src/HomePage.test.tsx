@@ -1,3 +1,4 @@
+// ux-interaction-a11y.md F3: exactly one aria-current (page/true) marker per document; selection uses aria-pressed/expanded.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Device, LiveTool } from "./api";
@@ -718,7 +719,10 @@ describe("Home — the selected machine", () => {
     expect(within(workspaces).getAllByRole("article")).toHaveLength(2);
     const card = within(workspaces).getByRole("article", { name: "workshop" });
     expect(card).toHaveClass("is-current");
-    expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-current", "true");
+    expect(within(card).getByRole("button", { name: "Open workshop" })).toHaveAttribute("aria-pressed", "true");
+    // ux-interaction-a11y.md F3: no second current marker from the fleet card (the shell's rail
+    // supplies the document's single one; this isolated render has no rail).
+    expect(document.querySelectorAll('[aria-current="page"],[aria-current="true"]').length).toBeLessThanOrEqual(1);
     expect(screen.queryByText("Running")).toBeNull();
     expect(container.querySelector(".machine-summary-head")).toBeNull();
   });
@@ -1162,7 +1166,7 @@ describe("A3 fleet navigation", () => {
     ] });
     fireEvent.change(screen.getByRole("searchbox", { name: "Search machines" }), { target: { value: "beta" } });
     const open = within(screen.getByRole("table", { name: "The fleet" })).getByRole("button", { name: "Open Beta" });
-    expect(open).toHaveAttribute("aria-current", "true");
+    expect(open).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(open);
     expect(onOpen).toHaveBeenCalledExactlyOnceWith("b");
   });

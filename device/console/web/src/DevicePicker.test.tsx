@@ -1,3 +1,4 @@
+// Copy expectation updated per ux-copy-audit.md #5, #9.
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Device } from "./api";
@@ -48,7 +49,7 @@ describe("DevicePicker", () => {
     expect(status).toHaveClass("skeleton-list");
     expect(status).toHaveAttribute("aria-label", "Reading the machine list");
     expect(status.querySelectorAll(".skeleton-row")).toHaveLength(3);
-    expect(screen.queryByText(/No devices are enrolled yet/)).toBeNull();
+    expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
   });
 
   it("states a failed machine-list read and offers the one Retry", () => {
@@ -65,7 +66,7 @@ describe("DevicePicker", () => {
     expect(screen.getByRole("status")).toHaveTextContent("The machine list could not be read.");
     // The browser's own cause stays evidence, in the title, as Home's failed notice keeps it.
     expect(screen.getByTitle("Failed to fetch")).toBeInTheDocument();
-    expect(screen.queryByText(/No devices are enrolled yet/)).toBeNull();
+    expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
@@ -78,7 +79,7 @@ describe("DevicePicker", () => {
     // a label — where the contract's `empty` atom says a card at 14/16 with `wayBack: true`. A reader who
     // arrives here needs BOTH: nothing is enrolled, and where to add one. One line gives the first and leaves
     // the second implicit.
-    expect(screen.getByRole("heading", { name: "No devices are enrolled yet" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "No machines are enrolled yet" })).toBeInTheDocument();
     expect(
       screen.getByText("Add one from Home, and it appears here with its own address and version."),
     ).toBeInTheDocument();
@@ -99,7 +100,7 @@ describe("DevicePicker", () => {
         <DevicePicker devices={devices} onChoose={vi.fn()} fleetRead={fleetRead} />
       );
       expect(screen.getByRole("button", { name: "Open Alpha" })).toBeInTheDocument();
-      expect(screen.queryByText(/No devices are enrolled yet/)).toBeNull();
+      expect(screen.queryByText(/No machines are enrolled yet/)).toBeNull();
       unmount();
     }
   });

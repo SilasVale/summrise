@@ -270,7 +270,7 @@ export function ForwardRules({
             onClick={() => void read()}
             title="Re-read every rule's live state"
           >
-            {reading ? "Reading…" : "Refresh"}
+            {reading ? "Reading…" : "Refresh rules"}
           </button>
         </div>
       )}

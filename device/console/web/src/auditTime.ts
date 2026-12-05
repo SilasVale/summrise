@@ -134,7 +134,7 @@ export type MatchCounts = { matched: number; drawn: number };
  */
 export function matchClause(match: MatchCounts | null): string | null {
   if (match === null || match.matched === match.drawn) return null;
-  const noun = match.drawn === 1 ? "line matches" : "lines match";
+  const noun = match.drawn === 1 ? "call matches" : "calls match";
   return `${grouped(match.matched)} of the ${grouped(match.drawn)} ${noun} the filters`;
 }
 
