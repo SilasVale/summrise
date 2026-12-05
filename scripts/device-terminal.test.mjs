@@ -20,8 +20,10 @@ function panel(options = {}) {
   const requests = [];
   const timers = new Map();
   const windowListeners = new Map();
+  const mediaListeners = new Map();
   let nextTimer = 0;
   let fitCalls = 0;
+  let legacySetOptionCalls = 0;
   let terminal;
 
   function element(id) {
@@ -42,7 +44,9 @@ function panel(options = {}) {
   }
 
   class Terminal {
-    constructor() { this.writes = []; terminal = this; }
+    // xterm 5+ exposes an options object; setOption was removed in v5.
+    constructor(options) { this.options = { ...options }; this.writes = []; terminal = this; }
+    setOption() { legacySetOptionCalls += 1; throw new TypeError('term.setOption is not a function'); }
     loadAddon() {}
     open() {}
     focus() {}
@@ -63,6 +67,9 @@ function panel(options = {}) {
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     window: {
       addEventListener(event, callback) { windowListeners.set(event, callback); },
+      matchMedia(query) {
+        return { addEventListener(event, callback) { mediaListeners.set(`${query}:${event}`, callback); } };
+      },
     },
     fetch(url, options) {
       return new Promise((resolve, reject) => requests.push({ url, options, resolve, reject }));
@@ -107,6 +114,8 @@ function panel(options = {}) {
     status: () => element('term-status').textContent,
     fits: () => fitCalls,
     emit: (event, payload) => windowListeners.get(event)?.(payload),
+    emitMedia: (query, event) => mediaListeners.get(`${query}:${event}`)?.(),
+    legacySetOptionCalls: () => legacySetOptionCalls,
   };
 }
 
@@ -115,6 +124,16 @@ async function emptyPanel() {
   await app.respond(app.take('/api/terminal'), { sessions: [] });
   return app;
 }
+
+test('a colour-scheme change re-themes the terminal through the installed xterm options API', async () => {
+  const app = await emptyPanel();
+  const before = app.terminal.options.theme;
+  assert.ok(before && before.background, 'the terminal starts with a theme from the page tokens');
+  assert.doesNotThrow(() => app.emitMedia('(prefers-color-scheme: dark)', 'change'), 'the scheme change must not throw into the page');
+  assert.equal(app.legacySetOptionCalls(), 0, 'the removed xterm v4 setOption API must never be called again');
+  assert.ok(app.terminal.options.theme, 'the scheme change still installs a theme');
+  assert.notEqual(app.terminal.options.theme, before, 'the scheme change re-reads the page tokens');
+});
 
 async function newPty(app, id) {
   const created = app.click('term-pty');

@@ -47,8 +47,9 @@
     theme: panelTerminalTheme(),
   });
   // A scheme change after load re-reads the same tokens; no palette is baked into the terminal.
+  // xterm 5 removed setOption: live options are written through the options object.
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
-    term.setOption("theme", panelTerminalTheme());
+    term.options.theme = panelTerminalTheme();
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
