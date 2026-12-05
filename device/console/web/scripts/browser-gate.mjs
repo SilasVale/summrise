@@ -2691,10 +2691,23 @@ try {
   // one row with the door that opens that machine.
   await clickWorkspace('Overview');
   await page.getByRole('heading', { name: 'Overview', level: 1, exact: true }).waitFor({ timeout: 10_000 });
-  const verdict1440 = (await page.locator('.home-fleet-verdict').textContent())?.trim();
-  if (verdict1440 !== '3 of 4 online · 4 need attention') {
-    throw new Error(`Home's verdict read ${JSON.stringify(verdict1440)} at 1440`);
+  // The fleet's verdict now lives in the Fleet summary's metric cards, computed once by fleetFacts:
+  // the same four numbers the removed `.home-fleet-verdict` sentence used to state ("3 of 4 online ·
+  // 4 need attention"). Read the cards, not a second sentence, so one source stays one source.
+  const facts1440 = await page.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('section[aria-label="Fleet summary"] .metric-card')].map((card) => [
+        card.querySelector('.metric-label')?.textContent?.trim() ?? '',
+        card.querySelector('.metric-value')?.textContent?.trim() ?? ''
+      ])
+    )
+  );
+  for (const [label, value] of Object.entries({ Online: '3', Offline: '1', 'Needs attention': '4', Machines: '4' })) {
+    if (facts1440[label] !== value) {
+      throw new Error(`Home's ${label} metric read ${JSON.stringify(facts1440[label])} at 1440, expected ${value}`);
+    }
   }
+  step("at 1440 Home's fleet summary reads 3 online, 1 offline, 4 needing attention of 4 machines");
   const attention1440 = await page.evaluate(() => {
     const block = document.querySelector('.attention');
     if (!block) return null;
@@ -2862,7 +2875,8 @@ try {
   );
 
   step(
-    `the verdict is "${verdict1440}"; Needs attention lists ${attention1440.rows.length} machines ` +
+    `the fleet summary reads ${facts1440.Online}/${facts1440.Machines} online, ` +
+      `${facts1440['Needs attention']} needing attention; Needs attention lists ${attention1440.rows.length} machines ` +
       `with ${attention1440.rows.reduce((sum, row) => sum + row.problems.length, 0)} problems, ` +
       `one release line ("${releaseLine}") and one door each`
   );
@@ -3016,8 +3030,8 @@ try {
   // states the name, `online`, and the build once each — and still repeats no AGE (the row's), no
   // second presence spelling and no third copy of the version elsewhere on the page.
   await page.locator('.machine-summary').waitFor({ state: 'visible', timeout: 10_000 });
-  if ((await page.locator('.home-fleet-verdict').count()) !== 1) {
-    throw new Error('opening a machine hid Home\'s verdict');
+  if ((await page.locator('section[aria-label="Fleet summary"] .metric-card').count()) !== 4) {
+    throw new Error('opening a machine hid Home\'s fleet summary');
   }
   if ((await page.locator('.attention').count()) === 0) {
     throw new Error('opening a machine hid Home\'s Needs attention block');
@@ -4552,7 +4566,7 @@ try {
         Boolean(timeline.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING),
       footerText: footer?.textContent?.trim() ?? '',
       installer: document.querySelectorAll('.installer').length,
-      verdict: document.querySelectorAll('.home-fleet-verdict, .attention').length
+      verdict: document.querySelectorAll('.attention, section[aria-label="Fleet summary"] .metric-card').length
     };
   });
   // **THE HEAD DRAWS THREE STEPS, AND THE COUNT IS THE MIDDLE ONE (the hundred-and-seventh list).** The
@@ -6983,7 +6997,7 @@ try {
     throw new Error(`the preset asked for ${JSON.stringify(state.lastRange)}, not one hour`);
   }
   const rangeSentence390 = (await page.locator('.audit-cap').textContent())?.trim() ?? '';
-  const rangeMatch = /^Showing (.+), (\d+) lines?$/.exec(rangeSentence390);
+  const rangeMatch = /^Showing (.+), (\d+) records?$/.exec(rangeSentence390);
   if (!rangeMatch) {
     throw new Error(`the range sentence read ${JSON.stringify(rangeSentence390)}`);
   }
@@ -7033,7 +7047,7 @@ try {
   // zero-of filter count are still asserted separately; only the noun follows the approved copy.
   if (
     !new RegExp(
-      `^Showing .+, ${rangeCount} lines?; 0 of the ${rangeCount} calls? match(es)? the filters$`
+      `^Showing .+, ${rangeCount} records?; 0 of the ${rangeCount} calls? match(es)? the filters$`
     ).test(filteredCap)
   ) {
     throw new Error(`the filtered range sentence read ${JSON.stringify(filteredCap)}`);
