@@ -617,7 +617,7 @@ pub(crate) fn hero(facts: &PanelFacts) -> Markup {
                 @if let Some(url) = linked {
                     p class="lede" { "Linked to " span class="mono" { (url) } ". The console can reach this machine from anywhere." }
                 } @else {
-                    p class="lede" { "Not linked to a console. Enrol once to reach this machine from anywhere." }
+                    p class="lede" { "Not linked to a console. Enroll once to reach this machine from anywhere." }
                 }
             }
             div class="actions" {
@@ -676,6 +676,9 @@ pub(crate) fn activity(
             }
             div class="workspace-session-bar" {
                 form class="workspace-session-form" method="get" action="/panel" {
+                    // R10-365: the filter must stay on the Activity surface, not fall back to the
+                    // Overview landing when the form's action drops the view parameter.
+                    input type="hidden" name="view" value="activity" {}
                     label for="session-select" { "Activity filter" }
                     select id="session-select" name="session" {
                         option value="machine" selected[view.machine_work] { "Unattributed work" }
@@ -856,6 +859,34 @@ pub(crate) fn activity(
                 data-session=[selected.map(|session| session.id.as_str())]
                 disabled[selected.as_ref().map_or(true, |session| session.open_txn.is_none())] {
                 "End work session"
+            }
+        }
+    }
+}
+
+/// The Overview landing's recent Timeline: real rows from the same projection the Activity preset
+/// uses, with the closed card vocabulary and one honest empty sentence. There is no second CTA and
+/// no session filter here — the "Activity · all cards" chip is the single entry to the full feed.
+pub(crate) fn recent_timeline(view: &WorkspaceView, limit: usize) -> Markup {
+    if view.audit_unreadable {
+        return empty_state("E3", "/panel?view=overview");
+    }
+    if view.events.is_empty() {
+        // One honest sentence, no second CTA: Overview's "What's running now" already owns the
+        // device-wide empty sentence and its single Terminal action.
+        return html! { p class="timeline-empty hint" { "No recent calls to show yet." } };
+    }
+    html! {
+        ol class="timeline-recent" aria-label="Recent calls" {
+            @for event in view.events.iter().take(limit) {
+                li class="timeline-recent-row"
+                    data-ui-card=(ui_card(&event.tool))
+                    data-status=(event.status) {
+                    time datetime=(crate::store::format_utc(event.at_ms / 1_000))
+                        title=(crate::store::format_utc(event.at_ms / 1_000)) { (event.time) }
+                    span class="timeline-recent-group" { (event.group) }
+                    span class="timeline-recent-summary" { (event.summary) }
+                }
             }
         }
     }

@@ -384,7 +384,8 @@ body.local-workspace {
 pub(crate) const MACOS_V2_LAYOUT: &str = r##"
 /* --- Desktop B: one vertical app flow, not a split ----------------------------------------- */
 @media (min-width:901px) {
-  .local-workspace main { width:100%; max-width:1080px; margin-inline:auto; padding:16px 24px 24px; }
+  /* R10-365: 1080px left the panel at only 54% column utilisation on a 2015px viewport. */
+  .local-workspace main { width:100%; max-width:1440px; margin-inline:auto; padding:16px 24px 24px; }
   .workspace-shell { gap:20px; }
   .workspace-hero { display:flex; flex-direction:row; align-items:center; gap:16px; padding:0 0 12px; margin-bottom:14px; }
   .workspace-hero .hero-identity { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 10px; min-width:0; }
@@ -552,9 +553,8 @@ pub(crate) const FINAL_S5: &str = r##"
 .final-attention-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid var(--line-soft); font-size:13px; }
 .final-attention-row:last-child { border-bottom:0; }
 .final-empty { display:grid; justify-items:center; gap:7px; padding:20px 12px; text-align:center; }
-/* AI Ops UI §6: the decorative grey dot (1.11:1) is gone. One 1.5px ink-line glyph carries the
-   empty state; the sentence and its single action do the rest. No colour-only meaning. */
-.final-empty::before { content:''; width:18px; height:18px; border:1.5px solid var(--muted); border-radius:4px; }
+/* One readable sentence and at most one action carry an empty state. A bare bordered square read
+   as an unchecked checkbox, so no decorative glyph is painted at all. */
 .final-empty p { max-width:34em; margin:0; color:var(--muted); font-size:13px; line-height:1.45; }
 .final-btn, .local-workspace .final-btn { min-height:32px; padding:6px 14px; border:1px solid var(--ink); border-radius:9px; background:var(--ink); color:var(--panel); font-size:13px; font-weight:600; text-decoration:none; cursor:pointer; }
 .final-btn.secondary, .local-workspace .final-btn.secondary { background:var(--panel); border-color:var(--line-strong); color:var(--ink); }
@@ -689,6 +689,47 @@ pub(crate) const FINAL_P1: &str = r##"
 @media (prefers-reduced-motion:reduce) {
   .final-btn, .final-btn.secondary, .final-session-rail .rail-item, .settings-row > summary { transition:none; }
 }
+/* R10-365: one rail, four destinations. The brand is decoration in the top bar; no machine card and
+   no second "Workspace views" nav repeat the rail or the single status strip. */
+.local-brand-mark { display:inline-flex; align-items:center; margin-right:10px; }
+.local-brand-mark svg { width:22px; height:22px; border-radius:5px; }
+.final-head .head-meta { flex-wrap:wrap; }
+.head-machine { min-height:32px; display:inline-flex; align-items:center; white-space:nowrap; }
+.local-nav a[data-machine-view="activity"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%231d1d1f%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Ccircle%20cx%3D%278%27%20cy%3D%278%27%20r%3D%275.2%27%2F%3E%3Cpath%20d%3D%27M8%204.8v3.4l2.3%201.4%27%2F%3E%3C%2Fsvg%3E"); }
+.final-chip { display:inline-flex; align-items:center; min-height:40px; padding:4px 10px; border:1px solid var(--line-strong); border-radius:9px; color:var(--accent); font-size:13px; text-decoration:none; }
+/* An ID rule above set cursor:pointer on the disabled Close button; specificity must win here. */
+#term-close:disabled, button:disabled { cursor:not-allowed; }
+.workspace-session-link { min-height:40px; display:inline-flex; align-items:center; }
+.local-nav a { min-height:40px; }
+.final-running-list, .timeline-recent { list-style:none; min-width:0; margin:0 0 8px; padding:0; display:grid; gap:6px; }
+.final-running-list li { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; min-width:0; font-size:13px; }
+.final-running-list time, .timeline-recent time { color:var(--muted); font-variant-numeric:tabular-nums; }
+.final-running-list span, .timeline-recent span { min-width:0; overflow-wrap:anywhere; }
+.timeline-recent-row { display:grid; grid-template-columns:auto auto minmax(0,1fr); gap:8px; min-width:0; align-items:baseline; font-size:13px; }
+/* Wide-viewport repro (2015/1920): an `auto` meta column took max-content and squeezed the pane
+   head to one character per line. Bound that column and give every grid child a real minimum. */
+@media (min-width:701px) {
+  .final-master-detail { grid-template-columns:minmax(280px,320px) minmax(0,1fr); }
+  .workspace-activity { grid-template-columns:minmax(0,1fr) minmax(0,16rem); min-width:0; }
+  .workspace-activity > * { min-width:0; }
+  .workspace-activity .workspace-pane-head h2 { overflow-wrap:anywhere; }
+  .workspace-activity .workspace-counts, .workspace-activity .workspace-session-links { flex-wrap:wrap; min-width:0; }
+  /* The empty state gets the full pane, not a 99px meta column with four orphaned lines. */
+  .workspace-activity > #workspace-empty, .workspace-activity > #workspace-unreadable { grid-column:1 / -1; }
+  .ops-empty { min-width:18rem; }
+  .final-master-detail .ops-artifacts, .final-master-detail .final-detail { min-width:0; }
+  .final-view { max-width:1200px; }
+}
+/* The shared UI sheet turns the rail into a 72px icon column at 701-1000px, which collapses every
+   label to a 1px clipped box. This surface needs readable destinations at 768/900/1024, so keep
+   the full rail there. (device/ui/src/lib.rs is outside this lane's write scope.) */
+@media (min-width:701px) and (max-width:1000px) {
+  body.local-workspace { grid-template-columns:232px minmax(0,1fr); }
+  .local-sidebar .local-brand-name, .local-sidebar .local-nav-text, .local-sidebar .local-nav-label, .local-sidebar .local-scope { position:static; width:auto; height:auto; overflow:visible; clip-path:none; }
+  .local-nav a { justify-content:flex-start; padding:0 10px; }
+  .local-brand { justify-content:flex-start; }
+  .final-live, .workspace-live, .workspace-pane-head, #terminal-pane { min-width:0; max-width:100%; }
+}
 "##;
 
 /// R10-259: phone widths get ONE bottom app bar, not a status strip stacked on a tab bar. The
@@ -700,10 +741,8 @@ pub(crate) const FINAL_P1: &str = r##"
 pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
 @media (max-width:700px) {
   .statusbar { display:none; }
-  /* M0-T6: the ops-status strip is now the single source for runtime/health/action count. The
-     legacy four-stat strip repeats it and pushed the live-view CTA below the first phone screen
-     (the exact occlusion the last round fixed), so it is suppressed at phone widths. */
-  .final-strip { display:none; }
+  /* R10-365: the four Overview tiles are the landing's primary facts and stay visible on a phone.
+     The old suppression existed only because the bar used to be fixed; it is a flex sibling now. */
   /* The bar is the last flex child, not a fixed sheet: the scrolling column ends ABOVE it, so no
      control can sit under it at any phone height. Order moves it after the column in the DOM's
      flex flow; the menu and summary keep their sticky gutter at the top. */
@@ -725,6 +764,22 @@ pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
      visible-but-occluded to hit testing even though no tap can ever reach them. Hide the nav until
      the menu is open; opening it still shows both links fully hittable above the header. */
   .local-mobile-menu:not([open]) > nav { display:none; }
+  /* Overview's rows stack into one column so a long summary never clips at 390. */
+  .final-running-list li, .timeline-recent-row { grid-template-columns:minmax(0,1fr); gap:2px; }
+  .final-stat .value { font-size:14px; }
+  .final-strip { gap:8px; }
+  .final-stat { padding:10px; }
+  /* A deep-linked details section clears the sticky top bar on a phone. */
+  #machine-details, #enroll-form { scroll-margin-top:calc(104px + env(safe-area-inset-top,0px)); }
+  /* Real touch targets at phone width, including the disclosure and the filter submit. */
+  .final-btn, .ops-mode, .local-mobile-menu nav a, .workspace-session-form button { min-height:44px; }
+  .local-mobile-menu nav a { display:flex; align-items:center; }
+  .workspace-session-link, .workspace-note a, .final-link, .final-chip, .local-nav a { min-height:40px; display:inline-flex; align-items:center; }
+  #enroll-force, #enroll-plaintext { min-width:40px; min-height:40px; }
+  /* 320px live view: the terminal shell must never be wider than its padded column. */
+  .final-live, .workspace-live, .workspace-pane-head, #terminal-pane, .final-view { min-width:0; max-width:100%; }
+  /* A copyable token command scrolls as one line instead of wrapping mid-path. */
+  #local-token-command, #local-token-command * { white-space:nowrap; overflow-x:auto; }
 }
 "##;
 
@@ -751,7 +806,6 @@ pub(crate) const OPS_PARITY: &str = r##"
   .ops-artifacts h2 { margin:0; font-size:var(--fs-lg); }
   .ops-artifact-links { display:flex; flex-wrap:wrap; gap:var(--sp-2); margin:0; padding:0; list-style:none; }
   .ops-empty { display:grid; justify-items:center; gap:var(--sp-2); padding:var(--sp-5) var(--sp-4); text-align:center; }
-  .ops-empty::before { content:''; width:18px; height:18px; border:1.5px solid var(--muted); border-radius:4px; }
   .ops-empty p { max-width:34em; margin:0; color:var(--muted); }
   .local-nav a[data-active-view="true"], .local-tabbar a[data-active-view="true"] { background:var(--accent-soft); color:var(--accent-on-soft); font-weight:var(--fw-semi); }
   @media (max-width:700px) {
@@ -810,15 +864,6 @@ const BRAND_MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" 
 
   <rect width="48" height="48" rx="11" fill="url(#summrise-sheen)"/>
 </svg>"##;
-
-/// The mark is decorative and painted twice (sidebar + mobile header). Namespace the second
-/// copy's gradient ids so a rendered page never carries duplicate ids; both copies stay in step.
-fn mobile_brand_mark() -> String {
-    BRAND_MARK
-        .replace("summrise-sky", "summrise-sky-mobile")
-        .replace("summrise-glow", "summrise-glow-mobile")
-        .replace("summrise-sheen", "summrise-sheen-mobile")
-}
 
 /// The page's only inline JavaScript: the copy buttons. It moves text the server rendered into the
 /// clipboard and decides nothing; everything that reads the device is Rust.
@@ -1092,35 +1137,13 @@ pub(crate) fn enroll_result_with_view(
     render_with_view(facts, Some(&outcome), requested_session, view, source_boot)
 }
 
-/// The status-bar channel is a proper term for a signed build; an unsigned checkout is never
-/// presented as a release channel.
-fn channel_label(facts: &PanelFacts) -> String {
-    if facts.sha256.is_empty() {
-        "dev build".to_owned()
-    } else {
-        match facts.channel.as_str() {
-            "canary" => "Canary".to_owned(),
-            "stable" => "Stable".to_owned(),
-            other => other.to_owned(),
-        }
-    }
-}
-
-/// Hover text for the build chip: the digest is still available, but a dev binary says why it has
-/// no release facts instead of borrowing a channel it did not earn.
-fn build_title(facts: &PanelFacts) -> String {
-    if facts.sha256.is_empty() {
-        "No signed release facts; built from this checkout".to_owned()
-    } else {
-        facts.sha256.clone()
-    }
-}
-
-/// The four first-class views. Anything else (legacy anchors, the old `?session=` alone, an
-/// unknown name) resolves to Overview; the JSON/Session contract is untouched by this choice.
+/// The four first-class views. Activity is a preset of the workspace feed (all card kinds, no
+/// Session filter) reached by `/activity` or `?view=activity`; it is not a separate legacy page.
+/// Anything else (legacy anchors, a bare `?session=`, an unknown name) resolves to Overview.
 fn final_view(requested: Option<&str>) -> &'static str {
     match requested.unwrap_or("overview") {
-        "work" | "activity" | "history" => "work",
+        "activity" | "activity-all" => "activity",
+        "work" | "history" => "work",
         "live" | "terminal" => "live",
         "machine" | "machine-details" | "settings" => "machine",
         _ => "overview",
@@ -1134,60 +1157,24 @@ fn view_href(view: &str, session: Option<&str>) -> String {
     }
 }
 
-/// Flat sidebar: the machine is an identity card (never a link), the four views are the only
-/// navigation, and diagnostics is a plain text action inside the same nav surface.
+/// ONE navigation surface: the desktop rail, the phone disclosure and the phone app bar all list
+/// the same four destinations — Overview, Activity, Terminal, Machine. The old "Workspace views"
+/// nav and the machine identity card (which repeated the Running status) are gone. Each rendered
+/// route nav (`nav.local-nav`) owns exactly one `aria-current="page"`; the phone tab bar marks its
+/// selection with `data-active-view` instead, which is the non-route selection token.
 fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Markup {
-    // M0-T6 parity: the workspace control is Ops / Timeline / Terminal / Machine, and the phone
-    // app bar is the approved Ops / Activity / Terminal / Machine. `aria-current="page"` belongs to
-    // ONE route per rendered nav surface (the /panel brand); view selection is a data attribute,
-    // never a second `page` token. Version is not repeated here — it lives only in Machine details.
     let _ = facts;
-    let names = [
-        ("overview", "Ops"),
-        ("work", "Timeline"),
-        ("live", "Terminal"),
-        ("machine", "Machine"),
-    ];
-    let icons = ["O", "T", "T", "M"];
-    let view_links = html! {
-        @for ((name, label), icon) in names.iter().zip(icons.iter()) {
-            a href=(view_href(name, session)) data-machine-view=(name)
-                data-active-view=[(*name == view).then_some("true")] {
-                span class="local-nav-icon" aria-hidden="true" { (icon) }
-                span class="local-nav-text" { (label) }
-            }
-        }
+    // Timeline is a detail of Overview, so its rail selection is Overview. Activity is a preset of
+    // the same feed and owns its own destination. Both have exactly one current route link.
+    let current = match view {
+        "work" => "overview",
+        "activity" => "activity",
+        "live" => "live",
+        "machine" => "machine",
+        _ => "overview",
     };
-    // One honest, keyboard-operable nav holds the two first-class device routes: the brand row is
-    // the /panel destination and Activity is the standalone second route. The machine card between
-    // them is identity, never a link, and the views below are a separate workspace control.
-    let route_links = html! {
-        a class="local-brand" href="/panel" aria-current="page" {
-            (PreEscaped(BRAND_MARK))
-            span class="local-brand-name" { "Summrise" }
-        }
-        div class="final-machine-card" {
-            p class="card-title" { "This machine" }
-            p class="card-running" { "Running" }
-            p class="card-scope" { "loopback only" }
-        }
-        a href="/activity" title="Activity" {
-            span class="local-nav-icon" aria-hidden="true" { "A" }
-            span class="local-nav-text" { "Activity" }
-        }
-    };
-    let mobile_route_links = html! {
-        a href="/panel" aria-current="page" title="Ops" {
-            span class="local-nav-icon" aria-hidden="true" { "O" }
-            span class="local-nav-text" { "Ops" }
-        }
-        a href="/activity" title="Activity" {
-            span class="local-nav-icon" aria-hidden="true" { "A" }
-            span class="local-nav-text" { "Activity" }
-        }
-    };
-    let app_bar = [
-        ("Ops", view_href("overview", session), "overview", "O"),
+    let destinations = [
+        ("Overview", "/panel".to_owned(), "overview", "O"),
         ("Activity", "/activity".to_owned(), "activity", "A"),
         ("Terminal", view_href("live", session), "live", "T"),
         (
@@ -1197,10 +1184,28 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
             "M",
         ),
     ];
-    let tab_links = html! {
-        @for (label, href, name, icon) in &app_bar {
+    let route_links = html! {
+        @for (label, href, name, icon) in &destinations {
             a href=(href) data-machine-view=(name)
-                data-active-view=[((*name == view) || (*name == "overview" && view == "work")).then_some("true")] {
+                aria-current=[(*name == current).then_some("page")] {
+                span class="local-nav-icon" aria-hidden="true" { (icon) }
+                span class="local-nav-text" { (label) }
+            }
+        }
+    };
+    let menu_links = html! {
+        @for (label, href, name, icon) in &destinations {
+            a href=(href) data-machine-view=(name)
+                aria-current=[(*name == current).then_some("page")] {
+                span class="local-nav-icon" aria-hidden="true" { (icon) }
+                span class="local-nav-text" { (label) }
+            }
+        }
+    };
+    let tab_links = html! {
+        @for (label, href, name, icon) in &destinations {
+            a href=(href) data-machine-view=(name)
+                data-active-view=[(*name == current).then_some("true")] {
                 span class="tab-icon" aria-hidden="true" { (icon) }
                 (label)
             }
@@ -1208,25 +1213,19 @@ fn panel_navigation(facts: &PanelFacts, view: &str, session: Option<&str>) -> Ma
     };
     html! {
         a class="device-skip" href="#content" { "Skip to content" }
-        aside class="local-sidebar" aria-label="This machine workspace" {
-            nav class="local-nav route-nav" aria-label="Local navigation" { (&route_links) }
-            p class="local-nav-label" { "Workspace" }
-            nav class="final-nav" aria-label="Workspace views" { (&view_links) }
+        aside class="local-sidebar" aria-label="This machine" {
+            nav class="local-nav" aria-label="Machine navigation" { (&route_links) }
         }
         details class="local-mobile-menu" {
             summary { "Summrise · Menu" }
-            nav class="local-nav" aria-label="Local navigation" { (&mobile_route_links) }
+            nav class="local-nav" aria-label="Machine navigation" { (&menu_links) }
         }
-        div class="final-mobile-summary" {
-            (PreEscaped(mobile_brand_mark()))
-            span class="name" { "This machine" }
-            span class="card-scope" { "Running · loopback only" }
-        }
-        nav class="local-tabbar" aria-label="Ops app bar" { (&tab_links) }
+        nav class="local-tabbar" aria-label="Machine app bar" { (&tab_links) }
     }
 }
 
-/// L1: one title and at most one global affordance. Machine state stays in the sidebar card.
+/// One h1 per page and one global affordance: the Machine details section opens from here, so no
+/// second status line is needed in a footer and no machine identity card is needed in the rail.
 fn final_head(view: &str, session: Option<&str>) -> Markup {
     let (title, action) = match view {
         "work" => (
@@ -1238,70 +1237,81 @@ fn final_head(view: &str, session: Option<&str>) -> Markup {
                 }
             },
         ),
+        "activity" => ("Activity", html! {}),
         "live" => ("Terminal", html! {}),
         "machine" => ("Machine", html! {}),
-        _ => ("Ops", html! {}),
+        _ => ("Overview", html! {}),
     };
     let _ = session;
     html! {
         header class="topbar local-topbar final-head" {
+            span class="local-brand-mark" aria-hidden="true" { (PreEscaped(BRAND_MARK)) }
             h1 { (title) }
-            div class="head-meta" { (action) }
+            div class="head-meta" {
+                (action)
+                a class="final-link head-machine" href="/panel?view=machine#machine-details" { "Machine details" }
+            }
         }
     }
 }
 
-/// Overview: a runtime strip, exactly two attention items and one call to action. It never repeats
-/// the detail that Machine owns, and it never prints the dev binary's raw facts.
-fn overview_view(facts: &PanelFacts, session: Option<&str>) -> Markup {
-    let linked = facts
+/// Overview is the default landing. Its hierarchy is fixed: four compact tiles (machine/runtime,
+/// version, console, calls), then at most two real actions, then what is running, then the recent
+/// timeline with its Activity-preset entry. Version is printed exactly once, in the second tile;
+/// the Machine details section owns the raw build facts and does not repeat that version.
+fn overview_view(
+    facts: &PanelFacts,
+    projected: &panel_workspace::WorkspaceView,
+    session: Option<&str>,
+) -> Markup {
+    let console_url = facts
         .console_url
         .as_deref()
-        .filter(|url| !url.is_empty())
-        .is_some();
-    let calls = facts.audit.as_ref().map(Vec::len).unwrap_or(0);
-    // The strip and the card below it must agree: an empty claim next to a non-zero count was a
-    // fixture-driven contradiction in the review screenshots.
-    let running_copy = if calls == 0 {
-        "No call has been recorded on this machine yet."
-    } else {
-        "The newest calls are listed in Timeline; open Terminal to watch new ones."
-    };
+        .filter(|url| !url.is_empty());
+    // One denominator for both surfaces: the projected call count, not the raw audit-line count
+    // (which also holds boot/refusal rows and used to contradict the workspace chip).
+    let calls = projected.counts.calls;
     let scope = session.filter(|id| !id.is_empty()).unwrap_or("machine");
-    // AI Ops UI §2.2/§5.3: one status strip (identity, health, mode, one aria-live) and a real
-    // action-item count. The legacy mixed-status heading is retired because it blended statuses
-    // with work; statuses stay in the strip, and the card below holds only actionable items.
+    let version = if facts.version.is_empty() {
+        "not recorded"
+    } else {
+        facts.version.as_str()
+    };
     html! {
-        header class="ops-status" aria-label="Ops status" {
+        header class="ops-status" aria-label="Machine status" {
             div class="ops-status-identity" {
                 span class="ops-status-brand" { "Summrise" }
-                span class="ops-status-machine" { "Ops · " (scope) }
-                span class="ops-status-health" { "Running" }
+                span class="ops-status-machine" { (scope) }
             }
+            // No inert mode buttons: without a real stream-mode controller they were dead controls
+            // whose aria-pressed never changed. One honest status label owns the fact instead.
             div class="ops-status-right" {
-                span class="ops-status-attention" { "2 action items" }
-                div class="ops-modes" role="group" aria-label="Stream mode" {
-                    button type="button" class="ops-mode" data-mode="live" aria-pressed="true" { "Live" }
-                    button type="button" class="ops-mode" data-mode="paused" aria-pressed="false" { "Paused" }
-                    button type="button" class="ops-mode" data-mode="replay" aria-pressed="false" { "Replay" }
+                span class="final-pill" role="status" {
+                    span class="dot" aria-hidden="true" {}
+                    "Live"
                 }
             }
         }
         p class="ops-live-region" role="status" aria-live="polite" aria-atomic="true" {}
-        div class="final-strip" role="group" aria-label="Runtime summary" {
-            div class="final-stat" { p class="label" { "Runtime" } p class="value" { "Running" } }
+        div class="final-strip" role="group" aria-label="Machine at a glance" {
+            div class="final-stat" { p class="label" { "Machine · Runtime" } p class="value" { "Running" } }
+            div class="final-stat" id="overview-version" { p class="label" { "Version" } p class="value" { "v" (version) } }
             div class="final-stat" { p class="label" { "Console" } p class="value" {
-                @if linked { "Linked" } @else { "Not linked" }
+                @if let Some(url) = console_url {
+                    a class="final-link" href=(url) target="_blank" rel="noopener noreferrer" { "Open console" }
+                } @else {
+                    a class="final-link" href="/panel?view=machine#enroll-form" { "Link a console" }
+                }
             } }
             div class="final-stat" { p class="label" { "Calls" } p class="value" { (calls) " recorded" } }
         }
-        section class="final-card" aria-labelledby="overview-action-items" {
-            h2 id="overview-action-items" { "Action items" }
+        section class="final-card" aria-labelledby="overview-attention" {
+            h2 id="overview-attention" { "Needs your attention" }
             div class="final-attention" {
-                @if linked {
+                @if let Some(url) = console_url {
                     div class="final-attention-row" {
                         span { "Console link is active." }
-                        a class="final-btn" href=(facts.console_url.as_deref().unwrap_or_default()) target="_blank" rel="noopener noreferrer" { "Open console" }
+                        a class="final-btn" href=(url) target="_blank" rel="noopener noreferrer" { "Open console" }
                     }
                 } @else {
                     div class="final-attention-row" {
@@ -1317,10 +1327,45 @@ fn overview_view(facts: &PanelFacts, session: Option<&str>) -> Markup {
         }
         section class="final-card" aria-labelledby="overview-running" {
             h2 id="overview-running" { "What's running now" }
-            div class="final-empty" {
-                p { (running_copy) }
-                a class="final-btn" href=(view_href("live", session)) { "Open Live view" }
+            @if projected.events.is_empty() {
+                div class="final-empty" {
+                    p { "No call has been recorded on this machine yet." }
+                    a class="final-btn" href=(view_href("live", session)) { "Open Terminal" }
+                }
+            } @else {
+                ul class="final-running-list" {
+                    @for event in projected.events.iter().take(3) {
+                        li {
+                            time datetime=(crate::store::format_utc(event.at_ms / 1_000)) { (event.time) }
+                            span { (event.summary) }
+                        }
+                    }
+                }
+                a class="final-link" href="/activity" { "See all activity" }
             }
+        }
+        section class="final-card" aria-labelledby="overview-timeline" {
+            h2 id="overview-timeline" { "Recent timeline" }
+            a class="final-chip" href="/activity" data-activity-preset="all" { "Activity · all cards" }
+            (panel_workspace::recent_timeline(projected, 5))
+        }
+    }
+}
+
+/// Activity is a preset of the workspace feed, not a second legacy page: all card kinds, no Session
+/// filter. `/activity` renders this view; `?view=activity&ui_card=all` is the same canonical preset.
+fn activity_view(projected: &panel_workspace::WorkspaceView) -> Markup {
+    // A second copy of `panel_workspace::activity` would duplicate ids (session-select,
+    // workspace-events, ...) while both view panes are in the DOM. The preset reuses the SAME
+    // projection and renderer as the Overview timeline, with all card kinds and no Session filter.
+    html! {
+        section class="final-card activity-preset" aria-labelledby="activity-preset-heading" {
+            h2 id="activity-preset-heading" { "Activity · all cards" }
+            p class="hint" { "The newest recorded operations, with no card type or Session filtered out." }
+            a class="final-chip" href="/panel" data-activity-preset="overview" { "Back to Overview" }
+        }
+        section class="final-card" aria-label="Recorded activity" {
+            (panel_workspace::recent_timeline(projected, panel_workspace::WORKSPACE_EVENTS))
         }
     }
 }
@@ -1461,7 +1506,10 @@ fn render_with_view(
                     (final_head(view, requested))
                     main id="content" tabindex="-1" {
                         div class="final-view" data-view-pane="overview" hidden[view != "overview"] {
-                            (overview_view(facts, requested))
+                            (overview_view(facts, &projected, requested))
+                        }
+                        div class="final-view" data-view-pane="activity" hidden[view != "activity"] {
+                            (activity_view(&projected))
                         }
                         div class="final-view" data-view-pane="work" hidden[view != "work"] {
                             (work_view(facts, &projected, requested))
@@ -1473,21 +1521,17 @@ fn render_with_view(
                             (machine_view_final(facts, outcome))
                         }
                     }
-                    footer class="statusbar" {
-                        span class="conn" {
-                            span class="conn-dot" aria-hidden="true" {}
-                            "Running · this machine only"
-                        }
-                        span class="spacer" {}
-                        // AI Ops UI §11.4/1.1: version and digest are stated once, in the Machine
-                        // details drawer. The footer keeps only the scope and the one drawer link.
-                        a class="status-link" title=(build_title(facts)) href="?view=machine#machine-details" { "Machine details" }
-                    }
+                    // One status strip in Overview owns the status; a second footer status line and
+                    // its duplicate Machine link are gone — the top bar opens Machine details.
                     pre id="diagnostics" hidden { (diagnostics(facts)) }
                 }
-                script src="/panel/xterm.js" {}
-                script src="/panel/addon-fit.js" {}
-                script src="/panel/panel-terminal.js" {}
+                // R10-365 / perf: xterm and the terminal client are only fetched and parsed on the
+                // Terminal view. Overview and Activity never pay the 506 ms xterm parse at DCL.
+                @if view == "live" {
+                    script src="/panel/xterm.js" {}
+                    script src="/panel/addon-fit.js" {}
+                    script src="/panel/panel-terminal.js" {}
+                }
                 script src="/panel/panel-workspace.js" {}
                 script { (PreEscaped(COPY_SCRIPT)) }
             }
@@ -1714,14 +1758,18 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
                     section id="maintenance" class="machine-detail-section" {
                         h3 { "Build" }
                         dl id="build" {
-                            dt { "Version" }
-                            dd { "v" (facts.version) " · " (channel_label(facts)) }
+                            // R10-365: the version token lives once, in the Overview tile. An
+                            // unsigned checkout never borrows a release channel it did not earn.
                             dt { "Channel" }
-                            dd { (facts.channel) }
+                            dd {
+                                @if facts.sha256.is_empty() {
+                                    "dev build · unsigned checkout"
+                                } @else {
+                                    (facts.channel)
+                                }
+                            }
                             dt { "Binary sha256" }
                             dd class="mono" title=(digest) { (digest_short) }
-                            dt { "Process" }
-                            dd { "Running" }
                         }
                         h3 { "Updates" }
                         dl id="updates" {
@@ -2320,9 +2368,10 @@ mod tests {
             link.contains("href=\"?view=work&amp;session=session-1\"")
                 && link.contains("data-session=\"session-1\"")
         }));
-        // M0-T6: Timeline is now a first-class Ops surface (AI Ops UI §3/8.1), so its nav label and
-        // typed-card rows must be present. What stays forbidden is the legacy raw `timeline-row`.
-        assert!(body.contains("data-machine-view=\"work\""));
+        // R10-365: Activity is a first-class destination of the single rail; the typed-card rows
+        // must be present, while the legacy raw `timeline-row` stays forbidden.
+        assert!(body.contains("data-machine-view=\"activity\""));
+        assert!(body.contains("data-view-pane=\"activity\""));
         // Either the typed-card renderer or a closed empty key owns the timeline region; the old
         // assertion only proved what was absent, never that the Ops surface was actually rendered.
         assert!(body.contains("data-ui-card=") || body.contains("data-empty-key="));
@@ -2382,25 +2431,22 @@ mod tests {
         let html = page(&facts(), None, "test-boot").into_string();
         let body = html.split_once("<body").unwrap().1;
         let navigation = body
-            .split_once("aria-label=\"Workspace views\"")
-            .expect("workspace view navigator")
+            .split_once("aria-label=\"Machine navigation\"")
+            .expect("the single four-destination rail")
             .1
             .split_once("</nav>")
             .unwrap()
             .0;
-        // One current route per rendered nav surface; view selection is a data attribute so the
-        // document keeps a single `aria-current="page"` token in the visible navigation (§7.1).
-        assert!(navigation.contains("data-machine-view=\"overview\" data-active-view=\"true\""));
-        assert!(navigation.contains("data-machine-view=\"machine\""));
-        let routes = body
-            .split_once("aria-label=\"Local navigation\"")
-            .expect("local navigation landmark")
-            .1
-            .split_once("</nav>")
-            .unwrap()
-            .0;
-        assert!(routes.contains("href=\"/panel\""));
-        assert!(routes.contains("href=\"/activity\""));
+        // Exactly one current route per nav surface; the runtime JS keeps one page token per
+        // document. All four destinations are present exactly once on this surface.
+        assert_eq!(navigation.matches("aria-current=\"page\"").count(), 1);
+        for view in ["overview", "activity", "live", "machine"] {
+            assert!(navigation.contains(&format!("data-machine-view=\"{view}\"")), "{view}");
+        }
+        assert!(body.contains("data-active-view=\"true\""));
+        assert!(body.contains("href=\"/panel\""));
+        assert!(body.contains("href=\"/activity\""));
+        assert!(!body.contains("aria-label=\"Workspace views\""));
         assert!(!navigation.contains(&facts().panel_token));
         assert!(body.contains("id=\"workspace-events\""));
         assert!(body.contains("id=\"terminal-pane\""));
@@ -2446,7 +2492,7 @@ mod tests {
         }
         assert!(anchors
             .iter()
-            .any(|link| link.contains("href=\"?view=machine#machine-details\"")));
+            .any(|link| link.contains("href=\"/panel?view=machine#machine-details\"")));
 
         let mut unlinked = linked;
         unlinked.console_url = None;
@@ -2918,16 +2964,17 @@ mod tests {
             "no duplicate copy status"
         );
         assert!(
-            html.contains("role=\"group\" aria-label=\"Runtime summary\""),
+            html.contains("role=\"group\" aria-label=\"Machine at a glance\""),
             "the stat strip has an accessible grouping"
         );
         assert!(
-            html.contains("href=\"?view=machine#machine-details\"")
+            html.contains("href=\"/panel?view=machine#machine-details\"")
                 && html.contains("href=\"/panel?view=machine#updates\""),
             "both in-page links reach a view where their target is visible"
         );
         assert_eq!(html.matches("id=\"summrise-sky\"").count(), 1);
-        assert_eq!(html.matches("id=\"summrise-sky-mobile\"").count(), 1);
+        assert_eq!(html.matches("id=\"summrise-sky-mobile\"").count(), 0,
+            "one painted brand mark: the duplicate mobile copy is gone");
         assert!(
             html.contains("aria-hidden=\"true\" focusable=\"false\""),
             "the decorative brand mark is hidden from assistive tech"
@@ -3104,10 +3151,8 @@ mod tests {
             "never",
             "id=\"state\"",
             "Recent events",
-            "2.0.3",
             "canary",
-            "b1946ac92492d2347c6235b4d2611184",
-            ">Running</dd>",
+            "v2.0.3",
             "http://127.0.0.1:18080/mcp",
             "/var/lib/summrise/token",
             "cat &quot;/var/lib/summrise/token&quot;",
@@ -3136,15 +3181,23 @@ mod tests {
             "the diagnostics text is rendered by the server and only copied by the browser"
         );
         assert!(
-            html.contains(r#"<script src="/panel/panel-terminal.js"></script>"#),
-            "the page loads the terminal glue as an asset"
+            html.contains(r#"<script src="/panel/panel-workspace.js"></script>"#)
+                && !html.contains(r#"<script src="/panel/xterm.js"></script>"#),
+            "Overview loads the workspace client but never the xterm parse at DCL"
+        );
+        assert!(
+            page_with_view(&facts(), None, Some("live"), "test-boot")
+                .into_string()
+                .contains(r#"<script src="/panel/xterm.js"></script>"#),
+            "the Terminal view loads xterm on its own page"
         );
         assert!(html.contains(r#"action="/panel/enroll""#));
         assert!(html.contains(r#"name="panel_token""#));
-        assert!(html.contains("/panel/panel-terminal.js"));
+        let live_html = page_with_view(&facts(), None, Some("live"), "test-boot").into_string();
+        assert!(live_html.contains("/panel/panel-terminal.js"));
         assert!(html.contains(r#"<script src="/panel/panel-workspace.js"></script>"#));
-        assert!(html.contains("/panel/xterm.js"));
-        assert!(html.contains("/panel/addon-fit.js"));
+        assert!(live_html.contains("/panel/xterm.js"));
+        assert!(live_html.contains("/panel/addon-fit.js"));
         assert!(
             html.contains(r#"id="no-events" hidden"#),
             "a recorded event hides the empty-state line"
@@ -3155,22 +3208,22 @@ mod tests {
         );
         assert!(
             html.contains(r#"<header class="topbar local-topbar final-head">"#)
-                && html.contains(r#"<footer class="statusbar">"#),
-            "the page shell is the console's: a top bar and a status strip"
+                && html.contains(r#"class="ops-status" aria-label="Machine status""#),
+            "the page shell is the console's: a top bar and one status strip"
         );
         assert!(
-            html.contains("Running · this machine only")
-                && html.contains("v2.0.3 · Canary")
-                && html.contains(r##"class="status-link" title="b1946ac92492d2347c6235b4d2611184" href="?view=machine#machine-details""##)
+            html.contains("Machine · Runtime")
+                && html.contains("Machine details")
+                && !html.contains(r#"class="statusbar""#)
                 && !html.contains(r#"class="side""#),
-            "the status strip shows scope and one details link; version/digest live only in the drawer"
+            "one status strip owns the facts; there is no duplicate footer line"
         );
-        // AI Ops UI §11.4/1.1: version appears once, in Machine details — never in the sidebar,
-        // mobile summary, overview strip or footer.
+        // R10-365: version appears exactly once, in the Overview version tile — never in a sidebar,
+        // mobile summary, footer or duplicate Machine build row.
         assert_eq!(
-            html.matches("v2.0.3 · Canary").count(),
+            html.matches("v2.0.3").count(),
             1,
-            "the build string is stated exactly once"
+            "the version string is stated exactly once"
         );
         assert!(
             html.contains("&lt;contents of /var/lib/summrise/token&gt;"),
@@ -3186,15 +3239,15 @@ mod tests {
         dev.channel = "stable".to_owned();
         let html = page(&dev, None, "test-boot").into_string();
         assert!(
-            html.contains("v0.1.0 · dev build"),
-            "an unsigned checkout carries its version with a truthful label: {html}"
+            html.contains("v0.1.0") && html.contains("dev build · unsigned checkout"),
+            "the version tile and the unsigned-channel row tell one truthful story: {html}"
         );
         assert!(
-            html.contains(r#"title="No signed release facts; built from this checkout""#),
-            "the chip explains why there is no digest"
+            html.contains("unverified"),
+            "an unsigned checkout states it has no verified digest"
         );
         assert!(
-            !html.contains("v0.1.0 · Stable"),
+            !html.contains("v0.1.0 · Stable") && !html.contains(">stable</dd>"),
             "a dev binary is never presented as a signed Stable release"
         );
     }
@@ -3288,13 +3341,14 @@ mod tests {
             rule(phone, ".local-mobile-menu > summary::after").contains("margin-right:8px"),
             "the menu chevron stays inside its gutter"
         );
-        // Hiding is a phone-only paint decision: the desktop footer keeps its markup and content.
+        // The duplicate footer status line is gone: one strip in Overview owns the status, and
+        // Machine details opens from the top bar on every breakpoint.
         let html = page(&facts(), None, "test-boot").into_string();
         assert!(
-            html.contains(r#"<footer class="statusbar">"#)
-                && html.contains("Running · this machine only")
+            html.contains(r#"class="ops-status" aria-label="Machine status""#)
+                && !html.contains(r#"<footer class="statusbar">"#)
                 && html.contains("Machine details"),
-            "the strip is still rendered for the unchanged desktop layout"
+            "one status strip, no duplicate footer line"
         );
     }
 
@@ -3549,11 +3603,14 @@ mod tests {
         let mut facts = facts();
         facts.audit = Some(calls_on_one_day(60, noon));
         let html = page(&facts, Some("machine"), "test-boot").into_string();
+        // The same feed is painted in the Activity preset and the Timeline pane; count within the
+        // Timeline pane so the bound is asserted per surface, not over both panes at once.
+        let work = html.split("data-view-pane=\"work\"").nth(1).unwrap();
         assert_eq!(
-            html.matches("class=\"workspace-event ops-card\"").count(),
+            work.matches("class=\"workspace-event ops-card\"").count(),
             50
         );
-        assert_eq!(html.matches("data-ui-card=").count(), 50);
+        assert_eq!(work.matches("data-ui-card=").count(), 50);
         assert!(html.contains("Newest 50 of 60 calls in this window."));
         assert!(!html.contains("<li class=\"timeline-row"));
     }
@@ -3692,15 +3749,16 @@ mod tests {
             .find("class=\"local-sidebar\"")
             .expect("desktop navigation");
         let menu = body
-            .find("class=\"final-mobile-summary\"")
-            .expect("compact phone summary");
+            .find("class=\"local-mobile-menu\"")
+            .expect("phone disclosure");
         let main = body
             .find("<main id=\"content\" tabindex=\"-1\">")
             .expect("focusable main");
         assert!(skip < sidebar && sidebar < menu && menu < main);
         assert_eq!(body.matches("<main ").count(), 1);
-        assert!(body[sidebar..main].contains("class=\"final-machine-card\""));
         assert!(body[sidebar..main].contains("class=\"local-tabbar\""));
+        assert!(!body[sidebar..main].contains("class=\"final-machine-card\""));
+        assert!(!body[sidebar..main].contains("aria-label=\"Workspace views\""));
     }
 
     #[test]
@@ -4145,7 +4203,7 @@ mod tests {
     fn the_recommended_layout_is_desktop_b_and_mobile_m2() {
         for rule in [
             "@media (min-width:901px)",
-            "max-width:1080px",
+            "max-width:1440px",
             "grid-template-columns:minmax(0,1fr)",
             "grid-column:2; grid-row:1",
             "grid-column:1; grid-row:3",

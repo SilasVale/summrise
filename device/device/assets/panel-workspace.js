@@ -701,15 +701,29 @@
     });
   }
 
+  // R10-365 / perf: the Overview landing has no workspace pane. Do not fetch, poll or re-render a
+  // hidden feed there; and skip a render whose projected signature has not changed.
+  function workspaceActive() {
+    const pane = document.querySelector('.final-view[data-view-pane="work"], .final-view[data-view-pane="activity"]');
+    return !!pane && !pane.hidden;
+  }
+  let lastWorkspaceSignature = null;
+
   async function pollWorkspace() {
-    if (retired || workspaceInFlight) return;
+    if (retired || workspaceInFlight || !workspaceActive()) return;
     workspaceInFlight = true;
     const generation = workspaceGeneration;
     const flight = ++workspaceFlight;
     try {
       const query = new URLSearchParams({ session: selectedSession, limit: "50" });
       const view = await call(`/api/panel/workspace?${query}`, {}, WORKSPACE_TIMEOUT_MS);
-      if (!retired && generation === workspaceGeneration) renderWorkspace(view);
+      if (!retired && generation === workspaceGeneration) {
+        const signature = JSON.stringify([view?.counts, (view?.events || []).map(e => [e.id, e.status])]);
+        if (signature !== lastWorkspaceSignature) {
+          lastWorkspaceSignature = signature;
+          renderWorkspace(view);
+        }
+      }
     } catch {
       if (!retired && generation === workspaceGeneration) setWorkspaceStatus("Live updates disconnected", true);
     } finally {
@@ -947,7 +961,13 @@
         : screenshotFallback ? "Screenshot fallback is active." : "Browser targets listed.";
     } catch (error) {
       if (retired || !browserVisible || generation !== browserGeneration || browserStopped) return;
-      browserStatus.textContent = `Browser unavailable: ${error.message}`;
+      // Machine codes are not product copy. Name the condition and one next step instead.
+      const raw = String(error?.message || "");
+      browserStatus.textContent = raw.includes("browser_stopped")
+        ? "The browser is stopped. Open a tab to start it again."
+        : raw.includes("not_installed") || raw.includes("browser_unavailable")
+          ? "No managed browser pack is installed on this machine."
+          : "The browser could not be reached. Try again in a moment.";
     }
   }
 
@@ -1427,14 +1447,15 @@
     if (enabled[next]) showView(enabled[next].dataset.view);
   });
 
-  // Flat sidebar / bottom tab bar: links are real navigations (no JS required); the key handler
-  // only adds roving focus so a keyboard user can move between the four first-class views.
-  const viewLinks = [...document.querySelectorAll(".final-nav [data-machine-view], .local-tabbar [data-machine-view]")];
+  // One rail / one bottom tab bar: both list the same four destinations and both are real
+  // navigations (no JS required). The key handler only adds roving focus within the owning nav.
+  const viewLinks = [...document.querySelectorAll(".local-nav [data-machine-view], .local-tabbar [data-machine-view]")];
   for (const link of viewLinks) {
     link.addEventListener("keydown", (event) => {
       const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
       if (!keys.includes(event.key)) return;
-      const side = viewLinks.filter((node) => node.closest(".final-nav") === link.closest(".final-nav"));
+      const owner = (node) => node.closest("nav");
+      const side = viewLinks.filter((node) => owner(node) === owner(link));
       const at = side.indexOf(link);
       let next = at;
       if (event.key === "Home") next = 0;
@@ -1658,6 +1679,36 @@
   // (empty or unreadable pages start without one), so a listener bound to that initial list would
   // leave later lists without the end-of-list measurement. The section catches every list.
   activity.addEventListener("scroll", markBoundedList, true);
+
+  // R10-365: one current-page marker per document. The server paints one on each route nav so a
+  // no-JS client still has a current link; at runtime the nav that is actually rendered owns it.
+  const routeNavs = [...document.querySelectorAll("nav.local-nav")];
+  const syncCurrentPage = () => {
+    const narrow = window.matchMedia("(max-width: 700px)").matches;
+    const visibleNav = narrow
+      ? routeNavs.find((nav) => !!nav.closest("details.local-mobile-menu"))
+      : routeNavs.find((nav) => !!nav.closest("aside.local-sidebar"));
+    routeNavs.forEach((nav) => {
+      nav.querySelectorAll('[aria-current="page"]').forEach((link) => {
+        if (nav === visibleNav) return;
+        link.removeAttribute("aria-current");
+      });
+    });
+  };
+  syncCurrentPage();
+  window.addEventListener("resize", syncCurrentPage);
+
+  // The phone disclosure is a real sheet: Escape closes it and focus returns to its summary.
+  const mobileMenu = document.querySelector("details.local-mobile-menu");
+  const menuSummary = mobileMenu?.querySelector("summary");
+  mobileMenu?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !mobileMenu.open) return;
+    event.preventDefault();
+    mobileMenu.open = false;
+    menuSummary?.focus();
+    syncCurrentPage();
+  });
+  mobileMenu?.addEventListener("toggle", syncCurrentPage);
 
   if (browserVisible) void listTargets();
   if (filesVisible) void loadFiles();

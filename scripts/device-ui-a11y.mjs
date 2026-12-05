@@ -206,7 +206,10 @@ export function captureDeviceUiSnapshot(options = {}) {
         .map(n => n.querySelectorAll('[aria-current="page"]').length),
       viewNavCurrents: document.querySelectorAll('.final-nav [aria-current="page"], .local-tabbar [aria-current="page"]').length,
       versionSites: versionNodes.length,
-      versionInMachine: versionNodes.every(el => !!el.closest('#machine-details')),
+      // R10-365: the version token appears exactly once, in the Overview version tile. The
+      // Machine details section carries build/install/pack facts but no second copy of it.
+      versionInOverviewTile: versionNodes.length === 1 && !!versionNodes[0]?.closest('#overview-version'),
+      versionDuplicatedInMachine: versionNodes.some(el => !!el.closest('#machine-details')),
       emptyKeys: [...document.querySelectorAll('[data-empty-key]')].filter(visible).map(el => el.dataset.emptyKey),
       cardKinds: [...document.querySelectorAll('[data-ui-card]')].filter(visible).map(el => el.dataset.uiCard),
       artifacts: [...document.querySelectorAll('.ops-artifacts')].filter(visible).length,
@@ -214,7 +217,9 @@ export function captureDeviceUiSnapshot(options = {}) {
         [...a.childNodes].filter(n => n.nodeType === 3 || (n.nodeType === 1 && n.getAttribute('aria-hidden') !== 'true'))
           .map(n => n.textContent).join('').trim()),
       statusStrip: [...document.querySelectorAll('.ops-status')].filter(visible).length,
-      actionHeading: [...document.querySelectorAll('h2')].some(h => h.textContent.trim() === 'Action items'),
+      actionHeading: [...document.querySelectorAll('h2')].some(h => h.textContent.trim() === 'Needs your attention'),
+      attentionActions: [...document.querySelectorAll('#overview-attention .final-attention-row a')]
+        .filter(visible).map(a => a.textContent.trim()),
     };
     return {
       schemaVersion: 1,
@@ -436,27 +441,28 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
   const opsShape = ops && object(ops)
     && int(ops.pageTokens) && int(ops.viewNavCurrents) && int(ops.versionSites) && int(ops.artifacts)
     && Array.isArray(ops.routeNavCurrents) && ops.routeNavCurrents.every(int)
-    && bool(ops.versionInMachine) && strings(ops.emptyKeys) && strings(ops.cardKinds)
+    && bool(ops.versionInOverviewTile) && bool(ops.versionDuplicatedInMachine)
+    && strings(ops.emptyKeys) && strings(ops.cardKinds) && strings(ops.attentionActions)
     && strings(ops.appBarLabels) && int(ops.statusStrip) && bool(ops.actionHeading);
   if (options.opsParity && !opsShape) fail('ops-semantics-snapshot', 'Ops parity requires complete rendered semantics');
-  // These are /panel Ops-workspace rules. The /activity page has its own approved semantics: a
-  // selected session owns `aria-current="page"` on the session rail (activity.rs:2221, :4227) and
-  // the release version lives in its header (activity.rs:2536), not in #machine-details. T6's parity
-  // rule must not be applied to that renderer (nor to the landing page via the shared layout gate).
-  const opsApplies = !!opsShape && options.expectedRoute !== '/activity';
+  // R10-365: /activity is now a preset of this same panel renderer, so the surface rules apply to
+  // both real routes. The landing page never supplies opsSemantics and stays outside this block.
+  const opsApplies = !!opsShape;
   if (opsApplies) {
     const emptyKeys = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
     const cardKinds = ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
       'screen_op', 'file_op', 'release_ci', 'approval', 'decision'];
     metrics.ops = { pageTokens: ops.pageTokens, versionSites: ops.versionSites,
       emptyKeys: ops.emptyKeys.length, cardKinds: ops.cardKinds.length, artifacts: ops.artifacts };
-    if (ops.pageTokens > 2 || ops.routeNavCurrents.some(n => n !== 1)) fail('ops-current-route', 'Exactly one page token per rendered route nav, and at most two nav surfaces');
+    if (ops.pageTokens !== 1 || ops.routeNavCurrents.some(n => n !== 1)) fail('ops-current-route', 'Exactly one current-page marker per document, owned by the rendered route nav');
     if (ops.viewNavCurrents !== 0) fail('ops-view-current', 'View and session selection are data attributes, not a second aria-current="page"');
-    if (ops.versionSites > 1 || !ops.versionInMachine) fail('ops-version-once', 'Version is stated at most once, inside Machine details');
+    // A Terminal/Machine view hides the Overview pane, so the version token is legitimately absent
+    // there; it is never more than one site, never outside the tile and never in Machine details.
+    if (ops.versionSites > 1 || (ops.versionSites === 1 && !ops.versionInOverviewTile) || ops.versionDuplicatedInMachine) fail('ops-version-once', 'Version appears at most once, in the Overview tile, and never in Machine details');
     if (ops.emptyKeys.some(k => !emptyKeys.includes(k))) fail('ops-empty-key', `Empty key outside closed E1–E7 set`);
     if (ops.cardKinds.some(k => !cardKinds.includes(k))) fail('ops-typed-card', 'Card kind outside the closed ten-value ui_card set');
-    if (ops.appBarLabels.length && ops.appBarLabels.join('|') !== 'Ops|Activity|Terminal|Machine') fail('ops-app-bar', 'Phone app bar must be Ops/Activity/Terminal/Machine in that order');
-    if (options.opsParity && (ops.statusStrip !== 1 || !ops.actionHeading)) fail('ops-status-strip', 'One ops status strip and an action-items heading are required');
+    if (ops.appBarLabels.length && ops.appBarLabels.join('|') !== 'Overview|Activity|Terminal|Machine') fail('ops-app-bar', 'Phone app bar must be Overview/Activity/Terminal/Machine in that order');
+    if (options.opsParity && (ops.statusStrip !== 1 || !ops.actionHeading || ops.attentionActions.length === 0 || ops.attentionActions.length > 2)) fail('ops-status-strip', 'One status strip, a Needs your attention heading and at most two real action rows are required');
   }
   metrics.viewportWidth = s.viewport.width;
   metrics.h1Count = s.headings.filter(h => h.level === 1).length;

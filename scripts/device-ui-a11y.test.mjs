@@ -262,11 +262,11 @@ function snapshot() {
     headings: [], landmarks: [{ selector: 'main:nth-of-type(1)', kind: 'main' }],
     nav: [{ selector: 'nav:nth-of-type(1)', kind: 'desktop', named: true, links: [{ path: '/activity', current: true, named: true, keyboard: true, visible: true }, { path: '/panel', current: false, named: true, keyboard: true, visible: true }] }],
     navigationMenus: [],
-    // M0-T6 rendered Ops-parity facts: one current route per nav surface, no duplicate version,
-    // closed empty/card vocabularies and the four-label phone app bar.
-    opsSemantics: { pageTokens: 2, routeNavCurrents: [1], viewNavCurrents: 0, versionSites: 0,
-      versionInMachine: true, emptyKeys: [], cardKinds: [], artifacts: 0,
-      appBarLabels: [], statusStrip: 1, actionHeading: true },
+    // R10-365 rendered panel facts: one current route per nav surface, the version tile,
+    // closed empty/card vocabularies, real attention actions and the four-label phone app bar.
+    opsSemantics: { pageTokens: 1, routeNavCurrents: [1], viewNavCurrents: 0, versionSites: 0,
+      versionInOverviewTile: false, versionDuplicatedInMachine: false, emptyKeys: [], cardKinds: [], artifacts: 0,
+      appBarLabels: [], attentionActions: ['Open console', 'Check now'], statusStrip: 1, actionHeading: true },
     skip: { exists: true, first: true, targetExists: true, targetMain: true, targetFocusable: true },
     controls: [], texts: [text()], panes: [], boxes: [], motions: [], focus: null,
   };
@@ -352,23 +352,37 @@ test('checks labels, landmarks, skip, nav and positive tabindex without leaking 
   for (const name of ['control-name', 'input-label', 'keyboard', 'hidden-focus', 'main-landmark', 'skip-link', 'navigation']) assert.equal(has(result, name), true, name);
   assert.equal(JSON.stringify(result).includes('secret-value'), false);
 
-  // M0-T6: the same checker now scores rendered Ops semantics without weakening any older check.
+  // R10-365: the same checker scores the restored Overview IA, with stricter assertions.
   assert.deepEqual(check(snapshot(), { opsParity: true }).failures, [], 'the parity fixture is clean');
   const parityCases = [
     ['pageTokens', 3, 'ops-current-route'],
+    ['pageTokens', 0, 'ops-current-route'],
     ['viewNavCurrents', 1, 'ops-view-current'],
     ['versionSites', 2, 'ops-version-once'],
-    ['versionInMachine', false, 'ops-version-once'],
     ['statusStrip', 0, 'ops-status-strip'],
+    ['attentionActions', [], 'ops-status-strip'],
   ];
   for (const [key, value, failure] of parityCases) {
     const bad = snapshot(); bad.opsSemantics[key] = value;
     assert.equal(has(check(bad, { opsParity: true }), failure), true, `${key} must be verified`);
   }
+  const versionOutsideTile = snapshot();
+  versionOutsideTile.opsSemantics.versionSites = 1;
+  versionOutsideTile.opsSemantics.versionInOverviewTile = false;
+  assert.equal(has(check(versionOutsideTile, { opsParity: true }), 'ops-version-once'), true,
+    'a version outside the Overview tile must fail');
+  const versionInMachine = snapshot();
+  versionInMachine.opsSemantics.versionDuplicatedInMachine = true;
+  assert.equal(has(check(versionInMachine, { opsParity: true }), 'ops-version-once'), true,
+    'a second version copy in Machine details must fail');
+  const tooManyActions = snapshot();
+  tooManyActions.opsSemantics.attentionActions = ['a', 'b', 'c'];
+  assert.equal(has(check(tooManyActions, { opsParity: true }), 'ops-status-strip'), true,
+    'more than two attention actions must fail');
   for (const [key, value, failure] of [
     ['emptyKeys', ['E8'], 'ops-empty-key'],
     ['cardKinds', ['agent_step', 'unknown'], 'ops-typed-card'],
-    ['appBarLabels', ['Ops', 'Activity', 'Terminal', 'Machine', 'Fleet'], 'ops-app-bar'],
+    ['appBarLabels', ['Overview', 'Activity', 'Terminal', 'Machine', 'Fleet'], 'ops-app-bar'],
     ['routeNavCurrents', [2], 'ops-current-route'],
   ]) {
     const bad = snapshot(); bad.opsSemantics[key] = value;

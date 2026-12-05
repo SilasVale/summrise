@@ -317,25 +317,42 @@ test('device panel typed cards switch on the closed ten-value ui_card set only',
   assert.match(workspaceSource, /pub\(crate\) fn artifacts\(/, 'the artifacts pane is a first-class surface');
 });
 
-test('device panel keeps one current route per nav surface, one version site and the four app-bar labels', () => {
-  // Two nav surfaces (desktop rail + phone disclosure) each carry one `page` token; every other
-  // `aria-current` is `location` (breadcrumb) or a data attribute (view/session selection).
-  const pageTokens = panelSource.match(/href="\/panel" aria-current="page"/g) || [];
-  assert.equal(pageTokens.length, 2, 'only the two route navs may own aria-current="page"');
-  assert.equal(panelSource.includes('aria-current=[(*name == view).then_some("page")]'), false,
+test('device panel has one four-destination nav, one version tile and the Activity preset', () => {
+  const renderer = panelSource.split('#[cfg(test)]')[0];
+  // One nav surface, mirrored in the desktop rail and the phone disclosure. The runtime JS keeps
+  // exactly one `page` marker per document (the rendered nav); the phone tab bar uses data-active-view.
+  const currentExpr = /aria-current=\[\(\*name == current\)\.then_some\("page"\)\]/g;
+  assert.equal((panelSource.match(currentExpr) || []).length, 2,
+    'the rail and the phone disclosure each own exactly one current-route token');
+  assert.equal(renderer.includes('aria-current=[(*name == view).then_some("page")]'), false,
     'view selection is not a second page token');
+  assert.equal(renderer.includes('aria-label="Workspace views"'), false,
+    'the duplicate Workspace views nav is gone');
+  assert.equal(renderer.includes('class="final-machine-card"'), false,
+    'the machine identity card with its duplicate Running status is gone');
+  assert.equal(renderer.includes('class="statusbar"'), false,
+    'the duplicate footer status line is gone');
   assert.equal(workspaceSource.includes('aria-current="location"'), true,
     'breadcrumbs name a location, never a page');
   assert.equal((panelSource.match(/span class="card-version"/g) || []).length, 0,
-    'version is not repeated in the sidebar or mobile summary');
-  assert.equal(panelSource.includes('h2 id="overview-attention"'), false,
-    'the mixed status/action heading is gone (AI Ops UI §5.3)');
-  assert.equal(panelSource.includes('h2 id="overview-action-items"'), true,
-    'the card now holds action items only');
+    'version is not repeated in a sidebar or mobile summary chip');
+  assert.equal(renderer.includes('h2 id="overview-action-items"'), false,
+    'the old Action items heading is gone');
+  assert.equal(renderer.includes('h2 id="overview-attention" { "Needs your attention" }'), true,
+    'the attention card is named Needs your attention');
+  for (const action of ['"Enroll this machine"', '"Open console"', '"Check now"']) {
+    assert.ok(renderer.includes(action), `attention row carries a real action: ${action}`);
+  }
+  assert.equal(renderer.includes('p class="value" { "v" (version) }'), true,
+    'Version is printed exactly once, in the Overview tile');
+  assert.equal(renderer.includes('data-view-pane="activity"'), true,
+    'Activity is a panel view, not a standalone legacy page');
+  assert.equal(renderer.includes('data-activity-preset="all"'), true,
+    'Overview links into the Activity all-cards preset');
   assert.equal(/\.final-empty::before\s*\{[^}]*background:var\(--accent-soft\)/.test(panelSource), false,
     'the 1.11:1 grey-dot empty state is removed');
-  for (const label of ['Ops', 'Activity', 'Terminal', 'Machine']) {
-    assert.ok(panelSource.includes(`("${label}", `), `phone app bar has ${label}`);
+  for (const label of ['Overview', 'Activity', 'Terminal', 'Machine']) {
+    assert.ok(renderer.includes(`("${label}", `), `the shared nav has ${label}`);
   }
-  assert.ok(panelSource.includes('data-active-view='), 'view selection is data-driven');
+  assert.ok(renderer.includes('data-active-view='), 'view selection is data-driven');
 });

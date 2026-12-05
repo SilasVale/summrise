@@ -802,11 +802,13 @@ struct ActivityQuery {
     session: Option<String>,
 }
 
-/// `GET /activity`: the transcript's first paint.
+/// `GET /activity`: the panel's Activity preset, not a second legacy document.
 ///
 /// Loopback-only by peer address, like the panel: the page carries this boot's panel token, so a
 /// request that arrived through something else gets no page and no token. The token is in the page's
-/// meta tag only; the view reads it from there.
+/// meta tag only; the view reads it from there. Old bookmarks keep working: a Session named in the
+/// query is still honoured as the feed's filter, while the route itself paints the all-cards preset.
+/// `/api/activity` is untouched — it still serves the legacy stream contract.
 async fn activity_page(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -816,8 +818,15 @@ async fn activity_page(
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
 
-    let facts = activity_facts(&app, query.txn.as_deref(), query.session.as_deref());
-    Html(activity::page(&facts).into_string()).into_response()
+    let facts = panel_facts(&app);
+    let source_boot = app.boot.to_string();
+    let markup = panel::page_with_view(
+        &facts,
+        query.session.as_deref(),
+        Some("activity"),
+        &source_boot,
+    );
+    Html(markup.into_string()).into_response()
 }
 
 /// `GET /api/activity?after=<boot>.<seq>&limit=<n>`: the transcript's rows for the page's poll.
