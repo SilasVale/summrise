@@ -697,6 +697,8 @@ pub(crate) const FINAL_P1: &str = r##"
 .head-machine { min-height:32px; display:inline-flex; align-items:center; white-space:nowrap; }
 .local-nav a[data-machine-view="activity"] .local-nav-icon { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2716%27%20height%3D%2716%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27%231d1d1f%27%20stroke-width%3D%271.5%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Ccircle%20cx%3D%278%27%20cy%3D%278%27%20r%3D%275.2%27%2F%3E%3Cpath%20d%3D%27M8%204.8v3.4l2.3%201.4%27%2F%3E%3C%2Fsvg%3E"); }
 .final-chip { display:inline-flex; align-items:center; min-height:40px; padding:4px 10px; border:1px solid var(--line-strong); border-radius:9px; color:var(--accent); font-size:13px; text-decoration:none; }
+/* The Console tile's link is a real control, not a 92x18 text run. */
+.final-stat .value a { display:inline-flex; align-items:center; min-height:32px; }
 /* An ID rule above set cursor:pointer on the disabled Close button; specificity must win here. */
 #term-close:disabled, button:disabled { cursor:not-allowed; }
 .workspace-session-link { min-height:40px; display:inline-flex; align-items:center; }
@@ -776,6 +778,7 @@ pub(crate) const FINAL_PHONE_APP_BAR: &str = r##"
   .local-mobile-menu nav a { display:flex; align-items:center; }
   .workspace-session-link, .workspace-note a, .final-link, .final-chip, .local-nav a { min-height:40px; display:inline-flex; align-items:center; }
   #enroll-force, #enroll-plaintext { min-width:40px; min-height:40px; }
+  .final-stat .value a { min-height:44px; }
   /* 320px live view: the terminal shell must never be wider than its padded column. */
   .final-live, .workspace-live, .workspace-pane-head, #terminal-pane, .final-view { min-width:0; max-width:100%; }
   /* A copyable token command scrolls as one line instead of wrapping mid-path. */

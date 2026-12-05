@@ -704,8 +704,14 @@
   // R10-365 / perf: the Overview landing has no workspace pane. Do not fetch, poll or re-render a
   // hidden feed there; and skip a render whose projected signature has not changed.
   function workspaceActive() {
-    const pane = document.querySelector('.final-view[data-view-pane="work"], .final-view[data-view-pane="activity"]');
-    return !!pane && !pane.hidden;
+    // The outer view pane's `hidden` is server-selected and never toggled by the live tabs; the
+    // Live tabs toggle inner tabpanels. Read the server-selected view instead, so Work/Activity/
+    // Live keep polling while Overview and Machine do no work at all.
+    const view = document.body?.dataset?.machineView;
+    // A DOM without the server's view marker (isolated fixture harnesses) keeps the historical
+    // polling behaviour; the real Overview page always carries data-machine-view="overview".
+    if (!view) return true;
+    return view === 'work' || view === 'activity' || view === 'live';
   }
   let lastWorkspaceSignature = null;
 
@@ -718,7 +724,10 @@
       const query = new URLSearchParams({ session: selectedSession, limit: "50" });
       const view = await call(`/api/panel/workspace?${query}`, {}, WORKSPACE_TIMEOUT_MS);
       if (!retired && generation === workspaceGeneration) {
-        const signature = JSON.stringify([view?.counts, (view?.events || []).map(e => [e.id, e.status])]);
+        // Include the whole projection (goal, session state, counts, rows): a same-events poll
+        // whose goal changed is not a no-op and must still paint. Only an identical projection
+        // is skipped.
+        const signature = JSON.stringify(view);
         if (signature !== lastWorkspaceSignature) {
           lastWorkspaceSignature = signature;
           renderWorkspace(view);
@@ -1688,10 +1697,15 @@
     const visibleNav = narrow
       ? routeNavs.find((nav) => !!nav.closest("details.local-mobile-menu"))
       : routeNavs.find((nav) => !!nav.closest("aside.local-sidebar"));
+    // Timeline is a detail of Overview, so the rail's current destination is Overview on that
+    // view. Re-add as well as remove: a breakpoint change must never leave the document with zero
+    // current-page markers.
+    const view = document.body?.dataset.machineView || "overview";
+    const current = view === "work" ? "overview" : view;
     routeNavs.forEach((nav) => {
-      nav.querySelectorAll('[aria-current="page"]').forEach((link) => {
-        if (nav === visibleNav) return;
-        link.removeAttribute("aria-current");
+      nav.querySelectorAll("a[data-machine-view]").forEach((link) => {
+        if (nav === visibleNav && link.dataset.machineView === current) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
       });
     });
   };

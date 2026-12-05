@@ -157,14 +157,21 @@ export function captureDeviceUiSnapshot(options = {}) {
     };
     const navigationLink = (link, disclosure) => {
       let path = 'other';
-      try { const url = new URL(link.href); if (url.origin === location.origin && ['/panel', '/activity'].includes(url.pathname) && !url.search && !url.hash) path = url.pathname; } catch { /* unknown link stays other */ }
-      return { path, current: link.getAttribute('aria-current') === 'page', visible: visible(link),
+      // View/session presets are query parameters on the same two routes; they still name
+      // /panel or /activity as the destination even when a fixture carries ?session=.
+      try { const url = new URL(link.href); if (url.origin === location.origin && ['/panel', '/activity'].includes(url.pathname)) path = url.pathname; } catch { /* unknown link stays other */ }
+      // Raw textContent would include the aria-hidden icon letter ("OOverview"); the destination
+      // label is the same visible-text projection the app-bar check already uses.
+      const label = [...link.childNodes]
+        .filter(n => n.nodeType === 3 || (n.nodeType === 1 && n.getAttribute('aria-hidden') !== 'true'))
+        .map(n => n.textContent).join('').trim();
+      return { path, label, current: link.getAttribute('aria-current') === 'page', visible: visible(link),
         named: labelled(link).named, keyboard: link.tabIndex === 0 && !link.closest('[inert],[aria-hidden="true"]'),
         availability: navigationAvailability(link, disclosure) };
     };
     const nav = [...document.querySelectorAll('aside.local-sidebar > nav.local-nav,details.local-mobile-menu > nav.local-nav')].filter(visible).map(el => ({
       selector: selector(el), kind: el.parentElement.matches('details.local-mobile-menu') ? 'mobile' : 'desktop',
-      named: el.getAttribute('aria-label') === 'Local navigation', links: [...el.querySelectorAll('a[href]')].map(link => navigationLink(link, el.parentElement)),
+      named: ['Machine navigation', 'Local navigation'].includes(el.getAttribute('aria-label')), links: [...el.querySelectorAll('a[href]')].map(link => navigationLink(link, el.parentElement)),
     }));
     // Owned closed links retain structural/current-route/availability facts, separately from
     // visible navigation. Every phone fixture is also keyboard-opened and audited AFTER its
@@ -178,7 +185,7 @@ export function captureDeviceUiSnapshot(options = {}) {
         summaryVisible: !!summary && visible(summary), summaryNamed: !!summary && labelled(summary).named,
         summaryKeyboard: !!summary && summary.tabIndex === 0 && !summary.closest('[inert],[aria-hidden="true"]'),
         summaryHeight: summary ? rect(summary).height : 0,
-        ownedNavigation: ownedNav ? { named: ownedNav.getAttribute('aria-label') === 'Local navigation',
+        ownedNavigation: ownedNav ? { named: ['Machine navigation', 'Local navigation'].includes(ownedNav.getAttribute('aria-label')),
           availability: navigationAvailability(ownedNav, menu),
           links: [...ownedNav.querySelectorAll('a[href]')].map(link => navigationLink(link, menu)) } : null };
     });
@@ -445,9 +452,13 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
     && strings(ops.emptyKeys) && strings(ops.cardKinds) && strings(ops.attentionActions)
     && strings(ops.appBarLabels) && int(ops.statusStrip) && bool(ops.actionHeading);
   if (options.opsParity && !opsShape) fail('ops-semantics-snapshot', 'Ops parity requires complete rendered semantics');
-  // R10-365: /activity is now a preset of this same panel renderer, so the surface rules apply to
-  // both real routes. The landing page never supplies opsSemantics and stays outside this block.
-  const opsApplies = !!opsShape;
+  // R10-365: the product /activity route is now a preset of this same panel renderer and gets the
+  // new IA rules. The activity-contract FIXTURE documents (two-route legacy nav) still render the
+  // legacy renderer, so their own version/nav semantics are checked by the navigation rule above,
+  // not by the panel's version-tile rule. The landing page supplies no opsSemantics at all.
+  const legacyActivityFixture = options.expectedRoute === '/activity'
+    && (s.nav[0]?.links?.length === 2 || s.navigationMenus[0]?.ownedNavigation?.links?.length === 2);
+  const opsApplies = !!opsShape && !legacyActivityFixture;
   if (opsApplies) {
     const emptyKeys = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
     const cardKinds = ['agent_step', 'browser', 'screenshot', 'terminal', 'file_diff',
@@ -482,8 +493,17 @@ export function checkDeviceUiSnapshot(snapshot, options = {}) {
   if (options.expectedH1Count === undefined ? metrics.h1Count > 1 : metrics.h1Count !== options.expectedH1Count) fail('headings', `Visible h1 count ${metrics.h1Count} violates page expectation`);
   if (s.landmarks.length !== 1) fail('main-landmark', `Expected one visible main landmark; measured ${s.landmarks.length}`);
   if (!Object.values(s.skip).every(Boolean)) fail('skip-link', 'Skip link must precede controls and resolve to a focusable main landmark');
-  const routesValid = links => links.length === 2
-    && ['/panel', '/activity'].every(path => links.filter(l => l.path === path).length === 1)
+  // R10-365: the product panel has ONE rail with four destinations —
+  // Overview(/panel), Activity(/activity), Terminal, Machine — and exactly one current-page
+  // marker. Legacy activity-contract fixtures still render their own two-route document; keep
+  // that contract strict too instead of weakening either surface.
+  const panelRoutes = links => links.length === 4
+    && links.map(l => l.label).join('|') === 'Overview|Activity|Terminal|Machine'
+    && links.filter(l => l.path === '/panel').length === 3
+    && links.filter(l => l.path === '/activity').length === 1;
+  const legacyRoutes = links => links.length === 2
+    && ['/panel', '/activity'].every(path => links.filter(l => l.path === path).length === 1);
+  const routesValid = links => (panelRoutes(links) || legacyRoutes(links))
     && links.every(l => l.named && l.keyboard) && links.filter(l => l.current).length === 1
     && (options.expectedRoute === undefined || links.some(l => l.path === options.expectedRoute && l.current));
   const independentlyAvailable = v => Object.values(v).every(Boolean);
