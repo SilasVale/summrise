@@ -102,10 +102,36 @@ test("compliant fixture is green, including the single-cell flags", () => {
   assert.match(run.stdout, /0 failure\(s\)/);
 });
 
-// Rebase resolution: this test file did not exist on the d82620c5 line. The V/X/T fixtures below
-// belonged to a divergent gate variant whose vertical-text, overlap and tap-target checks are not
-// part of the surviving gate; importing them would assert behaviour this commit does not add.
-// The surviving width/h1 checks and all three new visibility tests are kept and pass.
+test("vertical-text fixture is red on V", () => {
+  const dir = fixture(
+    '<p class="v">Summrise</p>',
+    ".v{display:inline-block;width:1px;line-height:1;word-break:break-all;font-size:16px}"
+  );
+  const run = runGate(dir, ["390"]);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /V=.*\.v\[/);
+  assert.match(run.stdout, /SHOT /);
+});
+
+test("overlapping text fixture is red on X", () => {
+  const dir = fixture(
+    '<span style="position:absolute;left:20px;top:100px">overlapping alpha</span>' +
+      '<span style="position:absolute;left:40px;top:110px">overlapping beta</span>'
+  );
+  const run = runGate(dir, ["390"]);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /X=.* x .*/);
+});
+
+test("sub-40px tap target fixture is red on T", () => {
+  const dir = fixture(
+    '<button style="min-width:0;min-height:0;width:32px;height:32px">x</button>'
+  );
+  const run = runGate(dir, ["390"]);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /T=.*button\[[^\]]*32x32/);
+});
+
 test("the original h1 check is still enforced", () => {
   const dir = fixture("<h1>Second</h1>");
   const run = runGate(dir, ["390"]);
