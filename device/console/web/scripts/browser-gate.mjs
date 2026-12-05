@@ -1823,7 +1823,9 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     const title = facts.headings[0];
     if (title.size !== '28px' || title.line !== '36px' || title.weight !== '650') throw new Error(`${label}: page title is not A3 28/36/650 ${JSON.stringify(title)}`);
     if (['overview', 'terminal', 'screen', 'files', 'runs', 'tools', 'memory', 'machine'].includes(surface)) {
-      const names = { overview: 'Overview', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
+      // ux-audit-console.md:24 (P1): the machine page's section h2 is "At a glance", not a third
+      // "Overview"; typography (18/26/600) and the single-h2 requirement stay unchanged.
+      const names = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
       if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
     }
     if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Device'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
@@ -3175,11 +3177,14 @@ try {
       `("${selectedHome.heading}"), with no second identity line; the topbar says "online"`
   );
 
+  // ux-audit-console.md:24 (P1) required the Device crumb, tab and section heading to stop being
+  // three homonyms; the migration keeps "Overview" as the tab label and renames the section to
+  // "At a glance" at level 2. Assert the exact new label AND its heading level.
   await page
     .locator('.machine-summary')
     .getByRole('button', { name: 'Open DESKTOP-CPH4KB2' })
     .click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const summaryHash = await page.evaluate(() => window.location.hash);
   if (summaryHash !== '#device/overview') {
     throw new Error(`the summary's Open door landed on ${JSON.stringify(summaryHash)}`);
@@ -3400,7 +3405,7 @@ try {
     // THE CONTROL'S OWN DESCRIPTION, not a text sweep of the page: a sweep picks up the whole
     // document's text and reads as if the sentence were one unbroken run of every label on it.
     const control = [...document.querySelectorAll('button[aria-describedby]')].find((button) =>
-      /in this window/.test(
+      /in the loaded window/.test(
         document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
       )
     );
@@ -3416,10 +3421,13 @@ try {
   if (activityCounts.day === null || activityCounts.bar === null) {
     throw new Error(`Activity draws one number without the other: ${JSON.stringify(activityCounts)}`);
   }
-  if (!/^Today:/i.test(activityCounts.day)) {
+  // ux-copy-audit.md:47 (#18) names the day interval "Today (00:00–now)"; #8 (line 42) and
+  // #13 (line 50) settle one noun ("call") and one scope ("the loaded window") for the count.
+  // Keep the interval/start assertions strict; only the approved copy changes.
+  if (!/^Today \(00:00–now\):/i.test(activityCounts.day)) {
     throw new Error(`the day line does not name its interval: "${activityCounts.day}"`);
   }
-  if (!/ in this window \u00b7 from \d/i.test(activityCounts.bar)) {
+  if (!/ in the loaded window \u00b7 from \d/i.test(activityCounts.bar)) {
     throw new Error(
       `the window's count names only its length, not where it starts: "${activityCounts.bar}"`
     );
@@ -3529,7 +3537,7 @@ try {
   // **THE ROW'S NAME IS A DOOR (audit-43 F1).** It used to call `choose` and leave the page on
   // #home; the press now opens the machine's own Overview.
   await page.getByRole('button', { name: /^Open DESKTOP-9VH92BJ/ }).click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const rowHash = await page.evaluate(() => window.location.hash);
   if (rowHash !== '#device/overview') {
     throw new Error(`the fleet row's door landed on ${JSON.stringify(rowHash)}`);
@@ -4110,7 +4118,7 @@ try {
   // drawn by default — all 77 rows — and the hub's console-reads chip must not appear here. Its own
   // "Clients only" control is the way to narrow. The sentence is the day's and keeps its one
   // `client calls` noun; the control's count names its own fetched window.
-  const expectedCount = `Today: ${TODAY_CLIENT} client ${
+  const expectedCount = `Today (00:00–now): ${TODAY_CLIENT} client ${
     TODAY_CLIENT === 1 ? 'call' : 'calls'
   }.`;
   const countText = (await page.locator('.activity-today').textContent())?.trim();
@@ -4342,17 +4350,17 @@ try {
     // this count with the day's above it: measured live, a 12 h 15 m window read at 19:48 starts at
     // 07:33 and the day's count covers midnight onward, so 629 > 206 was true and looked false.
     new RegExp(
-      `^${ALL_CLIENT} ${allClientNoun} in this window · from \\d+(:| )\\d+( (AM|PM))?` +
+      `^${ALL_CLIENT} ${allClientNoun} in the loaded window · from \\d+(:| )\\d+( (AM|PM))?` +
         `, spanning \\d+ (s|m|h)( \\d+ (s|m))?$`
     ),
-    new RegExp(`^${ALL_CLIENT} ${allClientNoun} on \\S+ in this window$`),
+    new RegExp(`^${ALL_CLIENT} ${allClientNoun} on \\S+ in the loaded window$`),
     // A live run may narrow by MACHINE while the count is still the whole window's; both are one set.
-    new RegExp(`^${ALL_CLIENT} ${allClientNoun} (on \\S+ )?matching the search in this window$`)
+    new RegExp(`^${ALL_CLIENT} ${allClientNoun} (on \\S+ )?matching the search in the loaded window$`)
   ];
   if (!countForms.some((form) => form.test(filterCountText))) {
     throw new Error(
       `the Clients only control stated "${filterCountText}", expected its count and its OWN set ` +
-        `(either "… in this window · spanning <span>" or "… on <machine> in this window")`
+        `(either "… in the loaded window · spanning <span>" or "… on <machine> in the loaded window")`
     );
   }
   // THE SOURCE LINE, ONCE, BESIDE THE WINDOW SENTENCE. It says what is read, not what is drawn:
@@ -4484,10 +4492,10 @@ try {
   // sentence names that machine and withholds the whole read's span.
   const pressedForms = [
     new RegExp(
-      `^${ALL_CLIENT} rows in this window · from \\d+(:| )\\d+( (AM|PM))?` +
+      `^${ALL_CLIENT} rows in the loaded window · from \\d+(:| )\\d+( (AM|PM))?` +
         `, spanning \\d+ (s|m|h)( \\d+ (s|m))?$`
     ),
-    new RegExp(`^${ALL_CLIENT} rows on \\S+ in this window$`)
+    new RegExp(`^${ALL_CLIENT} rows on \\S+ in the loaded window$`)
   ];
   if (!pressedForms.some((form) => form.test(narrowedCountLabel))) {
     throw new Error(
@@ -5730,15 +5738,39 @@ try {
       const active = strip?.querySelector('[aria-current="page"]');
       const band = strip?.getBoundingClientRect();
       const tab = active?.getBoundingClientRect();
+      const style = strip ? getComputedStyle(strip) : null;
+      const tabs = [...(strip?.querySelectorAll('.device-tab') ?? [])].map((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          label: element.textContent?.trim() ?? '',
+          left: Math.round(rect.left),
+          right: Math.round(rect.right),
+          top: Math.round(rect.top),
+          bottom: Math.round(rect.bottom),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        };
+      });
       return {
         viewport: document.documentElement.clientWidth,
         pageWidth: document.documentElement.scrollWidth,
-        band: band ? { left: Math.round(band.left), right: Math.round(band.right) } : null,
+        band: band
+          ? {
+              left: Math.round(band.left),
+              right: Math.round(band.right),
+              top: Math.round(band.top),
+              bottom: Math.round(band.bottom)
+            }
+          : null,
         clientWidth: strip?.clientWidth ?? 0,
         scrollWidth: strip?.scrollWidth ?? 0,
         scrollLeft: Math.round(strip?.scrollLeft ?? 0),
+        overflowX: style?.overflowX ?? null,
+        flexWrap: style?.flexWrap ?? null,
         active: active?.textContent?.trim() ?? null,
-        tab: tab ? { left: Math.round(tab.left), right: Math.round(tab.right) } : null
+        tab: tab ? { left: Math.round(tab.left), right: Math.round(tab.right) } : null,
+        tabs,
+        rows: new Set(tabs.map((entry) => entry.top)).size
       };
     });
   const stripResized = await stripFacts();
@@ -5814,12 +5846,46 @@ try {
     if (facts.pageWidth > facts.viewport) {
       phoneProblems.push(`${where} the Device page scrolls sideways (${facts.viewport}/${facts.pageWidth})`);
     }
-  }
-  if (stripLoaded.scrollWidth <= stripLoaded.clientWidth) {
-    phoneProblems.push(
-      `the strip does not scroll at 390 (${stripLoaded.clientWidth}/${stripLoaded.scrollWidth}); ` +
-        'the measurement would not prove the active tab was brought back'
-    );
+    // ux-audit-console.md:21 (P0): Tools/Memory/Machine were hidden behind a hidden scrollbar at
+    // 390. The approved fix wraps ALL eight destinations into rows, so the strict check is that
+    // every tab is labelled, boxed, unclipped, wrapped and reachable — not that the strip scrolls.
+    const wanted = ['Overview', 'Terminal', 'Screen', 'Files', 'Runs', 'Tools', 'Memory', 'Machine'];
+    const labels = facts.tabs.map((entry) => entry.label);
+    if (labels.join('|') !== wanted.join('|')) {
+      phoneProblems.push(`${where} the strip's tabs read ${JSON.stringify(labels)}`);
+    }
+    for (const entry of facts.tabs) {
+      if (entry.width <= 0 || entry.height <= 0) {
+        phoneProblems.push(`${where} ${entry.label} has no visible box`);
+      }
+      if (!facts.band || entry.left < facts.band.left - 1 || entry.right > facts.band.right + 1) {
+        phoneProblems.push(
+          `${where} ${entry.label} is clipped horizontally at ${entry.left}..${entry.right} ` +
+            `in ${facts.band?.left}..${facts.band?.right}`
+        );
+      }
+      if (!facts.band || entry.top < facts.band.top - 1 || entry.bottom > facts.band.bottom + 1) {
+        phoneProblems.push(
+          `${where} ${entry.label} is clipped vertically at ${entry.top}..${entry.bottom} ` +
+            `in ${facts.band?.top}..${facts.band?.bottom}`
+        );
+      }
+    }
+    if (facts.rows < 2) {
+      phoneProblems.push(`${where} the eight tabs did not wrap into rows (${facts.rows} row(s))`);
+    }
+    if (
+      facts.scrollWidth > facts.clientWidth + 1 ||
+      facts.scrollLeft !== 0 ||
+      facts.overflowX !== 'visible' ||
+      facts.flexWrap !== 'wrap'
+    ) {
+      phoneProblems.push(
+        `${where} the strip hides tabs behind horizontal overflow ` +
+          `(${facts.clientWidth}/${facts.scrollWidth}, scrollLeft ${facts.scrollLeft}, ` +
+          `overflow-x ${facts.overflowX}, flex-wrap ${facts.flexWrap})`
+      );
+    }
   }
   if (!sheetFacts.sheet || !sheetFacts.body) {
     phoneProblems.push('the 390 Connect sheet or its body has no box');
@@ -5885,7 +5951,9 @@ try {
   }
   console.log(
     `browser-gate: at 390 #device/machine's strip is ${stripLoaded.clientWidth}/` +
-      `${stripLoaded.scrollWidth}, scrollLeft ${stripLoaded.scrollLeft}, active ` +
+      `${stripLoaded.scrollWidth}, scrollLeft ${stripLoaded.scrollLeft}, ${stripLoaded.rows} rows, ` +
+      `overflow-x ${stripLoaded.overflowX}, flex-wrap ${stripLoaded.flexWrap}, tabs ` +
+      `${stripLoaded.tabs.map((entry) => entry.label).join(' · ')}; active ` +
       `${JSON.stringify(stripLoaded.active)} at ${stripLoaded.tab.left}..${stripLoaded.tab.right} ` +
       `in ${stripLoaded.band.left}..${stripLoaded.band.right}; the Connect sheet is ` +
       `${sheetFacts.sheet.width} px with a ${sheetFacts.body.clientWidth}/` +
@@ -6955,15 +7023,17 @@ try {
   await page.waitForFunction(
     (count) =>
       (document.querySelector('.audit-cap')?.textContent ?? '').includes(
-        `0 of the ${count} lines match the filters`
+        `0 of the ${count} calls match the filters`
       ),
     rangeCount,
     { timeout: 10_000 }
   );
   const filteredCap = (await page.locator('.audit-cap').textContent())?.trim() ?? '';
+  // ux-copy-audit.md:41 (#6): the filter counts "calls", not "lines". The line total and the
+  // zero-of filter count are still asserted separately; only the noun follows the approved copy.
   if (
     !new RegExp(
-      `^Showing .+, ${rangeCount} lines?; 0 of the ${rangeCount} lines? match the filters$`
+      `^Showing .+, ${rangeCount} lines?; 0 of the ${rangeCount} calls? match(es)? the filters$`
     ).test(filteredCap)
   ) {
     throw new Error(`the filtered range sentence read ${JSON.stringify(filteredCap)}`);
@@ -7091,7 +7161,7 @@ try {
   state.offlineToolsFails = true;
   // The row's name is the door now; it lands on the machine's own Overview (audit-43 F1).
   await page.getByRole('button', { name: /^Open DESKTOP-14RJCR8/ }).click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const offlineHash = await page.evaluate(() => window.location.hash);
   if (offlineHash !== '#device/overview') {
     throw new Error(`the offline row's door landed on ${JSON.stringify(offlineHash)}`);
@@ -7328,7 +7398,9 @@ try {
   if (cardDoor.moreHeight < 40 || measuredCards.some((row) => !row.moreOwnsCentre || !row.failedOwnCentres)) {
     throw new Error(`the phone's fleet card stole an independent action or its 40 px More target: ${JSON.stringify(measuredCards)}`);
   }
-  const currentCard = page.locator('.fleet-table tbody tr').filter({ has: page.locator('button.fleet-open[aria-current="true"]') });
+  // ux-interaction-a11y.md:98-110 (F3): selection moves to aria-pressed so the rail keeps the
+  // document's one aria-current. Assert exactly one pressed fleet door, strictly as before.
+  const currentCard = page.locator('.fleet-table tbody tr').filter({ has: page.locator('button.fleet-open[aria-pressed="true"]') });
   if (await currentCard.count() !== 1) throw new Error('the fleet must identify exactly one current card before its body tap');
   await currentCard.scrollIntoViewIfNeeded();
   const currentDoor = await currentCard.evaluate(measureFleetCard);
@@ -7343,7 +7415,7 @@ try {
   await page.waitForFunction(() => window.location.hash === '#device/overview', null, { timeout: 10_000 });
   await clickWorkspace('Machines');
   await page.getByRole('heading', { name: 'Machines', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
-  await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-current="true"]')).waitFor({ timeout: 10_000 });
+  await page.getByRole('button', { name: currentDoor.label, exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 10_000 });
   step(
     `the phone's fleet card is one door: every card ${cardDoor.worst}%+ covered, all ${cardDoor.rows} centres ` +
       `land on their owned action and every geometric body point lands on the door; More is ${cardDoor.moreHeight} px; ` +
@@ -7440,7 +7512,7 @@ try {
   await page.locator('details.machine-menu > summary').click();
   await page.getByRole('button', { name: 'All machines' }).click();
   await page.getByRole('button', { name: /^Open DESKTOP-7QK3MN2/ }).click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
+  await page.getByRole('heading', { name: 'At a glance', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   const bigHash = await page.evaluate(() => window.location.hash);
   if (bigHash !== '#device/overview') {
     throw new Error(`the measured row's door landed on ${JSON.stringify(bigHash)}`);
