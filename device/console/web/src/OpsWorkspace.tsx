@@ -13,7 +13,7 @@ import { FrameAnchorTarget } from "./FrameAnchor";
 import { opsStreamEnabled } from "./opsFlag";
 import { groupOpsEvents, selectOpsEmptyKey } from "./opsMerge";
 import { OpsRail } from "./OpsRail";
-import { OpsStatusBar, type OpsMode } from "./OpsStatusBar";
+import { deriveOpsHealth, OpsStatusBar, type OpsMode } from "./OpsStatusBar";
 import type { OpsTakeoverResponse } from "./opsApi";
 import { Timeline } from "./Timeline";
 import { TakeoverConfirm } from "./TakeoverConfirm";
@@ -194,10 +194,13 @@ export function OpsWorkspace({
   const relayMessage = relayLost
     ? `Live relay lost. Last known view from ${lastSeenMs ? new Date(lastSeenMs).toISOString().slice(11, 19) : "an unknown time"} (not live).`
     : undefined;
+  // The strip is the one place health is stated, so it gets the real derivation, not a default.
+  const health = useMemo(() => deriveOpsHealth({ wired, sourceStates }), [wired, sourceStates]);
 
   return (
     <div className="ops-workspace" data-ops-stream="on" data-filter={filter} data-wired={wired ? "true" : "false"}>
       <OpsStatusBar machine={machine} session={session} run={run} mode={mode}
+        health={health}
         onMode={(next) => { setMode(next); setLiveMessage(`Mode: ${next}`); }}
         attention={actionItems} liveMessage={liveMessage} />
 

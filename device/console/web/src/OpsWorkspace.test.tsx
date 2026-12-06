@@ -25,6 +25,20 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(status.querySelectorAll(".ops-status-machine")).toHaveLength(1);
   });
 
+  it("feeds the status strip real health instead of a green default", () => {
+    const { container, unmount } = render(<OpsWorkspace machine="m" events={[]} />);
+    expect(container.querySelector(".ops-status-health")).toHaveAttribute("data-health", "unknown");
+    unmount();
+    const { container: wired, unmount: unmountWired } = render(
+      <OpsWorkspace machine="m" events={[]} wired sourceStates={{ device: "up" }} />);
+    expect(wired.querySelector(".ops-status-health")).toHaveAttribute("data-health", "online");
+    unmountWired();
+    const { container: down } = render(
+      <OpsWorkspace machine="m" events={[]} wired sourceStates={{ device: "down" }} />);
+    expect(down.querySelector(".ops-status-health")).toHaveAttribute("data-health", "offline");
+    expect(down.querySelector(".ops-status-health")?.textContent).toContain("device stopped sending");
+  });
+
   it("keeps version in one place (Machine details) and Machine in one drawer", () => {
     render(<OpsWorkspace machine="DESKTOP-9VH92BJ" version="2.0.40" events={TEN_CARDS} wired />);
     expect(screen.queryByText("Version 2.0.40")).toBeNull();

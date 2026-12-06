@@ -2538,8 +2538,12 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-status-machine, .ops-status-session, .ops-status-run { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ops-status-sep { color: var(--muted); }
 .ops-status-health { display: inline-flex; align-items: center; gap: var(--sp-1-5); color: var(--muted); }
-.ops-status-health-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--ok); }
-.ops-status-health[data-health="Offline"] .ops-status-health-dot { background: var(--danger); }
+/* Muted by default: an unknown health is never drawn as a green "all good" dot. */
+.ops-status-health-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--muted); }
+.ops-status-health[data-health="online"] .ops-status-health-dot { background: var(--ok); }
+.ops-status-health[data-health="degraded"] .ops-status-health-dot { background: var(--warn); }
+.ops-status-health[data-health="offline"] .ops-status-health-dot { background: var(--danger); }
+.ops-status-health-reason { color: var(--muted); }
 .ops-status-attention { color: var(--warn); }
 .ops-modes { display: inline-flex; gap: var(--sp-0-5); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); padding: var(--sp-0-5); }
 .ops-mode { min-height: var(--control-h); border: 0; border-radius: var(--radius-pill); background: transparent; padding: 0 var(--sp-3); cursor: pointer; }

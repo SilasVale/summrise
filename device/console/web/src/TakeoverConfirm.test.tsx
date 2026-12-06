@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { TakeoverConfirm } from "./TakeoverConfirm";
+import { deviceAckCopy, TakeoverConfirm } from "./TakeoverConfirm";
 
 const answer = {
   receipt: {
@@ -32,7 +32,7 @@ describe("live takeover confirmation", () => {
     expect(confirm.disabled).toBe(false);
   });
 
-  it("shows the audited receipt with device acknowledgement pending, never ownership", async () => {
+  it("shows the audited receipt with the device acknowledgement named, never ownership", async () => {
     const api = vi.fn().mockResolvedValue(answer);
     const { container } = render(<TakeoverConfirm target="dev-a" api={api} />);
     fireEvent.click(screen.getByRole("button", { name: "Take over browser" }));
@@ -42,10 +42,43 @@ describe("live takeover confirmation", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/receipt pending/i);
     await waitFor(() => expect(screen.getByText(/ops-takeover-1/)).toBeTruthy());
     expect(container.querySelector('[data-controlled="true"]')).toBeNull();
-    expect(container.textContent).toContain("device acknowledgement pending");
+    expect(container.textContent).toContain("waiting for the device to acknowledge");
     expect(container.textContent).not.toContain("You control the browser");
     expect(container.textContent).not.toContain("applied");
     expect(container.querySelector("img")).toBeNull();
+  });
+
+  // O2: the receipt sentence is the backend's device_ack, not a fixed "pending".
+  it.each([
+    ["pending", "pending", /waiting for the device to acknowledge/i],
+    ["acknowledged", "acknowledged", /acknowledged by the device/i],
+    ["refused", "refused", /did not acknowledge/i],
+    ["not_a_known_value", "unknown", /acknowledgement unknown \(not_a_known_value\)/i]
+  ])("renders device_ack=%s honestly", async (deviceAck, expectedState, copy) => {
+    const api = vi.fn().mockResolvedValue({ ...answer, device_ack: deviceAck });
+    const { container } = render(<TakeoverConfirm target="dev-a" api={api} />);
+    fireEvent.click(screen.getByRole("button", { name: "Take over browser" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /confirm/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm takeover" }));
+    await waitFor(() => expect(container.querySelector("[data-receipt-trace]")).not.toBeNull());
+    const state = container.querySelector(".ops-takeover-confirm-state") as HTMLElement;
+    expect(state).toHaveAttribute("data-device-ack", deviceAck);
+    expect(state).toHaveAttribute("data-device-ack-state", expectedState);
+    expect(state.textContent).toMatch(copy);
+    if (expectedState !== "pending") {
+      expect(container.textContent).not.toMatch(/pending/i);
+    }
+  });
+
+  it("maps exactly the four named acknowledgement states and defaults to unknown", () => {
+    expect(["pending", "acknowledged", "refused"].map((value) => deviceAckCopy(value).state))
+      .toEqual(["pending", "acknowledged", "refused"]);
+    expect(deviceAckCopy("").state).toBe("unknown");
+    expect(deviceAckCopy("").text).toContain("no value");
+    // The copy is distinct per state: no state can inherit the pending sentence.
+    const texts = ["pending", "acknowledged", "refused", "mystery"].map((value) => deviceAckCopy(value).text);
+    expect(new Set(texts).size).toBe(4);
+    expect(texts[1]).not.toMatch(/pending/i);
   });
 
   it("shows a refusal with no receipt when the backend refuses", async () => {
