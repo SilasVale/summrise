@@ -614,7 +614,7 @@ pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
     } catch (error) {
       if (!currentView()) return;
       failures += 1;
-      var reason = error && error.message ? error.message : "the device did not answer";
+      var reason = error && error.message ? error.message : "the machine did not answer";
       if (failures >= 3) {
         stopWithError("Activity updates stopped after 3 failed polls: " + reason + ". Reload to try again.");
         return;
@@ -868,7 +868,7 @@ pub(crate) fn tool_verb(tool: &str) -> &'static str {
         "files.write" => "write a file",
         "files.list" => "list files",
         "screen.capture" => "look at the screen",
-        "state.get" => "read device state",
+        "state.get" => "read machine state",
         "browser.open" => "open a browser",
         "browser.navigate" => "navigate a browser",
         "monitor.add" => "watch an endpoint",
@@ -1915,7 +1915,7 @@ fn no_session_line(facts: &ActivityFacts, missing: Option<&str>) -> Markup {
             // The page has to say what it cannot know; the ledger cannot carry this sentence
             // because an unreadable record selects no session and draws no ledger.
             p class="goal-source" data-text-role="meta" {
-                "The device's audit could not be read, so this page cannot say what the session did."
+                "The machine's audit could not be read, so this page cannot say what the session did."
             }
         } @else if has_rows {
             h1 class="goal-none" {
@@ -2190,7 +2190,7 @@ fn ledger_spread(group: &LedgerGroup) -> Markup {
                             }
                         }
                         p class="receipt-dim" {
-                            "Committed and Aborted are the author's declarations, not a verdict on the session goal. The counts are the device's totals for the transaction; the steps beside them are the rows in this window."
+                            "Committed and Aborted are the author's declarations, not a verdict on the session goal. The counts are the machine's totals for the transaction; the steps beside them are the rows in this window."
                         }
                     }
                 }
@@ -2278,7 +2278,7 @@ fn ledger_rail(facts: &ActivityFacts, selected: Option<&str>) -> Markup {
     }
     html! {
         aside class="ledger-rail local-support" aria-label="Session navigation and sources" {
-            h2 class="rail-label" { "Device sessions" }
+            h2 class="rail-label" { "Machine sessions" }
             div class="session-selector" {
             @if known.is_empty() {
                 // An unreadable record has no session list to report; saying "none" there would
@@ -2330,7 +2330,7 @@ fn ledger_rail(facts: &ActivityFacts, selected: Option<&str>) -> Markup {
             }
             p class="rail-legend" {
                 span class="legend-swatch fact" aria-hidden="true" {}
-                "fact — what the device observed"
+                "fact — what the machine observed"
             }
             p class="rail-note" {
                 "A transaction is one piece of work. Its receipt compares the claim with the facts; it never rewrites them."
@@ -2344,7 +2344,7 @@ fn ledger_rail(facts: &ActivityFacts, selected: Option<&str>) -> Markup {
                 @if facts.truncated { " The tail is cut; older rows exist." }
             }
             p class="rail-note" {
-                "A purpose and goal are authored claims; every step is a row the device wrote."
+                "A purpose and goal are authored claims; every step is a row the machine wrote."
             }
             }
         }
@@ -2702,12 +2702,12 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
                             @if state == "unreadable" {
                                 p class="activity-none" {
                                     b { "The record is unreadable" }
-                                    "The device's audit could not be read."
+                                    "The machine's audit could not be read."
                                 }
                             } @else if state == "empty" {
                                 p class="activity-none" {
                                     b { "Waiting for the AI to act" }
-                                    "No call has been recorded on this device."
+                                    "No call has been recorded on this machine."
                                 }
                             } @else {
                                 @if page.truncated {
@@ -2733,7 +2733,7 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
                 footer class="activity-foot" data-text-role="meta" {
                     span { "the ledger is a fresh read · the call list polls every second" }
                     span class="ledger-window-note" {
-                        "A line and its steps are the rows in this bounded window; a receipt's counts are the device's totals for that transaction."
+                        "A line and its steps are the rows in this bounded window; a receipt's counts are the machine's totals for that transaction."
                     }
                     span class="spacer" {}
                     span { kbd { "f" } " follow" }
@@ -4780,7 +4780,7 @@ mod tests {
         );
         assert!(
             html.contains("claim — what the AI says it is doing")
-                && html.contains("fact — what the device observed"),
+                && html.contains("fact — what the machine observed"),
             "the rail's legend tells claims from facts: {html}"
         );
         assert!(
@@ -4970,7 +4970,7 @@ mod tests {
         );
         assert!(
             html.contains(
-                "The device's audit could not be read, so this page cannot say what the session did."
+                "The machine's audit could not be read, so this page cannot say what the session did."
             ),
             "the unreadable state explains itself instead of leaving a bare title: {html}"
         );

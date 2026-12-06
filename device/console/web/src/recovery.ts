@@ -159,7 +159,7 @@ function journalRecovery(
   }
   if (gap < RECOVERY_FLOOR_MS) return null;
   return {
-    text: `back after ${spanText(gap)} (the device's journal recorded its boot at ${clockTime(backAt)})`,
+    text: `back after ${spanText(gap)} (the machine's journal recorded its boot at ${clockTime(backAt)})`,
     title: exactMoment(backAt),
     source: "journal"
   };

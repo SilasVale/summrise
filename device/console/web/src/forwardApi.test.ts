@@ -101,7 +101,7 @@ describe("forwardRows — the two wire shapes", () => {
 });
 
 describe("forwardRows — state read from the right level", () => {
-  it("prefers the nested state's fields when the device sends them", () => {
+  it("prefers the nested state's fields when the machine sends them", () => {
     const [parsed] = forwardRows(json([{
       name: "r",
       listen: "l:1",
@@ -235,15 +235,15 @@ describe("listForwards", () => {
 
 describe("forwardFailure", () => {
   it.each([
-    ["no answer at all", new ToolError("connection closed", 0), "The console could not reach the device."],
-    ["502", new ToolError("bad gateway", 502), "The console could not reach the device (502)."],
-    ["503", new ToolError("unavailable", 503), "The console could not reach the device (503)."],
-    ["504", new ToolError("timeout", 504), "The console could not reach the device (504)."]
+    ["no answer at all", new ToolError("connection closed", 0), "The console could not reach the machine."],
+    ["502", new ToolError("bad gateway", 502), "The console could not reach the machine (502)."],
+    ["503", new ToolError("unavailable", 503), "The console could not reach the machine (503)."],
+    ["504", new ToolError("timeout", 504), "The console could not reach the machine (504)."]
   ])("names the transport for %s", (_case, cause, sentence) => {
     expect(forwardFailure(cause)).toBe(sentence);
   });
 
-  it("keeps the device's own refusal sentence", () => {
+  it("keeps the machine's own refusal sentence", () => {
     expect(forwardFailure(new ToolError("a rule named office already exists", 200, -32001, true))).toBe(
       "a rule named office already exists"
     );
@@ -308,7 +308,7 @@ describe("parseForwardEvents — three answers, not two", () => {
     expect(parseForwardEvents(tail(value))).toEqual({ status: "unreadable" });
   });
 
-  it("drops rows outside the device's closed sets instead of guessing", () => {
+  it("drops rows outside the machine's closed sets instead of guessing", () => {
     const parsed = parseForwardEvents(tail([
       wireEvent(),
       wireEvent({ event: "forward.future" }),

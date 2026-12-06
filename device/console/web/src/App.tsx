@@ -1286,7 +1286,7 @@ export function App() {
     try {
       await api.rename(renaming.id, name === "" ? null : name);
       setRenaming(null);
-      setNotice(name === "" ? "Name cleared; the device's own hostname applies." : `Renamed to ${name}.`);
+      setNotice(name === "" ? "Name cleared; the machine's own hostname applies." : `Renamed to ${name}.`);
       await load();
     } catch (cause) {
       reportFailure({
@@ -1324,12 +1324,12 @@ export function App() {
     const heard = lastHeardMs(device);
     const lines = [
       "Summrise device diagnostics (from the console)",
-      `device: ${device.name ?? "(unnamed)"} (${device.id})`,
+      `machine: ${device.name ?? "(unnamed)"} (${device.id})`,
       `online: ${device.online ? "yes" : "no"}  version: ${device.version ?? "unknown"}  last heard: ${heard !== null ? new Date(heard).toISOString() : "never"}`,
       device.last_attempt && device.last_attempt.attempts > 0
         ? `console link: ${retrySentence(device.last_attempt.attempts, device.last_attempt.reason)}`
         : "console link: no failure reported since it last connected",
-      "recent audit for this device:"
+      "recent audit for this machine:"
     ];
     // THE PAGE'S WINDOW MAY BE ONE MACHINE'S. Diagnostics describe the machine they name, not
     // whatever window Activity is showing; another machine gets its own short read instead of a
@@ -2195,7 +2195,7 @@ export function App() {
             onKeyDown={(event) => {
               if (event.key === "Enter") void applyRename();
             }}
-            placeholder="leave empty to use the device's own hostname"
+            placeholder="leave empty to use the machine's own hostname"
           />
           <div className="modal-actions">
             <button type="button" onClick={() => setRenaming(null)}>Cancel</button>
@@ -2207,7 +2207,8 @@ export function App() {
       {removing && (
         <Modal title={`Remove ${removing.name ?? shortId(removing.id)}?`} onClose={() => setRemoving(null)}>
           <p className="hint">
-            Its channel closes now and it cannot reconnect. The device keeps running and can be enrolled
+            
+            Its channel closes now and it cannot reconnect. The app keeps running and can be enrolled
             again with a new code.
           </p>
           <div className="modal-actions">

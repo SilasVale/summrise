@@ -227,7 +227,7 @@ describe("ScreenPage", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
-  it("captures the device's screen on demand and offers the picture for download", async () => {
+  it("captures the machine's screen on demand and offers the picture for download", async () => {
     mocks.callTool.mockResolvedValue(
       JSON.stringify({ format: "png", data: "iVBORw0KGgo=", width: 1280, height: 720 })
     );
@@ -235,7 +235,7 @@ describe("ScreenPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
 
-    const image = await screen.findByRole("img", { name: "the device's screen" });
+    const image = await screen.findByRole("img", { name: "the machine's screen" });
     expect(image).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
     expect(screen.getByText("1280×720")).toBeInTheDocument();
 
@@ -245,7 +245,7 @@ describe("ScreenPage", () => {
     expect(mocks.callTool).toHaveBeenCalledWith(grant, "screen.capture", {});
   });
 
-  it("shows the device's refusal, leaves no image, and lets the button be used again", async () => {
+  it("shows the machine's refusal, leaves no image, and lets the button be used again", async () => {
     mocks.callTool.mockRejectedValue(
       new ToolError("no per-user helper is running on this device", 200, null, true)
     );
@@ -268,7 +268,7 @@ describe("ScreenPage", () => {
     render(<ScreenHarness />);
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
-    expect(await screen.findByRole("img", { name: "the device's screen" })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "the machine's screen" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
     expect(await screen.findByText("the session is locked")).toBeInTheDocument();
@@ -299,7 +299,7 @@ describe("ScreenPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Capture screen" }));
 
-    const failure = await screen.findByText(/the call's outcome is unknown; the device may still be working/);
+    const failure = await screen.findByText(/the call's outcome is unknown; the machine may still be working/);
     expect(failure).toHaveClass("error");
     expect(failure).toHaveTextContent("Failed to fetch");
   });

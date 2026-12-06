@@ -983,7 +983,7 @@ describe("TerminalWorkspace stream recovery", () => {
       source.emit("fault", { sentence: tooOld(0, 4096), status: 200 });
     });
     // The tab explains the drop while it reconnects, rather than going dark with an empty pane.
-    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the device retains/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the machine retains/);
 
     const reopened = await nextLiveSource(source);
     expect(reopened.from()).toBe(4096);
@@ -1248,7 +1248,7 @@ describe("TerminalWorkspace stream recovery", () => {
     act(() => {
       source.emit("fault", { sentence: tooOld(6, 4096), status: 200 });
     });
-    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the device retains/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the machine retains/);
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 

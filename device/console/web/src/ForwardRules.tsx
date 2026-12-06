@@ -161,8 +161,9 @@ export function ForwardRules({
       <details className="card-details">
         <summary>How forward rules work</summary>
       <p className="hint">
+        
         A rule binds a port on this machine and carries it through one SSH connection, so the far
-        host gains no listening port. It starts with the device and keeps running with nobody
+        host gains no listening port. It starts with the app and keeps running with nobody
         present — which is why its own values say who can reach what, and why the credential
         belongs to the rule rather than to whoever created it.
       </p>

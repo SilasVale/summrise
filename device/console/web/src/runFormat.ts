@@ -55,7 +55,7 @@ const RUN_STATES: readonly RunState[] = [
 ];
 
 const RUN_STATE_SENTENCES: Record<RunState, string> = {
-  accepted: "The device accepted this run; the result is not recorded yet",
+  accepted: "The machine accepted this run; the result is not recorded yet",
   running: "The run is still running",
   succeeded: "The run completed with exit 0",
   failed: "The run failed with a non-zero exit",

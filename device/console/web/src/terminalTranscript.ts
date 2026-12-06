@@ -59,7 +59,7 @@ export function transcriptFile(transcript: Transcript, meta: { session: string; 
     `session: ${meta.session}`,
     `exported: ${meta.at.toISOString()}`,
     `range: bytes ${transcript.from}..${transcript.to} of this session's output`,
-    `retained: the device keeps the newest ${RETAINED_BYTES / (1024 * 1024)} MiB of a session's output`,
+    `retained: the machine keeps the newest ${RETAINED_BYTES / (1024 * 1024)} MiB of a session's output`,
     dropped,
     "---",
     transcript.text

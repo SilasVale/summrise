@@ -224,7 +224,7 @@ describe("BrowserPane", () => {
       view.unmount();
       render(<BrowserPane grant={firstGrant} deviceId="sticky-operation-A" />);
       expect(await screen.findByRole("option", { name: "A" })).toBeInTheDocument();
-      expect(screen.queryByText("The device's browser did not come up.")).not.toBeInTheDocument();
+      expect(screen.queryByText("The machine's browser did not come up.")).not.toBeInTheDocument();
     });
 
     it("lets a current open select, list and capture its own new page, then type escaped text", async () => {
@@ -356,7 +356,7 @@ describe("BrowserPane", () => {
       expect(callToolMock.mock.calls.filter(([, name]) => name === "browser.eval")).toHaveLength(0);
 
       fireEvent.click(screen.getByRole("button", { name: "Refresh view" }));
-      const image = await screen.findByRole("img", { name: "the device's browser page" });
+      const image = await screen.findByRole("img", { name: "the machine's browser page" });
       expect(image).toHaveAttribute("src", "data:image/png;base64,QkJC");
       Object.defineProperties(image, {
         naturalWidth: { configurable: true, value: 1280 },
@@ -384,7 +384,7 @@ describe("BrowserPane", () => {
     render(<BrowserPane grant={grant} />);
     await screen.findByText("2 pages.");
     fireEvent.click(screen.getByRole("button", { name: "Refresh view" }));
-    await screen.findByRole("img", { name: "the device's browser page" });
+    await screen.findByRole("img", { name: "the machine's browser page" });
 
     fireEvent.change(screen.getByLabelText("Page"), { target: { value: "B" } });
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -458,7 +458,7 @@ describe("BrowserPane", () => {
     expect(screen.getByRole("button", { name: "Close tab" })).toBeDisabled();
   });
 
-  it("turns a browser start failure into a sentence, an action and the device's answer", async () => {
+  it("turns a browser start failure into a sentence, an action and the machine's answer", async () => {
     const raw =
       "browser.list: the browser did not start: chrome exited with exit code: 1002 before it " +
       "answered http://127.0.0.1:62544/json/version; no stderr output";
@@ -468,7 +468,7 @@ describe("BrowserPane", () => {
     });
     render(<BrowserPane grant={grant} />);
 
-    const primary = await screen.findByText("The device's browser did not come up.");
+    const primary = await screen.findByText("The machine's browser did not come up.");
     expect(primary).toHaveClass("error");
     // The ephemeral port and the exit code are evidence; they are not the line the operator reads.
     expect(primary.textContent).not.toContain("127.0.0.1");
@@ -481,7 +481,7 @@ describe("BrowserPane", () => {
     expect(screen.getByRole("button", { name: "Refresh pages" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Stop browser" })).toBeEnabled();
 
-    const evidence = screen.getByText("The device's answer").closest("details");
+    const evidence = screen.getByText("The machine's answer").closest("details");
     expect(evidence).not.toBeNull();
     expect(evidence?.hasAttribute("open")).toBe(false);
     expect(evidence?.textContent).toContain(raw);
@@ -498,12 +498,12 @@ describe("BrowserPane", () => {
     render(<BrowserPane grant={grant} />);
 
     expect(
-      await screen.findByText("The device's browser page endpoint did not answer.")
+      await screen.findByText("The machine's browser page endpoint did not answer.")
     ).toBeInTheDocument();
     expect(
       screen.getByText("Stop the browser, then choose Refresh pages to start it again.")
     ).toBeInTheDocument();
-    expect(screen.getByText("The device's answer").closest("details")?.textContent).toContain(raw);
+    expect(screen.getByText("The machine's answer").closest("details")?.textContent).toContain(raw);
   });
 
   it("closes the selected tab, re-lists, and follows the survivor", async () => {
@@ -565,7 +565,7 @@ describe("BrowserPane", () => {
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "https://b.test" } });
     fireEvent.click(screen.getByRole("button", { name: "Navigate" }));
 
-    const failure = await screen.findByText(/Navigate failed: the call's outcome is unknown; the device may still be working/);
+    const failure = await screen.findByText(/Navigate failed: the call's outcome is unknown; the machine may still be working/);
     expect(failure).toHaveTextContent("Failed to fetch");
   });
 

@@ -74,7 +74,7 @@ describe("recoveryStory from the console's channel pair", () => {
     expect(recoveryStory(null)).toBeNull();
   });
 
-  it("prefers the console's pair to the device's journal", () => {
+  it("prefers the console's pair to the machine's journal", () => {
     const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
     const story = recoveryStory(
       { ...cph(), last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt } },
@@ -85,12 +85,12 @@ describe("recoveryStory from the console's channel pair", () => {
   });
 });
 
-describe("recoveryStory from the device's boot journal", () => {
+describe("recoveryStory from the machine's boot journal", () => {
   it("states the measured CPH boot gap, and says which record it is", () => {
     const story = recoveryStory(cph(), backBoot + HOUR);
     expect(story).toEqual({
       // 14 h 57 m 59 s, at the span's minute precision.
-      text: "back after 14h 57m (the device's journal recorded its boot at 08:51)",
+      text: "back after 14h 57m (the machine's journal recorded its boot at 08:51)",
       title: exactMoment(backBoot),
       source: "journal"
     });

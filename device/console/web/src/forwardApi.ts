@@ -123,9 +123,9 @@ export async function listForwards(grant: Grant): Promise<ForwardRead> {
  */
 export function forwardFailure(cause: unknown): string {
   if (cause instanceof ToolError) {
-    if (cause.status === 0) return "The console could not reach the device.";
+    if (cause.status === 0) return "The console could not reach the machine.";
     if ([502, 503, 504].includes(cause.status)) {
-      return `The console could not reach the device (${cause.status}).`;
+      return `The console could not reach the machine (${cause.status}).`;
     }
     return cause.message;
   }

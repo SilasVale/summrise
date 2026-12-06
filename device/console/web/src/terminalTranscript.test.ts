@@ -14,17 +14,17 @@ function tooOld(cursor: number, earliest: number): string {
 }
 
 describe("earliestCursor", () => {
-  it("reads the start of the retained output from the device's sentence", () => {
+  it("reads the start of the retained output from the machine's sentence", () => {
     expect(earliestCursor(tooOld(0, 4096))).toBe(4096);
   });
 
   it("returns null for any other sentence", () => {
-    expect(earliestCursor("The device is unreachable: Failed to fetch.")).toBeNull();
+    expect(earliestCursor("The machine is unreachable: Failed to fetch.")).toBeNull();
   });
 });
 
 describe("endCursor", () => {
-  it("reads the session's end from the device's past-the-end refusal", () => {
+  it("reads the session's end from the machine's past-the-end refusal", () => {
     expect(endCursor("terminal.read: the cursor 9007199254740991 is past the session's end (4096)")).toBe(4096);
   });
 
@@ -96,7 +96,7 @@ describe("transcriptFile", () => {
     // The device's `terminal::BUFFER_BYTES` is the authority; deriving this line from the constant
     // would let the test agree with a wrong constant.
     expect(RETAINED_BYTES).toBe(1024 * 1024);
-    expect(file).toContain("retained: the device keeps the newest 1 MiB of a session's output");
+    expect(file).toContain("retained: the machine keeps the newest 1 MiB of a session's output");
     expect(file).toContain("dropped: none — the whole session is retained");
     expect(file).toContain("---\nhello\n");
   });

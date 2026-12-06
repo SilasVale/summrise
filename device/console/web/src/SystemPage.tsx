@@ -91,7 +91,7 @@ type NetResult = { host: string; port: number } & NetReport;
 const DEFAULT_NET_TIMEOUT_MS = 5_000;
 const MAX_NET_TIMEOUT_MS = 60_000;
 
-const READING_PROCESSES = "Reading the device's process list…";
+const READING_PROCESSES = "Reading the machine's process list…";
 
 /**
  * What a successful `host.restart` means, in the page's words.
@@ -100,7 +100,7 @@ const READING_PROCESSES = "Reading the device's process list…";
  * is back: the reconnection is the launcher's, and the sentence says "restarting".
  */
 const RESTARTED_SENTENCE =
-  "The device is restarting through its launcher. It will reconnect in a few seconds; " +
+  "The app is restarting through its launcher. It will reconnect in a few seconds; " +
   "terminals, browser tabs and runs on this machine ended.";
 
 /**
@@ -214,14 +214,14 @@ function ConsoleLinkLine({ device }: { device?: Device | null }) {
     if (attempts > 0) {
       return (
         <p className="hint system-channel">
-          {`The device's last console attempt: retried after ${failed}${
+          {`The machine's last console attempt: retried after ${failed}${
             reason ? ` — ${reason}` : ""
           }.`}
         </p>
       );
     }
     return (
-      <p className="hint system-channel">{`The device's last console attempt: ${reason}.`}</p>
+      <p className="hint system-channel">{`The machine's last console attempt: ${reason}.`}</p>
     );
   }
   const activity = device.channel_activity;
@@ -290,14 +290,14 @@ function missingFactsSentence(
     lead =
       consoleStartedAt != null
         ? `The console restarted${started} and has not heard from this machine since`
-        : "The console has no machine facts from this device";
+        : "The console has no machine facts from this machine";
     lead += lastSeen ? `; ${lastSeen}.` : ".";
   } else {
-    lead = `The console has no machine facts from this device since this console started${started}.`;
+    lead = `The console has no machine facts from this machine since this console started${started}.`;
   }
   return (
     `${lead} They travel with the fleet read, which the console repeats every few seconds; a ` +
-    "device that does not report them leaves this section with none."
+    "machine that does not report them leaves this section with none."
   );
 }
 
@@ -420,7 +420,7 @@ export function SystemPage({
         if (listGate.stale(ticket)) return;
         // The rows stay as they were: a refresh that fails should not blank a list the operator can
         // still read, and the sentence says what the device refused.
-        if (!listed.current) setNote("The device's process list could not be read.");
+        if (!listed.current) setNote("The machine's process list could not be read.");
         setListError("Could not read the process list: " + message(cause));
       } finally {
         if (!listGate.stale(ticket)) setLoading(false);
@@ -507,7 +507,7 @@ export function SystemPage({
       // The modal stays open: the device's sentence belongs next to the process it was about, and
       // the operator can cancel or try again after reading it.
       setKillError(
-        "The device did not end PID " + target.pid + " (" + target.name + "): " + message(cause)
+        "The machine did not end PID " + target.pid + " (" + target.name + "): " + message(cause)
       );
     } finally {
       if (!killGate.stale(ticket)) {
@@ -586,7 +586,7 @@ export function SystemPage({
       };
       if (restartGate.stale(ticket)) return;
       if (answer.restarting !== true) {
-        throw new Error("the device answered without confirming the restart");
+        throw new Error("the machine answered without confirming the restart");
       }
       setRestarted(true);
     } catch (cause) {
@@ -596,12 +596,12 @@ export function SystemPage({
       if (cause instanceof ToolError && [0, 502, 503, 504].includes(cause.status)) {
         setRestartUnknown(true);
         setRestartError(
-          "The connection ended before the device confirmed the restart. It may be restarting; " +
+          "The connection ended before the machine confirmed the restart. It may be restarting; " +
             "reload the page once it reconnects instead of asking again."
         );
       } else {
         restartingRef.current = false;
-        setRestartError("The device did not restart: " + message(cause));
+        setRestartError("The app did not restart: " + message(cause));
       }
     } finally {
       if (!restartGate.stale(ticket)) {
@@ -709,13 +709,14 @@ export function SystemPage({
             Restart app
           </button>
         </div>
-        {restarting && <p className="hint">Asking the device to restart…</p>}
+        {restarting && <p className="hint">Asking the app to restart…</p>}
         {restartError && <p className="error" role="alert">{restartError}</p>}
         {restarted && (
           <>
             <p>{RESTARTED_SENTENCE}</p>
             <p className="hint">
-              This page will not offer another restart: reload it once the device reconnects.
+              
+              This page will not offer another restart: reload it once the machine reconnects.
             </p>
           </>
         )}
@@ -777,8 +778,8 @@ export function SystemPage({
                 <p className="error" role="alert">
                   {outcome.report.failed.length === 1 &&
                   outcome.report.failed[0].pid === outcome.target.pid
-                    ? `The device did not end PID ${outcome.target.pid} (${outcome.target.name}).`
-                    : `The device did not end every process it was given.`}
+                    ? `The machine did not end PID ${outcome.target.pid} (${outcome.target.name}).`
+                    : `The machine did not end every process it was given.`}
                 </p>
                 <ul className="system-failures">
                   {outcome.report.failed.map((failure) => (
@@ -794,7 +795,8 @@ export function SystemPage({
             )}
             {outcome.report.killed.length === 0 && outcome.report.failed.length === 0 && (
               <p className="hint">
-                The device returned neither a pid it ended nor one it refused, which is not a
+                
+                The machine returned neither a pid it ended nor one it refused, which is not a
                 result this page knows how to read.
               </p>
             )}
@@ -821,7 +823,7 @@ export function SystemPage({
                     <td className="system-name">{process.name}</td>
                     <td
                       className="system-memory"
-                      title={`${process.memory_kb} KiB resident, as the device reported it`}
+                      title={`${process.memory_kb} KiB resident, as the machine reported it`}
                     >
                       {megabytes(process.memory_kb)}
                     </td>
@@ -873,9 +875,10 @@ export function SystemPage({
       <section className="system-section" aria-labelledby="system-net">
         <h3 id="system-net">Network test</h3>
         <p className="hint">
+          
           One TCP connect from this machine to one port — the question its own clients ask, not an
           ICMP ping. A port that refuses the connection is a result: the addresses are what the
-          device resolved, and the reason sits with them. A name that does not resolve is a refusal
+          machine resolved, and the reason sits with them. A name that does not resolve is a refusal
           and is shown as one.
         </p>
         <form className="system-net" onSubmit={(event) => void test(event)}>
@@ -920,8 +923,8 @@ export function SystemPage({
           </button>
         </form>
         <p className="hint">
-          The timeout is 1 to {MAX_NET_TIMEOUT_MS} ms and defaults to {DEFAULT_NET_TIMEOUT_MS} ms
-          when the field is empty. It covers resolving and connecting together, and the device
+          The timeout is 1 to {MAX_NET_TIMEOUT_MS} ms and defaults to {DEFAULT_NET_TIMEOUT_MS}  ms
+          when the field is empty. It covers resolving and connecting together, and the machine
           clamps it.
         </p>
 
@@ -1048,13 +1051,15 @@ export function SystemPage({
           }}
         >
           <p>
-            This asks the device to restart its app through the launcher. Every open terminal,
+            
+            This asks the app to restart through the launcher. Every open terminal,
             browser tab and run on this machine ends, and the machine goes offline briefly while the
             launcher starts it again.
           </p>
           <p className="hint">
+            
             The launcher allows three consecutive restarts: do not restart repeatedly, because three
-            quick restarts can leave the device down. The device audits the call, and it refuses when
+            quick restarts can leave the app down. The app audits the call, and it refuses when
             it was not started by the launcher.
           </p>
           <div className="modal-actions">
@@ -1084,12 +1089,14 @@ export function SystemPage({
           }}
         >
           <p>
-            This asks the device to end <span className="mono">PID {killTarget.pid}</span>,{" "}
+            
+            This asks the machine to end <span className="mono">PID {killTarget.pid}</span>,{" "}
             {killTarget.name}, now. It cannot be undone, and a pid on its own does not identify a
             process: a reused pid would be a different one, so confirm both.
           </p>
           <p className="hint">
-            The device audits the call. A process the platform will not let the device signal is
+            
+            The machine audits the call. A process the platform will not let the machine signal is
             reported with its reason instead of ending.
           </p>
           {killError && <p className="error" role="alert">{killError}</p>}
@@ -1125,10 +1132,10 @@ function killedSentence(target: DeviceProcess, killed: number[]): string {
   if (killed.length === 1) {
     const pid = killed[0];
     return pid === target.pid
-      ? `The device ended PID ${pid} (${target.name}).`
-      : `The device ended PID ${pid}.`;
+      ? `The machine ended PID ${pid} (${target.name}).`
+      : `The machine ended PID ${pid}.`;
   }
-  return `The device ended ${killed.map((pid) => "PID " + pid).join(", ")}.`;
+  return `The machine ended ${killed.map((pid) => "PID " + pid).join(", ")}.`;
 }
 
 /// "82.3 MiB" — resident memory as the table reads it. The device reports KiB, so the conversion is
