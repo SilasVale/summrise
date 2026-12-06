@@ -4,7 +4,7 @@ import { PageHeading } from "./PageHeading";
 import type { LiveLine, StartedCall } from "./liveActivity";
 import { api, type AuditLine, type Device } from "./api";
 import { AttemptReason, attemptCount, attemptReason } from "./attempt";
-import { clockTime, coverageClause, lastHeardMs, seenAgo, shortId } from "./format";
+import { clockTime, coverageClause, isoDate, lastHeardMs, seenAgo, shortId } from "./format";
 import { listPlugins } from "./pluginApi";
 import { surfaceHash } from "./surface-link";
 import { toolsReadState } from "./toolsRead";
@@ -113,8 +113,8 @@ function dayWord(ts: number, now: number): string {
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   if (sameDay(ts, yesterday.getTime())) return " yesterday";
-  const date = new Date(ts);
-  return ` on ${date.getMonth() + 1}/${date.getDate()}`;
+  // One date shape: `2026-12-06`, the audit's own. `12/6` reads as day/month to a CN operator.
+  return ` on ${isoDate(ts)}`;
 }
 
 /**
@@ -373,8 +373,8 @@ export function OverviewPage(props: OverviewPageProps) {
       ? "Reading this machine's activity…"
       : noCallsKnown
         ? dayLines.length === 0
-          ? `No calls from ${name} today. When an AI client calls this machine with its token, ` +
-            "its work appears in Activity; Connect a client sets one up."
+          ? `No calls from ${name} today. Activity shows the work once an AI client calls this ` +
+            "machine. To set one up, use Connect a client."
           : `No client calls from ${name} today.`
         : null;
 
@@ -469,7 +469,7 @@ export function OverviewPage(props: OverviewPageProps) {
                   <dt>Tools and capabilities</dt>
                   <dd>
                     {offline ? <p className="hint">Tool counts are unavailable while the machine is offline.</p>
-                      : read === "reading" ? <p className="hint" role="status">Reading the tool list…</p>
+                      : read === "reading" ? <p className="hint" role="status">Reading this machine's tool list…</p>
                       : <button type="button" className="counts-line" onClick={props.onTools}>
                           {plural(live.tools.length, "tool")} · {plural(capabilities, "capability", "capabilities")}
                           {plugins !== null ? ` · ${plural(plugins, "plugin")}` : ""}
@@ -499,11 +499,11 @@ export function OverviewPage(props: OverviewPageProps) {
             <div className="overview-doors">
               <button type="button" className="overview-door" onClick={() => props.onTab?.("terminal")}>
                 <span className="overview-door-title">Open a terminal</span>
-                <span className="overview-door-note">Take this machine's keyboard</span>
+                <span className="overview-door-note">Type in this machine's terminal</span>
               </button>
               <button type="button" className="overview-door" onClick={() => props.onTab?.("machine")}>
                 <span className="overview-door-title">Watch a service</span>
-                <span className="overview-door-note">Probe a host and port on it</span>
+                <span className="overview-door-note">Probe a host and port from this machine</span>
               </button>
               <button type="button" className="overview-door" onClick={() => props.onTab?.("memory")}>
                 <span className="overview-door-title">Read its memory</span>

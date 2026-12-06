@@ -38,6 +38,25 @@ function toolsText(count: number): string {
   return `${count} tool${count === 1 ? "" : "s"}`;
 }
 
+/**
+ * A validation failure as a sentence, never as its wire code.
+ *
+ * The device answers `{ code, message, action }`, and some paths fill `message` with the code itself
+ * (`NO_MANIFEST`), which the operator then reads as the whole explanation. A known code whose
+ * message is only that code gets the sentence that says what is wrong and what to do; anything the
+ * device actually explained is kept verbatim, and the code stays in the element's `title`.
+ */
+const FAILURE_SENTENCE: Record<string, string> = {
+  NO_MANIFEST: "No plugin.json in that folder. Choose the folder that contains plugin.json."
+};
+
+function pluginFailureText(failure: PluginFailure): string {
+  if (failure.code !== null && failure.message === failure.code) {
+    return FAILURE_SENTENCE[failure.code] ?? failure.message;
+  }
+  return failure.message;
+}
+
 /// The plugin list for one machine, read through the operator's own `/mcp` session.
 function usePlugins(deviceId: string | null, enabled: boolean) {
   const [plugins, setPlugins] = useState<PluginRecord[]>([]);
@@ -484,7 +503,7 @@ function AddPluginSheet({
         )}
         {check.state === "invalid" && (
           <div className="plugin-invalid" role="alert">
-            <p>{check.failure.message}</p>
+            <p title={check.failure.code ?? undefined}>{pluginFailureText(check.failure)}</p>
             {check.failure.code === "NO_MANIFEST" || /guide/i.test(check.failure.action ?? "") ? (
               <a href={GUIDE_URL} target="_blank" rel="noreferrer">
                 Open the guide

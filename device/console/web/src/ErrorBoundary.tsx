@@ -33,12 +33,15 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div className="login-wrap">
           <section className="panel login" role="alert">
-            <h2>Something broke</h2>
+            <h2>This page could not be drawn</h2>
             <p className="hint">
               This page stopped while drawing. The device is still running; reload the console to
               come back to it.
             </p>
-            <p className="mono">{this.state.error.message}</p>
+            <details>
+              <summary>Technical detail</summary>
+              <p className="mono">{this.state.error.message}</p>
+            </details>
             <button className="primary" type="button" onClick={() => window.location.reload()}>
               Reload
             </button>

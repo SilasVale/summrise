@@ -171,9 +171,21 @@ check_installer() {
 
 if [[ -n "$mirror" ]]; then
     echo "mirror $mirror"
-    pointer="$(curl -fsS --max-time 20 "$mirror/release-$channel.json" || true)"
+    pointer=""
+    pointer_status=""
+    # A mirror is either the flat installers root, which serves the channel's generic
+    # release-<channel>.json, or one release's own directory, which serves the version-qualified
+    # release-<version>-<channel>.json. Try both, and report the URLs and statuses on failure
+    # instead of letting a 404 read as an empty document.
+    for pointer_url in "$mirror/release-$channel.json" "$mirror/release-$version-$channel.json"; do
+        pointer_status="$(curl -sS --max-time 20 -o "$tmpdir/pointer.json" -w '%{http_code}' "$pointer_url" 2>/dev/null || true)"
+        if [[ "$pointer_status" == 2[0-9][0-9] ]]; then
+            pointer="$(cat "$tmpdir/pointer.json")"
+            if [[ -n "$pointer" ]]; then break; fi
+        fi
+    done
     if [[ -z "$pointer" ]]; then
-        fail "release-$channel.json is not served"
+        fail "no channel pointer is served under $mirror (release-$channel.json and release-$version-$channel.json; last HTTP ${pointer_status:-none})"
     else
         pointed="$(printf '%s' "$pointer" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))')"
         if [[ "$pointed" == "$version" ]]; then

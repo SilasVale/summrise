@@ -353,6 +353,73 @@ $ask | powershell -NoProfile -ExecutionPolicy Bypass -File plugin.ps1
 See [`examples/plugins/hello/README.md`](../examples/plugins/hello/README.md) for the reference's
 tools and the same smoke test.
 
+## Installing a plugin over MCP
+
+A plugin is an MCP server installed from a directory on the device. The hub starts it as a child,
+namespaces its tools, and merges them into `tools/list`; the contract above is the whole of it.
+
+**Installing a plugin runs its code with this machine's privileges. There is no sandbox, signature or
+registry in v1; install only code you trust.**
+
+The reference is [`examples/plugins/hello/`](../examples/plugins/hello/). Copy it to the device (for
+example `C:\SummrisePlugin\hello`), then install it from **Device → Tools → Plugins → Add plugin**.
+For an MCP client, use the session and transaction lifecycle in
+[`QUICKSTART.md`](QUICKSTART.md#5-make-the-first-call). The installing token must name
+`terminal.create`, `terminal.close` and `plugins.add`, with destructive consent for creating the
+shell and installing the plugin. The `txn.begin`, `txn.commit` and `txn.abort` control tools are
+admitted independently of the capability allowlist.
+
+Send these requests in order. Use the `id` returned by `terminal.create` for `<session-id>` and the
+`txn` returned by `txn.begin` for `<txn-id>`:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call",
+ "params":{"name":"terminal.create","arguments":{"kind":"pty"}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call",
+ "params":{"name":"txn.begin","arguments":{"session":"<session-id>","purpose":"Install the hello plugin."}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call",
+ "params":{"name":"plugins.add","arguments":{"path":"C:\\SummrisePlugin\\hello","txn":"<txn-id>"}}}
+```
+
+Close the session while the transaction is working, then declare the work done:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call",
+ "params":{"name":"terminal.close","arguments":{"id":"<session-id>"}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call",
+ "params":{"name":"txn.commit","arguments":{"txn":"<txn-id>"}}}
+```
+
+On failure, close the session while its transaction is working and use
+`txn.abort` with `{"txn":"<txn-id>","reason":"Plugin installation did not complete."}` instead of
+commit. Abort declares that the attempt did not achieve its purpose; it undoes nothing.
+
+The device advertises `hello.greet` and `hello.echo` after installation. An existing token's tool set
+does not expand when a plugin is installed: mint a new device token naming `hello.greet`, `terminal.create`
+and `terminal.close`, with destructive consent for the shell bootstrap. Start a new session-bound
+transaction as above, then call the plugin with the advertised `txn` argument:
+
+```json
+{"jsonrpc":"2.0","id":6,"method":"tools/call",
+ "params":{"name":"hello.greet","arguments":{"name":"Ada","txn":"<txn-id>"}}}
+```
+
+Close that session before committing or aborting its transaction. The hub consumes `txn` before
+forwarding the plugin's own arguments.
+
+After the console is deployed, `scripts/real-plugin-check.ps1` proves the path end to end — add, list,
+call `hello.greet`, read the log, remove, and prove the tool disappeared — and prints
+`REAL_PLUGIN_OK`. It reads the operator token from its file and never prints it.
+
 ## What v1 is not
 
 - No marketplace, registry or signature; a directory path is the whole contract.

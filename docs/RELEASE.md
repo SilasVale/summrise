@@ -18,18 +18,18 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
-## Release 2.0.46 (2026-12-07) — PUBLISHED (canary / pre-release)
+## Release 2.0.46 (2026-12-06) — PUBLISHED (canary / pre-release)
 
-Docs draft for the canary (pre-release) whose sole scope is **C6 recovery-gap disclosure** (device top-level `channel_gap_ms` → console `/fleet*` `last_outage={away_ms,back_at_ms,source}` → web `back after N` with `data-recovery-source`) plus PR #117 `test/browser-pack-missing` (code proof only, no product change). Precedence is console pair > device measurement > journal, with no estimate and no `audit.jsonl` row change; it is the only user-visible copy change. Frozen source `80a132e7a65e05514b9e91178225d050c9b0e825`, annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8`, CI `47608392074`, installer `47609590880`, draft/finalize `470915976` / `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)` and public pointer `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` / `605` are all produced by the release lane — nothing below is asserted as published. C6's dist rebuild changes **all 16 pins**, so no 2.0.45 pin is reused and every row is live-read. The bilingual draft is in the [2.0.46 canary release notes](release-notes-2026-12-07-2.0.46-canary.md); scope and verification are in `E/release-2.0.46-plan.md` (`E/` = `.superpowers/sdd/round36-release/`, local draft evidence, not part of the published docs tree).
+The canary (pre-release) whose sole scope is **C6 recovery-gap disclosure** (device top-level `channel_gap_ms` → console `/fleet*` `last_outage={away_ms,back_at_ms,source}` → web `back after N` with `data-recovery-source`) plus PR #117 `test/browser-pack-missing` (code proof only, no product change). Precedence is console pair > device measurement > journal, with no estimate and no `audit.jsonl` row change; it is the only user-visible copy change. Frozen source `80a132e7a65e05514b9e91178225d050c9b0e825`, annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8`, CI `47608392074`, installer `47609590880`, draft/finalize `470915976` / `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)` and public pointer `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` / `605` are all produced by the release lane and were live-read after publish. C6's dist rebuild changes **all 16 pins**, so no 2.0.45 pin is reused and every row is live-read. The bilingual release notes are in the [2.0.46 canary release notes](release-notes-2026-12-06-2.0.46-canary.md); scope and verification are in `E/release-2.0.46-plan.md` (`E/` = `.superpowers/sdd/round36-release/`, local draft evidence, not part of the published docs tree).
 
 | item | value |
 |---|---|
-| source / tag | `80a132e7a65e05514b9e91178225d050c9b0e825`; annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8` (peeled = source; signing as tagged) |
+| source / tag | `80a132e7a65e05514b9e91178225d050c9b0e825`; annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8` (peeled = source; **not signed**) |
 | CI / installer | `47608392074` (final main `ci.yml`, attempt-1 5/5) / `47609590880` |
 | draft / release | `470915976`, 16/16 assets; one finalize CAS → `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)` |
 | public pointer | `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a`, `605`, channel `canary`; `pointer_previous` = live-read 2.0.45 raw sha `d9b1266b…fa18`, never hand-edited |
 | deployment / verdict | `9VH single swap 2.0.45→2.0.46, .bak-2.0.45 created, leaf 9373765b…533a19a/9,228,800 B, loopback+public /health 2.0.46, page meta 2.0.46, 2.0.45 residual 0 (C:\SummriseConsole\swap-2.0.46.log)`; `one sc.exe stop per device; 9VH pid 63152 @05:46:17Z, 84T pid 18612 @05:47:18Z; exactly 1 update.applied→2.0.46 each, rolledBack=0 (E/release-2.0.46-phase2.md:24-37)`; `PASS §(a)–(e) E1–E5 (run-1796537094955-10); live witness source=device away_ms=1066 back_at_ms=1796536605118 induced by console swap; file wire-evidence-2.0.46-9VH92BJ.md` / `PASS §(a)–(e) E1–E5 (run-1796537029221-12); live witness source=device away_ms=1145 back_at_ms=1796536605206 induced by console swap; file wire-evidence-2.0.46-84T3LIN.md`; `41 PASS / 0 FAIL` / `PASS`; CPH4KB2 `offline/unupgraded, fleet version 2.0.0, not part of this release` |
-| known limits | `browse.mode=off` on 9VH/84T keeps the live `browser_pack_missing` drill out of the gate (standalone ops window; `not run (standalone ops window; Lead GO required)` only if it actually ran); `runs_exit.rs:863 "the refusal leaves no marker process"` is a known pre-existing flake → rerun failed jobs once only for that test, any other failure = NO-GO; `verify-release.sh` P2 name mismatch (generic `release-canary.json` vs versioned asset), Python verifier authoritative; Windows cross-target compile unavailable on the Linux host; `SUMMRISE_OPS_STREAM` default off, no runtime enablement claimed. |
+| known limits | `browse.mode=off` on 9VH/84T keeps the live `browser_pack_missing` drill out of the gate (standalone ops window; `not run (standalone ops window; Lead GO required)` only if it actually ran); `runs_exit.rs:863 "the refusal leaves no marker process"` is a known pre-existing flake → rerun failed jobs once only for that test, any other failure = NO-GO; `verify-release.sh` P2 name mismatch (generic `release-canary.json` vs versioned asset), Python verifier authoritative; Windows cross-target compile unavailable on the Linux host; `SUMMRISE_OPS_STREAM` default off, no runtime enablement claimed; `SummriseSetup-2.0.46-canary.exe` VERSIONINFO: fixed FileVersion/ProductVersion `2.0.46.0` and StringFileInfo `(2.0.46, 2.0.46)`; the strict `--expect 2.0.46.0` string-mode checker reports mismatch (no `2.0.46.0` string literal in setup). |
 
 | asset (16) | bytes | sha256 |
 |---|---:|---|
@@ -686,10 +686,11 @@ A rehearsal publishes to a temporary directory with a **loopback** mirror URL, s
 on a real mirror moves and no device sees it:
 
 ```bash
-scripts/publish-canary.bash --version 0.3.167 --channel canary --port 18080     --mirror http://127.0.0.1:18111 --out /tmp/canary-rehearsal     --launcher-key "$K/launcher.seed" --release-key "$K/release.seed"
+V=2.0.46    # the version being rehearsed
+scripts/publish-canary.bash --version "$V" --channel canary --port 18080     --mirror http://127.0.0.1:18111 --out /tmp/canary-rehearsal     --launcher-key "$K/launcher.seed" --release-key "$K/release.seed"
 
 python3 -m http.server 18111 --bind 127.0.0.1 --directory /tmp/canary-rehearsal &
-scripts/verify-release.sh 0.3.167 --mirror http://127.0.0.1:18111
+scripts/verify-release.sh "$V" --mirror http://127.0.0.1:18111
 ```
 
 Add `--device <path> --device-data <dir> --device-install <dir>` to that verify (a device binary built
@@ -972,10 +973,10 @@ deliberate act, not an accident of the configuration.
 ## Proving it landed
 
 ```bash
-scripts/verify-release.sh 0.3.21 \
+scripts/verify-release.sh 2.0.46 \
     --mirror http://<dev-box>:18100 \
     --console http://<console-host>:19000 \
-    --console-version 0.3.21
+    --console-version 2.0.46
 ```
 
 It checks three things the repository cannot see: the channel pointer names this version, the artifact
@@ -984,8 +985,8 @@ the build the operator deployed. `--console` without `--console-version` checks 
 count only — a device release does not redeploy a console, and claiming it does would make a correct
 publish fail.
 
-The mutation proof: asking for `0.3.17` while `0.3.18` is live reports two failures and exits 1. That was
-a real state for a day.
+The mutation proof (a historical 0.3.x example): asking for `0.3.17` while `0.3.18` was live reported
+two failures and exited 1. That was a real state for a day.
 
 ## The page itself
 

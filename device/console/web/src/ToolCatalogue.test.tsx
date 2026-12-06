@@ -85,7 +85,7 @@ describe("ToolCatalogue", () => {
     const terminal = screen
       .getByRole("heading", { name: "terminal" })
       .closest("section") as HTMLElement;
-    expect(terminal).toHaveTextContent("1 tool · 1 can change the machine");
+    expect(terminal).toHaveTextContent("1 tool · 1 can change this machine");
     // The Destructive chip belongs to the sheet, not to every row.
     expect(screen.queryByText("Destructive")).not.toBeInTheDocument();
   });
@@ -121,18 +121,18 @@ describe("ToolCatalogue", () => {
 
   it("renders three skeleton rows while the live list is on the wire", () => {
     draw({ live: state({ tools: [], loading: true }) });
-    expect(screen.getByRole("status", { name: "Reading the tool list" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Reading this machine's tool list" })).toBeInTheDocument();
     expect(document.querySelectorAll(".skeleton-row")).toHaveLength(3);
   });
 
   it("says it is reading only while the list is on the wire", () => {
     draw({ live: state({ tools: [], loading: true }) });
-    expect(screen.getByText("Reading the tool list…")).toBeInTheDocument();
+    expect(screen.getByText("Reading this machine's tool list…")).toBeInTheDocument();
   });
 
   it("stops saying it is reading once the read has finished empty", () => {
     draw({ live: state({ tools: [] }) });
-    expect(screen.queryByText("Reading the tool list…")).not.toBeInTheDocument();
+    expect(screen.queryByText("Reading this machine's tool list…")).not.toBeInTheDocument();
     expect(screen.getByText("No tool list from this machine.")).toBeInTheDocument();
   });
 
@@ -146,7 +146,7 @@ describe("ToolCatalogue", () => {
       offline: true
     });
 
-    expect(screen.queryByText("Reading the tool list…")).not.toBeInTheDocument();
+    expect(screen.queryByText("Reading this machine's tool list…")).not.toBeInTheDocument();
     // ONE SENTENCE, AND NO SUBTITLE REPEATING IT (audit-43 F9). The shell above already states
     // the machine is offline and dates it; the catalogue states only what it has, once.
     expect(

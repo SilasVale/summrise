@@ -1332,28 +1332,6 @@ fn open_url(url: &str) {
     }
 }
 
-/// Whether another instance is already running; the first one keeps the tray.
-pub fn already_running() -> bool {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-
-    let name: Vec<u16> = OsStr::new("Local\\SummriseShell")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: the name is NUL-terminated; the handle is intentionally kept for the process's whole
-    // life, which is what makes the mutex hold.
-    // The handle is deliberately never closed: the kernel keeps the object while the process holds
-    // it, which is what keeps the name taken for this process's whole life. Dropping the value does
-    // not release it (only `CloseHandle` would), and the process exiting does.
-    let _handle = unsafe {
-        windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr())
-    };
-    // SAFETY: no arguments.
-    let last = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-    last == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS
-}
-
 /// The tray, built from scratch: the menu, the icon and the tooltip.
 ///
 /// It is a function rather than three lines in `run` because a re-add after a reconnect needs a

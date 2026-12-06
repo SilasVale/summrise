@@ -664,12 +664,12 @@ export function AuditTable({
             )}
             {scope === "all" && (
               <label className="audit-field">
-                <span>Device</span>
+                <span>Machine</span>
                 <select
                   value={filter.device}
                   onChange={(event) => setFilter({ ...filter, device: event.target.value })}
                 >
-                  <option value="">All devices</option>
+                  <option value="">All machines</option>
                   {devices.map((device) => (
                     <option key={device.id} value={device.id}>
                       {device.name ?? shortId(device.id)}
@@ -860,7 +860,7 @@ export function AuditTable({
             <thead>
               <tr>
                 <th scope="col">When</th>
-                <th scope="col">Device</th>
+                <th scope="col">Machine</th>
                 <th scope="col">Token</th>
                 <th scope="col">What happened</th>
                 <th scope="col">Status</th>
@@ -1034,7 +1034,7 @@ export function AuditTable({
                     <dd title={new Date(line.ts_ms).toISOString()}>
                       {new Date(line.ts_ms).toLocaleString()} · {age(line.ts_ms)}
                     </dd>
-                    <dt>Device</dt>
+                    <dt>Machine</dt>
                     <dd>
                       {deviceName}
                       {line.device_id && (

@@ -346,7 +346,7 @@ describe("ConnectSheet", () => {
     expect(screen.queryByRole("heading", { name: "Create a token" })).toBeNull();
     tokenForm();
     expect(screen.getByRole("heading", { name: "Create a token" })).toBeInTheDocument();
-    expect(screen.getByText(/2 tools · 1 can change the machine/)).toBeInTheDocument();
+    expect(screen.getByText(/2 tools · 1 can change this machine/)).toBeInTheDocument();
     // One credential list, not a device list with a fleet list folded into a disclosure.
     expect(screen.queryByText("Fleet tokens")).not.toBeInTheDocument();
     expect(document.querySelector("details.fleet-token-disclosure")).toBeNull();
@@ -453,7 +453,7 @@ describe("ConnectSheet", () => {
     fireEvent.change(within(tokenForm()).getByLabelText("Name"), { target: { value: "read" } });
 
     fireEvent.click(within(tokenForm()).getByRole("button", { name: "Non-destructive" }));
-    expect(within(tokenForm()).getByText(/1 tool · 0 can change the machine/)).toBeInTheDocument();
+    expect(within(tokenForm()).getByText(/1 tool · 0 can change this machine/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Create token" }));
     await waitFor(() =>
       expect(mocks.createToken).toHaveBeenCalledWith(
@@ -470,7 +470,7 @@ describe("ConnectSheet", () => {
     expect(grid).toBeChecked();
     fireEvent.click(grid);
     expect(grid).not.toBeChecked();
-    expect(within(tokenForm()).getByText(/1 tool · 0 can change the machine/)).toBeInTheDocument();
+    expect(within(tokenForm()).getByText(/1 tool · 0 can change this machine/)).toBeInTheDocument();
   });
 
   it("shows the console's recovery sentence when the token is refused", async () => {
@@ -655,7 +655,7 @@ describe("ConnectSheet", () => {
     // machine, and the fleet form states the same count its machine-selected sibling does.
     expect(
       within(tokenForm()).getByText(
-        "2 tools · 1 can change the machine · one list for every machine in the token's scope"
+        "2 tools · 1 can change this machine · one list for every machine in the token's scope"
       )
     ).toBeInTheDocument();
   });
@@ -707,7 +707,7 @@ describe("ConnectSheet", () => {
       // The default preset is All tools: the fallback note is drawn before any Choose tools… press.
       expect(
         within(tokenForm()).getByText(
-          "46 tools (console registry; the machine is offline) · 15 can change the machine"
+          "46 tools (console registry; the machine is offline) · 15 can change this machine"
         )
       ).toBeInTheDocument();
       expect(
@@ -742,7 +742,7 @@ describe("ConnectSheet", () => {
 
     expect(
       within(tokenForm()).getByText(
-        "2 tools (last tool list the console read; the machine is offline) · 1 can change the machine"
+        "2 tools (last tool list the console read; the machine is offline) · 1 can change this machine"
       )
     ).toBeInTheDocument();
     expect(within(tokenForm()).queryByText(/static fallback/)).not.toBeInTheDocument();
@@ -758,11 +758,13 @@ describe("ConnectSheet", () => {
 
     expect(
       within(tokenForm()).getByText(
-        "2 tools (console registry; the machine's live list could not be read) · 1 can change the machine"
+        "2 tools (console registry; the machine's live list could not be read) · 1 can change this machine"
       )
     ).toBeInTheDocument();
     expect(
-      within(tokenForm()).getByText(/The machine's live list could not be read\. This form counts/)
+      within(tokenForm()).getByText(
+        /The machine's token list could not be read\. Retry, or check that the machine is online\./
+      )
     ).toBeInTheDocument();
     expect(
       within(tokenForm()).getByText("This token will cover workshop.")
@@ -779,7 +781,7 @@ describe("ConnectSheet", () => {
 
     expect(
       within(tokenForm()).getByText(
-        "2 tools (console registry; reading the machine's live list) · 1 can change the machine"
+        "2 tools (console registry; reading the machine's live list) · 1 can change this machine"
       )
     ).toBeInTheDocument();
     expect(within(tokenForm()).queryByRole("button", { name: "Retry" })).toBeNull();
@@ -794,7 +796,7 @@ describe("ConnectSheet", () => {
 
     const notice = within(tokenForm()).getByRole("status");
     expect(notice).toHaveTextContent(
-      "The machine's live list could not be read. This form counts the static fallback; " +
+      "The machine's token list could not be read. Retry, or check that the machine is online. This form counts the static fallback; " +
         "the console refuses a plugin tool it cannot verify."
     );
     expect(within(tokenForm()).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
@@ -812,12 +814,12 @@ describe("ConnectSheet", () => {
     expect(
       within(tokenForm()).getByText(
         "2 tools (last tool list the console read; it could not be refreshed) · " +
-          "1 can change the machine"
+          "1 can change this machine"
       )
     ).toBeInTheDocument();
     const notice = within(tokenForm()).getByRole("status");
     expect(notice).toHaveTextContent(
-      "The machine's live list could not be refreshed. This form counts the last tool list " +
+      "The machine's token list could not be read. Retry, or check that the machine is online. This form counts the last tool list " +
         "the console read."
     );
     expect(within(tokenForm()).queryByText(/static fallback/)).not.toBeInTheDocument();

@@ -16,9 +16,9 @@ a check that runs where the other end runs — is `check.mjs`, wired into `ci.ym
 ```
 public/
   index.html          the page: English in the markup, so it renders without JavaScript
-  assets/site.b0bf89190f.css     the stylesheet; light and dark tokens match device/ui
-  assets/site.c05990a2de.js      language switch, newest-release lookup, per-file size/version, sticky nav
-  assets/lang-zh.fecb6ed977.js   the Chinese strings, one dictionary
+  assets/site.d38bf2d70f.css     the stylesheet; light and dark tokens match device/ui
+  assets/site.52ad8c0725.js      language switch, newest-release lookup, per-file size/version, sticky nav
+  assets/lang-zh.6cdb5127c3.js   the Chinese strings, one dictionary
   assets/console-home.47f21fcaba.png       the console's Home, captured from the live console, labelled sample data
   assets/console-home-720.6f6c3876b7.webp  small-screen variant (srcset; loading="lazy")
   assets/panel-hero-redacted.7e1c26301f.png  the hero's real active panel render, redacted (capture-hero.sh)
@@ -66,16 +66,16 @@ to `#6f6a60` (4.90:1), and re-introducing `#8a867d` fails the gate with that num
 
 ## Change the copy
 
-English is the default and lives in `index.html`; Chinese lives in `assets/lang-zh.fecb6ed977.js`. A translatable
+English is the default and lives in `index.html`; Chinese lives in `assets/lang-zh.6cdb5127c3.js`. A translatable
 element carries `data-i18n="key"`, and the gate refuses a key on only one side:
 
 1. add `data-i18n="section.thing"` to the element in `index.html`, with its English text as content;
-2. add `"section.thing": "……"` to `lang-zh.fecb6ed977.js`.
+2. add `"section.thing": "……"` to `lang-zh.6cdb5127c3.js`.
 
 HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's
 `<span class="sun">` survive translation. The document title and meta description are the two
-strings the switch cannot reach through the markup; they live in `lang-zh.fecb6ed977.js` as `meta.title` and
-`meta.description` and `site.c05990a2de.js` applies them.
+strings the switch cannot reach through the markup; they live in `lang-zh.6cdb5127c3.js` as `meta.title` and
+`meta.description` and `site.52ad8c0725.js` applies them.
 
 The page's story is deliberately **what ships today**: signed published releases, a local-first
 device with one MCP endpoint, terminal/files/browser tools, a call record and takeover, and a
@@ -89,9 +89,10 @@ the exact asset names, their sizes and their links from it. The fetch is bounded
 is unreachable, every link still points at the releases page and the status says so — a page that
 prints a version somebody typed would lie after the next release.
 
-Measured 2026-12-05: the newest non-draft release is **v2.0.42** (canary, published 2026-12-04),
-whose setup asset is `SummriseSetup-2.0.42-canary.exe` (187,174,165 B ≈ 178.5 MB). The page never
-hardcodes either number; the screenshot fixture used for review mirrors these API facts.
+Measured 2026-12-05 (a snapshot, not a current claim: newer canaries have shipped since): the newest
+non-draft release was **v2.0.42** (canary, published 2026-12-04), whose setup asset was
+`SummriseSetup-2.0.42-canary.exe` (187,174,165 B ≈ 178.5 MB). The page never hardcodes either
+number; the screenshot fixture used for review mirrors these API facts.
 
 ## Fingerprint and cache
 

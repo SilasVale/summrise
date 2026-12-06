@@ -624,13 +624,13 @@ describe("ActivityRail ledger groups", () => {
     expect(parts).toHaveLength(3);
     // The label carries a separator in the text, not only in the flex gap: a screen reader hears
     // "Declared: committed", never "Declaredcommitted".
-    expect(parts[0]).toHaveTextContent("Declared: committed");
-    expect(parts[1]).toHaveTextContent("Observed: 9 calls");
+    expect(parts[0]).toHaveTextContent("Transaction said: committed");
+    expect(parts[1]).toHaveTextContent("Machine recorded: 9 calls");
     expect(parts[1]).toHaveTextContent(/1 failure/);
     expect(parts[1]).toHaveTextContent(/1 failure/);
     expect(parts[1]).toHaveTextContent(/2 refused/);
     expect(parts[1]).toHaveTextContent(/3m 12s/);
-    expect(parts[2]).toHaveTextContent("drift Committed over 1 failed call.");
+    expect(parts[2]).toHaveTextContent("Difference Committed over 1 failed call.");
   });
 
   it("says where the receipt's declaration and the device's counts disagree", () => {
@@ -671,7 +671,7 @@ describe("ActivityRail ledger groups", () => {
     expect(drift, "the receipt foot carries the drift hint").not.toBeNull();
     // The line is labelled as the hint it is, and it states the receipt's own arithmetic: the
     // declared ending (`Committed`) over the calls the device observed (`1 failed call`).
-    expect(drift).toHaveTextContent(/^drift\s+Committed over 1 failed call\.$/);
+    expect(drift).toHaveTextContent(/^Difference\s+Committed over 1 failed call\.$/);
   });
 
   it("draws no drift line for a clean commit", () => {
@@ -736,7 +736,7 @@ describe("ActivityRail ledger groups", () => {
     const drift = group.querySelector(".receipt-drift");
     expect(drift, "an abort over clean calls draws the hint").not.toBeNull();
     expect(drift).toHaveTextContent(
-      /^drift\s+Aborted after 2 clean calls — the ending is the author's, not the record's\.$/
+      /^Difference\s+Aborted after 2 clean calls — the ending is the author's, not the record's\.$/
     );
   });
 
@@ -769,7 +769,7 @@ describe("ActivityRail ledger groups", () => {
     const group = rail.querySelector(".activity-group") as HTMLElement;
     const drift = group.querySelector(".receipt-drift");
     expect(drift, "an empty receipt draws the hint").not.toBeNull();
-    expect(drift).toHaveTextContent(/^drift\s+Ended with no calls recorded\.$/);
+    expect(drift).toHaveTextContent(/^Difference\s+Ended with no calls recorded\.$/);
   });
 
   it("never shows a client's purpose as the operator's instruction", () => {

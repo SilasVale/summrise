@@ -74,12 +74,15 @@ Five promises, in the order an operator feels them. Each names the code that kee
 
 The console is one hub per machine, not a control panel of features:
 
-**Home · Activity · Device**
+**Overview · Machines · Activity · Access · Device**
 
-- **Home** is the hub at a glance: the machine's running state, today's record, the one action that
-  connects a client. Before a machine is chosen it is the fleet.
+- **Overview** (the `#home` address) is the hub at a glance: the machine's running state, today's
+  record, the one action that connects a client. Before a machine is chosen it is the fleet.
+- **Machines** is the fleet list, machine selection and **Add a machine**.
 - **Activity** is the record: every call, its sentence, its token, its device and its result, with the
   evidence behind the row.
+- **Access** is **Endpoint**, **Clients** and **Tokens**: how a client connects and what its
+  credentials may do.
 - **Device** is the operator's hands, and the machine's own answer: Terminal · Screen · Files · Runs ·
   **Tools** · Machine. **Tools** is every tool the device advertises — built-in and plugin, grouped by
   capability — with the plugin list as a section of the same answer.

@@ -46,13 +46,13 @@ describe("compactAge", () => {
 
 describe("spanText", () => {
   it("states a span in the unit it fills: seconds, minutes, hours", () => {
-    expect(spanText(45_000)).toBe("45 s");
-    expect(spanText(130_000)).toBe("2 m 10 s");
-    expect(spanText(65 * 60_000)).toBe("1 h 5 m");
-    expect(spanText(17 * 3_600_000)).toBe("17 h");
+    expect(spanText(45_000)).toBe("45s");
+    expect(spanText(130_000)).toBe("2m 10s");
+    expect(spanText(65 * 60_000)).toBe("1h 5m");
+    expect(spanText(17 * 3_600_000)).toBe("17h");
   });
 
   it("rounds to the nearest second, so a span is a duration and not a floor", () => {
-    expect(spanText(59_600)).toBe("1 m");
+    expect(spanText(59_600)).toBe("1m");
   });
 });

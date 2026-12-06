@@ -2416,8 +2416,45 @@ async fn panel_session_end(
     }
 }
 
-/// `POST /api/panel/txns/:id/abort`: an explicit Owner recovery action. The authorization audit row
-/// is durable before the registry changes; if it cannot be written, the working record is untouched.
+/// The `name=value` fields of a panel form body, in order. Values are not percent-decoded: these
+/// forms send a hex token and fixed words, so decoding could only change a value the endpoint
+/// would refuse.
+fn form_fields(body: &[u8]) -> Vec<(&str, &str)> {
+    std::str::from_utf8(body)
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|field| field.split_once('='))
+        .collect()
+}
+
+/// The answer page of an abort that changed nothing: the reason, what to do next, and the way back.
+fn abort_error_page(status: StatusCode, heading: &str, message: &str, next: &str) -> Response {
+    (
+        status,
+        Html(
+            panel::action_page(
+                "Summrise — abort transaction",
+                heading,
+                message,
+                Some(next),
+                &[],
+                None,
+                &[
+                    ("/activity", "Back to Activity"),
+                    ("/panel", "Open the panel"),
+                ],
+            )
+            .into_string(),
+        ),
+    )
+        .into_response()
+}
+
+/// `POST /api/panel/txns/:id/abort`: an explicit Owner recovery action.
+///
+/// It is a panel form action, so it answers pages, never JSON: the first press asks for
+/// confirmation and only the form's explicit yes ends the record. The authorization audit row is
+/// durable before the registry changes; if it cannot be written, the working record is untouched.
 async fn panel_txn_abort(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -2428,22 +2465,71 @@ async fn panel_txn_abort(
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    let form_token = std::str::from_utf8(&body).ok().and_then(|body| {
-        body.split('&')
-            .find_map(|field| field.strip_prefix("panel_token="))
-    });
+    let fields = form_fields(&body);
+    let form_token = fields
+        .iter()
+        .find_map(|(name, value)| (*name == "panel_token").then_some(*value));
+    let confirmed = fields
+        .iter()
+        .any(|(name, value)| *name == "confirm" && *value == "yes");
     let authorized = app.panel_authorized(&headers)
         || form_token.is_some_and(|presented| app.panel_token_matches(presented));
     if !authorized {
-        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
+        return abort_error_page(
+            StatusCode::FORBIDDEN,
+            "This panel is not authorized",
+            "The request did not carry this boot's panel token.",
+            "Reload the panel: a device restart rotates the token and the open page becomes stale.",
+        );
     }
+    // The token the confirmation form must carry: whichever one authorized this request.
+    let presented = form_token.map(str::to_owned).unwrap_or_else(|| {
+        headers
+            .get(PANEL_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    });
 
     let id = TxnId::new(id);
     let Some(txn) = app.txns.get(&id) else {
-        return error_response(StatusCode::NOT_FOUND, "unknown_txn", None);
+        return abort_error_page(
+            StatusCode::NOT_FOUND,
+            "That transaction is not here",
+            "No transaction with this id is recorded on this machine.",
+            "Reload Activity to see the current record.",
+        );
     };
     if !txn.is_working() {
-        return error_response(StatusCode::CONFLICT, "txn_ended", None);
+        return abort_error_page(
+            StatusCode::CONFLICT,
+            "That transaction already ended",
+            "It is no longer working, so there is nothing to abort.",
+            "Reload Activity to see the current record.",
+        );
+    }
+    if !confirmed {
+        let purpose = txn.purpose().to_owned();
+        return Html(
+            panel::action_page(
+                "Summrise — abort transaction",
+                "Abort this transaction?",
+                "This ends the working record. It does not undo work already done.",
+                Some("Aborting is a declaration about the record, not an atomic rollback."),
+                &[
+                    ("Transaction", id.as_str().to_owned()),
+                    ("Purpose", purpose),
+                    ("State", "working".to_owned()),
+                ],
+                Some(panel::abort_confirm_form(id.as_str(), &presented)),
+                &[
+                    ("/activity", "Keep it running"),
+                    ("/panel", "Open the panel"),
+                ],
+            )
+            .into_string(),
+        )
+        .into_response();
     }
     let goal_now = crate::txns::goal_now(&app.terminal, &txn);
     let at_ms = now_ms();
@@ -2464,7 +2550,12 @@ async fn panel_txn_abort(
         )
         .await
     {
-        return panel_not_audited();
+        return abort_error_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The abort was not recorded",
+            "The device's event log could not be written, so nothing was ended.",
+            "No change was made. Reload Activity and try again.",
+        );
     }
 
     match app.txns.end(
@@ -2490,13 +2581,65 @@ async fn panel_txn_abort(
                     Some(id.as_str()),
                 )
                 .await;
-            Json(receipt.to_json()).into_response()
+            let receipt = receipt.to_json();
+            let observed = &receipt["observed"];
+            Html(
+                panel::action_page(
+                    "Summrise — transaction aborted",
+                    "Transaction aborted",
+                    "The working record was ended from this machine's panel. Work already done is not undone.",
+                    None,
+                    &[
+                        (
+                            "Transaction",
+                            receipt["txn"].as_str().unwrap_or_default().to_owned(),
+                        ),
+                        ("Outcome", "aborted".to_owned()),
+                        (
+                            "Reason",
+                            receipt["reason"]
+                                .as_str()
+                                .unwrap_or(PANEL_TXN_ABORT_REASON)
+                                .to_owned(),
+                        ),
+                        (
+                            "Observed",
+                            format!(
+                                "{} calls · {} failures · {} refusals",
+                                observed["calls"], observed["failures"], observed["refusals"]
+                            ),
+                        ),
+                    ],
+                    None,
+                    &[("/activity", "Back to Activity"), ("/panel", "Open the panel")],
+                )
+                .into_string(),
+            )
+            .into_response()
         }
         Err(error) => {
-            let (status, code) = match error {
-                TxnError::Unknown => (StatusCode::NOT_FOUND, "unknown_txn"),
-                TxnError::Ended => (StatusCode::CONFLICT, "txn_ended"),
-                _ => (StatusCode::INTERNAL_SERVER_ERROR, "txn_abort_failed"),
+            let (status, code, heading, message, next) = match error {
+                TxnError::Unknown => (
+                    StatusCode::NOT_FOUND,
+                    "unknown_txn",
+                    "That transaction is not here",
+                    "No transaction with this id is recorded on this machine.",
+                    "Reload Activity to see the current record.",
+                ),
+                TxnError::Ended => (
+                    StatusCode::CONFLICT,
+                    "txn_ended",
+                    "That transaction already ended",
+                    "It is no longer working, so there is nothing to abort.",
+                    "Reload Activity to see the current record.",
+                ),
+                _ => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "txn_abort_failed",
+                    "The abort did not complete",
+                    "The device could not end the record.",
+                    "The record may still be working. Reload Activity and try again.",
+                ),
             };
             app.audit
                 .end(
@@ -2512,7 +2655,7 @@ async fn panel_txn_abort(
                     Some(id.as_str()),
                 )
                 .await;
-            error_response(status, code, None)
+            abort_error_page(status, heading, message, next)
         }
     }
 }
@@ -3849,7 +3992,8 @@ const PANEL_TXN_ABORT_REASON: &str = "ended from the device panel";
 ///
 /// The gates are the enrollment form's: loopback and this boot's panel token. The answer is a
 /// redirect so a reload does not repeat the request; the scheduler consumes the file within one
-/// poll and writes the result into `state.json`, which the Updates card reads.
+/// poll and writes the result into `state.json`, which the Updates card reads. A refusal answers
+/// an HTML page with the reason and the way back, because the caller is a browser form.
 async fn panel_update(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -3867,24 +4011,31 @@ async fn panel_update(
     if !authorized {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
+    let fail = |status: StatusCode, reason: String| {
+        (
+            status,
+            Html(panel::update_error_page(&reason).into_string()),
+        )
+            .into_response()
+    };
     match crate::update_source::UpdateSource::load(&app.data) {
         Ok(Some(_)) => match std::fs::write(
             app.data.join(crate::update_source::REQUEST_FILE),
             b"manual\n",
         ) {
             Ok(()) => Redirect::to("/panel#updates").into_response(),
-            Err(error) => sentence_response(
+            Err(error) => fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("the update request could not be written: {error}"),
+                format!("The update request could not be written: {error}."),
             ),
         },
-        Ok(None) => sentence_response(
+        Ok(None) => fail(
             StatusCode::BAD_REQUEST,
-            "no update source is configured on this device",
+            "No update source is configured on this device.".to_owned(),
         ),
-        Err(error) => sentence_response(
+        Err(error) => fail(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("the update source could not be read: {error}"),
+            format!("The update source could not be read: {error}."),
         ),
     }
 }
@@ -4661,7 +4812,7 @@ mod tests {
             );
         }
 
-        fn abort_form(id: &TxnId, panel_token: Option<&str>) -> Request<Body> {
+        fn abort_form_with(id: &TxnId, panel_token: Option<&str>, confirm: bool) -> Request<Body> {
             let mut request = Request::builder()
                 .method("POST")
                 .uri(format!("/api/panel/txns/{id}/abort"))
@@ -4669,14 +4820,38 @@ mod tests {
             if let Some(token) = panel_token {
                 request = request.header(PANEL_TOKEN_HEADER, token);
             }
+            let token = panel_token.unwrap_or_default();
+            let body = if confirm {
+                format!("panel_token={token}&confirm=yes")
+            } else {
+                format!("panel_token={token}")
+            };
             peer(
                 request
-                    .body(Body::from(format!(
-                        "panel_token={}",
-                        panel_token.unwrap_or_default()
-                    )))
+                    .body(Body::from(body))
                     .expect("the abort request builds"),
             )
+        }
+
+        fn abort_form(id: &TxnId, panel_token: Option<&str>) -> Request<Body> {
+            abort_form_with(id, panel_token, false)
+        }
+
+        /// The first press is a question, not the ending: a page that names what would end, asks
+        /// for the explicit yes and keeps the way back.
+        fn assert_abort_confirm_page(html: &str, id: &TxnId, token: &str) {
+            assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+            assert!(html.contains("Abort this transaction?"), "{html}");
+            assert!(
+                html.contains(&format!(r#"action="/api/panel/txns/{id}/abort""#)),
+                "{html}"
+            );
+            assert!(html.contains(r#"name="confirm" value="yes""#), "{html}");
+            assert!(
+                html.contains(&format!(r#"name="panel_token" value="{token}""#)),
+                "the confirmation form carries the token that authorized the ask: {html}"
+            );
+            assert!(html.contains(r#"href="/activity""#), "{html}");
         }
 
         #[tokio::test]
@@ -4686,9 +4861,17 @@ mod tests {
             let before = fixture.audit().len();
             let wrong = "0".repeat(64);
             for token in [None, Some(wrong.as_str())] {
-                let (status, value) = send(fixture.app.clone(), abort_form(&id, token)).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-                assert_eq!(value["error"], "unauthorized");
+                let (status, html) = send_raw(fixture.app.clone(), abort_form(&id, token)).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
+                assert!(html.contains("This panel is not authorized"), "{html}");
+                assert!(
+                    html.contains(r#"href="/activity""#),
+                    "the refusal keeps a way back: {html}"
+                );
+                assert!(
+                    !html.contains(r#""error""#),
+                    "the browser never sees the JSON error body: {html}"
+                );
                 assert_eq!(
                     fixture.txns.get(&id).expect("the record remains").state(),
                     TxnState::Working
@@ -4719,21 +4902,39 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn panel_txn_abort_audits_authorization_then_returns_the_receipt() {
+        async fn panel_txn_abort_asks_before_it_ends_and_answers_a_page() {
             let fixture = RouteFixture::new("panel-txn-abort-ok").await;
             let id = fixture.working("recover this work", None);
             let before = fixture.audit().len();
 
-            let mut request = abort_form(&id, Some(&fixture.token));
-            request.headers_mut().remove(PANEL_TOKEN_HEADER);
-            let (status, value) = send(fixture.app.clone(), request).await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-            assert_eq!(value["txn"], id.as_str());
-            assert_eq!(value["state"], "aborted");
-            assert_eq!(value["reason"], "ended from the device panel");
+            let mut ask = abort_form(&id, Some(&fixture.token));
+            ask.headers_mut().remove(PANEL_TOKEN_HEADER);
+            let (status, html) = send_raw(fixture.app.clone(), ask).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert_abort_confirm_page(&html, &id, &fixture.token);
+            assert!(
+                html.contains("recover this work"),
+                "the question names what would end: {html}"
+            );
             assert_eq!(
-                value["by"]["kind"], "install",
-                "the receipt keeps the declaration's author; the audit records the panel Owner"
+                fixture.txns.get(&id).expect("the record remains").state(),
+                TxnState::Working,
+                "the ask ends nothing"
+            );
+            assert_eq!(fixture.audit().len(), before, "the ask writes no audit");
+
+            let mut confirm = abort_form_with(&id, Some(&fixture.token), true);
+            confirm.headers_mut().remove(PANEL_TOKEN_HEADER);
+            let (status, html) = send_raw(fixture.app.clone(), confirm).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+            assert!(html.contains("Transaction aborted"), "{html}");
+            assert!(html.contains(id.as_str()), "{html}");
+            assert!(html.contains("ended from the device panel"), "{html}");
+            assert!(html.contains(r#"href="/activity""#), "{html}");
+            assert!(
+                !html.contains(r#""state":"aborted""#),
+                "never the raw receipt: {html}"
             );
             let record = fixture.txns.get(&id).expect("the receipt is retained");
             assert_eq!(record.state(), TxnState::Aborted);
@@ -4764,9 +4965,17 @@ mod tests {
                 .body(Body::empty())
                 .expect("the header-only abort request builds");
 
-            let (status, value) = send(fixture.app.clone(), peer(request)).await;
-            assert_eq!(status, StatusCode::OK, "{value}");
-            assert_eq!(value["state"], "aborted");
+            let (status, html) = send_raw(fixture.app.clone(), peer(request)).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert_abort_confirm_page(&html, &id, &fixture.token);
+            assert_eq!(fixture.txns.working_count(), 1, "the ask ends nothing");
+
+            let (status, html) = send_raw(
+                fixture.app.clone(),
+                abort_form_with(&id, Some(&fixture.token), true),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{html}");
             assert_eq!(fixture.txns.working_count(), 0);
         }
 
@@ -4787,19 +4996,24 @@ mod tests {
                 .expect("the author ends the record");
             let before = fixture.audit().len();
 
-            for (id, expected_status, expected_error) in [
+            for (id, expected_status, expected_sentence) in [
                 (
                     TxnId::new("txn-missing"),
                     StatusCode::NOT_FOUND,
-                    "unknown_txn",
+                    "No transaction with this id is recorded on this machine.",
                 ),
-                (ended, StatusCode::CONFLICT, "txn_ended"),
+                (
+                    ended,
+                    StatusCode::CONFLICT,
+                    "It is no longer working, so there is nothing to abort.",
+                ),
             ] {
-                let (status, value) =
-                    send(fixture.app.clone(), abort_form(&id, Some(&fixture.token))).await;
-                assert_eq!(status, expected_status, "{value}");
-                assert_eq!(value["error"], expected_error);
-                assert!(value.get("txn").is_none() && value.get("state").is_none());
+                let (status, html) =
+                    send_raw(fixture.app.clone(), abort_form(&id, Some(&fixture.token))).await;
+                assert_eq!(status, expected_status, "{html}");
+                assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+                assert!(html.contains(expected_sentence), "{html}");
+                assert!(html.contains(r#"href="/activity""#), "{html}");
                 assert_eq!(
                     fixture.audit().len(),
                     before,
@@ -5100,15 +5314,51 @@ mod tests {
             fs::rename(&path, &backup).expect("the audit is moved aside");
             fs::create_dir(&path).expect("the audit path is occupied");
 
-            let (status, value) =
-                send(fixture.app.clone(), abort_form(&id, Some(&fixture.token))).await;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-            assert_eq!(value["error"], "audit_unwritable");
+            let (status, html) = send_raw(
+                fixture.app.clone(),
+                abort_form_with(&id, Some(&fixture.token), true),
+            )
+            .await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{html}");
+            assert!(html.contains("The abort was not recorded"), "{html}");
+            assert!(html.contains("No change was made"), "{html}");
+            assert!(
+                !html.contains(r#""error""#),
+                "the browser never sees the JSON error body: {html}"
+            );
             assert_eq!(
                 fixture.txns.get(&id).expect("the record remains").state(),
                 TxnState::Working
             );
             assert_eq!(fixture.txns.working_count(), 1);
+        }
+
+        #[tokio::test]
+        async fn panel_update_failure_answers_a_page_with_the_reason_and_a_way_back() {
+            let fixture = RouteFixture::new("panel-update-failure").await;
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/panel/update")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("panel_token={}", fixture.token)))
+                .expect("the update request builds");
+
+            let (status, html) = send_raw(fixture.app.clone(), peer(request)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{html}");
+            assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+            assert!(html.contains("The update check did not start"), "{html}");
+            assert!(
+                html.contains("No update source is configured on this device."),
+                "the page carries the reason: {html}"
+            );
+            assert!(
+                html.contains(r#"href="/panel#updates""#),
+                "the page carries the way back: {html}"
+            );
+            assert!(
+                !html.contains(r#""error""#),
+                "never the JSON sentence: {html}"
+            );
         }
 
         struct Events {
@@ -7927,6 +8177,109 @@ mod tests {
             assert_eq!(value["error"], "unknown_session", "{value}");
         }
 
+        /// Poll a readiness condition until it succeeds or the budget expires. Every probe is
+        /// bounded by the remaining time, so a CDP endpoint that hangs cannot turn a bounded test
+        /// into an unbounded one; the failure records the last observation and the poll count.
+        async fn wait_for_ready<F, Fut>(
+            timeout: Duration,
+            interval: Duration,
+            mut probe: F,
+        ) -> Result<usize, String>
+        where
+            F: FnMut() -> Fut,
+            Fut: std::future::Future<Output = Result<(), String>>,
+        {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let expired = |polls: usize, last: &str| {
+                format!(
+                    "readiness did not settle within {} ms after {polls} polls; last: {last}",
+                    timeout.as_millis()
+                )
+            };
+            let mut polls = 0usize;
+            let mut last = "the condition was never sampled".to_owned();
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(expired(polls, &last));
+                }
+                polls += 1;
+                match tokio::time::timeout(remaining, probe()).await {
+                    Ok(Ok(())) => return Ok(polls),
+                    Ok(Err(reason)) => last = reason,
+                    Err(_) => last = format!("the probe exceeded the {timeout:?} readiness budget"),
+                }
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(expired(polls, &last));
+                }
+                tokio::time::sleep(interval.min(remaining)).await;
+            }
+        }
+
+        /// Start a screencast and wait for Chrome's first frame before the route asks for one.
+        /// The route itself only waits `CAST_WAIT_MS` (2000 ms); a loaded runner can miss that
+        /// window even though the endpoint is healthy. Each retry reuses the running reader, so
+        /// the bounded loop never weakens the route's own OK/target assertion below.
+        #[cfg(target_os = "linux")]
+        async fn wait_for_cast_ready(
+            browser: &browser::BrowserRegistry,
+            target: &str,
+        ) -> Result<usize, String> {
+            wait_for_ready(
+                Duration::from_secs(12),
+                Duration::from_millis(100),
+                || async move {
+                    browser
+                        .cast(target)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .await
+        }
+
+        /// A bounded readiness wait must keep polling until the condition arrives; a one-shot
+        /// sample would fail here on the third attempt.
+        #[tokio::test]
+        async fn readiness_wait_polls_until_the_condition_arrives() {
+            let attempts = std::sync::Arc::new(AtomicU64::new(0));
+            let result = wait_for_ready(Duration::from_secs(2), Duration::from_millis(10), || {
+                let attempts = std::sync::Arc::clone(&attempts);
+                async move {
+                    let seen = attempts.fetch_add(1, Ordering::Relaxed);
+                    if seen < 3 {
+                        Err("no frame yet".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+            })
+            .await;
+            assert_eq!(result, Ok(4), "late readiness is still readiness");
+        }
+
+        /// A condition that never arrives must fail closed with its last observation, not pass.
+        #[tokio::test]
+        async fn readiness_wait_fails_closed_with_the_last_observation() {
+            let result = wait_for_ready(
+                Duration::from_millis(120),
+                Duration::from_millis(10),
+                || async { Err::<(), _>("the CDP endpoint is still silent".to_owned()) },
+            )
+            .await;
+            let failure = result.expect_err("a condition that never arrives is a failure");
+            assert!(
+                failure.contains("the CDP endpoint is still silent"),
+                "the last state is recorded: {failure}"
+            );
+            assert!(
+                failure.contains("after"),
+                "the poll count is recorded: {failure}"
+            );
+        }
+
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn panel_browser_api_isolates_targets_by_session_and_machine_work() {
@@ -8017,6 +8370,14 @@ mod tests {
                 "cross-Session actions did not touch A"
             );
 
+            // Chrome's first screencast frame can miss the route's 2000 ms window on a loaded
+            // runner. Prime the stream under a 12 s bound first; the route still has to answer OK
+            // with A's target, so this replaces a race, not an assertion.
+            let cast_ready = wait_for_cast_ready(&fixture.browser, &target_a).await;
+            assert!(
+                cast_ready.is_ok(),
+                "Chrome never produced A's first screencast frame: {cast_ready:?}"
+            );
             let (status, value) = fixture
                 .call(
                     "GET",

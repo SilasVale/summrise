@@ -246,6 +246,16 @@
      ends above the in-flow tab bar. */
   .audit-view .activity-record-head { padding-block: var(--sp-2); }
   .audit-view .audit-window-context { padding-bottom: var(--sp-2); }
+  /* THE SOURCE LINE IS ONE ROW ON THE PHONE. It names the file, its size, the file's oldest line
+     and this window's span in five or six wrapped lines of dates; the first card below it then
+     ended under the in-flow tab bar. The dates are the least useful part here, so they are what
+     the ellipsis hides; the whole sentence stays the line's title and its accessible name. */
+  .audit-view .audit-window-context > .audit-source {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .activity-record > .timeline,
   .activity-record > .timeline-footer,
   .activity-record > .timeline-empty,

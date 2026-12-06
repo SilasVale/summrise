@@ -19,7 +19,7 @@ describe("ErrorBoundary", () => {
       </ErrorBoundary>
     );
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Something broke");
+    expect(alert).toHaveTextContent("This page could not be drawn");
     expect(alert).toHaveTextContent("the audit table exploded");
     expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
   });
