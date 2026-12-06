@@ -236,7 +236,7 @@ describe("FilesPage opening a file", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
 
-    expect(await screen.findByLabelText("Text")).toHaveValue("hello world\n");
+    expect(await screen.findByLabelText("Text editor")).toHaveValue("hello world\n");
     expect(screen.getByText("/notes.txt")).toBeInTheDocument();
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", { path: "notes.txt" });
     // The device answered, so the page is not claiming a failure.
@@ -246,7 +246,7 @@ describe("FilesPage opening a file", () => {
 
     // Nothing has been typed, so there is nothing to ask about.
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Text")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
     expect(screen.queryByText("/notes.txt")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "notes.txt" })).toBeInTheDocument();
   });
@@ -265,7 +265,7 @@ describe("FilesPage opening a file", () => {
     view.rerender(<FilesPage grant={nextGrant} />);
     await screen.findByRole("button", { name: "inner.txt" });
     await act(async () => { resolveFile("previous machine text"); await pending; });
-    expect(screen.queryByLabelText("Text")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "inner.txt" })).toBeInTheDocument();
     expect(screen.queryByText("previous machine text")).not.toBeInTheDocument();
   });
@@ -285,7 +285,7 @@ describe("FilesPage opening a file", () => {
     render(<FilesPage grant={GRANT} />);
     await screen.findByRole("button", { name: "notes.txt" });
     fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
-    const editor = await screen.findByLabelText("Text");
+    const editor = await screen.findByLabelText("Text editor");
     // A freshly opened file has nothing to save.
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
 
@@ -316,14 +316,14 @@ describe("FilesPage opening a file", () => {
     });
     render(<FilesPage grant={GRANT} />);
     fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
-    fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "draft" } });
+    fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Could not save /notes.txt: write refused");
-    expect(screen.getByLabelText("Text")).toHaveValue("draft");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
     expect(screen.getByText("Unsaved changes.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Saved /notes.txt (5 B).");
-    expect(screen.getByLabelText("Text")).toHaveValue("draft");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
     expect(screen.getByText("No unsaved changes.")).toBeInTheDocument();
   });
 
@@ -335,14 +335,14 @@ describe("FilesPage opening a file", () => {
     });
     render(<FilesPage grant={GRANT} />);
     fireEvent.click(await screen.findByRole("button", { name: "boundary.txt" }));
-    expect(await screen.findByLabelText("Text")).toHaveValue("boundary text");
+    expect(await screen.findByLabelText("Text editor")).toHaveValue("boundary text");
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", { path: "boundary.txt" });
     fireEvent.change(screen.getByLabelText("Upload a file"), {
       target: { files: [new File([new Uint8Array(1_048_577)], "large.bin")] }
     });
     expect(screen.getByText(/an upload is capped at 1 MiB/)).toBeInTheDocument();
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.write", expect.anything());
-    expect(screen.getByLabelText("Text")).toHaveValue("boundary text");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("boundary text");
   });
 
   it("creates a folder under the folder on screen and re-lists it", async () => {
@@ -395,7 +395,7 @@ describe("FilesPage closing a dirty editor", () => {
     render(<FilesPage grant={GRANT} />);
     await screen.findByRole("button", { name: "notes.txt" });
     fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
-    const editor = await screen.findByLabelText("Text");
+    const editor = await screen.findByLabelText("Text editor");
     fireEvent.change(editor, { target: { value: "hello again\n" } });
     expect(screen.getByText("Unsaved changes.")).toBeInTheDocument();
     return editor;
@@ -406,19 +406,19 @@ describe("FilesPage closing a dirty editor", () => {
     const root = screen.getByLabelText("Root");
     fireEvent.change(root, { target: { value: "shared" } });
 
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
     const dialog = screen.getByRole("dialog", { name: "Discard unsaved changes?" });
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(root).toHaveValue("workspace");
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.list", { path: "", root: "shared" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
 
     fireEvent.change(root, { target: { value: "shared" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard changes" }));
     await waitFor(() => expect(mocked).toHaveBeenCalledWith(GRANT, "files.list", { path: "", root: "shared" }));
     expect(root).toHaveValue("shared");
-    expect(screen.queryByLabelText("Text")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.write", expect.anything());
   });
 
@@ -426,14 +426,14 @@ describe("FilesPage closing a dirty editor", () => {
     await openAndEdit([...ROOT, { name: "other.txt", kind: "file", len: 12 }]);
     fireEvent.click(screen.getByRole("button", { name: "other.txt" }));
 
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.read", { path: "other.txt" });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
     fireEvent.click(screen.getByRole("button", { name: "other.txt" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard changes" }));
 
-    await waitFor(() => expect(screen.getByLabelText("Text")).toHaveValue("second file\n"));
+    await waitFor(() => expect(screen.getByLabelText("Text editor")).toHaveValue("second file\n"));
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", { path: "other.txt" });
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.write", expect.anything());
   });
@@ -441,7 +441,7 @@ describe("FilesPage closing a dirty editor", () => {
   it("asks before an over-cap file replaces a dirty draft without sending a read", async () => {
     await openAndEdit([...ROOT, { name: "large.bin", kind: "file", len: 1_048_577 }]);
     fireEvent.click(screen.getByRole("button", { name: "large.bin" }));
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Discard changes" }));
     expect(screen.getByText("Too large to read.")).toBeInTheDocument();
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "files.read", { path: "large.bin" });
@@ -459,13 +459,13 @@ describe("FilesPage closing a dirty editor", () => {
     expect(dialog).toHaveTextContent("the file on the device keeps the bytes last saved");
     // The viewer and the draft stay while the question is open, and the path is on both the
     // viewer's header and the question.
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
     expect(screen.getAllByText("/notes.txt")).toHaveLength(2);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Discard changes" }));
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Text")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
     expect(screen.queryByText("/notes.txt")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "notes.txt" })).toBeInTheDocument();
     // Discarding is not saving: nothing was written to the device.
@@ -483,7 +483,7 @@ describe("FilesPage closing a dirty editor", () => {
     );
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Text")).toHaveValue("hello again\n");
+    expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
     expect(screen.getByText("Unsaved changes.")).toBeInTheDocument();
     expect(screen.getByText("/notes.txt")).toBeInTheDocument();
 
@@ -513,18 +513,18 @@ describe("FilesPage review boundaries", () => {
     const view = render(<FilesPage grant={GRANT} />);
     fireEvent.click(await screen.findByRole("button", { name: "docs/" }));
     fireEvent.click(await screen.findByRole("button", { name: "inner.txt" }));
-    fireEvent.change(await screen.findByLabelText("Text"), { target: { value: "draft" } });
+    fireEvent.change(await screen.findByLabelText("Text editor"), { target: { value: "draft" } });
     const callsBeforeOffline = mocked.mock.calls.length;
     view.rerender(<FilesPage grant={GRANT} deviceOnline={false} />);
-    expect(screen.getByLabelText("Text")).toHaveValue("draft");
-    expect(screen.getByLabelText("Text")).toBeDisabled();
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
+    expect(screen.getByLabelText("Text editor")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(mocked).toHaveBeenCalledTimes(callsBeforeOffline);
     expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("docs")).toHaveAttribute("aria-current", "location");
     view.rerender(<FilesPage grant={GRANT} deviceOnline />);
     await waitFor(() => expect(mocked.mock.calls.filter((call) => call[1] === "files.list" && call[2].path === "docs")).toHaveLength(2));
-    expect(screen.getByLabelText("Text")).toHaveValue("draft");
-    expect(screen.getByLabelText("Text")).toBeEnabled();
+    expect(screen.getByLabelText("Text editor")).toHaveValue("draft");
+    expect(screen.getByLabelText("Text editor")).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Saved /docs/inner.txt (5 B).");
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.write", { path: "docs/inner.txt", content: "draft" });
@@ -540,15 +540,15 @@ describe("FilesPage review boundaries", () => {
     });
     render(<FilesPage grant={GRANT} />);
     fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
-    const editor = await screen.findByLabelText("Text");
+    const editor = await screen.findByLabelText("Text editor");
     expect(editor).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "other.txt" }));
     // A real user cannot type into a disabled textarea; do not fire a synthetic change through it.
     expect(editor).toBeDisabled();
     expect(editor).toHaveValue("first file");
     await act(async () => { resolveFile("second file"); await pending; });
-    expect(screen.getByLabelText("Text")).toHaveValue("second file");
-    expect(screen.getByLabelText("Text")).toBeEnabled();
+    expect(screen.getByLabelText("Text editor")).toHaveValue("second file");
+    expect(screen.getByLabelText("Text editor")).toBeEnabled();
   });
 
   const mutationCases = (["save", "folder", "upload"] as const).flatMap((operation) =>
@@ -574,11 +574,11 @@ describe("FilesPage review boundaries", () => {
     const startOperation = async (next: boolean) => {
       const path = next && transition === "root" ? "shared.txt" : "notes.txt";
       if (operation === "save") {
-        if (!screen.queryByLabelText("Text")) {
+        if (!screen.queryByLabelText("Text editor")) {
           fireEvent.click(screen.getByRole("button", { name: path }));
-          await screen.findByLabelText("Text");
+          await screen.findByLabelText("Text editor");
         }
-        fireEvent.change(screen.getByLabelText("Text"), { target: { value: next ? "new" : "old" } });
+        fireEvent.change(screen.getByLabelText("Text editor"), { target: { value: next ? "new" : "old" } });
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
       } else if (operation === "folder") {
         fireEvent.change(screen.getByLabelText("New folder"), { target: { value: next ? "new-folder" : "old-folder" } });
@@ -685,7 +685,7 @@ describe("FilesPage binary files", () => {
 
     // The refusal is the device's sentence and a fact about the file, not an empty editor.
     expect(await screen.findByText(refusal)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Text")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
     expect(screen.getByText(/The device refused a UTF-8 read\./)).toBeInTheDocument();
     // The first read asked for text, with no encoding; only the retry names base64.
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", { path: "blob.bin" });

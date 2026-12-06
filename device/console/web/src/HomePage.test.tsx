@@ -170,7 +170,7 @@ describe("Home — the fleet's installer", () => {
       screen.getByText(
         (_, node) =>
           node?.tagName === "P" &&
-          node.textContent === "SummriseSetup-0.3.9.exe · 6.3 MB · sha256 26d39c12…"
+          node.textContent === "SummriseSetup-0.3.9.exe · 6.3 MiB · sha256 26d39c12…"
       )
     ).toBeInTheDocument();
     expect(

@@ -13,7 +13,7 @@ import type { LiveToolsState } from "./useLiveTools";
  * `ToolsTab.tsx`. The offline notice is the Device shell's, above both sections, so this one does
  * not repeat it.
  *
- * THE HEADER NEVER CLAIMS A READ IS IN PROGRESS UNLESS ONE IS. `Reading the tool list…` is the
+ * THE HEADER NEVER CLAIMS A READ IS IN PROGRESS UNLESS ONE IS. `Reading this machine's tool list…` is the
  * reading state alone; a finished read that brought no list says there is no list, and an offline
  * machine's header says so too, because a read that cannot finish must not read as pending.
  */
@@ -53,7 +53,7 @@ export function ToolCatalogue({
     live.tools.length > 0
       ? `${live.tools.length} tools · ${capabilities} capabilit${capabilities === 1 ? "y" : "ies"}`
       : read === "reading"
-        ? "Reading the tool list…"
+        ? "Reading this machine's tool list…"
         : read === "failed" || offline
           ? null
           : "No tool list from this machine.";
@@ -75,7 +75,7 @@ export function ToolCatalogue({
       </div>
 
       {read === "reading" ? (
-        <div className="skeleton-list" aria-label="Reading the tool list" role="status">
+        <div className="skeleton-list" aria-label="Reading this machine's tool list" role="status">
           {[0, 1, 2].map((row) => (
             <div className="skeleton-row" key={row}>
               <span className="skeleton skeleton-name" />
@@ -149,7 +149,7 @@ export function ToolCatalogue({
                     <span className="cap-summary">
                       {group.tools.length} tool{group.tools.length === 1 ? "" : "s"}
                       {group.destructive > 0
-                        ? ` · ${group.destructive} can change the machine`
+                        ? ` · ${group.destructive} can change this machine`
                         : ""}
                     </span>
                     {group.name === "browser" && (

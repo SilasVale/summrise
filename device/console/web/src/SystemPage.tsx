@@ -133,7 +133,8 @@ function UpdateCard({
   if (!device?.update) {
     return (
       <p className="hint system-update">
-        The console has no update facts from this device: it has not sent its update story.
+        This machine has not reported its update status yet. Reload, or check that the machine is
+        online.
       </p>
     );
   }
@@ -942,7 +943,7 @@ export function SystemPage({
             <header>
               <strong className="mono">{where(netResult.host, netResult.port)}</strong>
               <span className={"chip " + (netResult.connected ? "chip-ok" : "chip-warn")}>
-                {netResult.connected ? "connected" : "not connected"}
+                {netResult.connected ? "Connected" : "Not connected"}
               </span>
             </header>
             <dl className="facts">
@@ -1130,10 +1131,10 @@ function killedSentence(target: DeviceProcess, killed: number[]): string {
   return `The device ended ${killed.map((pid) => "PID " + pid).join(", ")}.`;
 }
 
-/// "82.3 MB" — resident memory as the table reads it. The device reports KiB, so the conversion is
+/// "82.3 MiB" — resident memory as the table reads it. The device reports KiB, so the conversion is
 /// the page's, and the title keeps the number the device actually sent.
 function megabytes(kb: number): string {
-  return (kb / 1024).toFixed(1) + " MB";
+  return (kb / 1024).toFixed(1) + " MiB";
 }
 
 /// What the table is, in the device's terms: the filter was applied there, so the note says how
@@ -1142,13 +1143,13 @@ function listNote(rows: DeviceProcess[], filter: string): string {
   if (rows.length === 0) {
     return filter === ""
       ? "The machine reports no running processes."
-      : `No process on this machine has a name containing ${JSON.stringify(filter)}, ` +
+      : `No process on this machine has a name containing “${filter}”, ` +
           "case-insensitively.";
   }
   const noun = rows.length === 1 ? "process" : "processes";
   if (filter === "") return `${rows.length} ${noun} on this machine, by pid.`;
   return (
-    `${rows.length} ${noun} whose name contains ${JSON.stringify(filter)}, ` +
+    `${rows.length} ${noun} whose name contains “${filter}”, ` +
     "case-insensitively, by pid."
   );
 }

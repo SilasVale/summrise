@@ -188,11 +188,7 @@ export function ScreenPage({
               {nextStep && <p className="hint">{nextStep}</p>}
 
               {!shot && !error && !busy && (
-                <p className="hint">
-                  {offline
-                    ? "No capture yet."
-                    : "No capture yet — Capture screen takes one when you ask."}
-                </p>
+                <p className="hint">No capture yet — Capture screen takes one when you ask.</p>
               )}
               {busy && <p className="hint" role="status">Waiting for the machine's capture…</p>}
               {shot && <img className="screen-shot" src={shot.dataUrl} alt="the device's screen" />}
@@ -341,4 +337,3 @@ function refusalHint(error: string, helperSession?: number | null): string | nul
   }
   return null;
 }
-

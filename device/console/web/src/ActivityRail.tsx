@@ -95,7 +95,7 @@ function GroupBlock({
             className={"chip activity-group-badge" + (header.badge === "unattributed" ? " is-unattributed" : "")}
             title={header.claim}
           >
-            {header.badge === "claim" ? "claim" : "no author retained"}
+            {header.badge === "claim" ? "claim" : "Author not recorded"}
           </span>
           {header.author !== null && (
             <span className="activity-group-author">
@@ -111,16 +111,16 @@ function GroupBlock({
         // below it. The hint under them says where the two disagree, from the receipt alone.
         <div className="activity-group-receipt">
           <p className="activity-group-declared">
-            <span className="activity-group-receipt-label">Declared:</span>{" "}
+            <span className="activity-group-receipt-label">Transaction said:</span>{" "}
             {parts.declared}
           </p>
           <p className="activity-group-observed">
-            <span className="activity-group-receipt-label">Observed:</span>{" "}
+            <span className="activity-group-receipt-label">Machine recorded:</span>{" "}
             <span className="mono">{parts.observed}</span>
           </p>
           {hint !== null && (
             <p className="activity-group-drift receipt-drift">
-              <span className="activity-group-receipt-label">drift</span> {hint}
+              <span className="activity-group-receipt-label">Difference</span> {hint}
             </p>
           )}
         </div>
