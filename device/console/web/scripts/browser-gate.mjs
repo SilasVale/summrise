@@ -4103,6 +4103,19 @@ try {
       `the page made ${state.limitedReads} limited reads; one short page is the ring's end`
     );
   }
+  // **THE RESUMED CONNECTION IS ASYNCHRONOUS; THIS SAMPLE WAS NOT.** The xterm row above proves the
+  // page drew the retained bytes, but the stream that follows is an `EventSource`: the page calls
+  // `connect()` at the cursor it reached and the browser opens that connection on its own tick.
+  // Sampling `retainedFrom` once read `null` while the connection was still in flight ("the page
+  // resumed the stream at null, not the reached cursor 1050", 2026-12-06), which is a race in this
+  // leg rather than a page that resumed wrongly. Wait for the page's own resumed connection, then
+  // assert its exact cursor: a page that resumes at the wrong cursor still fails below, and a page
+  // that never resumes fails with the message it had. The bound is the same 10 s every other wait
+  // in this gate uses; nothing about the assertion is loosened.
+  const resumedBy = Date.now() + 10_000;
+  while (state.retainedFrom === null && Date.now() < resumedBy) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
   if (state.retainedFrom !== RETAINED_END) {
     throw new Error(
       `the page resumed the stream at ${state.retainedFrom}, not the reached cursor ${RETAINED_END}`
