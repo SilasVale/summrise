@@ -148,11 +148,33 @@ pub const CAP_TERMINAL_STREAM: &str = "terminal.stream";
 /// `null` fields would be a claim where the device has no fact, and the console is told to draw
 /// nothing new for a device that sent nothing.
 pub fn frame(data: &std::path::Path) -> String {
+    frame_with_channel_gap(data, None)
+}
+
+/// [`frame`] with the device's measured channel gap on the first frame after a reconnect.
+///
+/// `channel_gap_ms` is an additive, optional top-level `u64` in milliseconds. It is derived at read
+/// time from the device's own channel-liveness observation — never read from or written to storage —
+/// and is spent on the first frame after a loss: a zero or missing gap leaves the frame exactly as an
+/// older device sent it, so an old console ignores a key it never knew and a new console invents
+/// nothing.
+pub fn frame_with_channel_gap(data: &std::path::Path, channel_gap_ms: Option<u64>) -> String {
     let mut frame = serde_json::json!({ "host": facts(data) });
     if let Some(update) = update_story(data) {
         frame["update"] = update;
     }
+    if let Some(gap_ms) = channel_gap_ms.filter(|gap| *gap > 0) {
+        frame["channel_gap_ms"] = serde_json::json!(gap_ms);
+    }
     frame.to_string()
+}
+
+/// Convert the device's monotonic channel-loss duration into the wire's millisecond `u64`.
+///
+/// `Instant::elapsed` cannot be negative; a duration beyond `u64::MAX` milliseconds saturates
+/// instead of wrapping into a small, believable gap.
+pub(crate) fn gap_ms_saturating(elapsed: std::time::Duration) -> u64 {
+    elapsed.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
 /// The device's own update story, read from `<data>/state.json`, or `None` when it cannot be read.
@@ -1436,5 +1458,132 @@ mod tests {
         let facts = facts(&std::env::temp_dir());
         let uptime = facts["uptime_s"].as_u64().unwrap_or(0);
         assert!(uptime > 0, "{facts}");
+    }
+
+    /// The first host frame after a measured channel loss carries the gap, and the claim is spent:
+    /// a later tick must not replay the same absence.
+    #[test]
+    fn first_frame_after_channel_loss_carries_channel_gap_ms_once() {
+        let dir = TempDir::new("channel-gap-once");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+
+        // 41 minutes, the fixture gap the console and browser lanes also use.
+        let mut claim = Some(2_460_000u64);
+        let first: serde_json::Value =
+            serde_json::from_str(&frame_with_channel_gap(&data, claim.take()))
+                .expect("the frame is JSON");
+        assert_eq!(
+            first["channel_gap_ms"],
+            serde_json::json!(2_460_000u64),
+            "the first frame after the loss carries the measured gap: {first}"
+        );
+        let later: serde_json::Value =
+            serde_json::from_str(&frame_with_channel_gap(&data, claim.take()))
+                .expect("the frame is JSON");
+        assert!(
+            later.get("channel_gap_ms").is_none(),
+            "a spent gap is not replayed on the next tick: {later}"
+        );
+    }
+
+    /// An ordinary tick has no gap key at all: an old console sees the frame it always saw.
+    #[test]
+    fn ordinary_frame_has_no_channel_gap_ms_key() {
+        let dir = TempDir::new("channel-gap-ordinary");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+
+        let frame: serde_json::Value =
+            serde_json::from_str(&frame(&data)).expect("the frame is JSON");
+        assert!(frame["host"].is_object(), "{frame}");
+        assert!(
+            frame.get("channel_gap_ms").is_none(),
+            "a channel that never went quiet has no gap to claim: {frame}"
+        );
+    }
+
+    /// A zero gap and an unknown gap are not facts: neither puts a key on the wire.
+    #[test]
+    fn zero_or_missing_gap_omits_channel_gap_ms() {
+        let dir = TempDir::new("channel-gap-zero");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+
+        for gap in [Some(0u64), None] {
+            let frame: serde_json::Value =
+                serde_json::from_str(&frame_with_channel_gap(&data, gap))
+                    .expect("the frame is JSON");
+            assert!(
+                frame.get("channel_gap_ms").is_none(),
+                "gap {gap:?} is not a claim: {frame}"
+            );
+        }
+    }
+
+    /// The measurement is monotonic and non-negative: more time away is never a smaller claim.
+    #[test]
+    fn the_channel_gap_ms_measurement_is_monotonic_and_non_negative() {
+        assert_eq!(
+            gap_ms_saturating(std::time::Duration::ZERO),
+            0,
+            "no time away is a zero gap"
+        );
+        let short = gap_ms_saturating(std::time::Duration::from_millis(2));
+        let long = gap_ms_saturating(std::time::Duration::from_millis(2_460_000));
+        assert!(
+            long > short,
+            "a longer absence cannot shrink: {short} -> {long}"
+        );
+    }
+
+    /// The gap is one additive key: nothing else in the frame changes, so an old peer can ignore it.
+    #[test]
+    fn the_channel_gap_ms_key_is_additive_to_an_otherwise_unchanged_frame() {
+        let dir = TempDir::new("channel-gap-additive");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+
+        // Live facts (cpu, memory, uptime) move between ticks, so compare the shape: the one key
+        // that is added is `channel_gap_ms`, and the rest of the frame keeps its old keys.
+        let plain: serde_json::Value =
+            serde_json::from_str(&frame(&data)).expect("the frame is JSON");
+        let with_gap: serde_json::Value =
+            serde_json::from_str(&frame_with_channel_gap(&data, Some(5_000)))
+                .expect("the frame is JSON");
+        let mut expected_keys: Vec<String> = plain
+            .as_object()
+            .expect("the frame is an object")
+            .keys()
+            .cloned()
+            .collect();
+        expected_keys.push("channel_gap_ms".to_owned());
+        expected_keys.sort();
+        let mut actual_keys: Vec<String> = with_gap
+            .as_object()
+            .expect("the frame is an object")
+            .keys()
+            .cloned()
+            .collect();
+        actual_keys.sort();
+        assert_eq!(
+            actual_keys, expected_keys,
+            "the gap is the one added key: {with_gap}"
+        );
+        assert_eq!(with_gap["channel_gap_ms"], serde_json::json!(5_000u64));
+        assert!(
+            with_gap["host"].is_object(),
+            "the host section stays: {with_gap}"
+        );
+    }
+
+    /// A gap longer than `u64::MAX` milliseconds saturates instead of wrapping to a small claim.
+    #[test]
+    fn a_channel_gap_longer_than_u64_milliseconds_saturates() {
+        assert_eq!(
+            gap_ms_saturating(std::time::Duration::MAX),
+            u64::MAX,
+            "an impossibly long absence must not read as a short one"
+        );
     }
 }
