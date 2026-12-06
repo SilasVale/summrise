@@ -189,7 +189,7 @@ describe("ActivityTimeline stretches", () => {
       line({ ts_ms: start - 61_000, device_id: alpha, sentence: "Older", tool: "files.read" })
     ];
     render(<ActivityTimeline lines={lines} devices={devices} />);
-    expect(screen.getByText("3 lines · 1 m")).toBeInTheDocument();
+    expect(screen.getByText("3 lines · 1m")).toBeInTheDocument();
   });
 
   it("puts a long stretch's summary above its first row, and keeps no footer for it", () => {
@@ -215,7 +215,7 @@ describe("ActivityTimeline stretches", () => {
 
     const header = document.querySelector<HTMLElement>(".timeline-stretch.is-header");
     expect(header).not.toBeNull();
-    expect(header).toHaveTextContent("12 lines · 1 m 50 s");
+    expect(header).toHaveTextContent("12 lines · 1m 50s");
     // It belongs to the list, not to the copy: the item after it is the stretch's first row.
     expect(header?.nextElementSibling).toHaveTextContent("Long 1");
     // The summary moved rather than copied: a long stretch is not summarized a second time below.
@@ -235,7 +235,7 @@ describe("ActivityTimeline stretches", () => {
     render(<ActivityTimeline lines={lines} devices={devices} />);
 
     expect(document.querySelector(".timeline-stretch.is-header")).toBeNull();
-    const footer = screen.getByText("2 lines · 10 s").closest("li");
+    const footer = screen.getByText("2 lines · 10s").closest("li");
     expect(footer).not.toBeNull();
     expect(footer).not.toHaveClass("is-header");
     expect(footer?.previousElementSibling).toHaveTextContent("Newest 2");
@@ -256,7 +256,7 @@ describe("ActivityTimeline stretches", () => {
 
     expect(screen.queryByText("1 call")).toBeNull();
     // The stretch above it keeps its summary: only the one-call label is dropped.
-    expect(screen.getByText("2 lines · 10 s")).toBeInTheDocument();
+    expect(screen.getByText("2 lines · 10s")).toBeInTheDocument();
     expect(screen.getByText("Single")).toBeInTheDocument();
   });
 });
@@ -963,7 +963,7 @@ describe("ActivityTimeline", () => {
 
     const chip = screen.getByRole("button", { name: "Clients only" });
     expect(chip).toHaveAttribute("aria-pressed", "false");
-    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 3 m");
+    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 3m");
     // **AND IT SAYS NOTHING ABOUT A CUT IT WAS NOT TOLD ABOUT (the hundred-and-twentieth list).** The clause
     // `— the day's calls are a subset of these` appears only when the answer PUBLISHED a cut the window reaches
     // past; with no `dayStartMs` the page does not invent one. A gate that always fires would be worse than
@@ -977,7 +977,7 @@ describe("ActivityTimeline", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true");
     // Pressed, the subset is the list, so the count's noun is `rows` — the same number and window,
     // named for what is now drawn rather than for the caller filter that selected it.
-    expect(chip).toHaveAccessibleDescription("2 rows in the loaded window · from 09:00, spanning 3 m");
+    expect(chip).toHaveAccessibleDescription("2 rows in the loaded window · from 09:00, spanning 3m");
     expect(document.querySelectorAll(".timeline-row")).toHaveLength(2);
     expect(screen.getByText("Read notes.txt")).toBeInTheDocument();
     expect(screen.getByText("Ran a command")).toBeInTheDocument();
@@ -1167,8 +1167,8 @@ describe("ActivityTimeline", () => {
     );
     expect(
       screen.getByText(
-        "Reading audit.jsonl — 8.4 MiB, lines since 11-02 09:12; rotated once, older lines start 11-02 03:10. " +
-          "This window: 11-05 09:00."
+        "Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10. " +
+          "This window: 2026-11-05 09:00."
       )
     ).toBeInTheDocument();
 
@@ -1255,7 +1255,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     const chip = screen.getByRole("button", { name: "Clients only" });
     expect(chip).toHaveTextContent(/^Clients only$/);
     expect(chip).not.toHaveTextContent(/client calls/i);
-    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 1 m");
+    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 1m");
 
     // The count follows the machine filter: it is the subset the control would draw from this
     // machine's window. **AND IT NAMES THAT SET (the thirty-seventh list).** With a scope active the
@@ -1297,7 +1297,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
 
     const chip = screen.getByRole("button", { name: "Clients only" });
     // Unfiltered: the window's own count and its own span, as before.
-    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 1 m");
+    expect(chip).toHaveAccessibleDescription("2 client calls in the loaded window · from 09:00, spanning 1m");
 
     const search = screen.getByRole("searchbox", { name: "Search activity" });
     fireEvent.change(search, { target: { value: "no-such-line" } });
@@ -1312,7 +1312,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     // And clearing the search puts both back.
     fireEvent.change(search, { target: { value: "" } });
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAccessibleDescription(
-      "2 client calls in the loaded window · from 09:00, spanning 1 m"
+      "2 client calls in the loaded window · from 09:00, spanning 1m"
     );
   });
 
@@ -1377,7 +1377,7 @@ describe("ActivityTimeline's labelled filter and record footer", () => {
     // midnight. A span alone cannot say that; the START can, and it is the one fact that reconciles
     // the two numbers a reader is looking at together.
     expect(screen.getByRole("button", { name: "Clients only" })).toHaveAccessibleDescription(
-      "1 client call in the loaded window · from 08:23, spanning 24 h 37 m"
+      "1 client call in the loaded window · from 08:23, spanning 24h 37m"
     );
   });
 

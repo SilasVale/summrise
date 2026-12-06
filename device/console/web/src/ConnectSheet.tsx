@@ -970,9 +970,7 @@ function TokensSection({
               <span>
                 {machineOffline
                   ? "The machine is offline."
-                  : usingLiveList
-                    ? "The machine's live list could not be refreshed."
-                    : "The machine's live list could not be read."}{" "}
+                  : "The machine's token list could not be read. Retry, or check that the machine is online."}{" "}
                 {usingLiveList
                   ? "This form counts the last tool list the console read."
                   : "This form counts the static fallback; the console refuses a plugin tool it " +
@@ -1008,7 +1006,7 @@ function TokensSection({
             {selectedTools.length} tool{selectedTools.length === 1 ? "" : "s"}
             {catalogueLabel} ·{" "}
             {destructiveKnown
-              ? `${destructiveCount} can change the machine`
+              ? `${destructiveCount} can change this machine`
               : "the count of tools that can change a machine is read from a machine"}
             {scope === "fleet" ? " · one list for every machine in the token's scope" : ""}
           </p>

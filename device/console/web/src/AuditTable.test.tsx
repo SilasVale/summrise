@@ -45,7 +45,7 @@ describe("AuditTable's field labels", () => {
       .map((span) => span.textContent?.trim() ?? "");
     const labelsOfFields = labels.filter((label) => label !== "");
     // The table's columns, named once.
-    const columns = ["When", "Device", "Token", "What happened", "Status"];
+    const columns = ["When", "Machine", "Token", "What happened", "Status"];
     const filterLabels = labelsOfFields.filter((label) => label !== "Scope");
     expect(filterLabels.length, "the toolbar draws its fields").toBeGreaterThan(0);
     for (const label of filterLabels) {
@@ -234,7 +234,7 @@ it("names the machine whose window was cut", () => {
 });
 
 it("states the file's lifetime and this window's span as two spans", () => {
-  // audit-44 F10: `5.7 MiB, lines since 10-22` beside `the newest 1000 lines` left the reader to
+  // audit-44 F10: `5.7 MiB, lines since 2026-10-22` beside `the newest 1000 lines` left the reader to
   // guess which span was this page's. The file's lifetime and the drawn window's span are both
   // stated, each as its own fact, and the window's ends come from the lines on the page.
   const source = {
@@ -248,8 +248,8 @@ it("states the file's lifetime and this window's span as two spans", () => {
   ];
   render(<AuditTable lines={inWindow} devices={devices} tokens={[]} source={source} />);
   expect(document.querySelector(".audit-source")?.textContent).toBe(
-    "Reading audit.jsonl — 5.7 MiB, lines since 10-22 18:55. " +
-      "This window: 10-26 08:00 → 10-26 08:02."
+    "Reading audit.jsonl — 5.7 MiB, lines since 2026-10-22 18:55. " +
+      "This window: 2026-10-26 08:00 → 2026-10-26 08:02."
   );
 });
 
@@ -272,7 +272,7 @@ it("keeps the file's facts but drops this window's span when a range is shown", 
     />
   );
   expect(document.querySelector(".audit-source")?.textContent).toBe(
-    "Reading audit.jsonl — 5.7 MiB, lines since 10-22 18:55."
+    "Reading audit.jsonl — 5.7 MiB, lines since 2026-10-22 18:55."
   );
 });
 
@@ -346,13 +346,13 @@ it("counts a range's matching rows when the filter hides them all", () => {
   // One failed line of the three, then a filter that keeps none of the three: the first assertion
   // is the count with a match, the second is the measured `29 lines` / no-match disagreement.
   expect(
-    screen.getByText("Showing 09:00–17:00 of 11-05, 3 records; 1 of the 3 calls match the filters")
+    screen.getByText("Showing 09:00–17:00 of 2026-11-05, 3 records; 1 of the 3 calls match the filters")
   ).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "ok" } });
   fireEvent.change(screen.getByLabelText("What happened"), { target: { value: "no-such-tool" } });
   expect(
-    screen.getByText("Showing 09:00–17:00 of 11-05, 3 records; 0 of the 3 calls match the filters")
+    screen.getByText("Showing 09:00–17:00 of 2026-11-05, 3 records; 0 of the 3 calls match the filters")
   ).toBeInTheDocument();
   expect(
     screen.getByText(/^No calls match the search “no-such-tool”, succeeded calls and the range/)
@@ -878,7 +878,7 @@ describe("AuditTable", () => {
     );
 
     expect(
-      screen.getByText("Showing 09:00–17:00 of 11-05, 3 records")
+      screen.getByText("Showing 09:00–17:00 of 2026-11-05, 3 records")
     ).toBeInTheDocument();
     expect(screen.getByLabelText("When")).toHaveValue("custom");
 
@@ -912,7 +912,7 @@ describe("AuditTable", () => {
     );
 
     const sentence = screen.getByText(/^Showing 09:00/).textContent ?? "";
-    expect(sentence).toContain("since 10-22 10:55");
+    expect(sentence).toContain("since 2026-10-22 10:55");
     expect(sentence).toContain("the 50,000-record scan bound cut it");
   });
 
@@ -1032,7 +1032,7 @@ describe("AuditTable", () => {
     render(<AuditTable lines={lines} devices={devices} tokens={[]} />);
     expect(auditRows()).toHaveLength(3);
 
-    fireEvent.change(screen.getByLabelText("Device"), { target: { value: alpha } });
+    fireEvent.change(screen.getByLabelText("Machine"), { target: { value: alpha } });
     expect(auditRows()).toHaveLength(2);
 
     const row = toggleRow("memory.export");
@@ -1193,7 +1193,7 @@ describe("AuditTable", () => {
       />
     );
     expect(screen.getByRole("option", { name: "retired-devi…" })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Device"), { target: { value: retired } });
+    fireEvent.change(screen.getByLabelText("Machine"), { target: { value: retired } });
     expect(auditRows()).toHaveLength(1);
   });
 

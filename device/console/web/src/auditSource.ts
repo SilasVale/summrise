@@ -7,16 +7,16 @@ function bytesLabel(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** A moment as `MM-DD HH:MM` in the operator's own timezone, with seconds when asked. */
+/** A moment as `2026-11-05 16:30` in the operator's own timezone, with seconds when asked. */
 function monthDayMinute(ts: number, withSeconds = false): string {
   const date = new Date(ts);
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes()
-  )}${withSeconds ? `:${pad(date.getSeconds())}` : ""}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}${withSeconds ? `:${pad(date.getSeconds())}` : ""}`;
 }
 
-/** Whether two moments print the same `MM-DD HH:MM`, i.e. their difference is invisible at that scale. */
+/** Whether two moments print the same `YYYY-MM-DD HH:MM`, i.e. their difference is invisible at that scale. */
 function sameMinute(left: number, right: number): boolean {
   return monthDayMinute(left) === monthDayMinute(right);
 }

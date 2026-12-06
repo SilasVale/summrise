@@ -462,7 +462,7 @@ export function groupHeader(group: SpineGroup): GroupHeader {
       authorKind: null,
       owner: "unattributed",
       badge: "unattributed",
-      claim: "no author retained in this window",
+      claim: "Author not recorded in this window",
       state: group.state,
       open: group.open
     };
