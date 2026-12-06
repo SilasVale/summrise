@@ -228,3 +228,40 @@ any log younger than 24 h; the newest backup set
    prune runs on the same directory.
 7. **Never restart DSH to clean up.** All readers tolerate missing files.
 8. **No secrets in logs.** Do not print tokens or credentials when investigating.
+
+## Release and restart window (2.0.47, 2026-12-06)
+
+Lessons from the 2.0.47 canary release and the DSH restart window. Sources are round-18
+evidence, local-only under `.superpowers/sdd/round36-release/round18/` unless a path says
+otherwise.
+
+- **Keep `main == tag` from tagging to finalize.** `scripts/finalize-release.py:119` requires
+  `main == tag == source == draft_target` from a live GitHub snapshot. v2.0.47 was tagged at
+  `99392dd7`; a docs-only PR then advanced main. Main was force-restored to `99392dd7` before
+  the finalize, and the docs PR was re-merged afterwards. Do not push or merge to main again
+  until the pointer is finalized. [`release-2.0.47-lead-decisions.md` §CRITICAL]
+- **A finalize can outlive the 900 s wrapper timeout.** The wrapper was killed during
+  public-asset re-verification, before it reported completion. Recover only by invoking the
+  finalizer's own `MirrorClient.promote` - never hand-edit the pointer - then write the
+  receipts (`result.json` state `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`,
+  `pointer-promote.json`, `pointer-public.json`) and retire the stale lock so the next
+  finalize is not blocked. [`release-2.0.47-record.md` §3;
+  `evidence-2.0.47/release-final-t16ppcvn/result.json`; Lead]
+- **pm2 owns DSH; never start a second instance.** DSH is pm2 app `dsh`; run `pm2 save`
+  after any change, or a `resurrect` restores a stale definition and a second process fights
+  for `127.0.0.1:18081` (`EADDRINUSE` crash loop). `pm2 restart dsh` drops every live session
+  and is not a rollback. The 2026-12-06 restart answered HTTP 200 after 13 s, from a detached
+  restart+verify+auto-rollback script. [`dsh-supervision-plan.md`;
+  `window-execution-20261206.md`]
+- **Back up `.git` and the session store before fsck; fsck needs the corrected plan.** The
+  window plan was reviewed READY-WITH-FIXES with 6 HIGH issues, among them: the backups sit
+  on the same ext4 filesystem being checked, the GRUB rescue entry becomes the boot default,
+  and there is no space abort rule. Copy one off-filesystem set (`.git` ~137 MB, session
+  store ~610 MB) with a sha256 manifest first; the `.git` restore drill passed for fidelity
+  but faithfully reproduced the known corruption. [`fsck-plan-review.md` §0/§2;
+  `git-backup-l1.md`; `git-restore-drill.md`; `session-store-backup.md`]
+- **The window scripts live in round18, not in the repository.** `window-staging/` (lib
+  patches, `finalize-env-2.0.47.sh`, `dsh.service`, `rollback-to-manual.sh`),
+  `scripts/session-archive.sh`, `scripts/mask-scan-2047.sh`, `scripts/masking-scan-2047.sh`.
+- Retention and disk alert stay as documented in §5 and §8; the normative policy is
+  `data-retention-policy.md`.
