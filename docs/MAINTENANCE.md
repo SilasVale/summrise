@@ -1,4 +1,6 @@
-# Operations runbook
+# Maintenance runbook (this host)
+
+Product operations (build, install, onboarding, release) are in [OPERATIONS.md](OPERATIONS.md).
 
 Local operational tools on this host (Linux VM `vm2`, `DSH_HOME=/home/zss/dsh-home`,
 DSH listening on `127.0.0.1:18081`). This file says **how** to run and roll back each tool.
