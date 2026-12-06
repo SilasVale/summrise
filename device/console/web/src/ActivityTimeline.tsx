@@ -645,7 +645,12 @@ function Row(props: {
           {typeof line.machine_seq === "number" && line.door ? (
             <span
               className="timeline-door"
-              title={`This call never crossed the console; it arrived by the ${line.door}.`}
+              // The door's wire key is not a sentence: name the route in words a person reads.
+              title={
+                line.door === "console"
+                  ? "This call went through the console to the machine."
+                  : `This call did not go through the console; it arrived through the ${line.door}.`
+              }
             >
               {line.door}
             </span>

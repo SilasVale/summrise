@@ -617,7 +617,7 @@ describe("A3 global navigation", () => {
     fireEvent.change(pageExpiry, { target: { value: String(30 * 86400) } });
     openAccount();
     fireEvent.click(within(screen.getByLabelText("Account menu").closest("details")!).getByRole("button", { name: "Tokens" }));
-    const dialog = await screen.findByRole("dialog", { name: "Tokens" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
     const sheetRecordDoor = await within(dialog).findByRole("button", { name: /laptop-dsh/ });
     fireEvent.click(sheetRecordDoor);
     fireEvent.click(within(dialog).getByRole("button", { name: "New token" }));
@@ -2918,7 +2918,7 @@ describe("App", () => {
     const accountMenu = screen.getByLabelText("Account menu").closest("details") as HTMLElement;
     fireEvent.click(within(accountMenu).getByRole("button", { name: "Tokens" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Tokens" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
     // The account menu opens the fleet scope: no machine is chosen, so the form can mint only a
     // token for all machines.
     expect(within(dialog).getByRole("button", { name: "Create token" })).toBeInTheDocument();
@@ -2943,7 +2943,7 @@ describe("App", () => {
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: /Show the record for/ }));
     fireEvent.click(screen.getByRole("button", { name: "Manage" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Tokens" });
+    const dialog = await screen.findByRole("dialog", { name: "Connect a client" });
     expect(await within(dialog).findByText("laptop-dsh")).toBeInTheDocument();
   });
 

@@ -10,6 +10,7 @@ import { ArtifactSheet } from "./ArtifactSheet";
 import { BrowserViewport } from "./BrowserViewport";
 import { EmptyStateKit, OpsBanner } from "./EmptyStateKit";
 import { FrameAnchorTarget } from "./FrameAnchor";
+import { clockTimeSeconds } from "./format";
 import { opsStreamEnabled } from "./opsFlag";
 import { groupOpsEvents, selectOpsEmptyKey } from "./opsMerge";
 import { OpsRail } from "./OpsRail";
@@ -192,7 +193,9 @@ export function OpsWorkspace({
   // live path O1 serves; a relay-loss banner belongs to the relay stage, not this one.
   const relayLost = sourceStates?.device === "down";
   const relayMessage = relayLost
-    ? `Live relay lost. Last known view from ${lastSeenMs ? new Date(lastSeenMs).toISOString().slice(11, 19) : "an unknown time"} (not live).`
+    ? `Live relay lost. Last known view from ${
+        lastSeenMs ? `${clockTimeSeconds(lastSeenMs)} local` : "an unknown time"
+      } (not live).`
     : undefined;
 
   return (
