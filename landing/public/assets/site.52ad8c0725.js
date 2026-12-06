@@ -145,7 +145,6 @@
       button.hidden = false;
       label.textContent = zh ? "EN" : "中文";
       label.lang = zh ? "en" : "zh-CN";
-      button.setAttribute("aria-pressed", zh ? "true" : "false");
       button.setAttribute("aria-label", zh ? "Switch to English" : "切换到中文");
     }
     renderRelease();
