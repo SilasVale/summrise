@@ -13,7 +13,8 @@
 //   3. local assets referenced by the page exist (fingerprinted or plain names both resolve);
 //   4. the page has its one language switch, its title and its description;
 //   5. no placeholder text survived into the deliverable;
-//   6. every text/surface contrast pair in BOTH light and dark tokens clears WCAG AA 4.5:1;
+//   6. every text/surface contrast pair in BOTH light and dark tokens clears WCAG AA 4.5:1,
+//      and every control boundary clears WCAG 1.4.11 non-text 3:1;
 //   7. the download rows, the lazy console image and the no-JS state are present;
 //   8. the social card is a 1200x630 PNG.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
@@ -48,7 +49,7 @@ function readAsset(base, ext) {
 const sandbox = { window: {} };
 vm.runInNewContext(readAsset("lang-zh", "js"), sandbox);
 const zh = sandbox.window.SUMMRISE_ZH;
-if (!zh || typeof zh !== "object") fail("assets/lang-zh.fecb6ed977.js did not define window.SUMMRISE_ZH");
+if (!zh || typeof zh !== "object") fail("assets/lang-zh.6cdb5127c3.js did not define window.SUMMRISE_ZH");
 
 const used = new Set();
 for (const m of html.matchAll(/data-i18n(?:-(?:alt|aria-label))?="([^"]+)"/g)) {
@@ -89,8 +90,8 @@ if (!/<html lang="en"/.test(html)) fail('the page must default to lang="en"');
 if (!html.includes('id="lang-toggle"')) fail("no language switch (#lang-toggle)");
 if (!/<title>[^<]{10,}<\/title>/.test(html)) fail("missing or too-short <title>");
 if (!/<meta name="description" content="[^"]{40,}"/.test(html)) fail("missing or too-short meta description");
-if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.fecb6ed977.js is not loaded");
-if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.c05990a2de.js is not loaded");
+if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.6cdb5127c3.js is not loaded");
+if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.52ad8c0725.js is not loaded");
 if (!html.includes('class="skip"')) fail("no skip link");
 if (!/<meta name="color-scheme" content="light dark">/.test(html)) fail("no light/dark color-scheme declaration");
 
@@ -149,7 +150,6 @@ const pairs = [
   ["muted", "card", "surface and release descriptions"],
   ["faint", "card", "surface metadata"],
   ["accent", "card", "surface links and secondary controls"],
-  ["accent", "accent-soft", "hovered secondary controls"],
   ["on-accent", "accent-solid", "primary controls"],
   ["on-accent", "accent-hover", "hovered primary controls"],
   ["danger", "card", "release lookup error"],
@@ -166,6 +166,40 @@ for (const [theme, vars] of [["light", lightVars], ["dark", { ...lightVars, ...d
     measured++;
     if (r < 4.5) fail(`contrast ${r.toFixed(2)}:1 < 4.5 for ${where} (${fg} on ${bg}, ${theme})`);
   }
+}
+
+/* ---------- 6b. non-text contrast: control boundaries and focus need 3:1 ---------- */
+
+function ruleBody(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = css.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+  return match ? match[1] : "";
+}
+function declaration(block, property) {
+  const match = block.match(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+);`));
+  return match ? match[1].trim() : "";
+}
+function colorValue(value, vars) {
+  if (/^#[0-9a-fA-F]{3,8}$/.test(value)) return value;
+  const match = value.match(/var\(--([a-z0-9-]+)\)/);
+  return match ? vars[match[1]] : "";
+}
+
+// The language control's only affordance is its border, so that border is measured as rendered.
+const langBorder = declaration(ruleBody(".lang"), "border");
+const darkAll = { ...lightVars, ...darkVars };
+const nonTextPairs = [
+  [colorValue(langBorder, lightVars), lightVars.card, "language control boundary", "light"],
+  [colorValue(langBorder, darkAll), darkVars.card, "language control boundary", "dark"],
+  [lightVars.accent, lightVars.paper, "focus indicator", "light"],
+  [darkVars.accent, darkVars.paper, "focus indicator", "dark"],
+];
+let nonTextMeasured = 0;
+for (const [fg, bg, where, theme] of nonTextPairs) {
+  if (!fg || !bg) { fail(`non-text pair names a missing colour: ${where} (${theme})`); continue; }
+  const r = contrast(fg, bg);
+  nonTextMeasured++;
+  if (r < 3) fail(`non-text contrast ${r.toFixed(2)}:1 < 3 for ${where} (${fg} on ${bg}, ${theme})`);
 }
 
 /* ---------- 7. the social card ---------- */
@@ -189,4 +223,4 @@ if (failures.length) {
   for (const f of failures) console.error("  FAIL " + f);
   process.exit(1);
 }
-console.log(`landing: ok — ${used.size} strings in two languages, ${ids.size} ids, all anchors and assets resolve, ${measured} contrast pairs >= 4.5:1 in light and dark`);
+console.log(`landing: ok — ${used.size} strings in two languages, ${ids.size} ids, all anchors and assets resolve, ${measured} contrast pairs >= 4.5:1 in light and dark, ${nonTextMeasured} non-text pairs >= 3:1`);

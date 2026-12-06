@@ -75,7 +75,7 @@ window.SUMMRISE_ZH = {
   "cta.kicker": "随时开始",
   "cta.title": "给你的 AI 一台真实机器。",
   "cta.body": "Windows 10/11 · x64。从已签名的发布版本安装；每个下载都指向该版本中的确切文件。",
-  "cta.docs": "阅读文档",
+  "cta.notes": "发布说明",
   "dl.cta1": "安装 Windows 版",
   "dl.ctaMetaPending": "正在查询最新版本…",
   "dl.noteFallback": "见发布页",
