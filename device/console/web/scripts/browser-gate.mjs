@@ -550,8 +550,8 @@ function dayCounts(lines) {
 }
 
 /**
- * The page's range words for two instants: `09:00–17:00 of 11-05`, or both ends when the range
- * crosses a local midnight (`11-06 23:30 – 11-07 00:30`).
+ * The page's range words for two instants: `09:00–17:00 of 2026-11-05`, or both ends when the range
+ * crosses a local midnight (`2026-11-06 23:30 – 2026-11-07 00:30`).
  *
  * The range is the request's two moments, so the gate names those instead of assuming one date. At
  * 00:30 `Last hour` is an hour wide across two local days; in the first hour after midnight a
@@ -565,7 +565,7 @@ function rangeText(from, to) {
   };
   const day = (ms) => {
     const at = new Date(ms);
-    return `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
   };
   const first = new Date(from);
   const last = new Date(to);
@@ -1883,7 +1883,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       const names = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
       if (facts.toolHeadings.length !== 1 || facts.toolHeadings[0].text !== names[surface] || facts.toolHeadings[0].size !== '18px' || facts.toolHeadings[0].line !== '26px' || facts.toolHeadings[0].weight !== '600') throw new Error(`${label}: wrong active tool h2 ${JSON.stringify(facts.toolHeadings)}`);
     }
-    if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Device'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
+    if (JSON.stringify(facts.navigation) !== JSON.stringify(['Overview', 'Machines', 'Activity', 'Access', 'Machine'])) throw new Error(`${label}: A3 global/context navigation differs ${JSON.stringify(facts.navigation)}`);
     if (cssZoom === 1) {
       const phone = facts.viewport < 640;
       if (phone ? facts.rail !== null || !facts.navigationToggle : !facts.rail || facts.navigationToggle || facts.main.left < facts.rail.right - 1 || Math.abs(facts.rail.width - (facts.viewport <= 1100 ? 72 : 232)) > 1) throw new Error(`${label}: wrong sidebar/drawer geometry ${JSON.stringify({ rail: facts.rail, main: facts.main, toggle: facts.navigationToggle })}`);
@@ -2369,7 +2369,7 @@ try {
   }
   const installerLine = (await page.locator('.installer .hint').textContent())?.trim();
   const expectedInstallerLine =
-    'SummriseSetup-0.3.280.exe · 6.3 MB · sha256 26d39c12…';
+    'SummriseSetup-0.3.280.exe · 6.3 MiB · sha256 26d39c12…';
   if (installerLine !== expectedInstallerLine) {
     throw new Error(
       `the installer line read ${JSON.stringify(installerLine)}, expected ${JSON.stringify(expectedInstallerLine)}`
@@ -2603,7 +2603,7 @@ try {
   // to open a page headed `Terminal` with the full tab strip above `Choose a machine`, inviting five
   // surfaces that cannot run until a machine is chosen. The title is the question now; the tabs and
   // Connect wait for the answer.
-  await clickWorkspace('Device');
+  await clickWorkspace('Machine');
   await page
     .getByRole('heading', { name: 'Choose a machine', exact: true, level: 1 })
     .waitFor({ timeout: 10_000 });
@@ -4438,7 +4438,7 @@ try {
     // 07:33 and the day's count covers midnight onward, so 629 > 206 was true and looked false.
     new RegExp(
       `^${ALL_CLIENT} ${allClientNoun} in the loaded window · from \\d+(:| )\\d+( (AM|PM))?` +
-        `, spanning \\d+ (s|m|h)( \\d+ (s|m))?$`
+        `, spanning \\d+(s|m|h)( \\d+(s|m))?$`
     ),
     new RegExp(`^${ALL_CLIENT} ${allClientNoun} on \\S+ in the loaded window$`),
     // A live run may narrow by MACHINE while the count is still the whole window's; both are one set.
@@ -4580,7 +4580,7 @@ try {
   const pressedForms = [
     new RegExp(
       `^${ALL_CLIENT} rows in the loaded window · from \\d+(:| )\\d+( (AM|PM))?` +
-        `, spanning \\d+ (s|m|h)( \\d+ (s|m))?$`
+        `, spanning \\d+(s|m|h)( \\d+(s|m))?$`
     ),
     new RegExp(`^${ALL_CLIENT} rows on \\S+ in the loaded window$`)
   ];
@@ -5580,7 +5580,7 @@ try {
   // **ITEM 5: THE MACHINE TAB DOES NOT RE-STATE THE BUILD.** The header says `Running · v0.3.42`
   // once; the measured `build 0.3.42 · online` here was a third copy. The status line is labelled
   // now, and the update card is where the update story is written.
-  await page.getByRole('button', { name: 'Machine', exact: true }).click();
+  await page.locator('nav.device-tabs').getByRole('button', { name: 'Machine', exact: true }).click();
   await page.getByRole('heading', { name: 'Machine operations', exact: true, level: 2 }).waitFor({ timeout: 10_000 });
   // **THE PROCESS TABLE'S MOST REPEATED CONTROL IS NOT "KILL" (the twenty-eighth list, item 3).**
   // Measured on the operator's machine: 235 rows, **222 `Kill` buttons** at 33 x 28 px, so the
@@ -5778,7 +5778,7 @@ try {
   // console's own proof: the close and the reopen 41 minutes later. It sits beside the start, so the
   // page that reads `started 1h ago` also says the machine was away before it.
   const machineRecovery = (await page.locator('.recovery-line').innerText()).trim();
-  if (machineRecovery !== 'back after 41 m') {
+  if (machineRecovery !== 'back after 41m') {
     throw new Error(`the Machine tab's recovery line read "${machineRecovery}"`);
   }
   const recoveryTitle = (await page.locator('.recovery-line').getAttribute('title')) ?? '';
@@ -6321,7 +6321,7 @@ try {
   // form is one press behind `New token` once the registry has credentials (backlog item 3), so the
   // leg opens it before reading the count — and the list is checked BEFORE that press.
   await connect.getByRole('button', { name: 'New token' }).click();
-  const machineCount = connect.getByText('8 tools · 2 can change the machine', { exact: true });
+  const machineCount = connect.getByText('8 tools · 2 can change this machine', { exact: true });
   await machineCount.waitFor({ timeout: 10_000 });
   step(`the machine token form counts its live catalogue: "${(await machineCount.innerText()).trim()}"`);
 
@@ -6713,11 +6713,11 @@ try {
   await fixedScope.waitFor({ state: 'visible', timeout: 5_000 });
   // **THE FLEET FORM COUNTS THE REGISTRY, NOT A FALSE ZERO.** No machine is selected here, so the
   // only catalogue is `/tools`: eight tools, two destructive. The measured bug printed
-  // `0 can change the machine` over exactly this form while the machine form printed the real count.
+  // `0 can change this machine` over exactly this form while the machine form printed the real count.
   // The form is one press behind `New token` (backlog item 3).
   await tokensDoor.getByRole('button', { name: 'New token' }).click();
   const fleetCount = tokensDoor.getByText(
-    '8 tools · 2 can change the machine · one list for every machine in the token\'s scope',
+    '8 tools · 2 can change this machine · one list for every machine in the token\'s scope',
     { exact: true }
   );
   await fleetCount.waitFor({ timeout: 10_000 });
@@ -7086,7 +7086,7 @@ try {
   const tableInspector390 = page.locator(`.activity-inspector:not(.is-empty)[id=${JSON.stringify(recordInspectorId390)}]`);
   await tableInspector390.locator('.audit-record').waitFor({ state: 'visible', timeout: 5_000 });
   const recordLabels390 = await tableInspector390.locator('.audit-record-facts dt').allTextContents();
-  if (['Status', 'Detail', 'Time', 'Device', 'Token', 'Tool'].some((label) => !recordLabels390.includes(label))) throw new Error('The selected table record lost its outcome/context fields');
+  if (['Status', 'Detail', 'Time', 'Machine', 'Token', 'Tool'].some((label) => !recordLabels390.includes(label))) throw new Error('The selected table record lost its outcome/context fields');
   await page.screenshot({ path: path.join(OUT, '07-audit-390.png') });
   await tableInspector390.getByRole('button', { name: 'Close evidence', exact: true }).click();
   if (!await disclosure390.evaluate((node) => node === document.activeElement)) throw new Error('Closing the table inspector lost native focus on its record');
@@ -7605,7 +7605,7 @@ try {
   // (backlog item 3).
   await offlineTokens.getByRole('button', { name: 'New token' }).click();
   const offlineCount = offlineTokens.getByText(
-    '8 tools (console registry; the machine is offline) · 2 can change the machine',
+    '8 tools (console registry; the machine is offline) · 2 can change this machine',
     { exact: true }
   );
   await offlineCount.waitFor({ timeout: 10_000 });
