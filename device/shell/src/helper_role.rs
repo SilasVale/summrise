@@ -287,3 +287,58 @@ fn run_pinned(context: RoleContext, parent: Arc<PinnedParent>) -> i32 {
         std::thread::park();
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// A name owned by this process and this test: the mutex namespace is shared by every test
+    /// thread (and every process in the session), so a fixed name would couple the tests.
+    fn test_lease_name(tag: &str) -> Vec<u16> {
+        wide(&format!(
+            "Local\\SummriseShell.LeaseTest.{}.{tag}",
+            std::process::id()
+        ))
+    }
+
+    /// **THE LEASE IS THE SINGLE-INSTANCE DECISION: ONE OWNER, THEN A HANDOFF.** A second acquire
+    /// is refused while the first handle lives (bounded by its timeout), and the name is free the
+    /// moment the owner drops it.
+    #[test]
+    fn one_owner_then_a_handoff() {
+        let name = test_lease_name("handoff");
+        let first = RoleLease::acquire(&name, Duration::ZERO)
+            .expect("the name is well formed")
+            .expect("the first acquire owns the lease");
+        let started = Instant::now();
+        let second = RoleLease::acquire(&name, Duration::from_millis(100))
+            .expect("a competing acquire is not an error");
+        let waited = started.elapsed();
+        assert!(second.is_none(), "a second owner must not be admitted");
+        assert!(
+            waited >= Duration::from_millis(100),
+            "the timeout is honoured: {waited:?}"
+        );
+        assert!(
+            waited < Duration::from_secs(2),
+            "the wait is bounded: {waited:?}"
+        );
+        drop(first);
+        assert!(
+            RoleLease::acquire(&name, Duration::ZERO)
+                .expect("the released name is well formed")
+                .is_some(),
+            "the lease is handed off after the owner drops it"
+        );
+    }
+
+    /// **A MALFORMED NAME IS AN ERROR, NOT A LEASE.** The name reaches `CreateMutexW` as a C
+    /// string, so an unterminated name or one with an inner NUL must be refused before the call.
+    #[test]
+    fn a_malformed_name_is_refused() {
+        let unterminated: Vec<u16> = "Local\\SummriseShell.LeaseTest".encode_utf16().collect();
+        assert!(RoleLease::acquire(&unterminated, Duration::ZERO).is_err());
+        let inner_nul: [u16; 4] = [u16::from(b'L'), 0, u16::from(b'x'), 0];
+        assert!(RoleLease::acquire(&inner_nul, Duration::ZERO).is_err());
+    }
+}
