@@ -103,7 +103,12 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
       sourceStates={{ device: "up", relay: "down" }} lastSeenMs={1_735_000_000_000}
       next="device:1:boot:42" more />);
     expect(container.querySelector('[data-gaps="1"]')?.textContent).toContain("relay buffer dropped");
-    expect(container.querySelector('[data-banner-key="relay-lost"]')).not.toBeNull();
+    // relay is out of O1: in local mode there is no relay, so relay:"down" beside a live device
+    // source must not draw a permanent "relay lost" banner.
+    expect(container.querySelector('[data-banner-key="relay-lost"]')).toBeNull();
+    const { container: lost } = render(<OpsWorkspace machine="m" events={[]} wired
+      sourceStates={{ device: "down", relay: "down" }} />);
+    expect(lost.querySelector('[data-banner-key="relay-lost"]')).not.toBeNull();
     const tail = container.querySelector(".ops-tail");
     expect(tail).toBeNull(); // no timeline rows, but the cursor slot still exists on the unwired-free branch
     const { container: c2 } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired next="cursor-9" more />);

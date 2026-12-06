@@ -187,7 +187,10 @@ export function OpsWorkspace({
     setSheetOpen(true);
   }, []);
 
-  const relayLost = sourceStates?.device === "down" || sourceStates?.relay === "down";
+  // `relay` is out of O1: in local mode there is no relay at all, so L2 reports relay:"down" by
+  // definition and a permanent "Live relay lost" banner would be false. The device source is the
+  // live path O1 serves; a relay-loss banner belongs to the relay stage, not this one.
+  const relayLost = sourceStates?.device === "down";
   const relayMessage = relayLost
     ? `Live relay lost. Last known view from ${lastSeenMs ? new Date(lastSeenMs).toISOString().slice(11, 19) : "an unknown time"} (not live).`
     : undefined;
@@ -218,9 +221,9 @@ export function OpsWorkspace({
             </p>
           )}
 
-          {streamMounted && wired && takeoverApi && (
+          {streamMounted && wired && takeoverApi && deviceId && (
             <div className="ops-live-takeover">
-              <TakeoverConfirm target={deviceId ?? machine} api={takeoverApi} />
+              <TakeoverConfirm target={deviceId} api={takeoverApi} />
             </div>
           )}
 
