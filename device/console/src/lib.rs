@@ -41,7 +41,8 @@ pub(crate) mod workspace;
 
 pub use access::{Access, AccessError, ACCESS_HEADER};
 pub use config::{
-    AccessConfig, Config, ConfigError, StartupError, BIND_FLAG, DEFAULT_BIND, DEFAULT_PORT,
+    AccessConfig, Config, ConfigError, OpsPolicy, StartupError, BIND_FLAG, DEFAULT_BIND,
+    DEFAULT_PORT,
 };
 pub use devices::Device;
 pub use grants::{
