@@ -222,9 +222,7 @@ export function OpsWorkspace({
           )}
 
           {streamMounted && wired && takeoverApi && deviceId && (
-            <div className="ops-live-takeover">
-              <TakeoverConfirm target={deviceId} api={takeoverApi} />
-            </div>
+            <TakeoverConfirm target={deviceId} api={takeoverApi} />
           )}
 
           {!wired ? (
