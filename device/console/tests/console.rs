@@ -111,6 +111,8 @@ impl Fixture {
             access: None,
             trusted_proxy: None,
             mesh_broker: None,
+            ops_frame_upstream: None,
+            ops_device_token_file: None,
         };
         let clock = Arc::new(AtomicU64::new(START_MS));
         let reader = clock.clone();
@@ -496,6 +498,8 @@ fn fixture_config(dir: &TempDir, token: Option<&Path>, grant_key: Option<&Path>)
         access: None,
         trusted_proxy: None,
         mesh_broker: None,
+        ops_frame_upstream: None,
+        ops_device_token_file: None,
     }
 }
 

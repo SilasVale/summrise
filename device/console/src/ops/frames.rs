@@ -271,34 +271,58 @@ pub(crate) struct FrameParams {
     pub(crate) target: Option<String>,
     pub(crate) mode: Option<String>,
     pub(crate) codec: Option<String>,
-    /// The device's frame endpoint. Relay-internal hops may be plain HTTP/WS; a hop crossing the
-    /// relay must be WSS, which the operator supplies here (`wss://…/ops/frames`).
+    /// Never dialed. The upstream is a console setting, so this field exists only to refuse a
+    /// request that names one instead of silently ignoring it.
     pub(crate) upstream: Option<String>,
 }
 
-/// Why an upstream feed could not be attached. Both cases fail closed: no token, no frames.
+/// Why an upstream feed could not be attached. Every case fails closed: no URL or no token, no
+/// frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FeedError {
+    /// The console was started without a frame upstream.
     UpstreamRequired,
+    /// The console was started without the device capability token.
     TokenRequired,
+    /// The request named an upstream; the console accepts only its configured one.
+    UpstreamNotAllowed,
+    /// The request carried the device token; the console accepts only its configured one.
+    ClientToken,
+    /// The configured upstream did not complete the WebSocket handshake.
     Handshake,
 }
 
 impl FeedError {
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::UpstreamRequired => "upstream_required",
             Self::TokenRequired => "device_token_required",
+            Self::UpstreamNotAllowed => "upstream_not_allowed",
+            Self::ClientToken => "device_token_not_client_supplied",
             Self::Handshake => "upstream_unreachable",
+        }
+    }
+
+    /// One sentence the handler returns with the code. It never repeats a URL or a token.
+    pub(crate) fn detail(self) -> &'static str {
+        match self {
+            Self::UpstreamRequired => "the console has no frame upstream configured",
+            Self::TokenRequired => "the console has no device token configured",
+            Self::UpstreamNotAllowed => {
+                "the upstream is a console setting; a request cannot name it"
+            }
+            Self::ClientToken => {
+                "the device token is a console setting; a request cannot supply it"
+            }
+            Self::Handshake => "the configured upstream did not accept the handshake",
         }
     }
 }
 
 /// The upstream handshake carries the device capability token as a header, never a URL query (a URL
-/// is logged and cached). The token may be injected by an env/secret on the relay itself.
+/// is logged and cached). A request carrying this header is refused: the token is configured on the
+/// console, and accepting one from the client would let a caller choose the credential.
 pub(crate) const DEVICE_TOKEN_HEADER: &str = "x-summrise-ops-device-token";
-const UPSTREAM_ENV: &str = "SUMMRISE_OPS_FRAME_UPSTREAM";
-const TOKEN_ENV: &str = "SUMMRISE_OPS_DEVICE_TOKEN";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FeedConfig {
@@ -306,29 +330,88 @@ pub(crate) struct FeedConfig {
     pub(crate) token: String,
 }
 
-impl FeedConfig {
-    pub(crate) fn from_params(
-        params: &FrameParams,
-        headers: &HeaderMap,
-    ) -> Result<Self, FeedError> {
-        let upstream_env = std::env::var(UPSTREAM_ENV).ok();
-        let token_env = std::env::var(TOKEN_ENV).ok();
-        let url = params
-            .upstream
-            .as_deref()
-            .or(upstream_env.as_deref())
-            .filter(|url| !url.is_empty())
-            .ok_or(FeedError::UpstreamRequired)?
-            .to_owned();
-        let token = headers
-            .get(DEVICE_TOKEN_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty())
-            .or(token_env.as_deref().filter(|value| !value.is_empty()))
-            .ok_or(FeedError::TokenRequired)?
-            .to_owned();
-        Ok(Self { url, token })
+/// The frame feed as the console was started with. Both facts are server configuration: nothing in
+/// a request can add to, replace or read them back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameFeedSettings {
+    /// The one upstream this console may dial. `None` means it relays no frames at all.
+    upstream: Option<String>,
+    /// The device capability token sent on that handshake, from a private file.
+    token: Option<String>,
+}
+
+impl FrameFeedSettings {
+    pub(crate) fn new(upstream: Option<String>, token: Option<String>) -> Self {
+        Self { upstream, token }
     }
+
+    /// The configured upstream, if the console was started with one.
+    pub(crate) fn configured_upstream(&self) -> Option<&str> {
+        self.upstream.as_deref().filter(|url| !url.is_empty())
+    }
+
+    /// Whether `candidate` is the one upstream this console may dial.
+    ///
+    /// The allowlist is exactly the configured value, matched exactly: a different scheme, port,
+    /// path or a trailing slash is a different destination, not "close enough". The URL must also
+    /// still be a dialable WebSocket URL, so a configuration that slipped past startup dials
+    /// nothing.
+    pub(crate) fn allows(&self, candidate: &str) -> bool {
+        self.upstream.as_deref() == Some(candidate)
+            && (candidate.starts_with("ws://") || candidate.starts_with("wss://"))
+            && candidate.into_client_request().is_ok()
+    }
+
+    /// Resolve the feed from configuration only. Every failure is closed: no URL or no token means
+    /// no frames, never a fallback to something the request named.
+    pub(crate) fn resolve(&self) -> Result<FeedConfig, FeedError> {
+        let url = self
+            .configured_upstream()
+            .ok_or(FeedError::UpstreamRequired)?;
+        if !self.allows(url) {
+            return Err(FeedError::UpstreamNotAllowed);
+        }
+        let token = self
+            .token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .ok_or(FeedError::TokenRequired)?;
+        Ok(FeedConfig {
+            url: url.to_owned(),
+            token: token.to_owned(),
+        })
+    }
+}
+
+/// One request's feed decision. Neither an upstream nor a device token named by the client is used
+/// as a source: both are refused, so the only URL ever dialed and the only credential ever sent are
+/// the ones startup configured.
+pub(crate) fn feed_for(
+    settings: &FrameFeedSettings,
+    params: &FrameParams,
+    headers: &HeaderMap,
+) -> Result<FeedConfig, FeedError> {
+    if params.upstream.is_some() {
+        return Err(FeedError::UpstreamNotAllowed);
+    }
+    if headers.contains_key(DEVICE_TOKEN_HEADER) {
+        return Err(FeedError::ClientToken);
+    }
+    settings.resolve()
+}
+
+/// The 4xx answer for a feed that could not be attached. A missing or client-supplied credential is
+/// a refusal (403); a missing or client-named upstream is a bad request (400).
+pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
+    let status = match error {
+        FeedError::TokenRequired | FeedError::ClientToken => StatusCode::FORBIDDEN,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (
+        status,
+        Json(json!({ "error": error.code(), "detail": error.detail() })),
+    )
+        .into_response()
 }
 
 static FEED_STARTED: AtomicBool = AtomicBool::new(false);
@@ -445,20 +528,11 @@ pub(crate) async fn handle(
     let Some(upgrade) = upgrade else {
         return not_implemented(FRAMES_PATH);
     };
-    // Fail closed on the upstream credential before opening a viewer socket: a viewer without a
-    // device token must not appear to be live while the hub has no feed behind it.
-    let feed = match FeedConfig::from_params(&params, &headers) {
+    // The upstream and its credential are startup facts. A request that names either is refused
+    // before a viewer socket opens: a viewer must never appear live on a feed it chose.
+    let feed = match feed_for(&app.ops_frames, &params, &headers) {
         Ok(feed) => feed,
-        Err(error) => {
-            return (
-                match error {
-                    FeedError::TokenRequired => StatusCode::FORBIDDEN,
-                    _ => StatusCode::BAD_REQUEST,
-                },
-                Json(json!({ "error": error.code(), "required": DEVICE_TOKEN_HEADER })),
-            )
-                .into_response();
-        }
+        Err(error) => return feed_refusal(error),
     };
 
     // One device screencast for every viewer: the hub fans one upstream feed out to N subscribers.
@@ -762,37 +836,104 @@ mod tests {
         );
     }
 
+    fn configured_feed() -> FrameFeedSettings {
+        FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
+            Some("server-token".to_owned()),
+        )
+    }
+
     #[test]
-    fn upstream_credentials_fail_closed() {
-        let headers = HeaderMap::new();
-        let params = FrameParams {
-            upstream: Some("ws://127.0.0.1:1/ops/frames".to_owned()),
-            ..FrameParams::default()
-        };
-        // No header and no env token: the feed cannot be attached.
-        std::env::remove_var(TOKEN_ENV);
+    fn ops_client_supplied_upstream_is_refused_and_never_dialed() {
+        let settings = configured_feed();
+        // Both a foreign URL and a repeat of the configured one are refused: the client is never
+        // the source of the upstream, even when it guesses right.
+        for requested in [
+            "ws://evil.example/ops/frames",
+            "ws://127.0.0.1:7738/ops/frames",
+            "ws://127.0.0.1:7738/ops/frames/",
+        ] {
+            let params = FrameParams {
+                upstream: Some(requested.to_owned()),
+                ..FrameParams::default()
+            };
+            assert_eq!(
+                feed_for(&settings, &params, &HeaderMap::new()),
+                Err(FeedError::UpstreamNotAllowed),
+                "requested={requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn ops_configured_upstream_is_the_only_one_used() {
+        let settings = configured_feed();
+        assert!(settings.allows("ws://127.0.0.1:7738/ops/frames"));
+        // Exact match: another port, scheme or trailing slash is another destination.
+        assert!(!settings.allows("ws://127.0.0.1:7739/ops/frames"));
+        assert!(!settings.allows("http://127.0.0.1:7738/ops/frames"));
+        assert!(!settings.allows("ws://127.0.0.1:7738/ops/frames/"));
+        assert!(!settings.allows("wss://evil.example/ops/frames"));
+
         assert_eq!(
-            FeedConfig::from_params(&params, &headers),
-            Err(FeedError::TokenRequired)
-        );
-        let mut with_token = headers.clone();
-        with_token.insert(
-            DEVICE_TOKEN_HEADER,
-            "device-token".parse().expect("a valid header value"),
-        );
-        assert_eq!(
-            FeedConfig::from_params(&params, &with_token),
+            feed_for(&settings, &FrameParams::default(), &HeaderMap::new()),
             Ok(FeedConfig {
-                url: params.upstream.clone().unwrap(),
-                token: "device-token".to_owned(),
+                url: "ws://127.0.0.1:7738/ops/frames".to_owned(),
+                token: "server-token".to_owned(),
             })
         );
-        // A viewer with no upstream at all cannot be served live frames.
-        std::env::remove_var(UPSTREAM_ENV);
+        // A console with no upstream (or no token) relays nothing; it never falls back.
         assert_eq!(
-            FeedConfig::from_params(&FrameParams::default(), &with_token),
+            feed_for(
+                &FrameFeedSettings::default(),
+                &FrameParams::default(),
+                &HeaderMap::new()
+            ),
             Err(FeedError::UpstreamRequired)
         );
+        assert_eq!(
+            FrameFeedSettings::new(Some("ws://127.0.0.1:7738/ops/frames".to_owned()), None)
+                .resolve(),
+            Err(FeedError::TokenRequired)
+        );
+        // An upstream that is not dialable is not in the allowlist either.
+        assert_eq!(
+            FrameFeedSettings::new(Some("not-a-url".to_owned()), Some("t".to_owned())).resolve(),
+            Err(FeedError::UpstreamNotAllowed)
+        );
+    }
+
+    #[test]
+    fn ops_device_token_is_never_taken_from_the_client() {
+        let settings = configured_feed();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            DEVICE_TOKEN_HEADER,
+            "client-token".parse().expect("a valid header value"),
+        );
+        assert_eq!(
+            feed_for(&settings, &FrameParams::default(), &headers),
+            Err(FeedError::ClientToken)
+        );
+        // Repeating the configured value does not help: the header itself is refused.
+        headers.insert(
+            DEVICE_TOKEN_HEADER,
+            "server-token".parse().expect("a valid header value"),
+        );
+        assert_eq!(
+            feed_for(&settings, &FrameParams::default(), &headers),
+            Err(FeedError::ClientToken)
+        );
+        // The resolved feed always carries the server's token, never a request value.
+        assert_eq!(
+            settings.resolve().expect("a configured feed").token,
+            "server-token"
+        );
+        assert_eq!(
+            FeedError::ClientToken.code(),
+            "device_token_not_client_supplied"
+        );
+        assert_eq!(FeedError::UpstreamNotAllowed.code(), "upstream_not_allowed");
     }
 
     #[test]

@@ -214,6 +214,8 @@ impl Fixture {
             access: None,
             trusted_proxy: None,
             mesh_broker: None,
+            ops_frame_upstream: None,
+            ops_device_token_file: None,
         };
         let mut config = config;
         if access {

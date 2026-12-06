@@ -36,7 +36,9 @@ use crate::auth::{
 };
 use crate::channels::{Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied};
 use crate::codes::{ConsumeError, EnrollmentCodes, IssueError};
-use crate::config::{load_grant_key, load_operator_token, Config, StartupError};
+use crate::config::{
+    load_grant_key, load_operator_token, load_ops_device_token, Config, StartupError,
+};
 use crate::connections;
 use crate::denials::Denials;
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
@@ -176,6 +178,9 @@ struct Inner {
     /// The ops namespace's rollout mode and bounded event buffer. `off` is the default, so adding
     /// this field changes no legacy route's answer; the buffer is memory-only and forgotten on restart.
     ops: ops::OpsHub,
+    /// Where the frame relay may dial and with which device token. Both come from startup
+    /// configuration only; a request can neither read nor replace them.
+    ops_frames: ops::frames::FrameFeedSettings,
 }
 
 /// The page role's reads, over the control role's own handles.
@@ -322,6 +327,13 @@ impl Console {
                 mesh_broker: config.mesh_broker.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops::OpsMode::from_env()),
+                ops_frames: ops::frames::FrameFeedSettings::new(
+                    config.ops_frame_upstream.clone(),
+                    match &config.ops_device_token_file {
+                        Some(path) => Some(load_ops_device_token(path)?),
+                        None => None,
+                    },
+                ),
                 access: match &config.access {
                     Some(access) => Some(
                         crate::access::Access::from_jwks_file(
@@ -9315,6 +9327,8 @@ mod ops_http_tests {
             access: None,
             trusted_proxy: None,
             mesh_broker: None,
+            ops_frame_upstream: None,
+            ops_device_token_file: None,
             version: "m0-t4-test".to_owned(),
         };
         Console::load_with_clock(&config, || 1_000).unwrap()
