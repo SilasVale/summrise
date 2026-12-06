@@ -110,6 +110,7 @@ pub(crate) async fn answer(
     viewer: &Viewer,
     params: &TakeoverParams,
     trace: &str,
+    known_target: bool,
 ) -> Response {
     let target = params.target.as_deref().filter(|value| {
         !value.is_empty() && value.len() <= MAX_TARGET_LEN && !value.chars().any(char::is_control)
@@ -125,6 +126,10 @@ pub(crate) async fn answer(
         Some(Denial::NoConfirm)
     } else if target.is_none() || lease_ms.is_none() {
         Some(Denial::Invalid("invalid_takeover"))
+    } else if !known_target {
+        // A well-formed id that names no registered device is refused here, before it can be
+        // written into the audit file as a fact about a device that does not exist.
+        Some(Denial::Invalid("unknown_target"))
     } else {
         None
     };
@@ -188,13 +193,30 @@ pub(crate) async fn handle(
     let Some(params) = parse_body(&body) else {
         return refusal(&app.audit, now_ms, Denial::Invalid("invalid_body")).await;
     };
+    // `target` is a device id, so it must name a device this console knows. A poisoned registry
+    // admits nothing: an unknown target is a refusal, never an unchecked audit row.
+    let known_target = params.target.as_deref().is_some_and(|target| {
+        app.devices
+            .lock()
+            .map(|devices| devices.contains(target))
+            .unwrap_or(false)
+    });
     // A fresh correlation id per request: the receipt's `trace` points at one real audit line,
     // even when the console clock is fixed or two operators take over in the same millisecond.
     let trace = format!(
         "ops-takeover-{}",
         crate::hex::encode(&crate::auth::random_32())
     );
-    answer(&app.audit, now_ms, app.ops.mode, &viewer, &params, &trace).await
+    answer(
+        &app.audit,
+        now_ms,
+        app.ops.mode,
+        &viewer,
+        &params,
+        &trace,
+        known_target,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -232,6 +254,7 @@ mod tests {
             &operator(),
             &params(Some(true)),
             "ops-takeover-shape",
+            true,
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -282,6 +305,7 @@ mod tests {
             &operator(),
             &params(Some(true)),
             "ops-takeover-1",
+            true,
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -293,6 +317,10 @@ mod tests {
         assert_eq!(
             value["device_ack"], "pending",
             "no device proof is invented"
+        );
+        assert_eq!(
+            value["ownership"], "requested",
+            "D7: the lease is recorded as a request, never as granted ownership"
         );
         assert!(
             value.get("applied").is_none(),
@@ -322,6 +350,7 @@ mod tests {
                 &operator(),
                 &params(confirm),
                 "ops-takeover-unconfirmed",
+                true,
             )
             .await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -340,6 +369,7 @@ mod tests {
             &reader,
             &params(Some(true)),
             "ops-takeover-nogran",
+            true,
         )
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -367,6 +397,7 @@ mod tests {
                 &operator(),
                 &params(Some(true)),
                 "ops-takeover-off",
+                true,
             )
             .await;
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -410,11 +441,69 @@ mod tests {
                 &operator(),
                 &bad,
                 "ops-takeover-bad",
+                true,
             )
             .await;
             assert!(response.status().is_client_error());
             let value = body(response).await;
             assert!(value.get("receipt").is_none(), "{bad:?}");
+        }
+    }
+
+    /// D8: a well-formed target that names no registered device is a 4xx refusal, not a 500 and
+    /// not an audit row about a device that does not exist.
+    #[tokio::test]
+    async fn takeover_refuses_a_target_that_is_not_a_registered_device() {
+        let (audit, _dir) = fixture();
+        let response = answer(
+            &audit,
+            1_000,
+            OpsMode::Local,
+            &operator(),
+            &params(Some(true)),
+            "ops-takeover-unknown",
+            false,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let value = body(response).await;
+        assert_eq!(value["error"], "invalid_takeover");
+        assert!(value.get("receipt").is_none());
+        let lines = audit.newest(10).await;
+        assert!(
+            lines.iter().any(|line| {
+                line["kind"] == "ops_takeover_denied" && line["detail"] == "unknown_target"
+            }),
+            "the refusal is audited with its reason: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| line["kind"] != "ops_takeover"),
+            "no takeover row is written for a device that does not exist"
+        );
+    }
+
+    /// D7: `lease_ms` is a bounded, echoed request field, not a lease. Nothing tracks ownership,
+    /// expiry or conflicts, so a second takeover of the same target is accepted too. This test
+    /// documents the O1 limitation; real lease enforcement belongs to the relay stage.
+    #[tokio::test]
+    async fn the_lease_is_recorded_as_a_request_and_not_enforced() {
+        let (audit, _dir) = fixture();
+        for trace in ["ops-takeover-first", "ops-takeover-second"] {
+            let response = answer(
+                &audit,
+                1_000,
+                OpsMode::Local,
+                &operator(),
+                &params(Some(true)),
+                trace,
+                true,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let value = body(response).await;
+            assert_eq!(value["lease_ms"].as_u64(), Some(30_000));
+            assert_eq!(value["ownership"], "requested");
+            assert_eq!(value["device_ack"], "pending");
         }
     }
 }

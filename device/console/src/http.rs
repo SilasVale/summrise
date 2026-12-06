@@ -9579,6 +9579,13 @@ mod ops_http_tests {
             .expect("the test owns the only console handle")
             .ops
             .mode = ops::OpsMode::Local;
+        // A takeover target is a device id, so the registry must know it. A real Ed25519 keypair
+        // gives a self-certifying id; the channel token hash is irrelevant to this test.
+        let key = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
+        let device_id = crate::hex::encode(&key.verifying_key().to_bytes());
+        lock(&console.inner.devices)
+            .register(&device_id, &device_id, None, &[3u8; 32], 1_000)
+            .expect("the test device registers");
         {
             let mut buffer = console.inner.ops.buffer.lock().unwrap();
             buffer.push(&json!({
@@ -9624,10 +9631,11 @@ mod ops_http_tests {
             }
             builder.body(Body::from(payload.to_owned())).unwrap()
         };
-        let confirmed = r#"{"target":"dev-a","lease_ms":30000,"confirm":true}"#;
+        let confirmed = format!(r#"{{"target":"{device_id}","lease_ms":30000,"confirm":true}}"#);
+        let unconfirmed_payload = format!(r#"{{"target":"{device_id}","lease_ms":30000}}"#);
         let anonymous = router
             .clone()
-            .oneshot(takeover(false, confirmed))
+            .oneshot(takeover(false, &confirmed))
             .await
             .unwrap();
         assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
@@ -9635,7 +9643,7 @@ mod ops_http_tests {
 
         let unconfirmed = router
             .clone()
-            .oneshot(takeover(true, r#"{"target":"dev-a","lease_ms":30000}"#))
+            .oneshot(takeover(true, &unconfirmed_payload))
             .await
             .unwrap();
         assert_eq!(unconfirmed.status(), StatusCode::FORBIDDEN);
@@ -9643,13 +9651,32 @@ mod ops_http_tests {
 
         let granted = router
             .clone()
-            .oneshot(takeover(true, confirmed))
+            .oneshot(takeover(true, &confirmed))
             .await
             .unwrap();
         assert_eq!(granted.status(), StatusCode::OK);
         let granted = body(granted).await;
         assert_eq!(granted["receipt"]["recorded"]["kind"], "ops_takeover");
-        assert_eq!(granted["receipt"]["recorded"]["device_id"], "dev-a");
+        assert_eq!(
+            granted["receipt"]["recorded"]["device_id"].as_str(),
+            Some(device_id.as_str())
+        );
         assert_eq!(granted["device_ack"], "pending");
+
+        // D8: a well-formed target that names no registered device is a 4xx refusal, never a 500.
+        let unknown = router
+            .clone()
+            .oneshot(takeover(
+                true,
+                r#"{"target":"not-a-registered-device","lease_ms":30000,"confirm":true}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            unknown.status(),
+            StatusCode::FORBIDDEN,
+            "an unknown target is refused with a 4xx"
+        );
+        assert_eq!(body(unknown).await["error"], "invalid_takeover");
     }
 }
