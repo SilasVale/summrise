@@ -9,6 +9,7 @@
 
 #![cfg(unix)]
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -29,9 +30,18 @@ use serde_json::{json, Value};
 
 /// How long a freshly spawned device may take to answer `/api/health`.
 const START_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a graceful SIGTERM exit may take. The production drain uses one 2 s deadline; the
-/// extra window covers browser teardown and OS scheduling, never an unbounded wait.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The floor of the exit budget. The production teardown is itself bounded (one 2 s worker drain
+/// and one 2 s browser close), but the host's durable writes and scheduler are not: on a loaded
+/// host the SIGTERM-to-exit window measured 18-26 s, well past the old fixed 10 s budget that CI
+/// failed on. The floor keeps more than twice the worst observed window.
+const EXIT_TIMEOUT_FLOOR: Duration = Duration::from_secs(60);
+/// The ceiling of the exit budget: a device that really does not exit still fails the test within
+/// this bound, so the wait is never unbounded.
+const EXIT_TIMEOUT_CEILING: Duration = Duration::from_secs(120);
+/// Teardown repeats the work startup already paid for (process teardown, durable writes,
+/// scheduling), so the budget scales with how long this host needed to bring the same binary up:
+/// a host twice as slow as the worst observed one gets twice the floor.
+const EXIT_TIMEOUT_PER_STARTUP: u32 = 4;
 /// The production registry cap. It is not configurable from the wire, so the worker-limit witness
 /// pins this many long-lived `wait: false` runs before attempting a refusal.
 const MAX_WORKERS: usize = 64;
@@ -113,6 +123,7 @@ impl Fixture {
         let stderr =
             File::create(logs.join(format!("{label}.err"))).expect("the stderr log is created");
         let port = free_port();
+        let started_at = Instant::now();
         let child = Command::new(env!("CARGO_BIN_EXE_summrise-device"))
             .arg("--install")
             .arg(&install)
@@ -130,6 +141,8 @@ impl Fixture {
             child,
             port,
             stderr_path: logs.join(format!("{label}.err")),
+            started_at,
+            startup: Cell::new(Duration::ZERO),
         }
     }
 
@@ -150,6 +163,7 @@ impl Fixture {
         let stderr =
             File::create(logs.join(format!("{label}.err"))).expect("the stderr log is created");
         let port = free_port();
+        let started_at = Instant::now();
         let child = Command::new(env!("CARGO_BIN_EXE_summrise-device"))
             .arg("--install")
             .arg(&install)
@@ -174,6 +188,8 @@ impl Fixture {
             child,
             port,
             stderr_path: logs.join(format!("{label}.err")),
+            started_at,
+            startup: Cell::new(Duration::ZERO),
         }
     }
 }
@@ -184,6 +200,8 @@ struct Device {
     child: Child,
     port: u16,
     stderr_path: PathBuf,
+    started_at: Instant,
+    startup: Cell<Duration>,
 }
 
 impl Device {
@@ -203,7 +221,13 @@ impl Device {
             match http.get(self.url("/api/health")).send().await {
                 Ok(response) if response.status().is_success() => match response.text().await {
                     Ok(body) => match serde_json::from_str::<Value>(&body) {
-                        Ok(health) if health["status"] == "ok" => return,
+                        Ok(health) if health["status"] == "ok" => {
+                            // The one measurement the exit budget scales from: this host's pace
+                            // to bring the same binary up, taken before any test-specific wait
+                            // can inflate it.
+                            self.startup.set(self.started_at.elapsed());
+                            return;
+                        }
                         Ok(_) => last = format!("health is not ok yet: {body}"),
                         Err(error) => last = format!("health is not JSON ({error}): {body}"),
                     },
@@ -240,9 +264,17 @@ impl Device {
             .unwrap_or_else(|error| panic!("cannot SIGTERM the device: {error}"));
     }
 
+    /// The exit budget for this device: the host's own measured startup pace, scaled, floored and
+    /// capped. Only the budget is adaptive; the wait below still polls to it.
+    fn exit_timeout(&self) -> Duration {
+        (self.startup.get() * EXIT_TIMEOUT_PER_STARTUP)
+            .clamp(EXIT_TIMEOUT_FLOOR, EXIT_TIMEOUT_CEILING)
+    }
+
     /// Bounded, explicit exit wait. A timeout is a test failure, never a pass.
     fn wait_exit(&mut self) -> std::process::ExitStatus {
-        let deadline = Instant::now() + EXIT_TIMEOUT;
+        let timeout = self.exit_timeout();
+        let deadline = Instant::now() + timeout;
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => return status,
@@ -254,7 +286,7 @@ impl Device {
                 let _ = self.child.wait();
                 panic!(
                     "the device did not exit within {}s\n--- device stderr ---\n{}",
-                    EXIT_TIMEOUT.as_secs(),
+                    timeout.as_secs(),
                     self.stderr_text()
                 );
             }
@@ -266,7 +298,7 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         let _ = kill(Pid::from_raw(self.child.id() as i32), Signal::SIGTERM);
-        let deadline = Instant::now() + EXIT_TIMEOUT;
+        let deadline = Instant::now() + self.exit_timeout();
         while Instant::now() < deadline {
             match self.child.try_wait() {
                 Ok(Some(_)) => return,
