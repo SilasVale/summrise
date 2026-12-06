@@ -7,7 +7,8 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "test": "vitest run",
+    "test": "node scripts/test-guard.mjs",
+    "test:vitest": "vitest run",
     "typecheck": "tsc --noEmit",
     "gate:browser": "node scripts/browser-gate.mjs",
     "gate:motion": "node scripts/motion-gate.mjs"
