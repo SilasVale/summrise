@@ -21,7 +21,7 @@ describe("flag-gated live ops workspace", () => {
   it("mounts the viewport and the confirm takeover on local", () => {
     setOpsStream("local");
     const api = vi.fn().mockResolvedValue(answer);
-    const { container } = render(<OpsWorkspace machine="m" wired takeoverApi={api} />);
+    const { container } = render(<OpsWorkspace machine="m" deviceId="dev-a" wired takeoverApi={api} />);
     expect(container.querySelector("[data-viewport-state]")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Take over browser" })).toBeTruthy();
     expect(container.querySelector("img")).toBeNull();
@@ -51,12 +51,12 @@ describe("flag-gated live ops workspace", () => {
   it("shows only a real receipt from the injected API after two deliberate steps", async () => {
     setOpsStream("local");
     const api = vi.fn().mockResolvedValue(answer);
-    const { container } = render(<OpsWorkspace machine="m" wired takeoverApi={api} />);
+    const { container } = render(<OpsWorkspace machine="m" deviceId="dev-a" wired takeoverApi={api} />);
     fireEvent.click(screen.getByRole("button", { name: "Take over browser" }));
     expect(api).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("checkbox", { name: /confirm/i }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm takeover" }));
-    expect(api).toHaveBeenCalledWith(expect.objectContaining({ target: "m" } as Partial<OpsTakeoverRequest>));
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ target: "dev-a", lease_ms: 30_000 } as Partial<OpsTakeoverRequest>));
     await waitFor(() => expect(screen.getByText(/ops-takeover-live/)).toBeTruthy());
     expect(container.querySelector('[data-controlled="true"]')).toBeNull();
   });

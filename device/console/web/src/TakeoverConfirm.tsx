@@ -25,7 +25,10 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
   const [error, setError] = useState<string>();
   const request: OpsTakeoverRequest = {
     target,
-    ...(leaseMs === undefined ? {} : { lease_ms: leaseMs })
+    // The lease is part of the request, not just the caption: L2's `/ops/takeover` answers 403
+    // `invalid_takeover` when it is missing, so omitting it would make every takeover fail while
+    // the card still promises "Lease 30_000 ms".
+    lease_ms: leaseMs ?? 30_000
   };
 
   const send = async () => {

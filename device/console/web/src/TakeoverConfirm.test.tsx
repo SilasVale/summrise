@@ -38,7 +38,7 @@ describe("live takeover confirmation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Take over browser" }));
     fireEvent.click(screen.getByRole("checkbox", { name: /confirm/i }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm takeover" }));
-    expect(api).toHaveBeenCalledWith({ target: "dev-a" });
+    expect(api).toHaveBeenCalledWith({ target: "dev-a", lease_ms: 30_000 });
     expect(screen.getByRole("status")).toHaveTextContent(/receipt pending/i);
     await waitFor(() => expect(screen.getByText(/ops-takeover-1/)).toBeTruthy());
     expect(container.querySelector('[data-controlled="true"]')).toBeNull();
