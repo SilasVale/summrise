@@ -67,6 +67,23 @@
       "console_accepts": true,
       "last_outage": { "away_ms": 2592000000, "back_at_ms": 1794133200000, "source": "device" },
       "note": "upper boundary is inclusive; no positive assertion existed in L2 (review finding 3)"
+    },
+    "both_sources": {
+      "channel_gap_ms": 2460000,
+      "console_gap_ms": 300000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 300000, "back_at_ms": 1794133200000, "source": "console" },
+      "web_text": "back after 5 m",
+      "web_attribute": "console"
+    },
+    "restart_inside_gap": {
+      "channel_gap_ms": 2460000,
+      "console_restarted_at_ms": 1794132600000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "The console restarted while this machine was away, so it cannot vouch for how long it was gone.",
+      "web_attribute": "device",
+      "duration_shown": false
     }
   },
   "return_instant": {
@@ -75,8 +92,10 @@
     "web_title": "each lane derives its exact title from epoch_ms with its own formatter (web: exactMoment); the UTC ISO in parens must equal this iso"
   },
   "parity_gate": {
-    "script_in_tree": false,
-    "status": "skipped",
-    "reason": "No C6 parity script exists in-tree. The L1/L2 RED-GREEN acceptance commands and the L3 vitest suite assert the same literal values; this fixture is the shared reference those legs should read when L4 adds the browser parity leg. Recorded, not weakened."
+    "script_in_tree": true,
+    "status": "active",
+    "script": "scripts/check-c6-contract.mjs",
+    "test": "scripts/check-c6-contract.test.mjs",
+    "reason": "A dependency-free parity script now consumes this fixture in-tree: node scripts/check-c6-contract.mjs validates every case and node --test scripts/check-c6-contract.test.mjs proves each rule with a mutation."
   }
 }
