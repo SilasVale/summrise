@@ -142,7 +142,20 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   @media (max-width: 640px) {
     .statusbar { min-height: calc(112px + env(safe-area-inset-bottom, 0px)); padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
   }
+  /* The answer page of a panel form action: one card, the outcome, the way back. */
+  .topbar .brand { display: inline-flex; align-items: center; gap: var(--sp-2); color: inherit; text-decoration: none; }
+  .topbar .brand svg { width: 28px; height: 28px; flex: none; }
+  .action-page { display: flex; justify-content: center; padding: var(--sp-6) var(--sp-4); }
+  .action-page .card { width: 100%; max-width: 720px; margin: 0; }
+  .action-page h1 { margin: var(--sp-2) 0 0; font-size: var(--fs-xl); line-height: var(--lh-page); }
+  .action-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-2) var(--sp-4); margin: var(--sp-4) 0 0; }
+  .action-facts dt { color: var(--muted); }
+  .action-facts dd { margin: 0; overflow-wrap: anywhere; }
+  .action-form { display: grid; justify-items: start; gap: var(--sp-3); margin: var(--sp-4) 0 0; }
+  .action-back { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-5); }
   @media (max-width: 600px) {
+    .action-page { padding: var(--sp-4) var(--sp-3); }
+    .action-facts { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
     header.topbar { gap: var(--sp-2); padding: var(--sp-3) var(--device-gutter); }
     .device-nav { margin-left: auto; }
     .copy-tools { width: 100%; }
@@ -4868,14 +4881,103 @@ mod final_view_tests {
     }
 }
 
+/// A standalone answer page for a panel form action.
+///
+/// A form action is a browser navigation, so its answer is a page, not a JSON body: what
+/// happened, the facts that matter, an optional next step and the way back to the panel. It
+/// reuses the panel's document shell and style sheet so it reads as the same application.
+pub(crate) fn action_page(
+    title: &str,
+    heading: &str,
+    message: &str,
+    next: Option<&str>,
+    facts: &[(&str, String)],
+    form: Option<Markup>,
+    back_links: &[(&str, &str)],
+) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (title) }
+                style { (PreEscaped(style_sheet())) }
+            }
+            body class="app local-workspace" {
+                header class="topbar" {
+                    a class="brand" href="/panel" {
+                        (PreEscaped(BRAND_MARK))
+                        span class="brand-name" { "Summrise" }
+                    }
+                }
+                main id="content" tabindex="-1" class="action-page" {
+                    section class="card" {
+                        div class="card-body" {
+                            p class="eyebrow" { "This machine" }
+                            h1 { (heading) }
+                            p class="lede" { (message) }
+                            @if let Some(next) = next {
+                                p class="hint" { (next) }
+                            }
+                            @if !facts.is_empty() {
+                                dl class="action-facts" {
+                                    @for (name, value) in facts {
+                                        dt { (name) }
+                                        dd { (value) }
+                                    }
+                                }
+                            }
+                            @if let Some(form) = form {
+                                (form)
+                            }
+                            nav class="action-back" aria-label="Back to the panel" {
+                                @for (href, label) in back_links {
+                                    a class="button" href=(href) { (label) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The confirmation form: the same abort endpoint with the explicit yes, so the first press can
+/// only ask and the second press is the one that ends the record.
+pub(crate) fn abort_confirm_form(id: &str, panel_token: &str) -> Markup {
+    html! {
+        form class="action-form" method="post" action=(format!("/api/panel/txns/{id}/abort")) {
+            input type="hidden" name="panel_token" value=(panel_token);
+            input type="hidden" name="confirm" value="yes";
+            button type="submit" class="button danger" { "Abort transaction" }
+        }
+    }
+}
+
+/// The answer page of a failed "Check for updates now": the reason, what the operator can do next,
+/// and the way back to the Updates card.
+pub(crate) fn update_error_page(reason: &str) -> Markup {
+    action_page(
+        "Summrise — update check",
+        "The update check did not start",
+        reason,
+        Some("The scheduled checks still run. Retry from Updates, or check the update source in Machine details."),
+        &[],
+        None,
+        &[("/panel#updates", "Back to Updates"), ("/panel", "Open the panel")],
+    )
+}
+
 // Legacy Activity ledger fixtures: kept only for the gated renderer tests.
 /// The shared Owner recovery form for the Activity ledger. A transaction is a
 /// record, not an atomic operation: the button ends the record; it does not roll work back.
 ///
-/// The form is one native POST — no confirmation dialog, so the Owner's one action stays one
-/// action and keeps working without JavaScript. Its destructive weight is carried by the surface's
-/// `.txn-abort` styling, and the consequence sentence is bound to the button so a screen reader
-/// announces what the action ends before it is pressed.
+/// The form is one native POST and works without JavaScript: the endpoint answers a confirmation
+/// page first, and only its explicit yes ends the record. Its destructive weight is carried by the
+/// surface's `.txn-abort` styling, and the consequence sentence is bound to the button so a screen
+/// reader announces what the action ends before it is pressed.
 #[cfg(test)]
 pub(crate) fn txn_abort_form(id: &str, panel_token: &str) -> Markup {
     let hint_id = format!("txn-abort-hint-{id}");
