@@ -65,6 +65,18 @@ pub const OPS_VIEW_FLAG: &str = "--ops-view";
 
 /// Whether an authenticated operator may take over a device from `/ops`. Off by default.
 pub const OPS_TAKEOVER_FLAG: &str = "--ops-takeover";
+/// The flag naming the one upstream the frame relay may dial.
+///
+/// Optional. Without it the console relays no frames: the `/ops/frames` WebSocket upgrade fails
+/// closed instead of dialing something a request named. The value is a `ws://` or `wss://` URL and is
+/// the allowlist: nothing a client sends can replace it.
+pub const OPS_FRAME_UPSTREAM_FLAG: &str = "--ops-frame-upstream";
+
+/// The flag naming the private file holding the device capability token for that upstream.
+///
+/// Required with [`OPS_FRAME_UPSTREAM_FLAG`] and meaningless without it. A file rather than a value
+/// because it is a credential: command lines are visible to every process on the host.
+pub const OPS_DEVICE_TOKEN_FLAG: &str = "--ops-device-token-file";
 
 /// The port the console serves on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 18_082;
@@ -99,6 +111,15 @@ pub struct Config {
     pub mesh_broker: Option<String>,
     /// What an authenticated operator may do in `/ops`. A request header never widens it.
     pub ops_policy: OpsPolicy,
+    /// The one upstream the frame relay may dial, validated at startup.
+    ///
+    /// `None` means the console relays no frames. This is the only URL the feed can ever dial; a
+    /// request naming another (or even this one) is refused, never used.
+    pub ops_frame_upstream: Option<String>,
+    /// The private file holding the device capability token for that upstream.
+    ///
+    /// Set exactly when [`Config::ops_frame_upstream`] is; read once at startup and never echoed.
+    pub ops_device_token_file: Option<PathBuf>,
     /// The build label this console reports on `/health`.
     ///
     /// A console is deployed by replacing a binary, so "which build is running?" used to be
@@ -204,6 +225,8 @@ impl Config {
         let mut trusted_proxy = None;
         let mut ops_view = None;
         let mut ops_takeover = None;
+        let mut ops_frame_upstream = None;
+        let mut ops_device_token_file = None;
 
         let mut arguments = args.into_iter();
         while let Some(argument) = arguments.next() {
@@ -232,6 +255,16 @@ impl Config {
                 Flag::MeshBroker => mesh_broker = Some(value.to_string_lossy().into_owned()),
                 Flag::OpsView => ops_view = Some(parse_switch(OPS_VIEW_FLAG, &value)?),
                 Flag::OpsTakeover => ops_takeover = Some(parse_switch(OPS_TAKEOVER_FLAG, &value)?),
+                Flag::OpsFrameUpstream => {
+                    let text = value.to_string_lossy().into_owned();
+                    ops_frame_upstream =
+                        Some(validate_frame_upstream(&text).map_err(|_| ConfigError::Invalid {
+                            option: OPS_FRAME_UPSTREAM_FLAG,
+                            value: text,
+                            expected: "a ws:// or wss:// URL with a host, such as ws://127.0.0.1:7738/ops/frames",
+                        })?);
+                }
+                Flag::OpsDeviceToken => ops_device_token_file = Some(PathBuf::from(value)),
                 Flag::TrustedProxy => {
                     let text = value.to_string_lossy();
                     let address = text.parse::<IpAddr>().map_err(|_| ConfigError::Invalid {
@@ -259,6 +292,15 @@ impl Config {
                     })?);
                 }
             }
+        }
+
+        // A half-configured frame relay is a startup error, not a runtime surprise: an upstream
+        // without its credential can never attach, and a credential without an upstream is a
+        // secret the operator thinks is in use when it is not.
+        match (&ops_frame_upstream, &ops_device_token_file) {
+            (Some(_), None) => return Err(ConfigError::Missing(OPS_DEVICE_TOKEN_FLAG)),
+            (None, Some(_)) => return Err(ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)),
+            _ => {}
         }
 
         Ok(Config {
@@ -289,6 +331,8 @@ impl Config {
                 },
                 None => None,
             },
+            ops_frame_upstream,
+            ops_device_token_file,
             access: match (access_jwks, access_aud, access_iss) {
                 (None, None, None) => None,
                 (Some(jwks), Some(audience), Some(issuer)) => Some(AccessConfig {
@@ -318,6 +362,8 @@ enum Flag {
     TrustedProxy,
     OpsView,
     OpsTakeover,
+    OpsFrameUpstream,
+    OpsDeviceToken,
 }
 
 impl Flag {
@@ -336,6 +382,8 @@ impl Flag {
             TRUSTED_PROXY_FLAG => Some(Flag::TrustedProxy),
             OPS_VIEW_FLAG => Some(Flag::OpsView),
             OPS_TAKEOVER_FLAG => Some(Flag::OpsTakeover),
+            OPS_FRAME_UPSTREAM_FLAG => Some(Flag::OpsFrameUpstream),
+            OPS_DEVICE_TOKEN_FLAG => Some(Flag::OpsDeviceToken),
             _ => None,
         }
     }
@@ -355,6 +403,8 @@ impl Flag {
             Flag::TrustedProxy => TRUSTED_PROXY_FLAG,
             Flag::OpsView => OPS_VIEW_FLAG,
             Flag::OpsTakeover => OPS_TAKEOVER_FLAG,
+            Flag::OpsFrameUpstream => OPS_FRAME_UPSTREAM_FLAG,
+            Flag::OpsDeviceToken => OPS_DEVICE_TOKEN_FLAG,
         }
     }
 }
@@ -370,6 +420,29 @@ fn parse_switch(option: &'static str, value: &std::ffi::OsStr) -> Result<bool, C
             expected: "on or off",
         }),
     }
+}
+
+/// Validate a frame upstream: a WebSocket URL with a host and no userinfo.
+///
+/// The relay dials this one URL for the process's lifetime, so a typo must be a startup error rather
+/// than a feed that silently never connects. `ws`/`wss` only: the frame hop is a WebSocket, and an
+/// `http` URL here would be a different kind of request than the handshake this code performs.
+fn validate_frame_upstream(value: &str) -> Result<String, ()> {
+    if !(value.starts_with("ws://") || value.starts_with("wss://")) {
+        return Err(());
+    }
+    let authority = value
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+        .unwrap_or_default();
+    // A host is required, and userinfo is a credential in a URL that ends up in logs.
+    if authority.is_empty() || authority.contains('@') {
+        return Err(());
+    }
+    value
+        .parse::<axum::http::Uri>()
+        .map(|_| value.to_owned())
+        .map_err(|_| ())
 }
 
 /// Why the service could not start.
@@ -486,6 +559,33 @@ pub(crate) fn load_grant_key(path: &Path) -> Result<SigningKey, StartupError> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
+/// Read the device capability token sent on the frame upstream's handshake.
+///
+/// The file must be private like the other secrets: whoever can read it can watch the device's
+/// screen, so a group- or world-readable copy is refused rather than quietly used.
+pub(crate) fn load_ops_device_token(path: &Path) -> Result<String, StartupError> {
+    check_private_file(OPS_DEVICE_TOKEN_FLAG, path)?;
+    let bytes = fs::read(path).map_err(|source| StartupError::Unreadable {
+        flag: OPS_DEVICE_TOKEN_FLAG,
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| StartupError::BadSecret {
+        flag: OPS_DEVICE_TOKEN_FLAG,
+        path: path.to_path_buf(),
+        expected: "a text token the WebSocket handshake can carry",
+    })?;
+    let token = text.trim();
+    if token.is_empty() || axum::http::HeaderValue::from_str(token).is_err() {
+        return Err(StartupError::BadSecret {
+            flag: OPS_DEVICE_TOKEN_FLAG,
+            path: path.to_path_buf(),
+            expected: "a non-empty token the WebSocket handshake can carry",
+        });
+    }
+    Ok(token.to_owned())
+}
+
 fn parse_secret(flag: &'static str, path: &Path) -> Result<[u8; 32], StartupError> {
     let bytes = fs::read(path).map_err(|source| StartupError::Unreadable {
         flag,
@@ -583,6 +683,112 @@ mod tests {
             ),
             "a broker the lookup cannot speak must fail at startup"
         );
+    }
+
+    #[test]
+    fn ops_frame_upstream_and_token_are_configured_together_and_validated() {
+        let base = [
+            OPERATOR_TOKEN_FLAG,
+            "op.token",
+            GRANT_KEY_FLAG,
+            "grant.key",
+            DATA_FLAG,
+            "data",
+        ];
+        let mut configured = base.to_vec();
+        configured.extend([
+            OPS_FRAME_UPSTREAM_FLAG,
+            "ws://127.0.0.1:7738/ops/frames",
+            OPS_DEVICE_TOKEN_FLAG,
+            "device.token",
+        ]);
+        let config = Config::parse(args(&configured)).expect("a ws origin is accepted");
+        assert_eq!(
+            config.ops_frame_upstream.as_deref(),
+            Some("ws://127.0.0.1:7738/ops/frames")
+        );
+        assert_eq!(
+            config.ops_device_token_file,
+            Some(PathBuf::from("device.token"))
+        );
+
+        // Anything the relay cannot dial as a WebSocket is refused at startup.
+        for bad in [
+            "http://127.0.0.1:7738/ops/frames",
+            "ws://",
+            "ws:///ops/frames",
+            "ws://user:pass@127.0.0.1:7738/ops/frames",
+            "not a url",
+        ] {
+            let mut arguments = base.to_vec();
+            arguments.extend([OPS_FRAME_UPSTREAM_FLAG, bad, OPS_DEVICE_TOKEN_FLAG, "t"]);
+            assert!(
+                matches!(
+                    Config::parse(args(&arguments)),
+                    Err(ConfigError::Invalid {
+                        option: OPS_FRAME_UPSTREAM_FLAG,
+                        ..
+                    })
+                ),
+                "upstream={bad}"
+            );
+        }
+
+        // Half a configuration is a named missing flag, never a silent no-op.
+        let mut upstream_only = base.to_vec();
+        upstream_only.extend([OPS_FRAME_UPSTREAM_FLAG, "ws://127.0.0.1:7738/ops/frames"]);
+        assert_eq!(
+            Config::parse(args(&upstream_only)).expect_err("no token file"),
+            ConfigError::Missing(OPS_DEVICE_TOKEN_FLAG)
+        );
+        let mut token_only = base.to_vec();
+        token_only.extend([OPS_DEVICE_TOKEN_FLAG, "device.token"]);
+        assert_eq!(
+            Config::parse(args(&token_only)).expect_err("no upstream"),
+            ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)
+        );
+    }
+
+    #[test]
+    fn ops_device_token_file_is_private_and_non_empty() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-frame-token-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.token");
+
+        std::fs::write(&path, "server-token\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            load_ops_device_token(&path).expect("a private token"),
+            "server-token"
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            load_ops_device_token(&path),
+            Err(StartupError::InsecurePermissions {
+                name: OPS_DEVICE_TOKEN_FLAG,
+                ..
+            })
+        ));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path, " \n").unwrap();
+        assert!(matches!(
+            load_ops_device_token(&path),
+            Err(StartupError::BadSecret {
+                flag: OPS_DEVICE_TOKEN_FLAG,
+                ..
+            })
+        ));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
