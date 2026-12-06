@@ -1,11 +1,35 @@
 {
-  "schema": "c6-recovery-gap-contract/v1",
+  "schema": "c6-contract-fixture/1",
   "purpose": "Canonical wire -> /fleet -> DOM contract for the recovery-gap disclosure. Read once by device/console/web/scripts/browser-gate.mjs; no consumer duplicates these literals.",
   "wire": {
     "key": "channel_gap_ms",
-    "last_outage_keys": ["away_ms", "back_at_ms", "source"],
-    "precedence": ["console", "device", "journal"],
-    "note": "The wire key is present only on a device status frame. The console consumes it; /fleet serves the three-key derived last_outage and never the raw field."
+    "last_outage_keys": [
+      "away_ms",
+      "back_at_ms",
+      "source"
+    ],
+    "precedence": [
+      "console pair",
+      "device gap",
+      "journal"
+    ],
+    "note": "The wire key is present only on a device status frame. The console consumes it; /fleet serves the three-key derived last_outage and never the raw field.",
+    "source_values": [
+      "console",
+      "device"
+    ],
+    "json_type": "unsigned integer (u64), milliseconds",
+    "emit_on": "the first host frame after a measured channel loss only",
+    "omit_on": [
+      "no measured loss",
+      "zero gap",
+      "every tick after the first"
+    ],
+    "invariants": [
+      "no estimate is ever fabricated",
+      "audit.jsonl row shape is unchanged",
+      "absent or unknown keys fall through to today's behavior"
+    ]
   },
   "constants": {
     "minute_ms": 60000,
@@ -13,14 +37,21 @@
     "floor_ms": 300000,
     "max_gap_ms": 2592000000,
     "over_max_gap_ms": 2592000001,
-    "u64_max_ms": 18446744073709551615,
-    "note": "L1 saturates the unsigned duration; L2 accepts only >0 and <=30 days, so u64_max is rejected at the /fleet boundary."
+    "u64_max_ms": 18446744073709552000,
+    "note": "L1 saturates the unsigned duration; L2 accepts only >0 and <=30 days, so u64_max is rejected at the /fleet boundary.",
+    "max_channel_gap_ms": 2592000000,
+    "recovery_floor_ms": 300000,
+    "over_max_channel_gap_ms": 2592000001
   },
   "cases": {
     "valid_41m": {
       "channel_gap_ms": 2460000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 2460000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "back after 41 m",
       "web_attribute": "device"
     },
@@ -29,24 +60,39 @@
       "console_accepts": true,
       "console_pair_away_ms": 300000,
       "device_gap_ms": 2460000,
-      "last_outage": { "away_ms": 300000, "back_at_ms": 1794133200000, "source": "console" },
+      "last_outage": {
+        "away_ms": 300000,
+        "back_at_ms": 1794133200000,
+        "source": "console"
+      },
       "web_text": "back after 5 m",
       "web_attribute": "console",
-      "note": "Console pair (5 m) wins over device gap (41 m); back_at is the console's join moment."
+      "note": "Console pair (5 m) wins over device gap (41 m); back_at is the console's join moment.",
+      "console_gap_ms": 300000
     },
     "restart_inside_gap": {
       "channel_gap_ms": 2460000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 2460000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "The console restarted while this machine was away, so it cannot vouch for how long it was gone.",
       "web_attribute": "device",
       "console_start_rule": "in (back_at_ms - away_ms, back_at_ms]; gate derives uptime_s from the middle of the window so ms skew cannot cross a boundary",
-      "note": "Exact restart sentence replaces the duration, but the exact ISO title and semantic source are retained."
+      "note": "Exact restart sentence replaces the duration, but the exact ISO title and semantic source are retained.",
+      "console_restarted_at_ms": 1794132600000,
+      "duration_shown": false
     },
     "floor_2m": {
       "channel_gap_ms": 120000,
-      "console_accepts": false,
-      "last_outage": { "away_ms": 120000, "back_at_ms": 1794133200000, "source": "device" },
+      "console_accepts": true,
+      "last_outage": {
+        "away_ms": 120000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "expect_last_outage_absent": false,
       "web_text": null,
       "web_attribute": null,
@@ -85,7 +131,7 @@
       "web_attribute": null
     },
     "u64_saturate": {
-      "channel_gap_ms": 18446744073709551615,
+      "channel_gap_ms": 18446744073709552000,
       "console_accepts": false,
       "last_outage": null,
       "expect_last_outage_absent": true,
@@ -93,25 +139,31 @@
       "web_attribute": null
     },
     "fractional": {
-      "channel_gap_ms": 1.5,
+      "channel_gap_ms": null,
       "console_accepts": false,
       "last_outage": null,
       "expect_last_outage_absent": true,
       "web_text": null,
-      "web_attribute": null
+      "web_attribute": null,
+      "wire_value": 1.5
     },
     "string": {
-      "channel_gap_ms": "41m",
+      "channel_gap_ms": null,
       "console_accepts": false,
       "last_outage": null,
       "expect_last_outage_absent": true,
       "web_text": null,
-      "web_attribute": null
+      "web_attribute": null,
+      "wire_value": "41m"
     },
     "exactly_30d": {
       "channel_gap_ms": 2592000000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 2592000000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 2592000000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "back after 720 h",
       "web_attribute": "device",
       "note": "Inclusive upper boundary; 30 d + 1 ms is rejected by over_30d."
@@ -119,43 +171,80 @@
     "format_5m": {
       "channel_gap_ms": 300000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 300000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 300000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "back after 5 m",
       "web_attribute": "device"
     },
     "format_41m": {
       "channel_gap_ms": 2460000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 2460000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "back after 41 m",
       "web_attribute": "device"
     },
     "format_90m": {
       "channel_gap_ms": 5400000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 5400000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 5400000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "back after 1 h 30 m",
       "web_attribute": "device"
     },
     "format_120m": {
       "channel_gap_ms": 7200000,
       "console_accepts": true,
-      "last_outage": { "away_ms": 7200000, "back_at_ms": 1794133200000, "source": "device" },
+      "last_outage": {
+        "away_ms": 7200000,
+        "back_at_ms": 1794133200000,
+        "source": "device"
+      },
       "web_text": "back after 2 h",
       "web_attribute": "device"
     }
   },
-  "invalid_case_order": ["floor_2m", "negative", "null", "zero", "over_30d", "u64_saturate", "fractional", "string"],
-  "format_case_order": ["format_5m", "format_41m", "format_90m", "format_120m"],
-  "widths": [1280, 390],
+  "invalid_case_order": [
+    "floor_2m",
+    "negative",
+    "null",
+    "zero",
+    "over_30d",
+    "u64_saturate",
+    "fractional",
+    "string"
+  ],
+  "format_case_order": [
+    "format_5m",
+    "format_41m",
+    "format_90m",
+    "format_120m"
+  ],
+  "widths": [
+    1280,
+    390
+  ],
   "return_instant": {
     "iso": "2026-11-08T10:20:00.000Z",
     "epoch_ms": 1794133200000,
-    "web_title": "2026-11-08T10:20:00.000Z",
+    "web_title": "each lane derives its exact title from epoch_ms with its own formatter (web: exactMoment); the UTC ISO in parens must equal this iso",
     "note": "title must contain this exact ISO instant; the local-time prefix of exactMoment is TZ-dependent and is not asserted."
   },
   "parity_gate": {
-    "status": "consumed",
+    "script_in_tree": true,
+    "status": "active",
+    "script": "scripts/check-c6-contract.mjs",
+    "test": "scripts/check-c6-contract.test.mjs",
+    "reason": "A dependency-free parity script now consumes this fixture in-tree: node scripts/check-c6-contract.mjs validates every case and node --test scripts/check-c6-contract.test.mjs proves each rule with a mutation.",
     "consumed_by": "device/console/web/scripts/browser-gate.mjs",
     "note": "L4 reads this fixture at the wire -> /fleet -> DOM boundary; no product source or dist change."
   }
