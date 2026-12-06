@@ -1,6 +1,6 @@
 //! The operator-action index at `<data>/audit.db`.
 //!
-//! One line per **authenticated** action: `{"ts_ms","kind","device_id?","status","detail?","tool?","token_id?","caller?"}`.
+//! One line per **authenticated** action: `{"ts_ms","kind","device_id?","status","detail?","tool?","token_id?","caller?","actor?"}`.
 //! `kind` is a closed set — `enroll`, `register`, `grant`, `token`, `token_revoke`, `auth`, `mcp`,
 //! `device` for a channel's own boundary, `poll` for a failed read the console's own poller made,
 //! and `denied` for a refusal of a request whose caller proved a credential. A successful poll is
@@ -152,6 +152,15 @@ pub(crate) struct Entry<'a> {
     /// does a line written before this field existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) trace: Option<&'a str>,
+    /// The authenticated principal the console derived for this action, when it derived one:
+    /// `session`, `access:<email>` or `proxy:<login>`.
+    ///
+    /// This is attribution from the verified credential, never from a request header or body: a
+    /// caller that names itself in `trace`, a viewer header or a payload cannot write itself here.
+    /// Absent on lines older than the field and on lines with no principal to name (the console's
+    /// own polls, a device's channel boundary, an unauthenticated refusal in the denial log).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) actor: Option<&'a str>,
 }
 
 /// One absence the audit proves: the moment the device's channel came back, and how long it was
@@ -1688,6 +1697,7 @@ mod tests {
                         trace,
                         txn: None,
                         machine_seq: None,
+                        actor: None,
                     })
                     .await
             );

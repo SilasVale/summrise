@@ -933,6 +933,7 @@ impl Inner {
                 trace: facts.trace,
                 txn: facts.txn,
                 machine_seq: facts.machine_seq,
+                actor: None,
             })
             .await;
         // A call's live event is published by the proxy, which has the call's arguments; everything
@@ -1170,6 +1171,7 @@ impl Inner {
                 trace: None,
                 txn: None,
                 machine_seq: None,
+                actor: None,
             })
             .await;
         error
@@ -1421,14 +1423,21 @@ pub(crate) struct Operator {
 }
 
 impl Operator {
-    /// The viewer id an audit line can attribute: derived from the verified principal, never from
-    /// a request header.
+    /// A bounded, server-derived label for the audit: who acted, never what the caller claimed.
+    ///
+    /// It is built from the verified identity alone (`via` and, for Access or the trusted proxy,
+    /// the identity that edge asserted), so no request header or body can choose it. The bound
+    /// keeps an overlong email or login from growing the audit line without limit.
     pub(crate) fn label(&self) -> String {
-        match (self.via, self.email.as_deref()) {
+        const MAX_CHARS: usize = 128;
+        let label = match (self.via, self.email.as_deref()) {
             ("access", Some(email)) => format!("access:{email}"),
             ("proxy", Some(login)) => format!("proxy:{login}"),
+            ("access", None) => "access".to_owned(),
+            ("proxy", None) => "proxy".to_owned(),
             _ => "session".to_owned(),
-        }
+        };
+        label.chars().take(MAX_CHARS).collect()
     }
 }
 
@@ -1793,8 +1802,10 @@ async fn page_operator_gate(
 ///
 /// A legacy path returns through `next` before a header is read or an audit line is written, so
 /// `/events` and every other existing route keep their bytes. An ops path gets a [`ops::Viewer`]
-/// inserted into its extensions; an unauthorized one gets a JSON refusal and an audit line. The
-/// heartbeat is the exception: its caller is a host with a Bearer grant, not a page session.
+/// inserted into its extensions; an unauthorized one gets a JSON refusal, recorded in the audit
+/// when it proved a credential and in the denial log when it did not. The heartbeat's caller is a
+/// host push rather than a page, but it authenticates with the same verified principal: the Bearer
+/// is checked against the console's identity, never accepted on presence alone.
 async fn ops_capability_gate(
     State(app): State<AppState>,
     request: axum::extract::Request,
@@ -1824,11 +1835,29 @@ async fn ops_capability_gate(
     let trusted_headers = app
         .trusted_proxy
         .is_some_and(|trusted| peer == Some(trusted));
-    // A host push authenticates with its Bearer grant, not with a page viewer header. The grant's
-    // scope is checked below; only its presence is read here (full verification is the M3 door).
-    let viewer = if path == "/ops/heartbeat" && has_bearer {
+    let now_ms = (app.now)();
+    // A host push authenticates with the same principal as every other ops route. Its viewer is
+    // derived from that verified identity, never from the Bearer's mere presence or a viewer
+    // header, and the heartbeat grant is the door's scope rather than a claim the client made.
+    let viewer = if path == "/ops/heartbeat" {
+        let Some(operator) = &operator else {
+            // An unauthenticated caller must never rotate the operator's audit away: these
+            // refusals live in the rate-limited denial log, not in `audit.jsonl`.
+            let (error, detail) = if has_bearer {
+                (
+                    ApiError::unauthorized().with_invalid_bearer(),
+                    "invalid heartbeat bearer",
+                )
+            } else {
+                (
+                    ApiError::unauthorized().challenging(),
+                    "missing heartbeat bearer",
+                )
+            };
+            return app.refuse_as(None, error, detail).await.into_response();
+        };
         ops::Viewer {
-            id: "host-grant".to_owned(),
+            id: operator.label(),
             grants: vec![ops::Viewer::HEARTBEAT.to_owned()],
         }
     } else if trusted_headers {
@@ -1838,10 +1867,8 @@ async fn ops_capability_gate(
     } else {
         ops::Viewer::default()
     };
-    let now_ms = (app.now)();
     // Auth precedes the flag: an anonymous caller never learns whether ops is enabled, and a
-    // client-supplied capability header is never a credential. Health is a diagnostic shape; the
-    // heartbeat keeps its own Bearer host-grant door.
+    // client-supplied capability header is never a credential. Health is a diagnostic shape.
     if path != "/ops/health" && path != "/ops/heartbeat" && operator.is_none() {
         let _ = app
             .audit
@@ -1857,6 +1884,7 @@ async fn ops_capability_gate(
                 caller: Some(audit::Caller::Client),
                 machine_seq: None,
                 trace: None,
+                actor: None,
             })
             .await;
         return (
@@ -1866,6 +1894,7 @@ async fn ops_capability_gate(
             .into_response();
     }
     // Every subscribe/resume/refusal is an audit line (backend §5). No body, id or secret is written.
+    let heartbeat_actor = (path == "/ops/heartbeat").then(|| viewer.id.clone());
     let audit_line = |status: u16, detail: Option<&'static str>| audit::Entry {
         ts_ms: now_ms,
         kind: if status < 400 {
@@ -1882,6 +1911,7 @@ async fn ops_capability_gate(
         caller: Some(audit::Caller::Client),
         machine_seq: None,
         trace: None,
+        actor: heartbeat_actor.as_deref(),
     };
     match ops::capability::authorize(&viewer, &path, app.ops.mode, has_bearer) {
         Ok(()) => {
@@ -9817,5 +9847,82 @@ mod ops_http_tests {
             .as_array()
             .unwrap()
             .contains(&json!("ops:takeover")));
+    }
+
+    /// One of the console's records, oldest first: the read the integration tests make of
+    /// `audit.db`, available here because the record crate is a regular dependency.
+    fn record_lines(console: &Console, stem: &str) -> Vec<Value> {
+        let path = console.inner.data.join(format!("{stem}.db"));
+        if !path.exists() {
+            return Vec::new();
+        }
+        let record =
+            summrise_record::Record::open_file(&path, u64::MAX).expect("the console record opens");
+        record
+            .read_from(0)
+            .expect("the record is readable")
+            .iter()
+            .map(|row| serde_json::from_str(&row.json).expect("a row is JSON"))
+            .collect()
+    }
+
+    /// The heartbeat is a host push, not an anonymous one: its Bearer must verify as a principal,
+    /// the audit attributes the row to that principal, and the client's `trace` is not an identity.
+    #[tokio::test]
+    async fn heartbeat_requires_a_verified_principal_and_audits_the_derived_actor() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let payload = r#"{"step":7,"host":"10.0.0.9","phase":"running","trace":"attacker-trace"}"#;
+
+        let post = |auth: Option<HeaderValue>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/ops/heartbeat")
+                .header("content-type", "application/json");
+            if let Some(value) = auth {
+                request = request.header("authorization", value);
+            }
+            request.body(Body::from(payload.to_owned())).unwrap()
+        };
+
+        let missing = router.clone().oneshot(post(None)).await.unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        let invalid = router
+            .clone()
+            .oneshot(post(Some(HeaderValue::from_static("Bearer not-a-token"))))
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+        let accepted = router.oneshot(post(Some(operator))).await.unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+
+        let audit = record_lines(&console, "audit");
+        let heartbeat = audit
+            .iter()
+            .find(|line| line["kind"] == json!("ops_heartbeat"))
+            .expect("the accepted heartbeat is audited");
+        assert_eq!(heartbeat["actor"], json!("session"));
+        assert!(
+            heartbeat.get("trace").is_none(),
+            "the client trace is not an identity: {heartbeat}"
+        );
+        assert!(
+            !audit
+                .iter()
+                .any(|line| line["trace"] == json!("attacker-trace")),
+            "an attacker trace never reaches the audit: {audit:?}"
+        );
+        let denials = record_lines(&console, "denials");
+        assert_eq!(
+            denials.len(),
+            2,
+            "each rejected credential is one denial line: {denials:?}"
+        );
+        assert!(denials.iter().all(|line| line["kind"] == json!("denied")));
     }
 }
