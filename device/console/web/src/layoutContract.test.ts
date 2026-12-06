@@ -738,12 +738,13 @@ describe("M0 Ops workspace layout additions", () => {
     expect(phoneCss).toContain(".ops-appbar { display: flex; position: static;");
   });
 
-  it("consumes the 20px ops card radius instead of the 16px sheet radius", () => {
-    // o1-s5-audit D1: --ops-card-radius was declared but never read, so every ops card
-    // painted --radius-lg (16px) instead of the S5 20px card corner.
-    expect(valueFor(css(), ".ops-workspace", "--ops-card-radius")).toBe("20px");
+  it("paints the ops cards with the S5 20px radius instead of the 16px sheet radius", () => {
+    // o1-s5-audit D1: the ops cards painted --radius-lg (16px) while the S5 overlay moves
+    // --radius to 20px. They consume the canonical --radius, not a private alias: the Rust
+    // token gate (console/tests/tokens.rs) accepts only the six scale radius tokens.
+    expect(declared(readSource("s5-tokens.css"), "radius")).toBe("20px");
     for (const selector of [".ops-card", ".ops-empty", ".ops-artifacts", ".ops-unwired"])
-      expect(valueFor(css(), selector, "border-radius"), selector).toBe("var(--ops-card-radius)");
+      expect(valueFor(css(), selector, "border-radius"), selector).toBe("var(--radius)");
   });
 
   it("keeps ops container edges on the hairline and ink buttons ink on hover", () => {
