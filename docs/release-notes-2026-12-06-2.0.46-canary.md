@@ -1,7 +1,7 @@
-# 2.0.46 canary 发布说明（2026-12-07）
+# 2.0.46 canary 发布说明（2026-12-06）
 
-> 状态：**PUBLISHED / 已发布（canary / pre-release）**。本文由 docs lane 依草稿写成；所有只有发布动作才能产生的值均已按 tag / installer / draft / finalize / verify / deploy 的发布实况逐项填实（原占位符清单见文末），渠道 channel `canary`。渠道 channel `canary`。草稿 `E/release-notes-2.0.46-draft.md`、计划 `E/release-2.0.46-plan.md`；`E/` = `.superpowers/sdd/round36-release/`（本地草稿证据，不属于发布文档树）。总索引见 [RELEASE.md](RELEASE.md)；本文是发布说明，不是计划。
-> 冻结源 `80a132e7a65e05514b9e91178225d050c9b0e825`；annotated `v2.0.46` tag 对象 `78318c294b053a72d282b1d0b609ad742acdced8`（peeled = source，签名以 tag 实况为准）；公共 canary 指针 sha256 `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` / 字节 `605`；CI `47608392074`、installer `47609590880`、draft `470915976`、finalize `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)`。
+> 状态：**PUBLISHED / 已发布（canary / pre-release）**。本文由 docs lane 依草稿写成；所有只有发布动作才能产生的值均已按 tag / installer / draft / finalize / verify / deploy 的发布实况逐项填实（占位符已全部按发布实况填实），渠道 channel `canary`。草稿 `E/release-notes-2.0.46-draft.md`、计划 `E/release-2.0.46-plan.md`；`E/` = `.superpowers/sdd/round36-release/`（本地草稿证据，不属于发布文档树）。总索引见 [RELEASE.md](RELEASE.md)；本文是发布说明，不是计划。
+> 冻结源 `80a132e7a65e05514b9e91178225d050c9b0e825`；annotated `v2.0.46` tag 对象 `78318c294b053a72d282b1d0b609ad742acdced8`（peeled = source，未签名（tag 实况））；公共 canary 指针 sha256 `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` / 字节 `605`；CI `47608392074`、installer `47609590880`、draft `470915976`、finalize `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)`。
 
 ## 头条：恢复间隔披露 / Headline: recovery-gap disclosure
 
@@ -17,9 +17,9 @@ English: the device's own measured gap now reaches the fleet when the console ne
 - Test proof only, no product change: `test/browser-pack-missing` 用 RED→GREEN 钉住 503 `{"error":{"code":"browser_pack_missing",…}}`，commit `1478dee1`；Windows 分隔符失败已由后续 `a22fe48a`（separator-portable）修复，PR #117 已在 CI 通过后合并到 main `4fb2bf9d`（`76200376`←`a22fe48a`），合并后 CI 结果 `5/5 check-runs success at merge 4fb2bf9da27adf8b3b78158fd628590e1f906e27`（`E/browser-pack-missing-proof.md:1,31-33`, `E/pr-pack-missing.md:3-13`, `E/release-2.0.46-plan.md:10`）。
 - No S5/visual change except the one honest recovery line: `<style>`/`<script>`/`<img>` 与基线逐字节一致，20px 卡片/白底/暗色模式未动；brand/logo 未触碰（`E/c6-l3-review.md:22-33,44`）。
 
-## Verification / 验收（发布后由 release lane 填实数）
+## Verification / 验收
 
-Expected `VERSIONINFO 2.0.46.0` on all five released EXEs（2.0.45 checker 为 4/4；setup 是否打戳由发布 lane 确认；根常驻 EXE 与 `SummriseDesktop.exe` 不属发布资产，`release-notes-2026-12-06-2.0.45-canary.md:17-26`）：
+Expected `VERSIONINFO 2.0.46.0` on all five released EXEs（2.0.45 checker 为 4/4；setup 实测 fixed FileVersion/ProductVersion=2.0.46.0、StringFileInfo=(2.0.46, 2.0.46)，严格 `--expect 2.0.46.0` 字符串模式报 mismatch；根常驻 EXE 与 `SummriseDesktop.exe` 不属发布资产，`release-notes-2026-12-06-2.0.45-canary.md:17-26`）：
 
 | exe | expected FileVersion/ProductVersion | observed |
 |---|---|---|
@@ -40,35 +40,10 @@ Expected `VERSIONINFO 2.0.46.0` on all five released EXEs（2.0.45 checker 为 4
 - Host-Chrome 验收 flake（390px `ops-app-bar-current` 标记晚一帧）已由 `c5623857` 修复：有界 CDP 等待，未削弱断言，CI 为准（`E/browser-acceptance-flake-report.md:4-18`, `E/release-2.0.46-plan.md:23`）。
 - `runs_exit.rs:863 "the refusal leaves no marker process"` 为既有 pre-existing flake：仅该测试 failed jobs **rerun once** 并记录；其他失败 = NO-GO（`E/release-2.0.46-plan.md:23,49`, `E/pr-crl.md:52`）。
 - `verify-release.sh` P2 命名不匹配：期望通用 `release-canary.json` 而实际为版本化资产，rc=1；Python verifier 为准（`E/release-2.0.45-phase3.md:34`, `release-notes-2026-12-06-2.0.45-canary.md:38`）。
-- C6 覆盖分析列出的两项 integration blocker（L1 生产侧 spend-once 测试、L4 fixture wire→/fleet→DOM 跨层腿）须在 tag 前由 integration lane 关闭；本说明不声称它们已通过（`E/c6-coverage-gap.md:48,52`）。
+- C6 覆盖分析列出的两项 integration blocker（L1 生产侧 spend-once 测试、L4 fixture wire→/fleet→DOM 跨层腿）已在 tag 前关闭：spend-once 测试 `recovery_gap::a_stale_gap_is_not_replayed_on_a_later_frame` 在集成树中通过（`E/c6-integration.md`「Review-required artifacts」第 1 项），L4 gate PASS 308 steps / 18 C6 legs、0 failure / 0 retry（`E/evidence-2.0.46/pack-v1/c6/l4/c6-l4-report.md:33`）；`E/c6-coverage-gap.md:48,52` 为关闭前的分析。
 
 ## Upgrade notes / 升级说明
 
 - Console: 9VH 2.0.45→2.0.46 单次 swap，先确认 `.bak-2.0.45` 不存在再建，保留 `.bak-2.0.44`/`.bak-2.0.43`；loopback + public `/health` 与页面 meta 均为 2.0.46，2.0.45 残留计数 0（`E/release-2.0.46-plan.md:29`, `E/release-2.0.45-phase3.md:11-17`）。
 - Devices: 仅前向 2.0.45→2.0.46；release lane 不做 pack move、不 `sc start`（`E/release-2.0.46-plan.md:44`）。
 - Rollback: 指针回到 2.0.45 raw 605 B / sha256 `d9b1266b4f525a837b9fe51c84068a0b79201c4f2fabe0a22fc3143d4c14fa18`；console 由 `.bak-2.0.45` 经 `/end` + taskkill + `/run` 恢复（本版未用）（`E/release-2.0.46-plan.md:24`, `release-notes-2026-12-06-2.0.45-canary.md:3,36`）。
-
-## Placeholder checklist — release lane 必填 / 待填清单
-
-本文与 `docs/RELEASE.md` 的 2.0.46 小节共用下列字段；发布 lane 已按本清单逐项填实（原有 `TBD-RELEASE(<字段>)` 占位符全部消除，标注「条件」的演练项按未运行如实记录）。
-
-| 字段（`<字段>`） | 出现位置 | 由哪一步填值 |
-|---|---|---|
-| `source-sha` | 本文状态 + RELEASE item | tag 后冻结的 `main` sha |
-| `tag-sha` | 本文状态 + RELEASE item | annotated `v2.0.46` tag 对象 |
-| `pointer-sha` / `pointer-bytes` | 本文状态 + RELEASE item（各 2 处） | promote 后 live-read 指针 |
-| `ci-run-id` / `installer-run-id` | 本文状态 + RELEASE item（各 2 处） | final main CI / installer run |
-| `draft-id` / `finalize-receipts` | 本文状态 + RELEASE item（各 2 处） | draft id / finalize CAS receipts |
-| `pr117-ci` | 本文 What changed | PR #117 最终 CI 结果 |
-| `vinfo-setup` / `vinfo-launch` / `vinfo-device` / `vinfo-console` / `vinfo-shell` | 本文 VERSIONINFO 表 5 行 | `--expect 2.0.46.0` checker 观测 |
-| `wire-9vh` / `wire-84t` | 本文 Verification + RELEASE item（各 2 处） | 两机 wire §(a)–(e) 结果，fixture-fed/live 如实标注 |
-| `verify-count` / `verify-verdict` | 本文 Verification + RELEASE item（各 2 处） | `verify-release --version 2.0.46` |
-| `console-swap-evidence` / `device-upgrade-evidence` | 本文 Verification + RELEASE item（各 2 处） | swap/leaf sha、`.bak-2.0.45`、每机一次 stop 的 events |
-| `cph-status` | 本文 Verification + RELEASE item（各 2 处） | CPH4KB2 在线/升级状态 |
-| `drill-json`（条件） | 本文 Verification + RELEASE known limits（各 2 处） | 仅独立 84T ops 演练真实执行时填原始 JSON |
-| `asset-01-bytes` … `asset-16-sha` | RELEASE asset 表 16 行 × bytes/sha = 32 格 | installer 16-asset live-read pins，空目录 restage |
-
-资产 32 格逐项（均只在 RELEASE.md asset 表出现）：`asset-01-bytes` `asset-01-sha` `asset-02-bytes` `asset-02-sha` `asset-03-bytes` `asset-03-sha` `asset-04-bytes` `asset-04-sha` `asset-05-bytes` `asset-05-sha` `asset-06-bytes` `asset-06-sha` `asset-07-bytes` `asset-07-sha` `asset-08-bytes` `asset-08-sha` `asset-09-bytes` `asset-09-sha` `asset-10-bytes` `asset-10-sha` `asset-11-bytes` `asset-11-sha` `asset-12-bytes` `asset-12-sha` `asset-13-bytes` `asset-13-sha` `asset-14-bytes` `asset-14-sha` `asset-15-bytes` `asset-15-sha` `asset-16-bytes` `asset-16-sha`。
-
----
-Sections: 6 `##` + title/status header | Source: `E/release-notes-2.0.46-draft.md` (content copied, draft not committed) | Placeholders: only release-produced values, all listed above.
