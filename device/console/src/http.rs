@@ -6079,6 +6079,7 @@ async fn rename_device(
     // serves: the local calendar day, the same rule, and a machine with no line today still gets no
     // `today`.
     let window = app.audit.fleet_window().await;
+    let last_outages = last_outages_with_claims(&window.boundaries.last_outages, &app);
     let day = app.audit.day((app.now)()).await;
     Ok(Json(DeviceView {
         online: app.channels.online(&device.id),
@@ -6091,7 +6092,7 @@ async fn rename_device(
             reason: note.reason,
         }),
         today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-        last_outage: outage_view(window.boundaries.last_outages.get(&device.id).copied()),
+        last_outage: outage_view(last_outages.get(&device.id).copied()),
         last_left_ms: window.boundaries.last_lefts.get(&device.id).copied(),
         channel_activity: channel_activity_view(
             window.boundaries.activity.get(&device.id).copied(),
@@ -6397,6 +6398,7 @@ async fn device_mesh_readiness(
 /// held while the answer is serialised.
 async fn device_views(app: &AppState) -> Vec<DeviceView> {
     let window = app.audit.fleet_window().await;
+    let last_outages = last_outages_with_claims(&window.boundaries.last_outages, app);
     // `today` is the day read, not the window read: the newest 2,000 lines are still the absence
     // read and the timeline's window, but a count that shrinks while the day runs is not a day.
     let day = app.audit.day((app.now)()).await;
@@ -6417,7 +6419,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
                 reason: note.reason,
             }),
             today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-            last_outage: outage_view(window.boundaries.last_outages.get(&device.id).copied()),
+            last_outage: outage_view(last_outages.get(&device.id).copied()),
             last_left_ms: window.boundaries.last_lefts.get(&device.id).copied(),
             channel_activity: channel_activity_view(
                 window.boundaries.activity.get(&device.id).copied(),
@@ -6617,6 +6619,22 @@ struct DeviceView {
 pub(crate) struct OutageView {
     pub(crate) away_ms: u64,
     pub(crate) back_at_ms: u64,
+    /// Which proof supplied the absence: `console` for a frame-to-frame pair, `device` for the
+    /// device's own measurement of a gap this console never paired.
+    pub(crate) source: &'static str,
+}
+
+/// The audit's paired absences with this process's device claims merged in.
+///
+/// The merge happens once per fleet read, not once per row: every device in one answer sees the same
+/// claims, and a console pair still outranks a device gap for the same machine.
+fn last_outages_with_claims(
+    paired: &HashMap<String, Absence>,
+    app: &AppState,
+) -> HashMap<String, Absence> {
+    let mut absences = paired.clone();
+    audit::merge_device_gaps(&mut absences, &app.channels.device_gaps());
+    absences
 }
 
 /// The fleet's view of an audit absence: `None` when the newest lines hold no join with a left
@@ -6626,6 +6644,7 @@ fn outage_view(absence: Option<Absence>) -> Option<OutageView> {
     absence.map(|absence| OutageView {
         away_ms: absence.away_ms,
         back_at_ms: absence.back_at_ms,
+        source: absence.source,
     })
 }
 

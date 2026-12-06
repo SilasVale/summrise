@@ -160,6 +160,57 @@ pub(crate) struct Entry<'a> {
 pub(crate) struct Absence {
     pub(crate) away_ms: u64,
     pub(crate) back_at_ms: u64,
+    /// Where the fact came from: `console` is a frame-to-frame pair this console wrote, `device`
+    /// is the device's own measurement of a gap this console never paired. An absence is never an
+    /// estimate, so one of those two proofs is required to build one at all.
+    pub(crate) source: &'static str,
+}
+
+/// The largest device-reported gap the console believes: 30 days.
+pub(crate) const MAX_CHANNEL_GAP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// A device's gap claim for one join generation, held only in the console process.
+///
+/// It is derived at read time rather than written as an audit row: the device's `Instant` is not a
+/// moment on this console's clock, so persisting it would invent a fact the audit cannot prove.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceGapClaim {
+    pub(crate) generation: u64,
+    pub(crate) gap_ms: u64,
+    pub(crate) joined_at_ms: u64,
+}
+
+/// Read a device's optional `channel_gap_ms` without ever inventing a gap.
+///
+/// Only a positive unsigned integer at most [`MAX_CHANNEL_GAP_MS`] is believed. A negative,
+/// fractional, string, null, zero, overflowing or stale value is indistinguishable from an absent
+/// field to an older device, so all of them fall through rather than becoming a duration.
+pub(crate) fn parse_channel_gap_ms(value: Option<&Value>) -> Option<u64> {
+    let gap = value?.as_u64()?;
+    (gap > 0 && gap <= MAX_CHANNEL_GAP_MS).then_some(gap)
+}
+
+/// Merge process-local device claims into the audit's paired absences.
+///
+/// A console pair is an observed frame-to-frame fact and wins; a device gap fills only the device
+/// with no pair in this window. The audit row shape and the console's pair derivation are untouched.
+pub(crate) fn merge_device_gaps(
+    absences: &mut HashMap<String, Absence>,
+    claims: &HashMap<String, DeviceGapClaim>,
+) {
+    for (device, claim) in claims {
+        if absences.contains_key(device) {
+            continue;
+        }
+        absences.insert(
+            device.clone(),
+            Absence {
+                away_ms: claim.gap_ms,
+                back_at_ms: claim.joined_at_ms,
+                source: "device",
+            },
+        );
+    }
 }
 
 /// What the newest audit window proves about devices' channel boundaries.
@@ -1342,6 +1393,7 @@ fn outages_from(lines: &[Value]) -> HashMap<String, Absence> {
             Absence {
                 away_ms: joined_ts.saturating_sub(left_ts),
                 back_at_ms: joined_ts,
+                source: "console",
             },
         );
     }
@@ -1749,6 +1801,7 @@ mod tests {
             Some(&Absence {
                 away_ms: 600,
                 back_at_ms: 1_000,
+                source: "console",
             })
         );
     }
@@ -1818,6 +1871,7 @@ mod tests {
             Some(&Absence {
                 away_ms: 1_000,
                 back_at_ms: 3_000,
+                source: "console",
             })
         );
     }
@@ -1835,6 +1889,7 @@ mod tests {
             Some(&Absence {
                 away_ms: 600,
                 back_at_ms: 1_000,
+                source: "console",
             })
         );
     }
@@ -1853,6 +1908,7 @@ mod tests {
             Some(&Absence {
                 away_ms: 100,
                 back_at_ms: 500,
+                source: "console",
             })
         );
         assert_eq!(
@@ -2003,6 +2059,7 @@ mod tests {
             Some(&Absence {
                 away_ms: 100,
                 back_at_ms: 200,
+                source: "console",
             })
         );
     }
