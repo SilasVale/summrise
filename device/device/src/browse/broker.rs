@@ -1802,6 +1802,7 @@ mod tests {
         assert!(value["error"]["detail"]
             .as_str()
             .expect("a detail")
+            .replace('\\', "/")
             .contains("browser/current"));
 
         // No side effects: no browser launched, no profile staged, no browse answer accepted.
