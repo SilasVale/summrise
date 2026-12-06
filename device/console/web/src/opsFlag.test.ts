@@ -11,10 +11,19 @@ describe("SUMMRISE_OPS_STREAM", () => {
     setOpsStream(value);
     expect(opsStreamEnabled()).toBe(false);
   });
-  it("turns on only for an explicit on", () => {
-    setOpsStream("on");
+  it("mounts only for the literal local, matching the console's fail-closed parse", () => {
+    setOpsStream("local");
     expect(opsStreamEnabled()).toBe(true);
-    setOpsStream("ON");
+    // `on` is a device wire stage, not a console ops stage (O1-L2 literal parse).
+    for (const value of ["on", "ON", " LOCAL ", "Local"]) {
+      setOpsStream(value);
+      expect(opsStreamEnabled()).toBe(false);
+    }
+  });
+  it("mounts the ops web for local, never for relay", () => {
+    setOpsStream("local");
     expect(opsStreamEnabled()).toBe(true);
+    setOpsStream("relay");
+    expect(opsStreamEnabled()).toBe(false);
   });
 });
