@@ -1595,6 +1595,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                 }
             }
             p class="hint" id="term-status" role="status" { "Uses the selected Session." }
+            button id="term-reconnect" class="btn-secondary" type="button" hidden { "Reconnect" }
             button id="term-retry" type="button" hidden { "Retry terminal list" }
             div id="terminal-sessions" class="term-sessions final-session-rail" {
                 @if facts.sessions.is_empty() {
@@ -2830,6 +2831,37 @@ mod tests {
         assert!(
             !js.contains("#a855f7") && !js.contains("#0891b2"),
             "the hardcoded sub-4.5 brights are gone: {js}"
+        );
+    }
+
+    /// A failed poll or keystroke used to be retried/swallowed behind a "live" label forever.
+    /// The pane now stops after a bounded number of failures, states the reason, and offers Reconnect.
+    #[test]
+    fn the_panel_terminal_surfaces_connection_loss_and_offers_reconnect() {
+        let js = include_str!("../assets/panel-terminal.js");
+        assert!(
+            js.contains("disconnected: ${reason} · Reconnect to resume"),
+            "a lost poll connection is stated, not hidden: {js}"
+        );
+        assert!(
+            js.contains("keystroke not delivered: ${reason}"),
+            "a failed write is surfaced instead of swallowed: {js}"
+        );
+        assert!(
+            js.contains("const POLL_RETRY_LIMIT = 3"),
+            "the poll retry is bounded: {js}"
+        );
+        assert!(
+            js.contains("generation === loopGeneration"),
+            "Reconnect replaces the old read loop: {js}"
+        );
+        assert!(
+            js.contains(r#"document.getElementById("term-reconnect")"#),
+            "the Reconnect control is wired: {js}"
+        );
+        assert!(
+            js.contains("}, true).catch((error) => {"),
+            "the write is checked for an HTTP error instead of being swallowed: {js}"
         );
     }
 
@@ -4440,6 +4472,7 @@ mod final_view_tests {
             "Attach session",
             "Open serial…",
             "id=\"terminal-sessions\"",
+            "id=\"term-reconnect\"",
         ] {
             assert!(html.contains(label), "{label}");
         }

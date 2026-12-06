@@ -106,6 +106,9 @@ pub(crate) const STYLES: &str = r##"
   .stem, .activity-release { color:var(--muted); font-size:12px; }
   .activity-release { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); }
   #activity-state { font-size:13px; }
+  #activity-error { font-size:13px; color:var(--error); }
+  .activity-reload { min-height:var(--control-h); padding:var(--sp-1) var(--sp-3); border:1px solid var(--line); border-radius:var(--radius-xs); background:var(--surface); color:var(--ink); font:inherit; font-size:13px; cursor:pointer; }
+  .activity-reload:hover { border-color:var(--accent); }
   .activity-head .spacer { flex:1; }
   .activity-pill, .release-state { display:inline-flex; align-items:center; gap:var(--sp-2); }
   .activity-pill { min-width:0; font-size:13px; }
@@ -267,13 +270,17 @@ pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
   var polling = false;
   var failures = 0;
   var reloading = false;
+  // A persistent refusal (a rotated panel token answers 403 forever) used to reload the page,
+  // which answered 403 again: an endless reload loop. Once stopped, the page says why and waits
+  // for the explicit Reload button instead.
+  var stopped = false;
   var seen = new Map();
   var active = true;
   var viewUrl = window.location.href.split("#")[0];
   var pollTimer;
   var durationTimer;
   function currentView() {
-    return active && !reloading && feed.isConnected && window.location.href.split("#")[0] === viewUrl;
+    return active && !reloading && !stopped && feed.isConnected && window.location.href.split("#")[0] === viewUrl;
   }
   window.addEventListener("pagehide", function () {
     active = false;
@@ -304,6 +311,29 @@ pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
     if (reloading) return;
     reloading = true;
     window.location.reload();
+  }
+
+  // Stop polling for good, keep the page readable, and state the reason next to a manual Reload.
+  function stopWithError(reason) {
+    if (stopped) return;
+    stopped = true;
+    window.clearInterval(pollTimer);
+    if (stateLine) stateLine.textContent = "offline";
+    var note = document.getElementById("activity-error");
+    if (note) {
+      note.textContent = reason;
+      note.hidden = false;
+    }
+    var button = document.getElementById("activity-reload");
+    if (button) button.hidden = false;
+  }
+
+  // The only way back once the loop has stopped: one reload per explicit click, never a loop.
+  var reloadButton = document.getElementById("activity-reload");
+  if (reloadButton) {
+    reloadButton.addEventListener("click", function () {
+      window.location.reload();
+    });
   }
 
   function applyCounts(counts) {
@@ -514,7 +544,7 @@ pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
       });
       if (!currentView() || !body.isConnected) return;
       if (response.status === 401 || response.status === 403) {
-        reloadPage();
+        stopWithError("Run details stopped: the panel token was refused (HTTP " + response.status + "). Reload to sign in again.");
         return;
       }
       if (!response.ok) throw new Error("status " + response.status);
@@ -563,7 +593,7 @@ pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
       });
       if (!currentView()) return;
       if (response.status === 401 || response.status === 403) {
-        reloadPage();
+        stopWithError("Activity updates stopped: the panel token was refused (HTTP " + response.status + "). Reload to sign in again.");
         return;
       }
       if (!response.ok) throw new Error("status " + response.status);
@@ -584,11 +614,12 @@ pub(crate) const VIEW_SCRIPT: &str = r##"(function () {
     } catch (error) {
       if (!currentView()) return;
       failures += 1;
+      var reason = error && error.message ? error.message : "the device did not answer";
       if (failures >= 3) {
-        reloadPage();
+        stopWithError("Activity updates stopped after 3 failed polls: " + reason + ". Reload to try again.");
         return;
       }
-      if (stateLine) stateLine.textContent = "stale · retrying";
+      if (stateLine) stateLine.textContent = "stale · retrying (" + failures + "/3)";
     } finally {
       polling = false;
     }
@@ -2594,6 +2625,8 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
                             span class="dot" aria-hidden="true" {}
                             span id="activity-state" role="status" aria-live="polite" { (if facts.audit.is_some() { "live" } else { "stale · record unreadable" }) }
                         }
+                        span id="activity-error" role="alert" hidden {}
+                        button id="activity-reload" class="activity-reload" type="button" hidden { "Reload" }
                         " · "
                         a class="terminal-link" href="/panel#terminal" { "terminal ↗" }
                     }
@@ -5620,6 +5653,34 @@ mod tests {
         assert!(
             !header.contains("last 200"),
             "the header is identity, not the machine-wide toolbar: {header}"
+        );
+    }
+
+    /// A refused token used to reload the page, which answered 403 again: an endless loop.
+    /// The loop now stops after bounded failures, states the reason and leaves one manual Reload.
+    #[test]
+    fn the_view_script_stops_polling_instead_of_reloading_forever() {
+        assert!(VIEW_SCRIPT.contains("function stopWithError(reason)"));
+        assert!(VIEW_SCRIPT.contains("stopped = true"));
+        assert!(VIEW_SCRIPT.contains("activity-error"));
+        assert!(VIEW_SCRIPT.contains("activity-reload"));
+        // The only automatic reload left is the bfcache restore (pageshow persisted): every poll
+        // or run-detail refusal stops with a reason instead of reloading.
+        assert_eq!(
+            VIEW_SCRIPT.matches("reloadPage();").count(),
+            1,
+            "only the bfcache restore may reload the page automatically"
+        );
+        assert!(!VIEW_SCRIPT.contains("reloadPage();\n        return;"));
+
+        let html = page(&transcript(vec![], NOW)).into_string();
+        assert!(
+            html.contains(r#"id="activity-error" role="alert" hidden"#),
+            "the page carries the error note the view script fills: {html}"
+        );
+        assert!(
+            html.contains(r#"id="activity-reload""#),
+            "the page carries the manual Reload: {html}"
         );
     }
 

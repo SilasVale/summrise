@@ -56,6 +56,9 @@
   // Close is only a real action while a session exists. SSR disables it on first paint; the terminal
   // enables it as soon as a session attaches and disables it again when that session is released.
   const termClose = document.getElementById("term-close");
+  // A lost connection stops the poll loop instead of retrying forever behind a "live" label;
+  // Reconnect is the explicit way back in, so the user is never told a dead pane is live.
+  const termReconnect = document.getElementById("term-reconnect");
 
   let session = null;
   let cursor = 0;
@@ -64,13 +67,22 @@
   let timer = null;
   let closed = false;
   let viewGeneration = 0;
+  // One read loop per attach: a reconnect bumps this so the old loop stops even mid-request.
+  let loopGeneration = 0;
   let wanted = null;
   let runner = null;
+  // Failed polls retry with backoff up to this bound, then the pane says it is disconnected
+  // and waits for Reconnect. A silent 300 ms retry forever used to keep "live" on a dead pane.
+  const POLL_RETRY_LIMIT = 3;
   // Single-flight creation and cleanup-before-create keep this ledger bounded to one owned id.
   const cleanup = new Map();
 
   function status(text) {
     document.getElementById("term-status").textContent = text;
+  }
+
+  function showReconnect(show) {
+    if (termReconnect) termReconnect.hidden = !show;
   }
 
   function terminalVisible() {
@@ -94,7 +106,14 @@
       ...options,
       headers: { "x-summrise-panel": token(), ...(options && options.headers) },
     });
-    const answer = await response.json();
+    let answer;
+    try {
+      answer = await response.json();
+    } catch {
+      // A rotated token answers an HTML 403: without this, JSON.parse's message was the only
+      // clue and callers turned it into a generic "no answer".
+      throw new Error(`HTTP ${response.status}`);
+    }
     if (requireOk && !response.ok) {
       throw new Error(typeof answer?.error === "string" ? answer.error : `HTTP ${response.status}`);
     }
@@ -110,7 +129,13 @@
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ data }),
-    }).catch(() => {});
+    }, true).catch((error) => {
+      // Typed bytes used to vanish without a message. Say they were not delivered, keep the
+      // session (the read loop reports its own state) and offer the explicit way back.
+      const reason = error && error.message ? error.message : "write failed";
+      status(`keystroke not delivered: ${reason} · Reconnect to resume`);
+      showReconnect(true);
+    });
   }
 
   function clearInput() {
@@ -235,6 +260,7 @@
       term.reset();
       open();
       presentTerminal();
+      showReconnect(false);
       status(`${answer.kind} ${answer.id} · live`);
       void loop();
     }
@@ -242,25 +268,46 @@
 
   async function loop() {
     const id = session;
-    while (session === id && !closed) {
-      const answer = await call(
-        `/api/terminal/${id}/read?cursor=${cursor}&wait_ms=15000`,
-        {},
-      ).catch(() => null);
+    const generation = ++loopGeneration;
+    let failures = 0;
+    while (session === id && !closed && generation === loopGeneration) {
+      let answer = null;
+      let reason = "";
+      try {
+        answer = await call(
+          `/api/terminal/${id}/read?cursor=${cursor}&wait_ms=15000`,
+          {},
+          true,
+        );
+      } catch (error) {
+        reason = error && error.message ? error.message : "connection failed";
+      }
       // Close or New pty can replace the session while this read is in flight.
       // Its bytes, cursor and end fact belong only to the session that requested them.
-      if (session !== id || closed) return;
+      if (session !== id || closed || generation !== loopGeneration) return;
       if (!answer || answer.text === undefined) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        failures += 1;
+        if (!reason) {
+          reason = answer && typeof answer.error === "string" ? answer.error : "no answer from the device";
+        }
+        if (failures >= POLL_RETRY_LIMIT) {
+          status(`disconnected: ${reason} · Reconnect to resume`);
+          showReconnect(true);
+          return;
+        }
+        status(`connection interrupted: ${reason} · retrying (${failures}/${POLL_RETRY_LIMIT})`);
+        await new Promise((resolve) => setTimeout(resolve, 300 * failures));
         continue;
       }
+      failures = 0;
+      showReconnect(false);
       // `text` is the lossy reading; `data_base64` is the bytes, which is what keeps a multi-byte
-    // character intact when a poll boundary falls inside it.
-    if (answer.data_base64) {
-      term.write(Uint8Array.from(atob(answer.data_base64), (c) => c.charCodeAt(0)));
-    } else if (answer.text) {
-      term.write(answer.text);
-    }
+      // character intact when a poll boundary falls inside it.
+      if (answer.data_base64) {
+        term.write(Uint8Array.from(atob(answer.data_base64), (c) => c.charCodeAt(0)));
+      } else if (answer.text) {
+        term.write(answer.text);
+      }
       if (typeof answer.cursor === "number") cursor = answer.cursor;
       // A session that ended is a fact, not a failed poll: say so and stop the loop. Without this,
       // the pane kept polling a dead id and looked like a live terminal with no output.
@@ -268,6 +315,7 @@
         const code = typeof answer.exit_code === "number" ? ` (exit ${answer.exit_code})` : "";
         status(`session ended${code}`);
         clearInput();
+        showReconnect(false);
         closed = true;
         // Retain the ended id so Close or New can release its registry row.
         return;
@@ -283,8 +331,22 @@
     return requestAction(null);
   }
 
+  // The explicit way back after a lost connection: resume the same session from the cursor the
+  // pane already has, or re-list and attach when there is no session left to resume.
+  function reconnect() {
+    showReconnect(false);
+    if (!session || closed) {
+      status("reconnecting · refreshing live terminals");
+      void attachExisting();
+      return;
+    }
+    status(`reconnecting to ${session}`);
+    void loop();
+  }
+
   function retireSession() {
     if (termClose) termClose.disabled = true;
+    showReconnect(false);
     if (!session) return;
     cleanup.set(session, { inflight: null });
     clearInput();
@@ -339,6 +401,7 @@
     term.reset();
     open();
     presentTerminal();
+    showReconnect(false);
     status(`${attached.kind || "session"} ${attached.id} · live`);
     void loop();
   }
@@ -348,5 +411,6 @@
   document.getElementById("term-serial").addEventListener("click", () => create("serial"));
   document.getElementById("term-close").addEventListener("click", close);
   document.getElementById("term-retry").addEventListener("click", () => void attachExisting());
+  document.getElementById("term-reconnect")?.addEventListener("click", reconnect);
   void attachExisting();
 })();
