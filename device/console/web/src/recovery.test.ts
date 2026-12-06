@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONSOLE_RESTART_SENTENCE, recoveryStory } from "./recovery";
+import { CONSOLE_RESTART_SENTENCE, RECOVERY_FLOOR_MS, recoveryStory } from "./recovery";
 import { exactMoment } from "./format";
 
 // The recovery line is a fact about a gap, not a mood: it is drawn only when the console's own
@@ -157,5 +157,93 @@ describe("recoveryStory from the device's boot journal", () => {
     expect(recoveryStory({ host: { restarts: cph().host.restarts } })).toBeNull();
     expect(recoveryStory({ host: { uptime_s: 5 } })).toBeNull();
     expect(recoveryStory({ host: null })).toBeNull();
+  });
+});
+
+describe("recoveryStory from the console's served last_outage.source (L2)", () => {
+  it("device_gap_renders_back_after_41_m_with_source_device", () => {
+    const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
+    // The console never paired this join; the device measured its own channel gap and the console
+    // served that duration as last_outage with source "device". The sentence is the same honest
+    // duration, but the record it came from must survive to the rendered line.
+    const story = recoveryStory(
+      { last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt, source: "device" } },
+      backAt + HOUR
+    );
+    expect(story).toEqual({
+      text: "back after 41 m",
+      title: exactMoment(backAt),
+      source: "device"
+    });
+  });
+
+  it("console_pair_wins_precedence_and_source_attribute", () => {
+    const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
+    // The console serves ONE outage with the winning source. It wins over the device's boot journal
+    // even when the journal would name a longer gap, and its source survives untouched.
+    const withConsole = recoveryStory(
+      { ...cph(), last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt, source: "console" } },
+      backAt + HOUR
+    );
+    expect(withConsole).toEqual({
+      text: "back after 41 m",
+      title: exactMoment(backAt),
+      source: "console"
+    });
+    const withDevice = recoveryStory(
+      { ...cph(), last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt, source: "device" } },
+      backAt + HOUR
+    );
+    expect(withDevice?.text).toBe("back after 41 m");
+    expect(withDevice?.source).toBe("device");
+  });
+
+  it("console_restart_sentence_suppresses_duration_and_title", () => {
+    const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
+    const away = 41 * MINUTE;
+    // A console that began inside a device-measured gap cannot vouch for the whole of it: the
+    // sentence wins over the duration whatever the source, and the source still names the record.
+    const story = recoveryStory(
+      { last_outage: { away_ms: away, back_at_ms: backAt, source: "device" } },
+      backAt - away / 2
+    );
+    expect(story).toEqual({
+      text: CONSOLE_RESTART_SENTENCE,
+      title: exactMoment(backAt),
+      source: "device"
+    });
+    expect(story?.text).not.toContain("back after");
+  });
+
+  it("gap_below_floor_or_invalid_is_ignored", () => {
+    const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
+    // A source does not turn a blip into a recovery: no line, and never a fabricated "0 s".
+    expect(
+      recoveryStory({ last_outage: { away_ms: 2 * MINUTE, back_at_ms: backAt, source: "device" } })
+    ).toBeNull();
+    expect(
+      recoveryStory({ last_outage: { away_ms: 999, back_at_ms: backAt, source: "device" } })
+    ).toBeNull();
+    expect(
+      recoveryStory({ last_outage: { away_ms: -1000, back_at_ms: backAt, source: "device" } })
+    ).toBeNull();
+  });
+
+  it("formats a device gap with one unit at minute and hour boundaries", () => {
+    const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
+    const boundaries: Array<[number, string]> = [
+      [RECOVERY_FLOOR_MS, "back after 5 m"],
+      [41 * MINUTE, "back after 41 m"],
+      [90 * MINUTE, "back after 1 h 30 m"],
+      [2 * HOUR, "back after 2 h"]
+    ];
+    for (const [away_ms, text] of boundaries) {
+      expect(
+        recoveryStory(
+          { last_outage: { away_ms, back_at_ms: backAt, source: "device" } },
+          backAt + HOUR
+        )?.text
+      ).toBe(text);
+    }
   });
 });
