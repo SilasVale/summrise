@@ -1,22 +1,20 @@
 {
-  "schema": "c6-contract-fixture/1",
-  "purpose": "One source of truth for the C6 channel-gap wire and render contract. Rust serialization (L1), console derive (L2), vitest render (L3) and the browser legs (L4) must assert these same values.",
+  "schema": "c6-recovery-gap-contract/v1",
+  "purpose": "Canonical wire -> /fleet -> DOM contract for the recovery-gap disclosure. Read once by device/console/web/scripts/browser-gate.mjs; no consumer duplicates these literals.",
   "wire": {
     "key": "channel_gap_ms",
-    "json_type": "unsigned integer (u64), milliseconds",
-    "emit_on": "the first host frame after a measured channel loss only",
-    "omit_on": ["no measured loss", "zero gap", "every tick after the first"],
     "last_outage_keys": ["away_ms", "back_at_ms", "source"],
-    "source_values": ["console", "device"],
-    "precedence": ["console pair", "device gap", "journal"],
-    "invariants": ["no estimate is ever fabricated", "audit.jsonl row shape is unchanged", "absent or unknown keys fall through to today's behavior"]
+    "precedence": ["console", "device", "journal"],
+    "note": "The wire key is present only on a device status frame. The console consumes it; /fleet serves the three-key derived last_outage and never the raw field."
   },
   "constants": {
     "minute_ms": 60000,
     "day_ms": 86400000,
-    "max_channel_gap_ms": 2592000000,
-    "recovery_floor_ms": 300000,
-    "over_max_channel_gap_ms": 2592000001
+    "floor_ms": 300000,
+    "max_gap_ms": 2592000000,
+    "over_max_gap_ms": 2592000001,
+    "u64_max_ms": 18446744073709551615,
+    "note": "L1 saturates the unsigned duration; L2 accepts only >0 and <=30 days, so u64_max is rejected at the /fleet boundary."
   },
   "cases": {
     "valid_41m": {
@@ -26,18 +24,39 @@
       "web_text": "back after 41 m",
       "web_attribute": "device"
     },
+    "both_sources": {
+      "channel_gap_ms": 2460000,
+      "console_accepts": true,
+      "console_pair_away_ms": 300000,
+      "device_gap_ms": 2460000,
+      "last_outage": { "away_ms": 300000, "back_at_ms": 1794133200000, "source": "console" },
+      "web_text": "back after 5 m",
+      "web_attribute": "console",
+      "note": "Console pair (5 m) wins over device gap (41 m); back_at is the console's join moment."
+    },
+    "restart_inside_gap": {
+      "channel_gap_ms": 2460000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "The console restarted while this machine was away, so it cannot vouch for how long it was gone.",
+      "web_attribute": "device",
+      "console_start_rule": "in (back_at_ms - away_ms, back_at_ms]; gate derives uptime_s from the middle of the window so ms skew cannot cross a boundary",
+      "note": "Exact restart sentence replaces the duration, but the exact ISO title and semantic source are retained."
+    },
     "floor_2m": {
       "channel_gap_ms": 120000,
-      "console_accepts": true,
+      "console_accepts": false,
       "last_outage": { "away_ms": 120000, "back_at_ms": 1794133200000, "source": "device" },
+      "expect_last_outage_absent": false,
       "web_text": null,
       "web_attribute": null,
-      "reason": "console accepts any u64 in 1..=30d; the web 5-minute floor draws no line for a 2 m blip"
+      "note": "Below the 5 m floor: the three-key outage is still served, but no recovery line is drawn."
     },
     "negative": {
       "channel_gap_ms": -1,
       "console_accepts": false,
       "last_outage": null,
+      "expect_last_outage_absent": true,
       "web_text": null,
       "web_attribute": null
     },
@@ -45,6 +64,7 @@
       "channel_gap_ms": null,
       "console_accepts": false,
       "last_outage": null,
+      "expect_last_outage_absent": true,
       "web_text": null,
       "web_attribute": null
     },
@@ -52,6 +72,7 @@
       "channel_gap_ms": 0,
       "console_accepts": false,
       "last_outage": null,
+      "expect_last_outage_absent": true,
       "web_text": null,
       "web_attribute": null
     },
@@ -59,6 +80,31 @@
       "channel_gap_ms": 2592000001,
       "console_accepts": false,
       "last_outage": null,
+      "expect_last_outage_absent": true,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "u64_saturate": {
+      "channel_gap_ms": 18446744073709551615,
+      "console_accepts": false,
+      "last_outage": null,
+      "expect_last_outage_absent": true,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "fractional": {
+      "channel_gap_ms": 1.5,
+      "console_accepts": false,
+      "last_outage": null,
+      "expect_last_outage_absent": true,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "string": {
+      "channel_gap_ms": "41m",
+      "console_accepts": false,
+      "last_outage": null,
+      "expect_last_outage_absent": true,
       "web_text": null,
       "web_attribute": null
     },
@@ -66,17 +112,51 @@
       "channel_gap_ms": 2592000000,
       "console_accepts": true,
       "last_outage": { "away_ms": 2592000000, "back_at_ms": 1794133200000, "source": "device" },
-      "note": "upper boundary is inclusive; no positive assertion existed in L2 (review finding 3)"
+      "web_text": "back after 720 h",
+      "web_attribute": "device",
+      "note": "Inclusive upper boundary; 30 d + 1 ms is rejected by over_30d."
+    },
+    "format_5m": {
+      "channel_gap_ms": 300000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 300000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "back after 5 m",
+      "web_attribute": "device"
+    },
+    "format_41m": {
+      "channel_gap_ms": 2460000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "back after 41 m",
+      "web_attribute": "device"
+    },
+    "format_90m": {
+      "channel_gap_ms": 5400000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 5400000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "back after 1 h 30 m",
+      "web_attribute": "device"
+    },
+    "format_120m": {
+      "channel_gap_ms": 7200000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 7200000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "back after 2 h",
+      "web_attribute": "device"
     }
   },
+  "invalid_case_order": ["floor_2m", "negative", "null", "zero", "over_30d", "u64_saturate", "fractional", "string"],
+  "format_case_order": ["format_5m", "format_41m", "format_90m", "format_120m"],
+  "widths": [1280, 390],
   "return_instant": {
     "iso": "2026-11-08T10:20:00.000Z",
     "epoch_ms": 1794133200000,
-    "web_title": "each lane derives its exact title from epoch_ms with its own formatter (web: exactMoment); the UTC ISO in parens must equal this iso"
+    "web_title": "2026-11-08T10:20:00.000Z",
+    "note": "title must contain this exact ISO instant; the local-time prefix of exactMoment is TZ-dependent and is not asserted."
   },
   "parity_gate": {
-    "script_in_tree": false,
-    "status": "skipped",
-    "reason": "No C6 parity script exists in-tree. The L1/L2 RED-GREEN acceptance commands and the L3 vitest suite assert the same literal values; this fixture is the shared reference those legs should read when L4 adds the browser parity leg. Recorded, not weakened."
+    "status": "consumed",
+    "consumed_by": "device/console/web/scripts/browser-gate.mjs",
+    "note": "L4 reads this fixture at the wire -> /fleet -> DOM boundary; no product source or dist change."
   }
 }

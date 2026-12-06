@@ -500,7 +500,9 @@ const state = {
    */
   fleetDelayMs: 0,
   /** Whether `POST /enroll` answers 500: the action failure that draws the shell banner. */
-  failEnroll: false
+  failEnroll: false,
+  /** C6 restart leg: `/health`'s uptime when set, so the page derives a console start inside the fixture gap. */
+  c6HealthUptimeS: null
 };
 
 /**
@@ -644,7 +646,10 @@ function apiReply(request, url) {
     return json({ access_logout: null });
   }
   if (method === 'GET' && pathname === '/health') {
-    return json({ status: 'ok', devices: 1, online: 1, version: 'browser-gate' });
+    return json({
+      status: 'ok', devices: 1, online: 1, version: 'browser-gate',
+      ...(state.c6HealthUptimeS === null ? {} : { uptime_s: state.c6HealthUptimeS })
+    });
   }
   if (method === 'POST' && pathname === '/enroll' && state.failEnroll) {
     return json({ error: 'enrollment_unavailable' }, 500);
@@ -2300,6 +2305,11 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
 }
 
 try {
+  // C6: the cross-layer contract is read once from the canonical on-disk fixture before any leg.
+  // A missing fixture is a real gate FAIL (caught below), never a silently skipped assertion.
+  const c6 = JSON.parse(readFileSync(
+    path.resolve(WEB, '../../../.superpowers/sdd/round36-release/c6-contract-fixture.json'), 'utf8'
+  ));
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor({ timeout: 10_000 });
   step('login form rendered from an unauthenticated /session');
@@ -5766,6 +5776,7 @@ try {
     throw new Error('the recovery line does not name the console as its record');
   }
   step(`the Machine tab says how long the machine was away before this start: ${machineRecovery}`);
+
   // **THE CONSOLE LINK'S ATTEMPT AND THE LOCAL CHECK ARE NAMED.** The device's own retry note
   // reached the console, so the Machine tab draws its count and the device's reason; and because the
   // console has no update-check tool, the page names the panel's own control instead of offering one.
@@ -8387,6 +8398,189 @@ try {
   await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({ timeout: 10_000 });
   await page.waitForFunction(() => window.location.hash === '#home', null, { timeout: 10_000 });
   step('the sign-in panel answers at #signin, and Back returns to the console still signed in');
+
+  // **C6 RECOVERY-GAP CONTRACT (fixture-driven, one code path).** Every sentence, instant, key and
+  // case order below comes from the fixture read above; none is duplicated here. The derived
+  // `/fleet` answer is injected in memory, the clock is pinned at local noon (above), and every new
+  // leg awaits DOM state with `locator.waitFor` only — no live-clock waits, no screenshot-only checks.
+  // Earlier legs may have cleared the remembered machine; seed it so the deep link has a device.
+  // The failure-planting leg below clears this key itself, so nothing leaks past this block.
+  await page.evaluate((id) => localStorage.setItem('summrise.selected.device', id), DEVICE.id);
+  const c6Case = (name) => {
+    const value = c6.cases[name];
+    if (!value) throw new Error(`c6 fixture has no case "${name}"`);
+    return value;
+  };
+  const c6Line = page.locator('.system-page .recovery-line');
+  const c6Ready = page.locator('.system-page .started-line');
+  const c6GotoMachine = async () => {
+    // A hash-only goto is a same-document navigation and would keep the pre-mutation fleet answer.
+    // A reload is the real wire read: it re-fetches /fleet with the injected in-memory values.
+    await page.evaluate(() => { if (location.hash !== '#device/machine') location.hash = '#device/machine'; });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await c6Ready.waitFor({ state: 'visible', timeout: 10_000 });
+  };
+  const c6SetOutage = (outage) => {
+    if (outage === null || outage === undefined) delete DEVICE.last_outage;
+    else DEVICE.last_outage = { ...outage };
+  };
+  const c6FleetRow = async () => {
+    const rows = await page.evaluate(() => fetch('/fleet').then((response) => response.json()));
+    const row = rows.find((entry) => entry.id === DEVICE.id);
+    if (!row) throw new Error('c6: /fleet has no measured device');
+    return row;
+  };
+  const c6AssertLine = async (name, c, width, expectedSource) => {
+    await c6Line.waitFor({ state: 'visible', timeout: 10_000 });
+    const text = (await c6Line.innerText()).trim();
+    if (text !== c.web_text) throw new Error(`c6 ${name} @${width}: text "${text}" != "${c.web_text}"`);
+    const title = (await c6Line.getAttribute('title')) ?? '';
+    if (!title.includes(c6.return_instant.iso)) {
+      throw new Error(`c6 ${name} @${width}: title "${title}" misses ${c6.return_instant.iso}`);
+    }
+    const source = await c6Line.getAttribute('data-recovery-source');
+    if (source !== expectedSource) {
+      throw new Error(`c6 ${name} @${width}: data-recovery-source "${source}" != "${expectedSource}"`);
+    }
+    return { text, title, source };
+  };
+
+  // 1. DEVICE GAP: the device-reported 41 m gap renders the same copy, an exact ISO title and the
+  //    semantic `device` attribution at both widths. The wire value is recorded but never served.
+  {
+    const original = DEVICE.last_outage;
+    const c = c6Case('valid_41m');
+    const wireFrame = { [c6.wire.key]: c.channel_gap_ms };
+    try {
+      c6SetOutage(c.last_outage);
+      for (const width of c6.widths) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await c6GotoMachine();
+        const got = await c6AssertLine('device_gap_41m_source_device', c, width, c.web_attribute);
+        step(`c6_device_gap_41m_source_device @${width}: "${got.text}", ISO title, source="${got.source}" (wire ${c6.wire.key}=${wireFrame[c6.wire.key]})`);
+      }
+    } finally {
+      c6SetOutage(original);
+    }
+  }
+
+  // 2. BOTH SOURCES: a console pair beats the device gap; /fleet carries exactly the three keys and
+  //    no raw channel_gap_ms of its own.
+  {
+    const original = DEVICE.last_outage;
+    const c = c6Case('both_sources');
+    try {
+      c6SetOutage(c.last_outage);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await c6GotoMachine();
+      const got = await c6AssertLine('both_sources_console_wins', c, 1280, c.web_attribute);
+      const row = await c6FleetRow();
+      const keys = Object.keys(row.last_outage ?? {}).sort();
+      const expectedKeys = [...c6.wire.last_outage_keys].sort();
+      if (JSON.stringify(keys) !== JSON.stringify(expectedKeys)) {
+        throw new Error(`c6 both sources: /fleet keys ${JSON.stringify(keys)} != ${JSON.stringify(expectedKeys)}`);
+      }
+      if (c6.wire.key in row) throw new Error(`c6 both sources: raw ${c6.wire.key} leaked into /fleet`);
+      step(`c6_both_sources_console_wins: "${got.text}", source="${got.source}", /fleet keys ${keys.join(',')} only`);
+    } finally {
+      c6SetOutage(original);
+    }
+  }
+
+  // 3. RESTART INSIDE THE GAP: the exact restart sentence wins, no duration leaks, ISO title kept.
+  //    `uptime_s` is derived so the console start sits in the middle of the 41 m window.
+  {
+    const original = DEVICE.last_outage;
+    const originalUptime = state.c6HealthUptimeS;
+    const c = c6Case('restart_inside_gap');
+    const base = c.last_outage;
+    const beganAt = base.back_at_ms - base.away_ms;
+    // The browser clock is pinned to the gate's NOW, so derive uptime from that same instant: the
+    // page computes consoleStartedAt = NOW - uptime_s*1000, which lands mid-gap with zero skew.
+    state.c6HealthUptimeS = Math.max(0, (NOW - (beganAt + base.away_ms / 2)) / 1000);
+    try {
+      c6SetOutage(base);
+      await c6GotoMachine();
+      // /health lands after the first fleet render; wait for the sentence, not merely for a line.
+      await page.locator('.system-page .recovery-line', { hasText: c.web_text })
+        .waitFor({ state: 'visible', timeout: 10_000 });
+      const text = (await c6Line.innerText()).trim();
+      if (text !== c.web_text) throw new Error(`c6 restart: text "${text}" != "${c.web_text}"`);
+      if (text.includes('back after')) throw new Error('c6 restart: a duration leaked into the restart sentence');
+      const title = (await c6Line.getAttribute('title')) ?? '';
+      if (!title.includes(c6.return_instant.iso)) throw new Error(`c6 restart: title "${title}" misses ${c6.return_instant.iso}`);
+      if ((await c6Line.getAttribute('data-recovery-source')) !== c.web_attribute) {
+        throw new Error(`c6 restart: data-recovery-source is not "${c.web_attribute}"`);
+      }
+      step('c6_restart_sentence_no_duration: exact sentence, no duration, ISO title kept');
+    } finally {
+      c6SetOutage(original);
+      state.c6HealthUptimeS = originalUptime;
+    }
+  }
+
+  // 4. INVALID GAPS: under-floor still serves the 3-key outage but draws no line; every rejected
+  //    wire value omits `last_outage` entirely and draws no line.
+  {
+    const original = DEVICE.last_outage;
+    try {
+      for (const name of c6.invalid_case_order) {
+        const c = c6Case(name);
+        c6SetOutage(c.last_outage);
+        await c6GotoMachine();
+        const count = await c6Line.count();
+        if (count !== 0) throw new Error(`c6 ${name}: drew ${count} recovery line(s)`);
+        const row = await c6FleetRow();
+        if (c.expect_last_outage_absent) {
+          if ('last_outage' in row) throw new Error(`c6 ${name}: /fleet still serves last_outage`);
+        } else {
+          const keys = Object.keys(row.last_outage ?? {}).sort();
+          const expectedKeys = [...c6.wire.last_outage_keys].sort();
+          if (JSON.stringify(keys) !== JSON.stringify(expectedKeys)) {
+            throw new Error(`c6 ${name}: /fleet keys ${JSON.stringify(keys)} != ${JSON.stringify(expectedKeys)}`);
+          }
+        }
+        step(`c6_invalid_gaps_no_line: ${name} draws no line, serves ${c.expect_last_outage_absent ? 'no' : 'a 3-key'} outage`);
+      }
+    } finally {
+      c6SetOutage(original);
+    }
+  }
+
+  // 5. UPPER BOUNDARY + FORMATTING: 30 d is accepted; the span boundaries format exactly.
+  {
+    const original = DEVICE.last_outage;
+    try {
+      for (const name of ['exactly_30d', ...c6.format_case_order]) {
+        const c = c6Case(name);
+        c6SetOutage(c.last_outage);
+        await c6GotoMachine();
+        const got = await c6AssertLine(name, c, 1280, c.web_attribute);
+        step(`c6_format_${name}: "${got.text}" from fixture`);
+      }
+    } finally {
+      c6SetOutage(original);
+    }
+  }
+
+  // 6. ORDINARY FRAME: no raw wire key in /fleet or the rendered DOM; restore and re-render for
+  //    the legs that follow.
+  {
+    const original = DEVICE.last_outage;
+    try {
+      c6SetOutage(null);
+      await c6GotoMachine();
+      if (await c6Line.count() !== 0) throw new Error('c6 ordinary frame: drew a recovery line');
+      const row = await c6FleetRow();
+      if (c6.wire.key in row) throw new Error(`c6 ordinary frame: raw ${c6.wire.key} in /fleet`);
+      const body = await page.locator('.system-page').innerText();
+      if (body.includes(c6.wire.key)) throw new Error(`c6 ordinary frame: raw ${c6.wire.key} in DOM`);
+      step('c6_ordinary_frame_no_key: no raw wire key in /fleet or DOM');
+    } finally {
+      c6SetOutage(original);
+      await c6GotoMachine();
+    }
+  }
 
   // **ONE FAILED READ IS STATED ONCE, ON ITS PAGE (audit-44 F3).** A fresh boot answers `/fleet`
   // with 500: Home owns the one statement and the one Retry, and the shell banner does not repeat
