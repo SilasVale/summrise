@@ -686,10 +686,11 @@ A rehearsal publishes to a temporary directory with a **loopback** mirror URL, s
 on a real mirror moves and no device sees it:
 
 ```bash
-scripts/publish-canary.bash --version 0.3.167 --channel canary --port 18080     --mirror http://127.0.0.1:18111 --out /tmp/canary-rehearsal     --launcher-key "$K/launcher.seed" --release-key "$K/release.seed"
+V=2.0.46    # the version being rehearsed
+scripts/publish-canary.bash --version "$V" --channel canary --port 18080     --mirror http://127.0.0.1:18111 --out /tmp/canary-rehearsal     --launcher-key "$K/launcher.seed" --release-key "$K/release.seed"
 
 python3 -m http.server 18111 --bind 127.0.0.1 --directory /tmp/canary-rehearsal &
-scripts/verify-release.sh 0.3.167 --mirror http://127.0.0.1:18111
+scripts/verify-release.sh "$V" --mirror http://127.0.0.1:18111
 ```
 
 Add `--device <path> --device-data <dir> --device-install <dir>` to that verify (a device binary built
@@ -972,10 +973,10 @@ deliberate act, not an accident of the configuration.
 ## Proving it landed
 
 ```bash
-scripts/verify-release.sh 0.3.21 \
+scripts/verify-release.sh 2.0.46 \
     --mirror http://<dev-box>:18100 \
     --console http://<console-host>:19000 \
-    --console-version 0.3.21
+    --console-version 2.0.46
 ```
 
 It checks three things the repository cannot see: the channel pointer names this version, the artifact
@@ -984,8 +985,8 @@ the build the operator deployed. `--console` without `--console-version` checks 
 count only — a device release does not redeploy a console, and claiming it does would make a correct
 publish fail.
 
-The mutation proof: asking for `0.3.17` while `0.3.18` is live reports two failures and exits 1. That was
-a real state for a day.
+The mutation proof (a historical 0.3.x example): asking for `0.3.17` while `0.3.18` was live reported
+two failures and exited 1. That was a real state for a day.
 
 ## The page itself
 

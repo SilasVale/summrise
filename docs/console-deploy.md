@@ -5,7 +5,10 @@
 > the served page was the committed `dist/index.html` byte for byte, and the real terminal, plugin and
 > live-catalogue checks passed. `0.3.246` is kept below as the previous baseline.
 
-## Current console fleet (measured 2026-12-02)
+## Console fleet at the 2.0.31 measurement (2026-12-02)
+
+This is a dated measurement, not the current state: the console and the devices have moved on
+several releases since. The current release is the top of [RELEASE.md](RELEASE.md).
 
 | machine | console | note |
 |---|---|---|
