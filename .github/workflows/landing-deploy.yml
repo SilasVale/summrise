@@ -1,0 +1,73 @@
+# Landing deploy: landing/public -> Cloudflare Worker `summrise-landing` (https://summrise.saisi.online).
+# Config: landing/wrangler.jsonc (assets.directory=./public, custom_domain route).
+# Dispatch-only. Dry-run is the default and the fallback: only an explicit `dry_run: false`
+# publishes. Publishing needs the CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID repo secrets and,
+# once the `landing-production` environment has required reviewers configured in repo settings,
+# an approval. The landing gate in ci.yml is the pre-merge check; this workflow re-runs
+# `landing/check.mjs` and relies on CI for layout-gate coverage.
+name: landing-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build/preview only; do not publish to Cloudflare"
+        type: boolean
+        required: false
+        default: true
+  # Optional after review — enable only when the operator wants path-triggered deploys.
+  # NOTE: on a push `inputs` is empty; the conditions below treat that as dry-run.
+  # Do not simplify them to `inputs.dry_run == false`: GitHub casts null/'' and false
+  # both to 0, so that comparison is true when the input is absent (fail-open).
+  # push:
+  #   branches: [main]
+  #   paths: ['landing/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: landing-deploy
+  cancel-in-progress: false
+
+jobs:
+  landing:
+    name: landing (gate + wrangler)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The environment must be created in repo settings with required reviewers; without
+    # protection rules it is only a label. Caveat: while protected, a dry-run dispatch
+    # also waits for approval.
+    environment: landing-production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: landing gate
+        run: node landing/check.mjs
+
+      # Pinned to the v3.13.0 commit: the tag is mutable and this action is the one that
+      # handles deploy credentials. TODO: move to a current wrangler-action v4.x and re-pin.
+      - name: wrangler (dry-run)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != false }}
+        uses: cloudflare/wrangler-action@6d58852c35a27e6034745c5d0bc373d739014f7f # v3.13.0
+        with:
+          wranglerVersion: '4.147.0'
+          workingDirectory: landing
+          command: deploy --dry-run --outdir .wrangler/dry-run
+
+      - name: show dry-run payload
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != false }}
+        run: find landing/.wrangler/dry-run -type f -printf '%P %s bytes\n' | sort
+
+      # Only the publish step receives the API credentials.
+      # TODO: if this fails with `Resource not accessible by integration`, the action is creating
+      # a GitHub Deployment: grant `deployments: write` to the publish path or move to v4.x.
+      - name: wrangler (publish)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}
+        uses: cloudflare/wrangler-action@6d58852c35a27e6034745c5d0bc373d739014f7f # v3.13.0
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.147.0'
+          workingDirectory: landing
+          command: deploy
