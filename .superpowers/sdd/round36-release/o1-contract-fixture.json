@@ -1,0 +1,47 @@
+{
+  "flag": {
+    "mount": "local",
+    "off_class": [
+      { "name": "unset", "value": null },
+      { "name": "empty", "value": "" },
+      { "name": "off", "value": "off" },
+      { "name": "OFF", "value": "OFF" },
+      { "name": "shadow", "value": "shadow" },
+      { "name": "relay", "value": "relay" },
+      { "name": "on", "value": "on" },
+      { "name": "ON", "value": "ON" },
+      { "name": "padded_local", "value": " local " },
+      { "name": "bogus", "value": "bogus" }
+    ]
+  },
+  "viewport": {
+    "honest_states": ["not-wired", "no-pack"],
+    "not_wired_text": "Frame channel not wired · no live frames"
+  },
+  "appbar": ["Ops", "Activity", "Terminal", "Machine"],
+  "takeover": {
+    "receipt": {
+      "receipt": {
+        "kind": "ops_takeover",
+        "trace": "o1-gate-audit-trace-7f3a",
+        "ts_ms": 0,
+        "status": 200,
+        "device_id": "4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687",
+        "audited": true,
+        "recorded": { "kind": "ops_takeover", "status": "audited" }
+      },
+      "viewer": "operator@gate.test",
+      "lease_ms": 30000,
+      "ownership": "requested",
+      "device_ack": "pending"
+    },
+    "refusal_error": "capability_refused",
+    "no_applied_claim": "applied",
+    "not_claimed_text": "Ownership is not claimed"
+  },
+  "s5": {
+    "bg": "rgb(255, 255, 255)",
+    "radius": "20px",
+    "ink": "rgb(29, 29, 31)"
+  }
+}

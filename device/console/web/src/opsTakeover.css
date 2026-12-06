@@ -1,0 +1,83 @@
+/* S5 White + Soft Card: opaque white surface, hairline border, soft shadow, ink primary button.
+   Dark is only ever inherited from the system; this layer sets no colour scheme and no gradients. */
+.ops-takeover-confirm {
+  box-sizing: border-box;
+  min-width: 0;
+  color: var(--ink);
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: var(--sp-4);
+}
+.ops-takeover-confirm-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semi);
+  overflow-wrap: anywhere;
+}
+.ops-takeover-confirm-scope,
+.ops-takeover-confirm-note,
+.ops-takeover-confirm-state,
+.ops-takeover-confirm-receipt,
+.ops-takeover-confirm-pending,
+.ops-takeover-confirm-error {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-base);
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+}
+.ops-takeover-confirm-scope,
+.ops-takeover-confirm-note { color: var(--ink-muted); }
+.ops-takeover-confirm-state { color: var(--ink); }
+.ops-takeover-confirm-receipt code { font-family: var(--mono); }
+.ops-takeover-confirm-error { color: var(--error); }
+.ops-takeover-confirm-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.ops-takeover-confirm-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--control-h);
+  cursor: pointer;
+}
+.ops-takeover-confirm-btn {
+  min-height: var(--control-h);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm2);
+  background: var(--accent-solid);
+  color: var(--accent-fg);
+  font: inherit;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.ops-takeover-confirm-btn.secondary { background: var(--surface-solid); color: var(--ink); }
+.ops-takeover-confirm-btn:disabled { color: var(--ink-muted); cursor: not-allowed; }
+.ops-takeover-confirm-btn:not(.secondary):hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-fg); }
+.ops-takeover-confirm-btn:focus-visible,
+.ops-takeover-confirm-label input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+@media (max-width: 639px) {
+  .ops-takeover-confirm { padding: var(--sp-3); }
+  .ops-takeover-confirm-steps { flex-direction: column; align-items: flex-start; }
+  .ops-takeover-confirm-label { min-height: 40px; }
+  .ops-takeover-confirm-btn { min-height: 40px; }
+}
+@media (min-width: 1280px) {
+  .ops-takeover-confirm { max-width: 420px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ops-takeover-confirm, .ops-takeover-confirm * { animation: none; transition: none; }
+}
+@media (forced-colors: active) {
+  .ops-takeover-confirm { border-color: CanvasText; box-shadow: none; }
+  .ops-takeover-confirm-btn { border-color: CanvasText; }
+}

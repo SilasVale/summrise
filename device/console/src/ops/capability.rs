@@ -1,10 +1,10 @@
 //! Per-viewer capability gate for the `/ops/*` namespace.
 //!
 //! The gate lives here as a pure decision so it can be tested without a console; `http.rs` installs
-//! it as axum middleware that inserts the [`Viewer`] parsed from request headers into extensions.
-//! At M0 those headers are client-supplied and unverified (safe only while the flag defaults to
-//! `off`); they must be set by the trusted operator/edge gate before `relay` ships. Legacy paths take
-//! the pass-through branch and never read a capability header.
+//! it as axum middleware that inserts the [`Viewer`] derived from the authenticated operator and the
+//! server's [`crate::config::OpsPolicy`] into extensions. Legacy `x-summrise-ops-*` headers are
+//! believed only from a configured trusted proxy. Legacy paths take the pass-through branch and
+//! never read a capability header.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -20,7 +20,8 @@ use super::{is_ops_path, OpsMode, Viewer};
 pub(crate) enum Refusal {
     /// `SUMMRISE_OPS_STREAM=off`: no new transport, no ops facts.
     Disabled,
-    /// A Bearer host-grant is required on `/ops/heartbeat` and was absent.
+    /// A Bearer is required on `/ops/heartbeat` and was absent. The gate verifies it as an
+    /// operator principal before this decision runs; this variant is only the shape's guard.
     BearerRequired,
     /// The viewer has no read grant at all.
     NoView,
@@ -65,7 +66,8 @@ fn readable(viewer: &Viewer) -> bool {
 
 /// The route-level decision. `/ops/health` is a diagnostic shape and is always answerable; every
 /// other route needs a read grant, and a streaming route also needs the flag enabled. The heartbeat
-/// is a host push, not a viewer read, so it needs the scoped `agent:heartbeat` grant.
+/// is a host push, not a viewer read, so it needs the scoped `agent:heartbeat` grant; the grant is
+/// derived from the verified principal in the gate, never from a header the caller sent.
 pub(crate) fn authorize(
     viewer: &Viewer,
     path: &str,
@@ -77,6 +79,14 @@ pub(crate) fn authorize(
     }
     if path == "/ops/health" {
         return Ok(());
+    }
+    // Takeover is an action, not a read: the takeover grant is checked here (again at use time in
+    // `ops::takeover`), and a plain redacted viewer cannot reach the door at all.
+    if path == "/ops/takeover" {
+        if !mode.streams_enabled() {
+            return Err(Refusal::Disabled);
+        }
+        return authorize_action(viewer, Viewer::TAKEOVER);
     }
     if path == "/ops/heartbeat" {
         if !has_bearer {
@@ -108,8 +118,8 @@ pub(crate) fn authorize_action(viewer: &Viewer, grant: &'static str) -> Result<(
     }
 }
 
-/// `POST /ops/capability` — report the viewer the headers claim (unverified at M0), never mint a
-/// grant from a request body. A client asking for `full` without `ops:view` is refused and audited.
+/// `POST /ops/capability` — report the viewer the principal was granted, never mint a grant from a
+/// request body. A client asking for `full` without `ops:view` is refused and audited.
 pub(crate) fn answer(viewer: &Viewer, now_ms: u64, requested_full: bool) -> Result<Value, Refusal> {
     if requested_full && !viewer.can(Viewer::VIEW) {
         return Err(Refusal::Missing(Viewer::VIEW));
@@ -159,6 +169,7 @@ pub(crate) async fn handle(
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: None,
+            actor: None,
         })
         .await;
     match result {
@@ -209,6 +220,24 @@ mod tests {
             Err(Refusal::Disabled)
         );
         assert!(authorize(&viewer, "/ops/health", OpsMode::Off, false).is_ok());
+    }
+
+    #[test]
+    fn takeover_route_needs_the_takeover_grant_and_the_flag() {
+        let reader = Viewer::default();
+        assert_eq!(
+            authorize(&reader, "/ops/takeover", OpsMode::Local, false),
+            Err(Refusal::Missing(Viewer::TAKEOVER))
+        );
+        let actor = Viewer {
+            id: "op".to_owned(),
+            grants: vec![Viewer::TAKEOVER.to_owned()],
+        };
+        assert!(authorize(&actor, "/ops/takeover", OpsMode::Local, false).is_ok());
+        assert_eq!(
+            authorize(&actor, "/ops/takeover", OpsMode::Off, false),
+            Err(Refusal::Disabled)
+        );
     }
 
     #[test]

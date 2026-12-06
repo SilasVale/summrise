@@ -87,6 +87,7 @@ impl Denials {
                         trace: None,
                         txn: None,
                         machine_seq: None,
+                        actor: None,
                     })
                     .await;
             }

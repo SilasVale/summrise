@@ -886,7 +886,7 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
-use summrise_console::{Config, Console};
+use summrise_console::{Config, Console, OpsPolicy};
 use tower::ServiceExt;
 
 const OPERATOR_TOKEN: [u8; 32] = [0x31; 32];
@@ -982,7 +982,10 @@ async fn an_adopted_token_is_listed_without_any_workspace_id() {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         access: None,
         trusted_proxy: None,
+        ops_policy: OpsPolicy::default(),
         mesh_broker: None,
+        ops_frame_upstream: None,
+        ops_device_token_file: None,
     };
     let console = Console::load(&config).expect("a legacy token file starts the console");
 

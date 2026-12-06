@@ -21,6 +21,9 @@ use axum::Json;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::Operator;
+use crate::config::OpsPolicy;
+
 pub(crate) mod capability;
 pub(crate) mod events;
 pub(crate) mod frames;
@@ -29,6 +32,7 @@ pub(crate) mod health;
 pub(crate) mod heartbeat;
 pub(crate) mod query;
 pub(crate) mod replay;
+pub(crate) mod takeover;
 
 /// Per-subscriber queue cap. A full queue emits one `gap` and keeps the connection; it never grows
 /// without bound and never reports lag as completeness (backend §2).
@@ -104,6 +108,12 @@ pub(crate) const OPS_ROUTES: &[OpsRoute] = &[
         handler: "ops::health",
         status: "M0",
     },
+    OpsRoute {
+        path: "/ops/takeover",
+        methods: &["POST"],
+        handler: "ops::takeover",
+        status: "O1-L2",
+    },
 ];
 
 /// Whether a path belongs to this namespace. The capability layer uses this before it reads a
@@ -123,7 +133,9 @@ pub(crate) enum OpsMode {
 
 impl OpsMode {
     pub(crate) fn parse(raw: Option<&str>) -> Self {
-        match raw.unwrap_or_default().trim() {
+        // Literal match, like the device seam: a padded or upper-cased value is malformed and
+        // must fail closed, never be normalised into a rollout stage.
+        match raw.unwrap_or_default() {
             "local" => OpsMode::Local,
             "relay" => OpsMode::Relay,
             _ => OpsMode::Off,
@@ -607,8 +619,8 @@ pub(crate) struct Resume {
     pub(crate) rejected_cursor: bool,
 }
 
-/// A viewer's grants. The default is deliberately the *narrowest* view: no header means redacted
-/// read-only, and `full` is a capability a client must present, never a mode it can ask for.
+/// A viewer's grants. The default is deliberately the *narrowest* view: an anonymous caller gets
+/// the redacted read only, and an authenticated operator gets what [`OpsPolicy`] allows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Viewer {
     pub(crate) id: String,
@@ -631,12 +643,29 @@ impl Viewer {
     pub(crate) const AUDIT: &'static str = "ops:audit:read";
     pub(crate) const HEARTBEAT: &'static str = "agent:heartbeat";
 
-    /// Read the viewer id and comma/space separated grants from headers. These headers are
-    /// **client-supplied at M0**: this build does not verify them against the operator session or
-    /// an edge assertion. That is safe only because the flag defaults to `off`; the deployment's
-    /// trusted gate must set/overwrite them before `relay` ships. An absent header is the redacted
-    /// default; an explicit `full` request that is not backed by `ops:view` is refused by
-    /// [`capability::authorize`].
+    /// The viewer an authenticated operator gets: a function of the principal and the server
+    /// policy, never of a request header. The redacted read is always available; `view` adds the
+    /// unredacted read and `takeover` the action grant.
+    pub(crate) fn from_principal(operator: &Operator, policy: &OpsPolicy) -> Self {
+        let mut grants = Vec::new();
+        if policy.view {
+            grants.push(Self::VIEW.to_owned());
+        } else {
+            grants.push(Self::REDACTED.to_owned());
+        }
+        if policy.takeover {
+            grants.push(Self::TAKEOVER.to_owned());
+        }
+        Self {
+            id: operator.label(),
+            grants,
+        }
+    }
+
+    /// Read the viewer id and comma/space separated grants from headers. This is a migration path
+    /// only: the gate calls it solely for a peer that is the configured `--trusted-proxy`, which is
+    /// expected to strip the client's copies. Without that flag these headers are inert, so a
+    /// browser can no longer assert its own capabilities.
     pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
         let id = headers
             .get("x-summrise-ops-viewer")
@@ -793,11 +822,11 @@ mod tests {
 
     #[test]
     fn route_table_covers_the_whole_namespace_once() {
-        assert_eq!(OPS_ROUTES.len(), 8);
+        assert_eq!(OPS_ROUTES.len(), 9);
         let mut paths: Vec<&str> = OPS_ROUTES.iter().map(|r| r.path).collect();
         paths.sort_unstable();
         paths.dedup();
-        assert_eq!(paths.len(), 8, "no route is registered twice");
+        assert_eq!(paths.len(), 9, "no route is registered twice");
         for expected in [
             "/ops/query",
             "/ops/events",
@@ -807,6 +836,7 @@ mod tests {
             "/ops/replay",
             "/ops/frames/pack",
             "/ops/health",
+            "/ops/takeover",
         ] {
             assert!(paths.contains(&expected), "{expected} is missing");
         }
@@ -818,12 +848,15 @@ mod tests {
     #[test]
     fn mode_parsing_is_fail_closed() {
         assert_eq!(OpsMode::parse(None), OpsMode::Off);
-        assert_eq!(OpsMode::parse(Some("")), OpsMode::Off);
-        assert_eq!(OpsMode::parse(Some("off")), OpsMode::Off);
-        assert_eq!(OpsMode::parse(Some("unknown")), OpsMode::Off);
+        for raw in [
+            "", "off", "OFF", "shadow", "unknown", "on", "ON", " LOCAL ", "local ", " relay",
+        ] {
+            assert_eq!(OpsMode::parse(Some(raw)), OpsMode::Off, "raw={raw:?}");
+        }
         assert_eq!(OpsMode::parse(Some("local")), OpsMode::Local);
         assert_eq!(OpsMode::parse(Some("relay")), OpsMode::Relay);
         assert!(!OpsMode::Off.streams_enabled());
+        assert!(OpsMode::Local.streams_enabled());
         assert!(OpsMode::Relay.streams_enabled());
     }
 

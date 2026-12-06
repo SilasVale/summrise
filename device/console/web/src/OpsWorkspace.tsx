@@ -14,7 +14,9 @@ import { opsStreamEnabled } from "./opsFlag";
 import { groupOpsEvents, selectOpsEmptyKey } from "./opsMerge";
 import { OpsRail } from "./OpsRail";
 import { OpsStatusBar, type OpsMode } from "./OpsStatusBar";
+import type { OpsTakeoverResponse } from "./opsApi";
 import { Timeline } from "./Timeline";
+import { TakeoverConfirm } from "./TakeoverConfirm";
 import { useFrameStream } from "./useFrameStream";
 import type {
   OpsArtifact, OpsBannerKey, OpsDecision, OpsEventView, OpsGap, OpsGroupCounts,
@@ -54,6 +56,8 @@ function artifactFor(event: OpsEventView | undefined): OpsArtifact | undefined {
 
 export interface OpsWorkspaceProps {
   machine: string;
+  /** Real device id used as the takeover target; absent falls back to the display name. */
+  deviceId?: string;
   session?: string;
   run?: string;
   version?: string;
@@ -78,15 +82,17 @@ export interface OpsWorkspaceProps {
   onDecision?: (requestId: string, value: OpsDecision) => void;
   /** M1 takeover seam; inert unless both the callback and `wired` are present. */
   onTakeover?: (request: OpsTakeoverRequest) => void;
+  /** L2 takeover door. The confirm step and the real receipt belong to this seam only. */
+  takeoverApi?: (request: OpsTakeoverRequest) => Promise<OpsTakeoverResponse>;
   onAction?: (key: string) => void;
 }
 
 export function OpsWorkspace({
-  machine, session, run, version, mode: initialMode = "live",
+  machine, deviceId, session, run, version, mode: initialMode = "live",
   events = [], counts, readable = true, reportedOnly = false,
   capReached = false, managedChrome = true, retainedFrameIds, banners = [], receipts,
   wired = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
-  onDecision, onTakeover, onAction
+  onDecision, onTakeover, takeoverApi, onAction
 }: OpsWorkspaceProps) {
   const [filter, setFilter] = useState<OpsUiCard | "all">("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -181,7 +187,10 @@ export function OpsWorkspace({
     setSheetOpen(true);
   }, []);
 
-  const relayLost = sourceStates?.device === "down" || sourceStates?.relay === "down";
+  // `relay` is out of O1: in local mode there is no relay at all, so L2 reports relay:"down" by
+  // definition and a permanent "Live relay lost" banner would be false. The device source is the
+  // live path O1 serves; a relay-loss banner belongs to the relay stage, not this one.
+  const relayLost = sourceStates?.device === "down";
   const relayMessage = relayLost
     ? `Live relay lost. Last known view from ${lastSeenMs ? new Date(lastSeenMs).toISOString().slice(11, 19) : "an unknown time"} (not live).`
     : undefined;
@@ -210,6 +219,10 @@ export function OpsWorkspace({
               {gaps.length} gap{gaps.length === 1 ? "" : "s"} in the record; older steps were not retained.
               {gaps[0]?.reason ? ` ${gaps[0].reason}` : ""}
             </p>
+          )}
+
+          {streamMounted && wired && takeoverApi && deviceId && (
+            <TakeoverConfirm target={deviceId} api={takeoverApi} />
           )}
 
           {!wired ? (

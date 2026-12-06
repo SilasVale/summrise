@@ -19,7 +19,7 @@ use axum::http::{header, Request, StatusCode};
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use summrise_console::{AccessConfig, Config, Console, ACCESS_HEADER};
+use summrise_console::{AccessConfig, Config, Console, OpsPolicy, ACCESS_HEADER};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
@@ -213,7 +213,10 @@ impl Fixture {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             access: None,
             trusted_proxy: None,
+            ops_policy: OpsPolicy::default(),
             mesh_broker: None,
+            ops_frame_upstream: None,
+            ops_device_token_file: None,
         };
         let mut config = config;
         if access {

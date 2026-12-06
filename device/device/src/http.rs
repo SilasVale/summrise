@@ -878,10 +878,43 @@ async fn activity_api(
         .into_response()
 }
 
-/// `SUMMRISE_OPS_STREAM` is the single staged switch. Only the literal `on` opens it; unset,
-/// empty, `off`, `OFF` and `shadow` all keep the legacy shape.
+/// The device-side reading of `SUMMRISE_OPS_STREAM`. One parser drives both decisions so the
+/// rollout classes cannot drift apart: `on` opens the additive wire keys and the frame plane;
+/// `local` opens only the frame plane (mounting the web workspace is the console lane's choice);
+/// `relay` keeps its legacy frame-plane behaviour but gets no new O1 behaviour; unset, empty,
+/// `off`, `OFF`, `shadow` and any malformed value are off. Matching is literal — no trimming, no
+/// case folding — so no off-path byte can change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpsStreamMode {
+    Off,
+    Local,
+    On,
+    Relay,
+}
+
+impl OpsStreamMode {
+    fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("on") => Self::On,
+            Some("local") => Self::Local,
+            Some("relay") => Self::Relay,
+            _ => Self::Off,
+        }
+    }
+
+    fn opens_wire_keys(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    fn opens_frames(self) -> bool {
+        matches!(self, Self::On | Self::Local | Self::Relay)
+    }
+}
+
+/// The legacy wire shape opens only on the literal `on`; unset, empty, `off`, `OFF` and `shadow`
+/// all keep the pre-M0 bytes.
 fn ops_stream_from(value: Option<&str>) -> bool {
-    value == Some("on")
+    OpsStreamMode::parse(value).opens_wire_keys()
 }
 
 fn ops_stream_enabled() -> bool {
@@ -889,14 +922,14 @@ fn ops_stream_enabled() -> bool {
 }
 
 /// The frame plane opens on every enabled rollout stage (`local` is the stage that adds
-/// `/ops/frames`; §10). The legacy wire-shape gate above deliberately stays literal-`on` only, so
-/// this separate decision never changes a pre-M0 byte on `/api/activity`.
+/// `/ops/frames`; §10). The wire-shape gate above deliberately stays literal-`on` only, so this
+/// separate decision never changes a pre-M0 byte on `/api/activity`.
 fn ops_frames_enabled() -> bool {
     ops_frames_enabled_for(std::env::var("SUMMRISE_OPS_STREAM").ok().as_deref())
 }
 
 fn ops_frames_enabled_for(value: Option<&str>) -> bool {
-    matches!(value, Some("on" | "local" | "relay"))
+    OpsStreamMode::parse(value).opens_frames()
 }
 
 /// The wire page mirrors `ActivityPage`'s declaration order exactly, so the `off` answer is the
@@ -13626,11 +13659,66 @@ mod tests {
             Some("OFF"),
             Some("shadow"),
             Some("1"),
+            Some("local"),
+            Some("relay"),
+            Some(" ON "),
+            Some("ON"),
         ] {
             assert!(!ops_stream_from(value), "{value:?} must keep legacy bytes");
         }
+        assert_eq!(OpsStreamMode::parse(Some("on")), OpsStreamMode::On);
+        assert_eq!(OpsStreamMode::parse(Some("local")), OpsStreamMode::Local);
+        assert_eq!(OpsStreamMode::parse(Some("relay")), OpsStreamMode::Relay);
+        for value in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("OFF"),
+            Some("shadow"),
+            Some("1"),
+            Some(" ON "),
+            Some("ON"),
+        ] {
+            assert_eq!(
+                OpsStreamMode::parse(value),
+                OpsStreamMode::Off,
+                "{value:?} must be off"
+            );
+        }
         let (code, label) = activity::EMPTY_STATE_KEYS[5];
         assert_eq!(format!("{code}-{label}"), "E6-no-managed-chrome");
+    }
+
+    /// The reconciliation default: `local` mounts the ops workspace on the web side, but the
+    /// device's additive wire keys stay literal-`on` only. A `local` answer must be the exact
+    /// pre-M0 byte string even when the audit rows carry every additive key.
+    #[test]
+    fn local_does_not_add_wire_keys() {
+        let at = 1_761_566_401_000;
+        let traced = [
+            call_begin(1, at, "runs.exec", Some("echo one")),
+            call_end(1, at + 100, true, Some("run-1")),
+        ];
+        let mut stamped = traced.clone();
+        stamped[0]["run"] = json!("device-1:panel:1:1");
+        stamped[0]["call"] = json!("call-1");
+        stamped[0]["txn"] = json!("txn-1");
+        stamped[0]["token_id"] = json!("token-1");
+        let page = |lines: &[Value]| {
+            let rows = activity::rows(lines, at + 500, 7);
+            activity::page_of(&rows, None, 50, 7, false)
+        };
+        let legacy_text =
+            serde_json::to_string(&page(&traced)).expect("the pre-M0 serializer's bytes");
+        let local_text = ops_wire_json(&page(&stamped), ops_stream_from(Some("local")));
+        assert_eq!(local_text, legacy_text, "local adds no wire key");
+        let local: Value = serde_json::from_str(&local_text).expect("local is JSON");
+        for key in OPS_ROW_KEYS {
+            assert!(local["rows"][0].get(key).is_none(), "local hides {key}");
+        }
+        let mode = OpsStreamMode::parse(Some("local"));
+        assert!(mode.opens_frames(), "local opens the frame plane");
+        assert!(!mode.opens_wire_keys(), "local never opens wire keys");
     }
 
     /// The four keys T1 added; with the gate off they must be absent from every row.
@@ -13888,6 +13976,10 @@ mod tests {
                 ops_frames_enabled_for(Some(value)),
                 "{value} must open frames"
             );
+            assert!(
+                OpsStreamMode::parse(Some(value)).opens_frames(),
+                "{value} must open frames through the mode"
+            );
         }
         for value in [
             None,
@@ -13896,8 +13988,14 @@ mod tests {
             Some("OFF"),
             Some("shadow"),
             Some("1"),
+            Some(" LOCAL "),
+            Some("ON"),
         ] {
             assert!(!ops_frames_enabled_for(value), "{value:?} must stay off");
+            assert!(
+                !OpsStreamMode::parse(value).opens_frames(),
+                "{value:?} must stay off through the mode"
+            );
         }
     }
 
@@ -13920,6 +14018,21 @@ mod tests {
         let body: Value = serde_json::from_str(&off.text().await.unwrap()).unwrap();
         assert_eq!(body["error"], json!("ops_disabled"));
 
+        // `shadow`, `OFF` and malformed values are the same off state; `relay` is out of O1 and
+        // changes none of this route's bytes.
+        for value in ["OFF", "shadow", "", " LOCAL ", "ON", "bogus", "relay=local"] {
+            std::env::set_var("SUMMRISE_OPS_STREAM", value);
+            let refused = client
+                .get(format!("{}/ops/frames?target=t1", server.base_url))
+                .header("x-summrise-panel", &token)
+                .send()
+                .await
+                .expect("the off-class answer");
+            assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "{value}");
+            let body: Value = serde_json::from_str(&refused.text().await.unwrap()).unwrap();
+            assert_eq!(body["error"], json!("ops_disabled"), "{value}");
+        }
+
         std::env::set_var("SUMMRISE_OPS_STREAM", "local");
         let on = client
             .get(format!("{}/ops/frames?target=t1", server.base_url))
@@ -13931,5 +14044,61 @@ mod tests {
         let body: Value = serde_json::from_str(&on.text().await.unwrap()).unwrap();
         assert_eq!(body["error"], json!("upgrade_required"));
         std::env::remove_var("SUMMRISE_OPS_STREAM");
+    }
+
+    /// The off-path invariant, at the route boundary: every off-class flag value returns the same
+    /// byte string as an unset flag, and no additive key appears even when the audit carries one.
+    #[tokio::test]
+    async fn legacy_activity_bytes_are_unchanged_when_the_flag_is_off() {
+        let _guard = OPS_ENV_LOCK.lock().await;
+        let _env = OpsEnvGuard;
+        let client = client();
+        let at = 1_761_566_401_000;
+        let mut stamped = call_begin(1, at, "runs.exec", Some("echo one"));
+        stamped["run"] = json!("device-1:panel:1:1");
+        stamped["call"] = json!("call-1");
+        stamped["txn"] = json!("txn-1");
+        stamped["token_id"] = json!("token-1");
+
+        let answer = |idx: usize, value: Option<&str>| {
+            let value = value.map(str::to_owned);
+            let stamped = stamped.clone();
+            let client = client.clone();
+            async move {
+                match value.as_deref() {
+                    Some(value) => std::env::set_var("SUMMRISE_OPS_STREAM", value),
+                    None => std::env::remove_var("SUMMRISE_OPS_STREAM"),
+                }
+                let label = format!("ops-legacy-bytes-{idx}");
+                let fixture = fixture(&label, None);
+                write_audit(&fixture, &[stamped, call_end(1, at + 100, true, None)]);
+                let server = PanelServer::start(fixture.app()).await;
+                let token = served_token(&client, &server).await;
+                let response = client
+                    .get(format!("{}/api/activity?limit=50", server.base_url))
+                    .header("x-summrise-panel", &token)
+                    .send()
+                    .await
+                    .expect("the activity route answers");
+                assert_eq!(response.status(), StatusCode::OK);
+                response.text().await.expect("the answer is text")
+            }
+        };
+
+        let baseline = answer(0, None).await;
+        let baseline_json: Value = serde_json::from_str(&baseline).expect("baseline is JSON");
+        for key in OPS_ROW_KEYS {
+            assert!(
+                baseline_json["rows"][0].get(key).is_none(),
+                "unset hides {key}"
+            );
+        }
+        for (idx, value) in ["off", "OFF", "shadow", "", "local", "relay", "ON", "bogus"]
+            .into_iter()
+            .enumerate()
+        {
+            let text = answer(idx + 1, Some(value)).await;
+            assert_eq!(text, baseline, "{value:?} must return the legacy bytes");
+        }
     }
 }
