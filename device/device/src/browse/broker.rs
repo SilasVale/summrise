@@ -6,7 +6,7 @@
 //! one `ChromeProcess`, and drains on idle (60 s), hard lifetime (15 min), or `/shutdown`.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -1195,6 +1195,24 @@ async fn supervise(
 /// `SUMMRISE_CHROME` (development) → managed pack → system browser only when explicitly allowed.
 /// The system branch calls the existing `discover_chrome` so both paths resolve the same names.
 fn resolve_chrome(install: &Path) -> ApiResult<PathBuf> {
+    let configured = std::env::var_os("SUMMRISE_CHROME");
+    let allow_system = std::env::var(ALLOW_SYSTEM_ENV).ok().as_deref() == Some("1");
+    resolve_chrome_with(install, configured.as_deref(), allow_system)
+}
+
+/// Test-only seam: pin the two environment inputs so a missing-pack test cannot accidentally take
+/// the configured or system-browser branch on a host that has Chrome. Production still resolves
+/// from the environment above; no runtime behavior changes.
+#[cfg(test)]
+fn resolve_chrome_without_fallback(install: &Path) -> ApiResult<PathBuf> {
+    resolve_chrome_with(install, None, false)
+}
+
+fn resolve_chrome_with(
+    install: &Path,
+    configured: Option<&OsStr>,
+    allow_system: bool,
+) -> ApiResult<PathBuf> {
     let managed = install.join("browser").join("current");
     for name in [
         "chrome-headless-shell.exe",
@@ -1208,13 +1226,12 @@ fn resolve_chrome(install: &Path) -> ApiResult<PathBuf> {
             return Ok(candidate);
         }
     }
-    if let Some(configured) = std::env::var_os("SUMMRISE_CHROME") {
+    if let Some(configured) = configured {
         let candidate = PathBuf::from(configured);
         if candidate.is_file() {
             return Ok(candidate);
         }
     }
-    let allow_system = std::env::var(ALLOW_SYSTEM_ENV).ok().as_deref() == Some("1");
     if allow_system {
         if let Some(candidate) = crate::capabilities::browser::discover_chrome(None) {
             return Ok(candidate);
@@ -1741,6 +1758,56 @@ mod tests {
         assert!(validate_url("https://example.test").is_ok());
         assert!(validate_url("data:text/html,hi").is_err());
         assert!(validate_url("file:///etc/passwd").is_err());
+    }
+
+    /// A moved-aside pack must surface one exact code on the broker's JSON error contract. The
+    /// no-fallback seam pins the resolver's two environment inputs, so no host Chrome or inherited
+    /// override can turn this into a successful browse answer.
+    #[tokio::test]
+    async fn browse_missing_pack_pins_the_api_error_code() {
+        use crate::test_support::TempDir;
+
+        let dir = TempDir::new("pack-missing-code");
+        let install = dir.join("install");
+        let data = dir.join("data");
+        fs::create_dir_all(&install).expect("the install root is creatable");
+        fs::create_dir_all(&data).expect("the data root is creatable");
+
+        // Simulate the drill: the managed pack is moved aside, browser/current is gone.
+        let aside = install.join("browser").join(".pack-pre-test");
+        fs::create_dir_all(&aside).expect("the moved-aside pack is creatable");
+        fs::write(aside.join("chrome-headless-shell.exe"), b"not a browser")
+            .expect("the moved-aside executable is writable");
+
+        let error = resolve_chrome_without_fallback(&install)
+            .expect_err("a missing pack with no fallback is a pack-missing error");
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the error body is readable");
+        let value: Value = serde_json::from_slice(&body).expect("the error body is JSON");
+        assert_eq!(value["error"]["code"], "browser_pack_missing");
+        assert_eq!(value.as_object().expect("an error object").len(), 1);
+        assert_eq!(
+            value["error"].as_object().expect("an error object").len(),
+            3
+        );
+        assert!(value["error"]["message"]
+            .as_str()
+            .expect("a message")
+            .contains("no managed chrome-headless-shell"));
+        assert!(value["error"]["detail"]
+            .as_str()
+            .expect("a detail")
+            .contains("browser/current"));
+
+        // No side effects: no browser launched, no profile staged, no browse answer accepted.
+        assert!(!install.join("browser").join("current").exists());
+        assert_eq!(fs::read_dir(&data).expect("the data root").count(), 0);
+        assert!(aside.join("chrome-headless-shell.exe").is_file());
     }
 
     /// A scripted CDP endpoint that answers by method, so every broker test can assert both its
