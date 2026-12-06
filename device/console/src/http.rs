@@ -36,7 +36,7 @@ use crate::auth::{
 };
 use crate::channels::{Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied};
 use crate::codes::{ConsumeError, EnrollmentCodes, IssueError};
-use crate::config::{load_grant_key, load_operator_token, Config, StartupError};
+use crate::config::{load_grant_key, load_operator_token, Config, OpsPolicy, StartupError};
 use crate::connections;
 use crate::denials::Denials;
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
@@ -164,6 +164,9 @@ struct Inner {
     /// The header alone is never enough: it is what a reverse proxy says, and the address is what
     /// makes the proxy the one entitled to say it.
     trusted_proxy: Option<IpAddr>,
+    /// What an authenticated operator may do in `/ops`. Derived at startup; a request header never
+    /// widens it (the legacy headers are believed only from the trusted proxy above).
+    ops_policy: OpsPolicy,
     /// The mesh broker this console asks about a device, as a canonical `http://host:port`.
     ///
     /// `None` means the console has no mesh view; the readiness route reports that rather than a fake
@@ -319,6 +322,7 @@ impl Console {
                 version: config.version.clone(),
                 data: config.data.clone(),
                 trusted_proxy: config.trusted_proxy,
+                ops_policy: config.ops_policy.clone(),
                 mesh_broker: config.mesh_broker.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops::OpsMode::from_env()),
@@ -1397,11 +1401,23 @@ fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)> {
 }
 
 /// Who the console believes is asking: a session, or an Access identity.
-struct Operator {
+pub(crate) struct Operator {
     /// The verified email, when Access answered.
     email: Option<String>,
     /// `"access"` or `"session"`, for the probe and the audit.
     via: &'static str,
+}
+
+impl Operator {
+    /// The viewer id an audit line can attribute: derived from the verified principal, never from
+    /// a request header.
+    pub(crate) fn label(&self) -> String {
+        match (self.via, self.email.as_deref()) {
+            ("access", Some(email)) => format!("access:{email}"),
+            ("proxy", Some(login)) => format!("proxy:{login}"),
+            _ => "session".to_owned(),
+        }
+    }
 }
 
 /// An operator session, as an extractor: every route that takes this argument is authenticated
@@ -1776,34 +1792,45 @@ async fn ops_capability_gate(
         return next.run(request).await;
     }
     let (mut parts, body) = request.into_parts();
+    let path = parts.uri.path().to_owned();
+    // The peer address is what makes a proxy's claim believable; a request cannot carry it in a
+    // header.
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
     let has_bearer = parts
         .headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7);
+    // One authentication read serves both the 401 below and the viewer: the capability set is
+    // derived from this principal, never from a header it sent.
+    let operator = app.operator_from(&parts.headers, peer);
+    // Migration only: the configured trusted proxy is the one peer allowed to assert the legacy
+    // ops headers (it is expected to strip the client's copies). Without the flag they are inert.
+    let trusted_headers = app
+        .trusted_proxy
+        .is_some_and(|trusted| peer == Some(trusted));
     // A host push authenticates with its Bearer grant, not with a page viewer header. The grant's
     // scope is checked below; only its presence is read here (full verification is the M3 door).
-    let viewer = if parts.uri.path() == "/ops/heartbeat" && has_bearer {
+    let viewer = if path == "/ops/heartbeat" && has_bearer {
         ops::Viewer {
             id: "host-grant".to_owned(),
             grants: vec![ops::Viewer::HEARTBEAT.to_owned()],
         }
-    } else {
+    } else if trusted_headers {
         ops::Viewer::from_headers(&parts.headers)
+    } else if let Some(operator) = &operator {
+        ops::Viewer::from_principal(operator, &app.ops_policy)
+    } else {
+        ops::Viewer::default()
     };
     let now_ms = (app.now)();
-    let path = parts.uri.path().to_owned();
-    let peer = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip());
     // Auth precedes the flag: an anonymous caller never learns whether ops is enabled, and a
     // client-supplied capability header is never a credential. Health is a diagnostic shape; the
     // heartbeat keeps its own Bearer host-grant door.
-    if path != "/ops/health"
-        && path != "/ops/heartbeat"
-        && app.operator_from(&parts.headers, peer).is_none()
-    {
+    if path != "/ops/health" && path != "/ops/heartbeat" && operator.is_none() {
         let _ = app
             .audit
             .append(&audit::Entry {
@@ -9314,6 +9341,7 @@ mod ops_http_tests {
             port: 0,
             access: None,
             trusted_proxy: None,
+            ops_policy: OpsPolicy::default(),
             mesh_broker: None,
             version: "m0-t4-test".to_owned(),
         };
@@ -9575,10 +9603,13 @@ mod ops_http_tests {
     #[tokio::test]
     async fn local_mode_serves_ops_and_takeover_needs_auth_and_confirmation() {
         let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Local;
+        {
+            let inner =
+                Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            inner.ops.mode = ops::OpsMode::Local;
+            // Takeover is an action the server policy grants, not a header claim.
+            inner.ops_policy.takeover = true;
+        }
         {
             let mut buffer = console.inner.ops.buffer.lock().unwrap();
             buffer.push(&json!({
@@ -9651,5 +9682,99 @@ mod ops_http_tests {
         assert_eq!(granted["receipt"]["recorded"]["kind"], "ops_takeover");
         assert_eq!(granted["receipt"]["recorded"]["device_id"], "dev-a");
         assert_eq!(granted["device_ack"], "pending");
+    }
+
+    /// The header that used to *be* the capability is inert: with the policy off, a valid session
+    /// plus `ops:takeover` is refused before the handler runs.
+    #[tokio::test]
+    async fn takeover_header_without_the_policy_is_refused() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Local;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/ops/takeover")
+                    .header("authorization", operator)
+                    .header("x-summrise-ops-capability", "ops:takeover")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"target":"dev-a","lease_ms":30000,"confirm":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "capability_refused");
+    }
+
+    /// The legacy headers are believed only from the peer `--trusted-proxy` names; the same header
+    /// from anywhere else changes nothing.
+    #[tokio::test]
+    async fn ops_headers_are_believed_only_from_the_trusted_proxy() {
+        let mut console = real_console();
+        let trusted: IpAddr = "10.9.8.7".parse().unwrap();
+        {
+            let inner =
+                Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            inner.ops.mode = ops::OpsMode::Local;
+            inner.trusted_proxy = Some(trusted);
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let capability = |peer: Option<IpAddr>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/ops/capability")
+                .header("authorization", operator.clone())
+                .header("x-summrise-ops-viewer", "evil")
+                .header("x-summrise-ops-capability", "ops:takeover ops:view")
+                .body(Body::empty())
+                .unwrap();
+            if let Some(peer) = peer {
+                request
+                    .extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::from((peer, 4567))));
+            }
+            request
+        };
+        let json_body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        let proxied = router
+            .clone()
+            .oneshot(capability(Some(trusted)))
+            .await
+            .unwrap();
+        assert_eq!(proxied.status(), StatusCode::OK);
+        let proxied = json_body(proxied).await;
+        assert_eq!(proxied["viewer"], "evil");
+        assert!(proxied["grants"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ops:takeover")));
+
+        let direct = router.oneshot(capability(None)).await.unwrap();
+        assert_eq!(direct.status(), StatusCode::OK);
+        let direct = json_body(direct).await;
+        assert_eq!(direct["viewer"], "session");
+        assert!(!direct["grants"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ops:takeover")));
     }
 }

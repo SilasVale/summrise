@@ -1,10 +1,10 @@
 //! Per-viewer capability gate for the `/ops/*` namespace.
 //!
 //! The gate lives here as a pure decision so it can be tested without a console; `http.rs` installs
-//! it as axum middleware that inserts the [`Viewer`] parsed from request headers into extensions.
-//! At M0 those headers are client-supplied and unverified (safe only while the flag defaults to
-//! `off`); they must be set by the trusted operator/edge gate before `relay` ships. Legacy paths take
-//! the pass-through branch and never read a capability header.
+//! it as axum middleware that inserts the [`Viewer`] derived from the authenticated operator and the
+//! server's [`crate::config::OpsPolicy`] into extensions. Legacy `x-summrise-ops-*` headers are
+//! believed only from a configured trusted proxy. Legacy paths take the pass-through branch and
+//! never read a capability header.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -116,8 +116,8 @@ pub(crate) fn authorize_action(viewer: &Viewer, grant: &'static str) -> Result<(
     }
 }
 
-/// `POST /ops/capability` — report the viewer the headers claim (unverified at M0), never mint a
-/// grant from a request body. A client asking for `full` without `ops:view` is refused and audited.
+/// `POST /ops/capability` — report the viewer the principal was granted, never mint a grant from a
+/// request body. A client asking for `full` without `ops:view` is refused and audited.
 pub(crate) fn answer(viewer: &Viewer, now_ms: u64, requested_full: bool) -> Result<Value, Refusal> {
     if requested_full && !viewer.can(Viewer::VIEW) {
         return Err(Refusal::Missing(Viewer::VIEW));

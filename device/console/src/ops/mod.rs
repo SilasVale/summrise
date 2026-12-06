@@ -21,6 +21,9 @@ use axum::Json;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::Operator;
+use crate::config::OpsPolicy;
+
 pub(crate) mod capability;
 pub(crate) mod events;
 pub(crate) mod frames;
@@ -616,8 +619,8 @@ pub(crate) struct Resume {
     pub(crate) rejected_cursor: bool,
 }
 
-/// A viewer's grants. The default is deliberately the *narrowest* view: no header means redacted
-/// read-only, and `full` is a capability a client must present, never a mode it can ask for.
+/// A viewer's grants. The default is deliberately the *narrowest* view: an anonymous caller gets
+/// the redacted read only, and an authenticated operator gets what [`OpsPolicy`] allows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Viewer {
     pub(crate) id: String,
@@ -640,12 +643,29 @@ impl Viewer {
     pub(crate) const AUDIT: &'static str = "ops:audit:read";
     pub(crate) const HEARTBEAT: &'static str = "agent:heartbeat";
 
-    /// Read the viewer id and comma/space separated grants from headers. These headers are
-    /// **client-supplied at M0**: this build does not verify them against the operator session or
-    /// an edge assertion. That is safe only because the flag defaults to `off`; the deployment's
-    /// trusted gate must set/overwrite them before `relay` ships. An absent header is the redacted
-    /// default; an explicit `full` request that is not backed by `ops:view` is refused by
-    /// [`capability::authorize`].
+    /// The viewer an authenticated operator gets: a function of the principal and the server
+    /// policy, never of a request header. The redacted read is always available; `view` adds the
+    /// unredacted read and `takeover` the action grant.
+    pub(crate) fn from_principal(operator: &Operator, policy: &OpsPolicy) -> Self {
+        let mut grants = Vec::new();
+        if policy.view {
+            grants.push(Self::VIEW.to_owned());
+        } else {
+            grants.push(Self::REDACTED.to_owned());
+        }
+        if policy.takeover {
+            grants.push(Self::TAKEOVER.to_owned());
+        }
+        Self {
+            id: operator.label(),
+            grants,
+        }
+    }
+
+    /// Read the viewer id and comma/space separated grants from headers. This is a migration path
+    /// only: the gate calls it solely for a peer that is the configured `--trusted-proxy`, which is
+    /// expected to strip the client's copies. Without that flag these headers are inert, so a
+    /// browser can no longer assert its own capabilities.
     pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
         let id = headers
             .get("x-summrise-ops-viewer")

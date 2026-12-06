@@ -59,6 +59,13 @@ pub const MESH_BROKER_FLAG: &str = "--mesh-broker";
 /// the header is a claim, and only the configured address may make it.
 pub const TRUSTED_PROXY_FLAG: &str = "--trusted-proxy";
 
+/// Whether an authenticated operator may take the unredacted `/ops` view. On by default; the
+/// redacted read is always available.
+pub const OPS_VIEW_FLAG: &str = "--ops-view";
+
+/// Whether an authenticated operator may take over a device from `/ops`. Off by default.
+pub const OPS_TAKEOVER_FLAG: &str = "--ops-takeover";
+
 /// The port the console serves on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 18_082;
 
@@ -90,6 +97,8 @@ pub struct Config {
     /// `None` means the console has no mesh view at all; the readiness route reports that rather than
     /// pretending the mesh is down.
     pub mesh_broker: Option<String>,
+    /// What an authenticated operator may do in `/ops`. A request header never widens it.
+    pub ops_policy: OpsPolicy,
     /// The build label this console reports on `/health`.
     ///
     /// A console is deployed by replacing a binary, so "which build is running?" used to be
@@ -107,6 +116,28 @@ pub struct AccessConfig {
     pub audience: String,
     /// The team's issuer URL.
     pub issuer: String,
+}
+
+/// What an authenticated operator may do in the `/ops` namespace.
+///
+/// The policy is the server's, never the request's: the `x-summrise-ops-*` headers are believed only
+/// from a configured [`TRUSTED_PROXY_FLAG`] peer. The redacted read is always available; `view` adds
+/// the unredacted read and `takeover` the takeover action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpsPolicy {
+    /// The unredacted view grant (`ops:view`). Off leaves only the redacted read.
+    pub view: bool,
+    /// The takeover grant (`ops:takeover`). Off by default, even when `view` is on.
+    pub takeover: bool,
+}
+
+impl Default for OpsPolicy {
+    fn default() -> Self {
+        Self {
+            view: true,
+            takeover: false,
+        }
+    }
 }
 
 /// Why a command line could not produce a [`Config`].
@@ -171,6 +202,8 @@ impl Config {
         let mut access_iss = None;
         let mut mesh_broker = None;
         let mut trusted_proxy = None;
+        let mut ops_view = None;
+        let mut ops_takeover = None;
 
         let mut arguments = args.into_iter();
         while let Some(argument) = arguments.next() {
@@ -197,6 +230,8 @@ impl Config {
                 Flag::AccessAud => access_aud = Some(value.to_string_lossy().into_owned()),
                 Flag::AccessIssuer => access_iss = Some(value.to_string_lossy().into_owned()),
                 Flag::MeshBroker => mesh_broker = Some(value.to_string_lossy().into_owned()),
+                Flag::OpsView => ops_view = Some(parse_switch(OPS_VIEW_FLAG, &value)?),
+                Flag::OpsTakeover => ops_takeover = Some(parse_switch(OPS_TAKEOVER_FLAG, &value)?),
                 Flag::TrustedProxy => {
                     let text = value.to_string_lossy();
                     let address = text.parse::<IpAddr>().map_err(|_| ConfigError::Invalid {
@@ -235,6 +270,10 @@ impl Config {
             port: port.unwrap_or(DEFAULT_PORT),
             version: version.unwrap_or_else(default_version),
             trusted_proxy,
+            ops_policy: OpsPolicy {
+                view: ops_view.unwrap_or(true),
+                takeover: ops_takeover.unwrap_or(false),
+            },
             mesh_broker: match mesh_broker {
                 Some(value) => match summrise_mesh::validate_broker_url(&value) {
                     // Store the URL the lookup will use: validated once, at startup, so a request never
@@ -277,6 +316,8 @@ enum Flag {
     Port,
     MeshBroker,
     TrustedProxy,
+    OpsView,
+    OpsTakeover,
 }
 
 impl Flag {
@@ -293,6 +334,8 @@ impl Flag {
             PORT_FLAG => Some(Flag::Port),
             MESH_BROKER_FLAG => Some(Flag::MeshBroker),
             TRUSTED_PROXY_FLAG => Some(Flag::TrustedProxy),
+            OPS_VIEW_FLAG => Some(Flag::OpsView),
+            OPS_TAKEOVER_FLAG => Some(Flag::OpsTakeover),
             _ => None,
         }
     }
@@ -310,7 +353,22 @@ impl Flag {
             Flag::AccessIssuer => ACCESS_ISSUER_FLAG,
             Flag::MeshBroker => MESH_BROKER_FLAG,
             Flag::TrustedProxy => TRUSTED_PROXY_FLAG,
+            Flag::OpsView => OPS_VIEW_FLAG,
+            Flag::OpsTakeover => OPS_TAKEOVER_FLAG,
         }
+    }
+}
+
+/// Parse an on/off switch. A switch is never guessed: anything but the four spellings is an error.
+fn parse_switch(option: &'static str, value: &std::ffi::OsStr) -> Result<bool, ConfigError> {
+    match value.to_str() {
+        Some("on") | Some("true") => Ok(true),
+        Some("off") | Some("false") => Ok(false),
+        _ => Err(ConfigError::Invalid {
+            option,
+            value: value.to_string_lossy().into_owned(),
+            expected: "on or off",
+        }),
     }
 }
 
@@ -544,6 +602,40 @@ mod tests {
         assert_eq!(config.data, PathBuf::from("data"));
         assert_eq!(config.bind, DEFAULT_BIND);
         assert_eq!(config.port, DEFAULT_PORT);
+    }
+
+    #[test]
+    fn the_ops_policy_defaults_to_view_and_refuses_takeover_until_named() {
+        let base = [
+            OPERATOR_TOKEN_FLAG,
+            "op.token",
+            GRANT_KEY_FLAG,
+            "grant.key",
+            DATA_FLAG,
+            "data",
+        ];
+        let config = Config::parse(args(&base)).expect("the three required flags are enough");
+        assert_eq!(config.ops_policy, OpsPolicy::default());
+        assert!(
+            config.ops_policy.view,
+            "the operator's view is on by default"
+        );
+        assert!(!config.ops_policy.takeover, "takeover is never a default");
+
+        let mut takeover = base.to_vec();
+        takeover.extend([OPS_TAKEOVER_FLAG, "on"]);
+        let config = Config::parse(args(&takeover)).expect("an explicit switch parses");
+        assert!(config.ops_policy.takeover);
+
+        let mut bad = base.to_vec();
+        bad.extend([OPS_VIEW_FLAG, "maybe"]);
+        assert!(matches!(
+            Config::parse(args(&bad)),
+            Err(ConfigError::Invalid {
+                option: OPS_VIEW_FLAG,
+                ..
+            })
+        ));
     }
 
     #[test]
