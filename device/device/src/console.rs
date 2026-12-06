@@ -503,6 +503,9 @@ pub(crate) fn spawn_with_key(
 async fn run(endpoint: ConsoleEndpoint, server: DeviceServer, key: Option<VerifyingKey>) {
     let mut attempt: u8 = 1;
     let mut note: Option<RetryNote> = None;
+    // The device's own liveness view: when its channel was last observed active. It lives only in
+    // this process, so a gap is derived at read time rather than a stored fact.
+    let mut last_channel_activity: Option<std::time::Instant> = None;
     loop {
         record_attempt(&note);
         match connect(&endpoint, note.as_ref()).await {
@@ -518,7 +521,15 @@ async fn run(endpoint: ConsoleEndpoint, server: DeviceServer, key: Option<Verify
                 // A connection that opened is a success, but a connection that never served a
                 // frame is not: a console that accepts and immediately drops must back off like
                 // any other failure instead of being retried once a second forever.
-                if serve(socket, &endpoint, &server, key.as_ref()).await {
+                if serve(
+                    socket,
+                    &endpoint,
+                    &server,
+                    key.as_ref(),
+                    &mut last_channel_activity,
+                )
+                .await
+                {
                     attempt = 1;
                     note = None;
                 } else {
@@ -709,6 +720,7 @@ async fn serve<S>(
     endpoint: &ConsoleEndpoint,
     server: &DeviceServer,
     key: Option<&VerifyingKey>,
+    last_channel_activity: &mut Option<std::time::Instant>,
 ) -> bool
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
@@ -716,7 +728,15 @@ where
         + Unpin,
 {
     let in_flight = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_FRAMES));
-    serve_with_in_flight(socket, endpoint, server, key, in_flight).await
+    serve_with_in_flight(
+        socket,
+        endpoint,
+        server,
+        key,
+        in_flight,
+        last_channel_activity,
+    )
+    .await
 }
 
 /// [`serve`] with its in-flight semaphore supplied.
@@ -731,6 +751,7 @@ async fn serve_with_in_flight<S>(
     server: &DeviceServer,
     key: Option<&VerifyingKey>,
     in_flight: std::sync::Arc<tokio::sync::Semaphore>,
+    last_channel_activity: &mut Option<std::time::Instant>,
 ) -> bool
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
@@ -753,9 +774,27 @@ where
     loop {
         tokio::select! {
             _ = host.tick() => {
-                if let Err(error) = socket.send(Message::text(crate::host::frame(server.store().data_dir()))).await {
-                    eprintln!("summrise-device: the host report could not be sent: {error}");
-                    break;
+                // The first frame after a loss is the only honest place for the gap: it is derived
+                // from the device's own observation and spent here so no later tick replays it.
+                let gap_ms = last_channel_activity
+                    .as_ref()
+                    .map(|at| crate::host::gap_ms_saturating(at.elapsed()));
+                let data_dir = server.store().data_dir();
+                // An ordinary tick uses the old frame verbatim; only the reconnect frame carries
+                // the additive key, so an old console sees today's bytes on every other minute.
+                let text = match gap_ms {
+                    Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
+                    None => crate::host::frame(data_dir),
+                };
+                let sent = socket.send(Message::text(text)).await;
+                match sent {
+                    Ok(()) => {
+                        last_channel_activity.take();
+                    }
+                    Err(error) => {
+                        eprintln!("summrise-device: the host report could not be sent: {error}");
+                        break;
+                    }
                 }
             }
             answer = answers.recv() => {
@@ -912,6 +951,12 @@ where
                 }
             }
         }
+    }
+    // The socket is gone: start counting this device's away time from the last channel activity we
+    // observed. A still-pending claim is older (a reconnect that never sent a frame) and must not be
+    // overwritten with a newer instant.
+    if last_channel_activity.is_none() {
+        *last_channel_activity = Some(std::time::Instant::now());
     }
     // The socket is gone: every follow task on it stops now rather than discovering it on its next
     // push. Dropping the senders is the whole mechanism.
@@ -2487,10 +2532,99 @@ mod tests {
         let server = server.clone();
         let handle = tokio::spawn(async move {
             let socket = WebSocketStream::from_raw_socket(device_side, Role::Server, None).await;
-            serve_with_in_flight(socket, &endpoint, &server, Some(&key), in_flight).await
+            let mut last_channel_activity = None;
+            serve_with_in_flight(
+                socket,
+                &endpoint,
+                &server,
+                Some(&key),
+                in_flight,
+                &mut last_channel_activity,
+            )
+            .await
         });
         let console = WebSocketStream::from_raw_socket(test_side, Role::Client, None).await;
         (console, handle)
+    }
+
+    /// The next text frame as JSON, host reports included (unlike [`next_frame`], which skips
+    /// them). The host tick is unsolicited, so a loop-level test must be able to read it directly.
+    async fn next_wire_frame<S>(socket: &mut S) -> Value
+    where
+        S: futures_util::Stream<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>>
+            + Unpin,
+    {
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("the channel is open")
+                .expect("a frame")
+            {
+                WsMessage::Text(text) => {
+                    return serde_json::from_str(text.as_str()).expect("the frame is JSON");
+                }
+                WsMessage::Close(_) => panic!("the device closed the channel"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The spent-once contract at the loop level: the first host tick after a channel loss carries
+    /// the measured `channel_gap_ms`, and a later tick on the same channel carries none. This pins
+    /// the production `last_channel_activity.take()` at the successful send site (line 792); the
+    /// L1 host.rs "once" test only spends its own local `claim`, so it stays green if that line is
+    /// deleted. A virtual clock fires the 60 s host interval without a real minute of waiting.
+    #[tokio::test]
+    async fn the_spent_gap_is_not_replayed_on_a_later_host_tick() {
+        let (server, _config, _dir) = fixture("console-channel-gap-spend-once");
+        let (device_side, test_side) = tokio::io::duplex(64 * 1024);
+        tokio::time::pause();
+
+        // Simulate the state a reconnect starts from: the socket dropped 41 minutes ago, so the
+        // loss instant production stamps at line 958 is this far in the past. The gap is derived
+        // from `Instant::elapsed` at read time, never stored, so a past instant is the whole input.
+        let lost_at = std::time::Instant::now() - Duration::from_secs(41 * 60);
+        let mut last_channel_activity = Some(lost_at);
+
+        let endpoint = endpoint("ws://pipe");
+        let server = server.clone();
+        let _serve = tokio::spawn(async move {
+            let socket = WebSocketStream::from_raw_socket(device_side, Role::Server, None).await;
+            serve_with_in_flight(
+                socket,
+                &endpoint,
+                &server,
+                None,
+                Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_FRAMES)),
+                &mut last_channel_activity,
+            )
+            .await
+        });
+        let mut console = WebSocketStream::from_raw_socket(test_side, Role::Client, None).await;
+
+        // First tick fires on the interval's first poll: the reconnect frame carries the gap.
+        let first = next_wire_frame(&mut console).await;
+        assert!(first.get("host").is_some(), "it is a host report: {first}");
+        let gap = first
+            .get("channel_gap_ms")
+            .expect("the first tick after the loss carries a gap: {first}");
+        assert!(
+            gap.as_u64().unwrap_or(0) >= 2_460_000,
+            "the gap is the 41-minute loss: {first}"
+        );
+
+        // Advance one full host period. A spent gap must not come back on this later tick.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let later = next_wire_frame(&mut console).await;
+        assert!(
+            later.get("host").is_some(),
+            "the later tick is a host report: {later}"
+        );
+        assert!(
+            later.get("channel_gap_ms").is_none(),
+            "a spent gap is not replayed on a later host tick: {later}"
+        );
     }
 
     /// A grant the test signs for one frame, with a nonce of its own.

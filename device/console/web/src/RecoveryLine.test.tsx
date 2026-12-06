@@ -85,4 +85,35 @@ describe("RecoveryLine", () => {
     render(<RecoveryLine device={null} />);
     expect(document.querySelector(".recovery-line")).toBeNull();
   });
+
+  it("recovery_line_emits_data_recovery_source_device", () => {
+    const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
+    render(
+      <RecoveryLine
+        device={device({
+          last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt, source: "device" }
+        })}
+        consoleStartedAt={backAt + 3_600_000}
+      />
+    );
+
+    // The visible sentence is unchanged: the device's measured 41 m, with the exact return in the
+    // title. The source is carried semantically in data-recovery-source, never by colour alone.
+    const line = screen.getByText("back after 41 m");
+    expect(line).toHaveClass("recovery-line");
+    expect(line).toHaveAttribute("data-recovery-source", "device");
+    expect(line).toHaveAttribute("title", exactMoment(backAt));
+    expect(line.textContent).toBe("back after 41 m");
+  });
+
+  it("draws no line when last_outage is absent", () => {
+    // A device with no last_outage and no journal gap draws nothing extra: no fabricated 0s.
+    render(
+      <RecoveryLine
+        device={device({ host: { uptime_s: 5, restarts: [] } })}
+        consoleStartedAt={null}
+      />
+    );
+    expect(document.querySelector(".recovery-line")).toBeNull();
+  });
 });

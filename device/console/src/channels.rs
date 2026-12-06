@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, Notify};
 
-use crate::audit::{self, Audit, Caller};
+use crate::audit::{self, parse_channel_gap_ms, Audit, Caller, DeviceGapClaim};
 use crate::grants::GrantEnvelope;
 use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
 
@@ -172,6 +172,8 @@ enum Outbound {
 /// One live channel, as the registry sees it.
 struct Live {
     generation: u64,
+    /// The console clock at the join this socket opened: the return half of a device-reported gap.
+    joined_at_ms: u64,
     outbound: mpsc::Sender<Outbound>,
     pending: Pending,
     /// When a frame last arrived on THIS socket, or `None` until one does.
@@ -268,6 +270,11 @@ pub(crate) struct ChannelRegistry {
     /// rather than starting live-only. This outlives a channel: the socket closing is not the
     /// device's journal ending.
     event_seqs: Mutex<HashMap<String, u64>>,
+    /// Device-reported gaps claimed on this process's current join generation, per device.
+    ///
+    /// Process-local and derived at read time: a claim is not an audit row, so a console restart
+    /// withholds the duration rather than inventing one from another clock.
+    device_gaps: Mutex<HashMap<String, DeviceGapClaim>>,
     /// Wakes a request waiting for a channel to open.
     changed: Notify,
     send_timeout: Duration,
@@ -328,6 +335,7 @@ impl ChannelRegistry {
             caps: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             event_seqs: Mutex::new(HashMap::new()),
+            device_gaps: Mutex::new(HashMap::new()),
             audit: None,
             now: std::sync::Arc::new(system_now_ms),
             changed: Notify::new(),
@@ -554,6 +562,41 @@ impl ChannelRegistry {
         lock(&self.last_frames).insert(device_id.to_owned(), at);
     }
 
+    /// Claim a device-reported gap for one join generation, at most once.
+    ///
+    /// The live generation is the guard: a frame racing in from a socket that has been replaced
+    /// cannot claim a gap for the new one. A second frame on the same socket cannot revise the
+    /// first measurement, and a new join clears the old claim in [`Self::open`].
+    pub(crate) fn record_channel_gap(&self, device_id: &str, generation: u64, gap_ms: u64) {
+        let joined_at_ms = {
+            let live = lock(&self.live);
+            match live.get(device_id) {
+                Some(channel) if channel.generation == generation => channel.joined_at_ms,
+                _ => return,
+            }
+        };
+        let mut claims = lock(&self.device_gaps);
+        if claims
+            .get(device_id)
+            .is_some_and(|claim| claim.generation == generation)
+        {
+            return;
+        }
+        claims.insert(
+            device_id.to_owned(),
+            DeviceGapClaim {
+                generation,
+                gap_ms,
+                joined_at_ms,
+            },
+        );
+    }
+
+    /// The current device claims, for a fleet read to merge with the audit's own pairs.
+    pub(crate) fn device_gaps(&self) -> HashMap<String, DeviceGapClaim> {
+        lock(&self.device_gaps).clone()
+    }
+
     /// Serve one upgraded socket until it closes or is replaced.
     pub(crate) async fn serve(&self, device_id: String, mut socket: WebSocket) {
         let mut open = self.open(&device_id).await;
@@ -616,6 +659,9 @@ impl ChannelRegistry {
                         self.record_frame(&device_id, open.generation);
                         if let Message::Text(text) = message {
                             if let Some(frame) = deliver(&open.pending, &self.streams, &text) {
+                                if let Some(gap_ms) = frame.gap_ms {
+                                    self.record_channel_gap(&device_id, open.generation, gap_ms);
+                                }
                                 if let Some(facts) = frame.host {
                                     self.announce_host(&device_id, facts);
                                 }
@@ -1004,6 +1050,7 @@ impl ChannelRegistry {
                 device_id.to_owned(),
                 Live {
                     generation,
+                    joined_at_ms: joined_at,
                     outbound,
                     pending: pending.clone(),
                     last_frame_ms: None,
@@ -1021,6 +1068,8 @@ impl ChannelRegistry {
         }
 
         self.changed.notify_waiters();
+        // A gap belongs to the join that carried it; the new generation starts with no claim.
+        lock(&self.device_gaps).remove(device_id);
         self.record_boundary(device_id, audit::DEVICE_JOINED, joined_at)
             .await;
 
@@ -1164,6 +1213,8 @@ impl Drop for PendingGuard {
 struct Unsolicited {
     host: Option<serde_json::Value>,
     update: Option<serde_json::Value>,
+    /// The device's measured channel gap on the first frame after a loss, when it sent one.
+    gap_ms: Option<u64>,
     /// A pushed event from the device's own journal, relayed to the page's stream.
     events: Option<serde_json::Value>,
     /// The range retention took from a subscription, which is not an event: it carries no journal
@@ -1209,6 +1260,7 @@ fn deliver(
             return Some(Unsolicited {
                 host: None,
                 update: None,
+                gap_ms: None,
                 events: None,
                 reset: Some(reset.clone()),
             });
@@ -1216,6 +1268,7 @@ fn deliver(
         return Some(Unsolicited {
             host: None,
             update: None,
+            gap_ms: None,
             events: Some(event.clone()),
             reset: None,
         });
@@ -1224,6 +1277,7 @@ fn deliver(
         return Some(Unsolicited {
             host: value.get("host").cloned(),
             update: value.get("update").cloned(),
+            gap_ms: parse_channel_gap_ms(value.get("channel_gap_ms")),
             events: None,
             reset: None,
         });

@@ -2565,6 +2565,7 @@ async fn a_channel_pair_in_the_audit_is_the_last_outage() {
         Some(&json!({
             "away_ms": joined_at - left_at,
             "back_at_ms": joined_at,
+            "source": "console",
         })),
         "the pair is the absence: {listed}"
     );
@@ -15189,4 +15190,310 @@ async fn a_slow_device_does_not_block_another_devices_forwarding() {
         tokio::join!(slow_page, quick_page, slow_side, quick_side);
     assert_eq!(quick_answer.0, StatusCode::OK, "{}", quick_answer.1);
     assert_eq!(slow_answer.0, StatusCode::OK, "{}", slow_answer.1);
+}
+
+// ---- C6 L2: the device-measured recovery gap ----------------------------------------------------
+
+mod recovery_gap {
+    use super::*;
+
+    const GAP_41M_MS: u64 = 41 * MINUTE_MS;
+    const GAP_2M_MS: u64 = 2 * MINUTE_MS;
+    const THIRTY_DAYS_MS: u64 = 30 * DAY_MS;
+
+    /// Replace the live channel and send the first host frame on it. The machine name is unique so a
+    /// test can wait until this exact frame reached the registry before reading `/fleet`.
+    async fn replace_with_frame(
+        server: &TestServer,
+        device_id: &str,
+        token: &str,
+        machine: &str,
+        gap: Option<Value>,
+    ) -> DeviceSocket {
+        let mut socket = open_channel(server, device_id, token)
+            .await
+            .expect("the channel is replaced");
+        let mut frame = json!({ "host": { "machine": machine, "caps": [] } });
+        if let Some(gap) = gap {
+            frame["channel_gap_ms"] = gap;
+        }
+        socket
+            .send(WsMessage::Text(frame.to_string()))
+            .await
+            .expect("the host frame is sent");
+        socket
+    }
+
+    /// `announce_host` runs after the gap has been claimed, so this host frame reaching the fleet is
+    /// the point at which the row is settled — no sleep, no race with the socket task.
+    async fn row_after_frame(app: Router, session: &str, device_id: &str, machine: &str) -> Value {
+        for _ in 0..100 {
+            let listed = fleet_row(app.clone(), session, device_id).await;
+            if listed["host"]["machine"] == json!(machine) {
+                return listed;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the host frame {machine} never reached the fleet");
+    }
+
+    /// The device's own measured gap is the absence when the console never wrote a close to pair:
+    /// a join→join replacement leaves `outages_from` empty, and the wire field fills it.
+    #[tokio::test]
+    async fn a_device_gap_derives_an_absence_with_source_device() {
+        let fixture = Fixture::new("recovery-gap-device");
+        let server = TestServer::start(&fixture.console).await;
+        let (device_id, token, _device) =
+            present_device(&fixture, &server, &signing_key(0xb1)).await;
+        let session = fixture.authenticate().await;
+        let before = fleet_row(fixture.app(), &session, &device_id).await;
+        assert!(before.get("last_outage").is_none(), "{before}");
+
+        let back_at = fixture.now_ms();
+        let _replacement = replace_with_frame(
+            &server,
+            &device_id,
+            &token,
+            "gap-41m",
+            Some(json!(GAP_41M_MS)),
+        )
+        .await;
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-41m").await;
+        assert_eq!(
+            listed.get("last_outage"),
+            Some(&json!({
+                "away_ms": GAP_41M_MS,
+                "back_at_ms": back_at,
+                "source": "device",
+            })),
+            "the device's own measured gap is the absence: {listed}"
+        );
+
+        // Derived, not durable: the record holds the two joins, and no gap row or field on disk.
+        let boundaries: Vec<Value> = audit_lines(&fixture)
+            .into_iter()
+            .filter(|line| line["kind"] == json!("device"))
+            .collect();
+        assert_eq!(
+            boundaries.len(),
+            2,
+            "two joins, no close and no gap row: {boundaries:?}"
+        );
+        for line in &boundaries {
+            assert!(
+                line.get("channel_gap_ms").is_none(),
+                "the audit row shape is unchanged: {line}"
+            );
+        }
+    }
+
+    /// A frame-to-frame pair is an observed fact and outranks the device's report, even when the two
+    /// disagree about how long the machine was away.
+    #[tokio::test]
+    async fn a_console_pair_wins_over_the_device_gap() {
+        let fixture = Fixture::new("recovery-gap-precedence");
+        let server = TestServer::start(&fixture.console).await;
+        let (device_id, token, device) =
+            present_device(&fixture, &server, &signing_key(0xb2)).await;
+        let session = fixture.authenticate().await;
+
+        drop(device);
+        wait_until_offline(fixture.app(), &session, &device_id).await;
+        fixture.advance_ms(5 * MINUTE_MS);
+        let back_at = fixture.now_ms();
+        let _replacement = replace_with_frame(
+            &server,
+            &device_id,
+            &token,
+            "gap-both",
+            Some(json!(GAP_41M_MS)),
+        )
+        .await;
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-both").await;
+        assert_eq!(
+            listed["last_outage"]["away_ms"],
+            json!(5 * MINUTE_MS),
+            "the console's pair, not the device's 41 m: {listed}"
+        );
+        assert_eq!(
+            listed["last_outage"]["back_at_ms"],
+            json!(back_at),
+            "{listed}"
+        );
+        assert_eq!(
+            listed["last_outage"]["source"],
+            json!("console"),
+            "{listed}"
+        );
+    }
+
+    /// Zero, negative, fractional, string, null, and stale (>30 d) gaps fabricate nothing; a real
+    /// console pair in the same window still supplies the absence.
+    #[tokio::test]
+    async fn invalid_or_zero_gap_falls_through_to_pair_or_journal() {
+        let fixture = Fixture::new("recovery-gap-invalid");
+        let server = TestServer::start(&fixture.console).await;
+        let (device_id, token, _device) =
+            present_device(&fixture, &server, &signing_key(0xb3)).await;
+        let session = fixture.authenticate().await;
+
+        let mut sockets = Vec::new();
+        for (index, gap) in [
+            json!(0),
+            json!(-1),
+            json!(THIRTY_DAYS_MS + 1),
+            json!("41m"),
+            json!(Value::Null),
+            json!(1.5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let machine = format!("gap-invalid-{index}");
+            sockets
+                .push(replace_with_frame(&server, &device_id, &token, &machine, Some(gap)).await);
+            let listed = row_after_frame(fixture.app(), &session, &device_id, &machine).await;
+            assert!(
+                listed.get("last_outage").is_none(),
+                "an invalid gap invents no absence: {listed}"
+            );
+        }
+
+        let left_at = START_MS + 1_000;
+        let joined_at = left_at + 10 * MINUTE_MS;
+        seed_audit_file(
+            &fixture,
+            "audit.jsonl",
+            &[
+                json!({
+                    "ts_ms": left_at, "kind": "device", "device_id": device_id,
+                    "status": 200, "tool": "device.left", "caller": "console",
+                }),
+                json!({
+                    "ts_ms": joined_at, "kind": "device", "device_id": device_id,
+                    "status": 200, "tool": "device.joined", "caller": "console",
+                }),
+            ],
+        );
+        let listed = fleet_row(fixture.app(), &session, &device_id).await;
+        assert_eq!(
+            listed["last_outage"]["source"],
+            json!("console"),
+            "the pair remains the fallback: {listed}"
+        );
+        drop(sockets);
+    }
+
+    /// A gap is a claim on one join generation: a later frame on the same socket cannot revise it.
+    #[tokio::test]
+    async fn a_gap_is_accepted_once_per_join_generation() {
+        let fixture = Fixture::new("recovery-gap-once");
+        let server = TestServer::start(&fixture.console).await;
+        let (device_id, token, _device) =
+            present_device(&fixture, &server, &signing_key(0xb4)).await;
+        let session = fixture.authenticate().await;
+
+        let mut socket = replace_with_frame(
+            &server,
+            &device_id,
+            &token,
+            "gap-first",
+            Some(json!(GAP_41M_MS)),
+        )
+        .await;
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-first").await;
+        assert_eq!(
+            listed["last_outage"]["away_ms"],
+            json!(GAP_41M_MS),
+            "{listed}"
+        );
+
+        socket
+            .send(WsMessage::Text(
+                json!({
+                    "host": { "machine": "gap-second", "caps": [] },
+                    "channel_gap_ms": GAP_2M_MS,
+                })
+                .to_string(),
+            ))
+            .await
+            .expect("the second frame is sent");
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-second").await;
+        assert_eq!(
+            listed["last_outage"]["away_ms"],
+            json!(GAP_41M_MS),
+            "the first claim of this generation stands: {listed}"
+        );
+    }
+
+    /// A claim belongs to the join that carried it; a later generation with no gap does not replay
+    /// the earlier one's duration as its own absence.
+    #[tokio::test]
+    async fn a_stale_gap_is_not_replayed_on_a_later_frame() {
+        let fixture = Fixture::new("recovery-gap-stale");
+        let server = TestServer::start(&fixture.console).await;
+        let (device_id, token, _device) =
+            present_device(&fixture, &server, &signing_key(0xb5)).await;
+        let session = fixture.authenticate().await;
+
+        let _first = replace_with_frame(
+            &server,
+            &device_id,
+            &token,
+            "gap-stale-first",
+            Some(json!(GAP_41M_MS)),
+        )
+        .await;
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-stale-first").await;
+        assert_eq!(listed["last_outage"]["source"], json!("device"), "{listed}");
+
+        let _later = replace_with_frame(&server, &device_id, &token, "gap-stale-later", None).await;
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-stale-later").await;
+        assert!(
+            listed.get("last_outage").is_none(),
+            "the new join has no gap of its own: {listed}"
+        );
+    }
+
+    /// The API witness carries the source on both `/fleet` and the per-device device view, with a
+    /// null absence when neither source exists — the shape L3 renders and L4 gates.
+    #[tokio::test]
+    async fn fleet_witness_carries_last_outage_source_device() {
+        let fixture = Fixture::new("recovery-gap-witness");
+        let server = TestServer::start(&fixture.console).await;
+        let (device_id, token, _device) =
+            present_device(&fixture, &server, &signing_key(0xb6)).await;
+        let session = fixture.authenticate().await;
+        let before = fleet_row(fixture.app(), &session, &device_id).await;
+        assert!(before.get("last_outage").is_none(), "{before}");
+
+        let _replacement = replace_with_frame(
+            &server,
+            &device_id,
+            &token,
+            "gap-witness",
+            Some(json!(GAP_41M_MS)),
+        )
+        .await;
+        let listed = row_after_frame(fixture.app(), &session, &device_id, "gap-witness").await;
+        let outage = listed["last_outage"].clone();
+        assert_eq!(
+            outage.as_object().map(|entry| entry.len()),
+            Some(3),
+            "exactly away_ms, back_at_ms and source: {listed}"
+        );
+        assert_eq!(outage["source"], json!("device"), "{listed}");
+
+        let (status, renamed) = send(
+            fixture.app(),
+            post_json_bearer(
+                &format!("/fleet/{device_id}/name"),
+                &session,
+                json!({ "name": "recovery witness" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "rename: {renamed}");
+        assert_eq!(renamed["last_outage"], outage, "{renamed}");
+    }
 }

@@ -218,11 +218,13 @@ export type Device = {
   last_attempt?: { attempts: number; reason: string } | null;
   /**
    * The last absence the audit proves: how long the channel was gone, and when it opened again.
-   * Derived from the console's `device.left` / `device.joined` lines, so it survives a console
-   * restart; omitted when the newest lines hold no join with a left before it (a device that has
-   * only dropped has no completed absence). A page must not read a missing outage as a zero one.
+   * `source` says which record proved it: `"console"` is the console's own `device.left` /
+   * `device.joined` pair, `"device"` is the gap the device measured itself when the console never
+   * paired that join. Omitted when neither source has a gap to prove; an older payload has no
+   * `source`, which is the console pair's old spelling. A page must not read a missing outage as
+   * a zero one.
    */
-  last_outage?: { away_ms: number; back_at_ms: number } | null;
+  last_outage?: { away_ms: number; back_at_ms: number; source?: "console" | "device" | null } | null;
   /**
    * The audit's join/leave tally over the window the absence pair above is read from. Omitted for a
    * machine with no boundary in that window: the page draws no count rather than a zero.

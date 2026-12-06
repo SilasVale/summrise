@@ -13,14 +13,16 @@ import { clockTime, exactMoment } from "./format";
  *   back after 41 m
  *   The console restarted while this machine was away, so it cannot vouch for how long it was gone.
  *
- * **TWO SOURCES, ONE RULE: THE GAP MUST BE PROVEN.** The console's own channel pair
+ * **THREE RECORDS, ONE RULE: THE GAP MUST BE PROVEN.** The console's own channel pair
  * (`last_outage`: a `device.left` and the `device.joined` that closed it) is the exact gap between
  * the last frame before the silence and the first after, so it is preferred and stated without
  * qualification. When that pair was never written — the measured CPH vanished without the console
- * writing a close — the device's own boot journal is the fallback: the entry at the machine's host
- * boot (the frame's `uptime_s` proves which one) is the return, and the entry before it is the last
- * boot the journal knows. The line then says the gap is the journal's, never that the console saw a
- * frame there. A machine with neither record draws no line: the page does not estimate a gap.
+ * writing a close — the device's own measured channel gap is served in the same `last_outage` with
+ * `source: "device"`: the console never paired the join, so the duration is the device's fact. The
+ * device's boot journal is the last fallback: the entry at the machine's host boot (the frame's
+ * `uptime_s` proves which one) is the return, and the entry before it is the last boot the journal
+ * knows. The line then says the gap is the journal's, never that the console saw a frame there.
+ * A machine with no record draws no line: the page does not estimate a gap.
  *
  * **A CONSOLE THAT RESTARTED IN THE GAP CANNOT VOUCH.** The console's start time (`/health`'s
  * uptime) inside either gap means part of that silence was the console's own downtime, not the
@@ -48,7 +50,7 @@ const CLOCK_SLACK_MS = 5_000;
 
 /** What a recovery line needs from the fleet row: the console's pair, the frame, and the journal. */
 export type RecoveryDevice = {
-  last_outage?: { away_ms: number; back_at_ms: number } | null;
+  last_outage?: { away_ms: number; back_at_ms: number; source?: "console" | "device" | null } | null;
   last_frame_ms?: number | null;
   host?: Pick<HostFacts, "restarts" | "uptime_s"> | null;
 };
@@ -58,7 +60,7 @@ export type RecoveryStory = {
   /** The exact return instant for the line's title; absent when the return itself is unproven. */
   title: string | null;
   /** The record the gap came from; the journal form names it in the sentence. */
-  source: "console" | "journal";
+  source: "console" | "device" | "journal";
 };
 
 /** The sentence a console that restarted inside the gap draws instead of a duration. */
@@ -84,15 +86,18 @@ export function recoveryStory(
     Number.isFinite(outage.back_at_ms) &&
     outage.away_ms > 0
   ) {
+    // The console serves one outage with the winning source. An absent source is an older payload,
+    // whose pair was always the console's own, so the rendered attribute stays byte-identical.
+    const source = outage.source === "device" ? "device" : "console";
     const beganAt = outage.back_at_ms - outage.away_ms;
     if (consoleRestartedIn(beganAt, outage.back_at_ms, consoleStartedAt)) {
-      return { text: CONSOLE_RESTART_SENTENCE, title: exactMoment(outage.back_at_ms), source: "console" };
+      return { text: CONSOLE_RESTART_SENTENCE, title: exactMoment(outage.back_at_ms), source };
     }
     if (outage.away_ms < RECOVERY_FLOOR_MS) return null;
     return {
       text: `back after ${spanText(outage.away_ms)}`,
       title: exactMoment(outage.back_at_ms),
-      source: "console"
+      source
     };
   }
   return journalRecovery(device, consoleStartedAt);
