@@ -18,6 +18,38 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.46 (2026-12-07) — PUBLISHED (canary / pre-release)
+
+Docs draft for the canary (pre-release) whose sole scope is **C6 recovery-gap disclosure** (device top-level `channel_gap_ms` → console `/fleet*` `last_outage={away_ms,back_at_ms,source}` → web `back after N` with `data-recovery-source`) plus PR #117 `test/browser-pack-missing` (code proof only, no product change). Precedence is console pair > device measurement > journal, with no estimate and no `audit.jsonl` row change; it is the only user-visible copy change. Frozen source `80a132e7a65e05514b9e91178225d050c9b0e825`, annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8`, CI `47608392074`, installer `47609590880`, draft/finalize `470915976` / `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)` and public pointer `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` / `605` are all produced by the release lane — nothing below is asserted as published. C6's dist rebuild changes **all 16 pins**, so no 2.0.45 pin is reused and every row is live-read. The bilingual draft is in the [2.0.46 canary release notes](release-notes-2026-12-07-2.0.46-canary.md); scope and verification are in `E/release-2.0.46-plan.md` (`E/` = `.superpowers/sdd/round36-release/`, local draft evidence, not part of the published docs tree).
+
+| item | value |
+|---|---|
+| source / tag | `80a132e7a65e05514b9e91178225d050c9b0e825`; annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8` (peeled = source; signing as tagged) |
+| CI / installer | `47608392074` (final main `ci.yml`, attempt-1 5/5) / `47609590880` |
+| draft / release | `470915976`, 16/16 assets; one finalize CAS → `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)` |
+| public pointer | `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a`, `605`, channel `canary`; `pointer_previous` = live-read 2.0.45 raw sha `d9b1266b…fa18`, never hand-edited |
+| deployment / verdict | `9VH single swap 2.0.45→2.0.46, .bak-2.0.45 created, leaf 9373765b…533a19a/9,228,800 B, loopback+public /health 2.0.46, page meta 2.0.46, 2.0.45 residual 0 (C:\SummriseConsole\swap-2.0.46.log)`; `one sc.exe stop per device; 9VH pid 63152 @05:46:17Z, 84T pid 18612 @05:47:18Z; exactly 1 update.applied→2.0.46 each, rolledBack=0 (E/release-2.0.46-phase2.md:24-37)`; `PASS §(a)–(e) E1–E5 (run-1796537094955-10); live witness source=device away_ms=1066 back_at_ms=1796536605118 induced by console swap; file wire-evidence-2.0.46-9VH92BJ.md` / `PASS §(a)–(e) E1–E5 (run-1796537029221-12); live witness source=device away_ms=1145 back_at_ms=1796536605206 induced by console swap; file wire-evidence-2.0.46-84T3LIN.md`; `41 PASS / 0 FAIL` / `PASS`; CPH4KB2 `offline/unupgraded, fleet version 2.0.0, not part of this release` |
+| known limits | `browse.mode=off` on 9VH/84T keeps the live `browser_pack_missing` drill out of the gate (standalone ops window; `not run (standalone ops window; Lead GO required)` only if it actually ran); `runs_exit.rs:863 "the refusal leaves no marker process"` is a known pre-existing flake → rerun failed jobs once only for that test, any other failure = NO-GO; `verify-release.sh` P2 name mismatch (generic `release-canary.json` vs versioned asset), Python verifier authoritative; Windows cross-target compile unavailable on the Linux host; `SUMMRISE_OPS_STREAM` default off, no runtime enablement claimed. |
+
+| asset (16) | bytes | sha256 |
+|---|---:|---|
+| `READY` | `65` | `7c0fad746c1942f86077fc957354314be4f7c11414f1f6327657eb4b6773b156` |
+| `SHA256SUMS` | `1405` | `f425eb91e61dc940bbb98a6756dc2765e8072e5bb45e358dededc2bc50fe1394` |
+| `SummriseSetup-2.0.46-canary.exe` | `187262559` | `5ee011739fa7eb49365654352ed56e2e749a8c3b7ae57a73027e99240067339a` |
+| `SummriseSetup-2.0.46-canary.sidecar.json` | `276` | `a65f0fab22a6c4ad1fa1e24590acc0104c754462153df42d646987f0d6b04c9d` |
+| `inventory.json` | `3133` | `08fdef55a0b37098a9e52f73e6274491338fa0b7352d0b9f3a4b5a52a78a409c` |
+| `inventory.sidecar.json` | `276` | `d71d8d8686c50e12f065b7ae32e20a46637a1a69d4e1ebdbad0106571a645ab6` |
+| `release-2.0.46-canary.json` | `605` | `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` |
+| `release-2.0.46-canary.sidecar.json` | `276` | `ce3b2407eb83f0eebc479f58b6292e78c21ef3a8184f2667ac838f08925b4052` |
+| `summrise-console-2.0.46-canary.exe` | `9228800` | `9373765b5c9611cfe8cb17a9e2070b21013af3634f5df3fe63ee694ec533a19a` |
+| `summrise-console-2.0.46-canary.sidecar.json` | `276` | `c4acbe06a7f1f414a17a18fdbbd8c6312dd5b240a6c186d2159ac9b68549e66f` |
+| `summrise-device-2.0.46-canary.exe` | `25924608` | `6512e4c3e612e9b75b27c157c0d6f3c9b0aec2f62650bd21a43f5924b8177348` |
+| `summrise-device-2.0.46-canary.sidecar.json` | `276` | `b42f36cbcd69287ce00b91979ca67ba0a534af5be4c3bb8fb2e09f44ccabd4bc` |
+| `summrise-launch-2.0.46-canary.exe` | `1135616` | `a64f9d4a1760cf9ff788a8ff62af11c122d7f26d5adba61da64aff651e90081a` |
+| `summrise-launch-2.0.46-canary.sidecar.json` | `276` | `ab9bf04f75420f8aa000485c00e5558eae5adeefeff1a0eff87c1e283f6b4b94` |
+| `summrise-shell-2.0.46-canary.exe` | `1783296` | `add77b4ff7e709c586e4b9174e4ef23940b139fc837664fc72a010a5f9666835` |
+| `summrise-shell-2.0.46-canary.sidecar.json` | `276` | `ce49650f8f5487d63b63737588c5c831eb0d14c71cd02b88c9bfe710e0aeb93d` |
+
 ## Release 2.0.45 (2026-12-06) — PUBLISHED (canary / pre-release)
 
 A canary (pre-release) built from frozen `main` `616d08e893a39ab0bbca33a1baf5c98426e7755f`, the
