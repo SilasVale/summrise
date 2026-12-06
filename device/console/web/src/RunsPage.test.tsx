@@ -211,7 +211,7 @@ describe("RunsPage", () => {
     expect(within(rows[1]).getByText("6 B / 0 B")).toBeInTheDocument();
     expect(within(rows[2]).getByText("cargo test")).toBeInTheDocument();
     expect(within(rows[2]).getByText("exit 1")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("2.0 KB / 12 B")).toBeInTheDocument();
+    expect(within(rows[2]).getByText("2.0 KiB / 12 B")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh history" }));
 
@@ -240,7 +240,7 @@ describe("RunsPage", () => {
       expect(cells[3].querySelector(".runs-fact-label")).toHaveTextContent("Started");
       expect(cells[4].querySelector(".runs-fact-label")).toHaveTextContent("stdout / stderr");
       expect(cells[4].lastElementChild).toHaveTextContent(
-        index === 0 ? "6 B / 0 B" : "2.0 KB / 12 B"
+        index === 0 ? "6 B / 0 B" : "2.0 KiB / 12 B"
       );
       // ONE TAB STOP PER ROW, THE COMMAND: the labels are text, and the card adds no control.
       const focusable = row.querySelectorAll<HTMLElement>(

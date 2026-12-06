@@ -909,7 +909,7 @@ describe("SystemPage", () => {
     const section = container.querySelector('section[aria-labelledby="system-device-app"]');
     if (!(section instanceof HTMLElement)) throw new Error("the Device app section is not on the page");
     const line = within(section).getByText(
-      /^back after 14 h 57 m \(the device's journal recorded its boot at /
+      /^back after 14h 57m \(the device's journal recorded its boot at /
     );
     expect(line).toHaveAttribute("data-recovery-source", "journal");
     expect(line).toHaveAttribute("title", exactMoment(backBoot));
@@ -1104,7 +1104,7 @@ describe("SystemPage", () => {
     const channel = container.querySelector(".system-channel");
     expect(channel).toHaveTextContent(
       "The console's audit recorded 24 joins and 2 leaves for this machine in its newest 1,000 " +
-        "lines, spanning 17 h."
+        "lines, spanning 17h."
     );
     expect(channel).toHaveTextContent(
       "A join is the console accepting this machine's channel; a left is the channel closing"
@@ -1206,7 +1206,7 @@ describe("SystemPage", () => {
 
     await screen.findByText("online");
     expect(container.querySelector(".system-update")).toHaveTextContent(
-      "The console has no update facts from this device: it has not sent its update story."
+      "This machine has not reported its update status yet. Reload, or check that the machine is online."
     );
   });
 
@@ -1225,7 +1225,7 @@ describe("SystemPage", () => {
     const table = screen.getByRole("table");
     expect(within(table).getByText("4242")).toBeInTheDocument();
     expect(within(table).getByText("nginx")).toBeInTheDocument();
-    expect(within(table).getByText("80.1 MB")).toBeInTheDocument();
+    expect(within(table).getByText("80.1 MiB")).toBeInTheDocument();
     expect(within(table).getByText("sshd")).toBeInTheDocument();
     expect(mocked).toHaveBeenCalledWith(GRANT, "system.process_list", {});
 
@@ -1240,7 +1240,7 @@ describe("SystemPage", () => {
       expect(mocked).toHaveBeenCalledWith(GRANT, "system.process_list", { name: "nginx" })
     );
     expect(
-      await screen.findByText('1 process whose name contains "nginx", case-insensitively, by pid.')
+      await screen.findByText('1 process whose name contains “nginx”, case-insensitively, by pid.')
     ).toBeInTheDocument();
     expect(within(screen.getByRole("table")).queryByText("sshd")).not.toBeInTheDocument();
 
@@ -1413,7 +1413,7 @@ describe("SystemPage", () => {
       })
     );
     const result = (await screen.findByText("example.com:443")).closest("section")!;
-    expect(within(result).getByText("connected")).toBeInTheDocument();
+    expect(within(result).getByText("Connected", { selector: "span.chip" })).toBeInTheDocument();
     expect(within(result).getAllByText("93.184.216.34")).toHaveLength(2);
     expect(within(result).getByText("12 ms")).toBeInTheDocument();
 
@@ -1586,7 +1586,7 @@ describe("SystemPage", () => {
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "443" } });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     const previous = (await screen.findByText("example.com:443")).closest("section")!;
-    expect(within(previous).getByText("connected")).toBeInTheDocument();
+    expect(within(previous).getByText("Connected", { selector: "span.chip" })).toBeInTheDocument();
 
     // A name the device cannot resolve is its refusal, and the old report is not erased.
     refused = true;
@@ -1605,7 +1605,7 @@ describe("SystemPage", () => {
     ).toBeInTheDocument();
     // Still the previous target's report, still labelled as connected.
     const kept = screen.getByText("example.com:443").closest("section")!;
-    expect(within(kept).getByText("connected")).toBeInTheDocument();
+    expect(within(kept).getByText("Connected", { selector: "span.chip" })).toBeInTheDocument();
     expect(within(kept).getByText("12 ms")).toBeInTheDocument();
     expect(called("system.net_test")).toHaveLength(2);
   });

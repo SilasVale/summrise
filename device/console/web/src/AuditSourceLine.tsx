@@ -20,5 +20,11 @@ export function AuditSourceLine({
 }) {
   const sentence = auditSourceSentence(source, window);
   if (sentence === null) return null;
-  return <p className="hint audit-source">{sentence}</p>;
+  // The phone draws this line on one row (`activity.css`), so the full sentence is its title:
+  // the dates are what the ellipsis hides, and nothing is lost from the accessible name.
+  return (
+    <p className="hint audit-source" title={sentence}>
+      {sentence}
+    </p>
+  );
 }

@@ -182,7 +182,7 @@ describe("ToolsTab", () => {
     };
     renderTools();
 
-    expect(screen.getByRole("status", { name: "Reading the tool list" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Reading this machine's tool list" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Reading the plugin list" })).toBeInTheDocument();
     expect(screen.queryByText("No tool list from this machine.")).toBeNull();
     expect(

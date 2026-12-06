@@ -200,9 +200,11 @@ export function spellDuration(ms: number): string {
   return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
-/// "0 B", "812 B", "4.2 KB", "1.0 MB" — the history stores bytes, so the row reports them as such.
+/// "0 B", "812 B", "4.2 KiB", "1.0 MiB" — the history stores bytes, so the row reports them as such.
+/// Binary units, because the rest of the console (a file's size, a process's resident memory) reads
+/// the same 1024-based number as KiB/MiB; `KB` over a 1024 divisor was a third name for one quantity.
 export function bytes(count: number): string {
   if (count < 1024) return `${count} B`;
-  if (count < 1024 * 1024) return `${(count / 1024).toFixed(1)} KB`;
-  return `${(count / (1024 * 1024)).toFixed(1)} MB`;
+  if (count < 1024 * 1024) return `${(count / 1024).toFixed(1)} KiB`;
+  return `${(count / (1024 * 1024)).toFixed(1)} MiB`;
 }

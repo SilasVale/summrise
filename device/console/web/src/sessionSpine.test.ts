@@ -243,7 +243,7 @@ describe("the session spine", () => {
     expect(header.authorKind).toBeNull();
     expect(header.owner).toBe("unattributed");
     expect(header.badge).toBe("unattributed");
-    expect(header.claim).toMatch(/no author retained/i);
+    expect(header.claim).toMatch(/Author not recorded/i);
     expect(header.claim).not.toMatch(/gate-laptop/);
     const end = groupEnd(group);
     expect(end.sentence).toContain("1 call in this window");

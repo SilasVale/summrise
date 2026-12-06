@@ -703,7 +703,7 @@ export function FilesPage({
 
               {open.mode === "text" && (
                 <>
-                  <label htmlFor="files-editor">Text</label>
+                  <label htmlFor="files-editor">Text editor</label>
                   <textarea
                     id="files-editor"
                     className="files-editor"

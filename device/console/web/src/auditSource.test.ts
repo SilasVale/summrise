@@ -27,46 +27,46 @@ const window = {
 describe("auditSourceSentence", () => {
   it("states the file, its size, where its lines start and the older generation", () => {
     expect(auditSourceSentence(source)).toBe(
-      "Reading audit.jsonl — 8.4 MiB, lines since 11-02 09:12; rotated once, older lines start 11-02 03:10."
+      "Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10."
     );
   });
 
   it("states the window's span as its own fact, after the file's lifetime", () => {
-    // The measured defect: `5.7 MiB, lines since 10-22` beside `the newest 1000 lines` made the
+    // The measured defect: `5.7 MiB, lines since 2026-10-22` beside `the newest 1000 lines` made the
     // file's 17-day lifetime read as this page's range. The two spans are now named as two.
     expect(auditSourceSentence(source, window)).toBe(
-      "Reading audit.jsonl — 8.4 MiB, lines since 11-02 09:12; rotated once, older lines start 11-02 03:10. " +
-        "This window: 11-05 16:30 → 11-05 17:00."
+      "Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once, older lines start 2026-11-02 03:10. " +
+        "This window: 2026-11-05 16:30 → 2026-11-05 17:00."
     );
   });
 
   it("says one moment, not an arrow to itself, for a one-line window", () => {
     const one = { oldest_ts_ms: window.oldest_ts_ms, newest_ts_ms: window.oldest_ts_ms };
-    expect(auditSourceSentence(source, one)).toContain("This window: 11-05 16:30.");
+    expect(auditSourceSentence(source, one)).toContain("This window: 2026-11-05 16:30.");
     expect(auditSourceSentence(source, one)).not.toContain("→");
   });
 
   it("keeps the seconds when both ends print as the same minute", () => {
-    // Two rows two seconds apart: at minute scale both ends read `11-05 16:30`, which would draw a
+    // Two rows two seconds apart: at minute scale both ends read `2026-11-05 16:30`, which would draw a
     // span between one moment and itself rather than the window that is there.
     const tight = {
       oldest_ts_ms: new Date(2026, 10, 5, 16, 30, 5).getTime(),
       newest_ts_ms: new Date(2026, 10, 5, 16, 30, 7).getTime()
     };
     expect(auditSourceSentence(source, tight)).toContain(
-      "This window: 11-05 16:30:05 → 11-05 16:30:07."
+      "This window: 2026-11-05 16:30:05 → 2026-11-05 16:30:07."
     );
   });
 
   it("omits the rotation clause when no predecessor exists", () => {
     expect(auditSourceSentence({ ...source, rotated: undefined })).toBe(
-      "Reading audit.jsonl — 8.4 MiB, lines since 11-02 09:12."
+      "Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12."
     );
   });
 
   it("says only that it rotated when the older file's oldest line cannot be read", () => {
     expect(auditSourceSentence({ ...source, rotated: { file: "audit.1.jsonl" } })).toBe(
-      "Reading audit.jsonl — 8.4 MiB, lines since 11-02 09:12; rotated once."
+      "Reading audit.jsonl — 8.4 MiB, lines since 2026-11-02 09:12; rotated once."
     );
   });
 

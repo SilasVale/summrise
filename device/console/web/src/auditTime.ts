@@ -77,13 +77,13 @@ function clock(ms: number): string {
   return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-/** `MM-DD` in the browser's timezone. */
+/** `2026-11-05` in the browser's timezone: the console's one absolute date. */
 function monthDay(ms: number): string {
   const at = new Date(ms);
-  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 }
 
-/** `MM-DD HH:MM`, the shape the `since` clause reads. */
+/** `2026-11-05 09:07`, the shape the `since` clause reads. */
 function monthDayTime(ms: number): string {
   return `${monthDay(ms)} ${clock(ms)}`;
 }
@@ -99,7 +99,7 @@ function sameLocalDay(left: number, right: number): boolean {
 }
 
 /**
- * The range in the sentence's words: `09:00–17:00 of 11-05`, or both ends when it crosses a day.
+ * The range in the sentence's words: `09:00–17:00 of 2026-11-05`, or both ends when it crosses a day.
  *
  * The end is `to`, not the last millisecond it holds: a range is `[from, to)`, and 17:00 is how a
  * person names the boundary they chose.
@@ -142,9 +142,9 @@ export function matchClause(match: MatchCounts | null): string | null {
  * The one sentence a range draws: the range, how many lines the answer held, and the two honest
  * bounds the server reported — where its coverage starts, and where its scan bound stopped it.
  *
- * The measured shape is `Showing 09:00–17:00 of 11-05, 342 lines`. A range the page's 1,000-line
+ * The measured shape is `Showing 09:00–17:00 of 2026-11-05, 342 lines`. A range the page's 1,000-line
  * limit cut says so instead of presenting the newest prefix as the whole range. The clauses are
- * appended rather than replacing the range: an operator reading `since 10-22 10:55` still needs to
+ * appended rather than replacing the range: an operator reading `since 2026-10-22 10:55` still needs to
  * know which range it is a fact about.
  */
 export function rangeSentence(

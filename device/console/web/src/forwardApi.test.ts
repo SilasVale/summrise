@@ -505,7 +505,7 @@ describe("observedSentence", () => {
   );
 
   it("measures the age against the same read as the rows", () => {
-    expect(observedSentence(chipAt(1_000_000), 1_090_000)).toBe("health observed 1 m 30 s ago");
+    expect(observedSentence(chipAt(1_000_000), 1_090_000)).toBe("health observed 1m 30s ago");
   });
 
   it("has no sentence when the observation time is unknown", () => {
