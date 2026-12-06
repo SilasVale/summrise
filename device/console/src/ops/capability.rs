@@ -78,6 +78,14 @@ pub(crate) fn authorize(
     if path == "/ops/health" {
         return Ok(());
     }
+    // Takeover is an action, not a read: the takeover grant is checked here (again at use time in
+    // `ops::takeover`), and a plain redacted viewer cannot reach the door at all.
+    if path == "/ops/takeover" {
+        if !mode.streams_enabled() {
+            return Err(Refusal::Disabled);
+        }
+        return authorize_action(viewer, Viewer::TAKEOVER);
+    }
     if path == "/ops/heartbeat" {
         if !has_bearer {
             return Err(Refusal::BearerRequired);
@@ -209,6 +217,24 @@ mod tests {
             Err(Refusal::Disabled)
         );
         assert!(authorize(&viewer, "/ops/health", OpsMode::Off, false).is_ok());
+    }
+
+    #[test]
+    fn takeover_route_needs_the_takeover_grant_and_the_flag() {
+        let reader = Viewer::default();
+        assert_eq!(
+            authorize(&reader, "/ops/takeover", OpsMode::Local, false),
+            Err(Refusal::Missing(Viewer::TAKEOVER))
+        );
+        let actor = Viewer {
+            id: "op".to_owned(),
+            grants: vec![Viewer::TAKEOVER.to_owned()],
+        };
+        assert!(authorize(&actor, "/ops/takeover", OpsMode::Local, false).is_ok());
+        assert_eq!(
+            authorize(&actor, "/ops/takeover", OpsMode::Off, false),
+            Err(Refusal::Disabled)
+        );
     }
 
     #[test]

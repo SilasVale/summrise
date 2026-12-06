@@ -466,6 +466,7 @@ impl Console {
             .route("/ops/replay", get(ops::replay::handle))
             .route("/ops/frames/pack", get(ops::frames_pack::handle))
             .route("/ops/health", get(ops::health::handle))
+            .route("/ops/takeover", post(ops::takeover::handle))
             .fallback(not_found)
             .with_state(self.inner.clone());
         control
@@ -1792,6 +1793,39 @@ async fn ops_capability_gate(
     };
     let now_ms = (app.now)();
     let path = parts.uri.path().to_owned();
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
+    // Auth precedes the flag: an anonymous caller never learns whether ops is enabled, and a
+    // client-supplied capability header is never a credential. Health is a diagnostic shape; the
+    // heartbeat keeps its own Bearer host-grant door.
+    if path != "/ops/health"
+        && path != "/ops/heartbeat"
+        && app.operator_from(&parts.headers, peer).is_none()
+    {
+        let _ = app
+            .audit
+            .append(&audit::Entry {
+                ts_ms: now_ms,
+                kind: "ops_denied",
+                device_id: None,
+                status: StatusCode::UNAUTHORIZED.as_u16(),
+                detail: Some("unauthorized"),
+                tool: None,
+                txn: None,
+                token_id: None,
+                caller: Some(audit::Caller::Client),
+                machine_seq: None,
+                trace: None,
+            })
+            .await;
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
     // Every subscribe/resume/refusal is an audit line (backend §5). No body, id or secret is written.
     let audit_line = |status: u16, detail: Option<&'static str>| audit::Entry {
         ts_ms: now_ms,
@@ -9326,7 +9360,7 @@ mod ops_http_tests {
                 dispatched.push((*method, route.path));
             }
         }
-        assert_eq!(dispatched.len(), 8, "one method per route in M0");
+        assert_eq!(dispatched.len(), 9, "one method per declared ops route");
     }
 
     #[test]
@@ -9364,6 +9398,14 @@ mod ops_http_tests {
         }
     }
 
+    /// A real, live operator session is the credential. A client-supplied capability header is
+    /// never enough to authenticate an ops request.
+    async fn session_bearer(console: &Console) -> HeaderValue {
+        let (_session, token) =
+            new_session(&console.inner, "token", &console.inner.workspace.id).await;
+        HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
+    }
+
     /// The real `Console::router`, not a synthetic table: two devices share one ring, the snapshot
     /// for one device hands back that device's cursor, and resuming from it cannot cross streams.
     #[tokio::test]
@@ -9386,10 +9428,12 @@ mod ops_http_tests {
             }
         }
         let router = console.router();
+        let operator = session_bearer(&console).await;
         let get = |uri: String| {
             Request::builder()
                 .method("GET")
                 .uri(uri)
+                .header("authorization", operator.clone())
                 .header("x-summrise-ops-capability", "ops:view:redacted")
                 .body(Body::empty())
                 .unwrap()
@@ -9441,11 +9485,171 @@ mod ops_http_tests {
 
         // The legacy SSE route keeps its own gate: 401 from the operator gate, never a capability
         // refusal from the ops-only layer.
-        let legacy = router.oneshot(get("/events".to_owned())).await.unwrap();
+        let legacy = router
+            .oneshot(
+                Request::builder()
+                    .uri("/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(legacy.status(), StatusCode::UNAUTHORIZED);
         let legacy = body(legacy).await;
         assert!(legacy
             .get("error")
             .is_none_or(|e| e.as_str() != Some("capability_refused")));
+    }
+
+    /// Flag off: an ops request is refused *after* authentication, and no legacy byte or route
+    /// changes. An anonymous request gets 401, not the flag's 503 — auth precedes the flag.
+    #[tokio::test]
+    async fn flag_off_keeps_legacy_bytes_and_refuses_ops_after_auth() {
+        let console = real_console(); // env flag is unset in the test process
+        assert_eq!(console.inner.ops.mode, ops::OpsMode::Off);
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        let anonymous = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/ops/query")
+                    .header("x-summrise-ops-capability", "ops:view:redacted")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(body(anonymous).await["error"], "unauthorized");
+
+        let authenticated = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/ops/query")
+                    .header("authorization", operator.clone())
+                    .header("x-summrise-ops-capability", "ops:view:redacted")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authenticated.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body(authenticated).await["error"], "ops_disabled");
+
+        let legacy_health = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(legacy_health.status(), StatusCode::OK);
+        let legacy_events = router
+            .oneshot(
+                Request::builder()
+                    .uri("/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(legacy_events.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Local mounts the ops reads without relay, and the takeover door is authenticated,
+    /// confirmed and audited before any receipt is returned.
+    #[tokio::test]
+    async fn local_mode_serves_ops_and_takeover_needs_auth_and_confirmation() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Local;
+        {
+            let mut buffer = console.inner.ops.buffer.lock().unwrap();
+            buffer.push(&json!({
+                "source":"device_journal","boot":"b1","device":"dev-a","seq":1,
+                "kind":"agent.step","ui_card":"agent_step","device_id":"dev-a"
+            }));
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        let query = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/ops/query?limit=5")
+                    .header("authorization", operator.clone())
+                    .header("x-summrise-ops-capability", "ops:view:redacted")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(query.status(), StatusCode::OK);
+        let query = body(query).await;
+        assert_eq!(query["events"].as_array().unwrap().len(), 1);
+        assert_eq!(query["source_states"]["device"], "live");
+        assert_eq!(query["source_states"]["relay"], "down");
+
+        let takeover = |auth: bool, payload: &str| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri("/ops/takeover")
+                .header("x-summrise-ops-capability", "ops:takeover")
+                .header("content-type", "application/json");
+            if auth {
+                builder = builder.header("authorization", operator.clone());
+            }
+            builder.body(Body::from(payload.to_owned())).unwrap()
+        };
+        let confirmed = r#"{"target":"dev-a","lease_ms":30000,"confirm":true}"#;
+        let anonymous = router
+            .clone()
+            .oneshot(takeover(false, confirmed))
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(body(anonymous).await["error"], "unauthorized");
+
+        let unconfirmed = router
+            .clone()
+            .oneshot(takeover(true, r#"{"target":"dev-a","lease_ms":30000}"#))
+            .await
+            .unwrap();
+        assert_eq!(unconfirmed.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body(unconfirmed).await["error"], "confirmation_required");
+
+        let granted = router
+            .clone()
+            .oneshot(takeover(true, confirmed))
+            .await
+            .unwrap();
+        assert_eq!(granted.status(), StatusCode::OK);
+        let granted = body(granted).await;
+        assert_eq!(granted["receipt"]["recorded"]["kind"], "ops_takeover");
+        assert_eq!(granted["receipt"]["recorded"]["device_id"], "dev-a");
+        assert_eq!(granted["device_ack"], "pending");
     }
 }
