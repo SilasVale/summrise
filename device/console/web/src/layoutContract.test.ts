@@ -737,4 +737,33 @@ describe("M0 Ops workspace layout additions", () => {
     }
     expect(phoneCss).toContain(".ops-appbar { display: flex; position: static;");
   });
+
+  it("consumes the 20px ops card radius instead of the 16px sheet radius", () => {
+    // o1-s5-audit D1: --ops-card-radius was declared but never read, so every ops card
+    // painted --radius-lg (16px) instead of the S5 20px card corner.
+    expect(valueFor(css(), ".ops-workspace", "--ops-card-radius")).toBe("20px");
+    for (const selector of [".ops-card", ".ops-empty", ".ops-artifacts", ".ops-unwired"])
+      expect(valueFor(css(), selector, "border-radius"), selector).toBe("var(--ops-card-radius)");
+  });
+
+  it("keeps ops container edges on the hairline and ink buttons ink on hover", () => {
+    const opsCss = css();
+    // o1-s5-audit D2: --line-strong is a control boundary, not a container edge.
+    for (const selector of [".ops-banner", ".ops-interactive", ".ops-unwired"])
+      expect(valueFor(opsCss, selector, "border"), selector).toBe("1px solid var(--line)");
+    expect(valueFor(opsCss, ".ops-artifact-sheet", "border-top", PHONE)).toBe("1px solid var(--line)");
+    // o1-s5-audit D9: the 390 bottom sheet gets the S5 card corner on its top edge only.
+    expect(valueFor(opsCss, ".ops-artifact-sheet", "border-radius", PHONE)).toBe("var(--radius) var(--radius) 0 0");
+    // o1-s5-audit D3: global button:hover:not(:disabled) has higher specificity than the
+    // ink-filled ops controls and would repaint them near-white under white text.
+    for (const selector of [".ops-decision.allow:hover:not(:disabled)", '.ops-filter[aria-pressed="true"]:hover:not(:disabled)', '.ops-mode[aria-pressed="true"]:hover:not(:disabled)']) {
+      expect(valueFor(opsCss, selector, "background"), selector).toBe("var(--accent-hover)");
+      expect(valueFor(opsCss, selector, "color"), selector).toBe("var(--accent-fg)");
+    }
+    // o1-s5-audit D5: `2var(--sp-1)` is not a CSS value; the declaration is discarded.
+    expect(opsCss).not.toContain("2var(");
+    expect(valueFor(opsCss, ".ops-playhead-line", "flex")).toBe("1 1 calc(2 * var(--sp-1))");
+    expect(valueFor(opsCss, ".ops-playhead-line", "min-width")).toBe("calc(2 * var(--sp-1))");
+    expect(valueFor(opsCss, ".ops-frame-link", "min-height")).toBe("calc(2 * var(--sp-1))");
+  });
 });

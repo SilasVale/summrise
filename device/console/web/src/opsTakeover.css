@@ -42,7 +42,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  min-height: 32px;
+  min-height: var(--control-h);
   cursor: pointer;
 }
 .ops-takeover-confirm-btn {
@@ -58,6 +58,7 @@
 }
 .ops-takeover-confirm-btn.secondary { background: var(--surface-solid); color: var(--ink); }
 .ops-takeover-confirm-btn:disabled { color: var(--ink-muted); cursor: not-allowed; }
+.ops-takeover-confirm-btn:not(.secondary):hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-fg); }
 .ops-takeover-confirm-btn:focus-visible,
 .ops-takeover-confirm-label input:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -67,6 +68,7 @@
 @media (max-width: 639px) {
   .ops-takeover-confirm { padding: var(--sp-3); }
   .ops-takeover-confirm-steps { flex-direction: column; align-items: flex-start; }
+  .ops-takeover-confirm-label { min-height: 40px; }
   .ops-takeover-confirm-btn { min-height: 40px; }
 }
 @media (min-width: 1280px) {
