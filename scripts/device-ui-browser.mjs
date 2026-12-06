@@ -1774,7 +1774,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
     };
     try {
       await click(cdp, '#update-now');
-      await cdp.until(`document.body.textContent.includes('no update source is configured on this device')`, 'actual update refusal missing');
+      await cdp.until(`document.body.textContent.includes('No update source is configured on this device.')`, 'actual update refusal missing');
       requireThat(saw, 'actual update POST did not preserve the original token');
     } finally { network.handler = null; }
   });
