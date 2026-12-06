@@ -468,7 +468,7 @@ function SelectedMachine(props: {
           Tool counts are unavailable until the console can read the machine's list.
         </p>
       ) : live.loading && live.tools.length === 0 ? (
-        <p className="hint machine-summary-counts">Reading the machine's tool list…</p>
+        <p className="hint machine-summary-counts">Reading this machine's tool list…</p>
       ) : (
         <button
           type="button"

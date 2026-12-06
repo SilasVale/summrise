@@ -11,7 +11,7 @@ import { auditFailed } from "./auditFilter";
 import { useLiveTools } from "./useLiveTools";
 import { spanText } from "./age";
 import { Clock, clock } from "./Clock";
-import { ageAt, clockTime, shortId } from "./format";
+import { ageAt, clockTime, isoDate, shortId } from "./format";
 import { auditWindowSpan } from "./auditSource";
 import { AuditSourceLine } from "./AuditSourceLine";
 import { ConsoleCaller } from "./CallerMark";
@@ -107,11 +107,9 @@ function dayLabel(ts: number, now: number, cutMs: number | null = null): string 
   // Yesterday is "the day before the reader's day", which on a fixed cut is one interval back —
   // NOT "24 h before now", which crosses two days when the read is taken just after the cut.
   if (Number(dayKey(ts, cutMs)) === Number(dayKey(now, cutMs)) - 1) return "Yesterday";
-  const date = new Date(ts);
-  const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  return `${DAY_NAMES[date.getDay()]}, ${date.getMonth() + 1}/${date.getDate()}${
-    sameYear ? "" : `/${date.getFullYear()}`
-  }`;
+  // One date shape: `Sunday, 2026-12-06`. `12/6` and a year that appears only when it differs
+  // made two older days look unlike each other and the month/day order a guess.
+  return `${DAY_NAMES[new Date(ts).getDay()]}, ${isoDate(ts)}`;
 }
 
 /** Days newest first, each day's rows newest first (the list arrives that way). */

@@ -474,7 +474,7 @@ describe("A3 light layout contract", () => {
     const container = dom(createElement(Rail, { page: "activity", onPage: () => {}, machineName: machine.name! }));
     const nav = within(container).getByRole("navigation", { name: "Destinations" });
     expect(within(nav).getByRole("button", { name: "Activity" }).getAttribute("aria-current")).toBe("page");
-    for (const name of ["Overview", "Machines", "Activity", "Access", "Device"]) expect(within(nav).getByRole("button", { name })).toBeTruthy();
+    for (const name of ["Overview", "Machines", "Activity", "Access", "Machine"]) expect(within(nav).getByRole("button", { name })).toBeTruthy();
   });
 
   it("leaves the one device-page aria-current to the machine tab, not the phone bottom bar", () => {

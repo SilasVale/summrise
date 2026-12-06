@@ -30,7 +30,7 @@ describe("RecoveryLine", () => {
       />
     );
 
-    const line = screen.getByText("back after 41 m");
+    const line = screen.getByText("back after 41m");
     expect(line).toHaveClass("recovery-line");
     expect(line).toHaveAttribute("title", exactMoment(backAt));
     expect(line).toHaveAttribute("data-recovery-source", "console");
@@ -56,7 +56,7 @@ describe("RecoveryLine", () => {
       />
     );
 
-    const line = screen.getByText(/^back after 14 h 57 m \(the device's journal recorded its boot at /);
+    const line = screen.getByText(/^back after 14h 57m \(the device's journal recorded its boot at /);
     expect(line).toHaveAttribute("data-recovery-source", "journal");
     expect(line).toHaveAttribute("title", exactMoment(backBoot));
   });
@@ -99,11 +99,11 @@ describe("RecoveryLine", () => {
 
     // The visible sentence is unchanged: the device's measured 41 m, with the exact return in the
     // title. The source is carried semantically in data-recovery-source, never by colour alone.
-    const line = screen.getByText("back after 41 m");
+    const line = screen.getByText("back after 41m");
     expect(line).toHaveClass("recovery-line");
     expect(line).toHaveAttribute("data-recovery-source", "device");
     expect(line).toHaveAttribute("title", exactMoment(backAt));
-    expect(line.textContent).toBe("back after 41 m");
+    expect(line.textContent).toBe("back after 41m");
   });
 
   it("draws no line when last_outage is absent", () => {

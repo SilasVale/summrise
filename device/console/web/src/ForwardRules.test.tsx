@@ -234,8 +234,8 @@ describe("ForwardRules", () => {
     // The ahead case states the disagreement rather than inventing a negative age.
     expect(screen.getByText(/this machine's clock is ahead of the console's/)).toBeTruthy();
     // The behind case is a real age, and it is NOT what a skew would have produced.
-    expect(screen.getByText(/bound 1 m 30 s/)).toBeTruthy();
-    expect(screen.queryByText(/bound 3 m 30 s/)).toBeNull();
+    expect(screen.getByText(/bound 1m 30s/)).toBeTruthy();
+    expect(screen.queryByText(/bound 3m 30s/)).toBeNull();
   });
 
   it("reads a rule's never-bound state as never, not as 1970", async () => {
@@ -391,7 +391,7 @@ describe("ForwardRules", () => {
     const section = within(screen.getByRole("region", { name: "Forward rules" }));
     expect(section.getByText(/Target 10.10.61.83:7736/)).toBeTruthy();
     expect(section.getByText(/reason: probe http/)).toBeTruthy();
-    expect(section.getByText(/health observed 1 m 30 s ago/)).toBeTruthy();
+    expect(section.getByText(/health observed 1m 30s ago/)).toBeTruthy();
     expect(section.getByText(BROKEN.state.last_error as string)).toBeTruthy();
   });
 

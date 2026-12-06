@@ -227,7 +227,7 @@ describe("Device overview — the machine's live page", () => {
     const head = document.querySelector(".overview-head");
     if (!(head instanceof HTMLElement)) throw new Error("the machine head is not on the page");
     const start = within(head).getByText(/^started /);
-    const line = within(head).getByText("back after 41 m");
+    const line = within(head).getByText("back after 41m");
     expect(line).toHaveAttribute("title", exactMoment(backAt));
     expect(line).toHaveAttribute("data-recovery-source", "console");
     // The recovery follows the start, in the same right-hand block: first when, then how it got there.
@@ -259,7 +259,7 @@ describe("Device overview — the machine's live page", () => {
 
       // THE DAY IS ONE LINE. It states the day, the count and the span the calls cover; the
       // sentences themselves are Activity's now, so none of them is drawn here.
-      const line = await screen.findByText("Today 3 client calls · spanning 20 s");
+      const line = await screen.findByText("Today 3 client calls · spanning 20s");
       expect(line).toHaveClass("home-today");
       for (const sentence of ["Read the run history", "Ran a command", "Read the machine's state"]) {
         expect(screen.queryByText(sentence)).toBeNull();
@@ -293,7 +293,7 @@ describe("Device overview — the machine's live page", () => {
     draw({ audit: [] });
 
     expect(await screen.findByText(/No calls from workshop today/)).toBeInTheDocument();
-    expect(screen.getByText(/Connect a client sets one up/)).toBeInTheDocument();
+    expect(screen.getByText(/To set one up, use Connect a client./)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect a client" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Connect/ })).not.toBeInTheDocument();
   });
@@ -469,7 +469,7 @@ describe("Device overview — the machine's live page", () => {
       });
 
       expect(
-        await screen.findByText("Today 3 client calls · spanning 22 m")
+        await screen.findByText("Today 3 client calls · spanning 22m")
       ).toBeInTheDocument();
     } finally {
       clock.mockRestore();
@@ -528,7 +528,7 @@ describe("Device overview — the machine's live page", () => {
       // Two succeeded and one failed, all after local midnight: the line counts the calls and the
       // failures, and its span is the calls' own first-to-last moment — not a number the page invented.
       expect(
-        await screen.findByText("Today 3 client calls · 1 failed · spanning 22 m")
+        await screen.findByText("Today 3 client calls · 1 failed · spanning 22m")
       ).toBeInTheDocument();
     } finally {
       clock.mockRestore();
@@ -585,7 +585,7 @@ describe("Device overview — the machine's live page", () => {
       });
 
       expect(
-        await screen.findByText("Today 2 client calls · spanning 12 m")
+        await screen.findByText("Today 2 client calls · spanning 12m")
       ).toBeInTheDocument();
     } finally {
       clock.mockRestore();
@@ -882,7 +882,7 @@ describe("Device overview — the machine's live page", () => {
     };
     draw();
 
-    expect(screen.getByText("Reading the tool list…")).toBeInTheDocument();
+    expect(screen.getByText("Reading this machine's tool list…")).toBeInTheDocument();
     expect(screen.queryByText(/^0 tools/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /tools ·/ })).not.toBeInTheDocument();
   });
@@ -926,7 +926,7 @@ describe("Device overview — the machine's live page", () => {
     expect(
       await screen.findByRole("button", { name: /0 tools · 0 capabilities/ })
     ).toBeInTheDocument();
-    expect(screen.queryByText("Reading the tool list…")).toBeNull();
+    expect(screen.queryByText("Reading this machine's tool list…")).toBeNull();
   });
 
   it("counts zero plugins on an older build without plugins.list", async () => {
@@ -1135,7 +1135,7 @@ describe("Device overview — the machine's live page", () => {
         device: { ...workshop, today: { client_calls: 10, failed: 0 } }
       });
       expect(
-        await screen.findByText("Today 10 client calls · spanning 22 m")
+        await screen.findByText("Today 10 client calls · spanning 22m")
       ).toBeInTheDocument();
       expect(screen.queryByText(/3 client calls/)).toBeNull();
     } finally {
@@ -1172,7 +1172,7 @@ describe("Device overview — the machine's live page", () => {
         ]);
       });
       expect(
-        await screen.findByText("Today 2 client calls · spanning 1 m")
+        await screen.findByText("Today 2 client calls · spanning 1m")
       ).toBeInTheDocument();
     } finally {
       clock.mockRestore();

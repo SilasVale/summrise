@@ -331,6 +331,32 @@ describe("PluginList", () => {
     expect(within(dialog).getByRole("button", { name: "Add and run" })).toBeDisabled();
   });
 
+  it("turns a wire code that arrived as the whole message into a sentence", async () => {
+    // Some device paths fill `message` with the code itself; the operator then reads `NO_MANIFEST`
+    // as the entire explanation. The code stays available in the title, not as the sentence.
+    mocks.inspect.mockRejectedValue(
+      new Error(
+        JSON.stringify({
+          code: "NO_MANIFEST",
+          message: "NO_MANIFEST",
+          action: "Open the guide"
+        })
+      )
+    );
+    draw();
+    fireEvent.click(screen.getByRole("button", { name: "Add plugin" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add plugin" });
+    const field = within(dialog).getByLabelText("Plugin directory");
+    fireEvent.change(field, { target: { value: "C:\\plugins\\empty" } });
+    fireEvent.blur(field);
+
+    const sentence = await within(dialog).findByText(
+      "No plugin.json in that folder. Choose the folder that contains plugin.json."
+    );
+    expect(sentence).toHaveAttribute("title", "NO_MANIFEST");
+    expect(within(dialog).queryByText("NO_MANIFEST")).toBeNull();
+  });
+
   it("keeps the sheet open with the device's refusal when Add and run fails", async () => {
     mocks.inspect.mockResolvedValue({
       id: "com.example.hello",

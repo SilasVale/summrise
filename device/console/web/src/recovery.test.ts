@@ -38,7 +38,7 @@ describe("recoveryStory from the console's channel pair", () => {
       backAt + HOUR
     );
     expect(story).toEqual({
-      text: "back after 41 m",
+      text: "back after 41m",
       title: exactMoment(backAt),
       source: "console"
     });
@@ -80,7 +80,7 @@ describe("recoveryStory from the console's channel pair", () => {
       { ...cph(), last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt } },
       backAt + HOUR
     );
-    expect(story?.text).toBe("back after 41 m");
+    expect(story?.text).toBe("back after 41m");
     expect(story?.source).toBe("console");
   });
 });
@@ -90,7 +90,7 @@ describe("recoveryStory from the device's boot journal", () => {
     const story = recoveryStory(cph(), backBoot + HOUR);
     expect(story).toEqual({
       // 14 h 57 m 59 s, at the span's minute precision.
-      text: "back after 14 h 57 m (the device's journal recorded its boot at 08:51)",
+      text: "back after 14h 57m (the device's journal recorded its boot at 08:51)",
       title: exactMoment(backBoot),
       source: "journal"
     });
@@ -171,7 +171,7 @@ describe("recoveryStory from the console's served last_outage.source (L2)", () =
       backAt + HOUR
     );
     expect(story).toEqual({
-      text: "back after 41 m",
+      text: "back after 41m",
       title: exactMoment(backAt),
       source: "device"
     });
@@ -186,7 +186,7 @@ describe("recoveryStory from the console's served last_outage.source (L2)", () =
       backAt + HOUR
     );
     expect(withConsole).toEqual({
-      text: "back after 41 m",
+      text: "back after 41m",
       title: exactMoment(backAt),
       source: "console"
     });
@@ -194,7 +194,7 @@ describe("recoveryStory from the console's served last_outage.source (L2)", () =
       { ...cph(), last_outage: { away_ms: 41 * MINUTE, back_at_ms: backAt, source: "device" } },
       backAt + HOUR
     );
-    expect(withDevice?.text).toBe("back after 41 m");
+    expect(withDevice?.text).toBe("back after 41m");
     expect(withDevice?.source).toBe("device");
   });
 
@@ -232,10 +232,10 @@ describe("recoveryStory from the console's served last_outage.source (L2)", () =
   it("formats a device gap with one unit at minute and hour boundaries", () => {
     const backAt = new Date(2026, 10, 8, 10, 20, 0).getTime();
     const boundaries: Array<[number, string]> = [
-      [RECOVERY_FLOOR_MS, "back after 5 m"],
-      [41 * MINUTE, "back after 41 m"],
-      [90 * MINUTE, "back after 1 h 30 m"],
-      [2 * HOUR, "back after 2 h"]
+      [RECOVERY_FLOOR_MS, "back after 5m"],
+      [41 * MINUTE, "back after 41m"],
+      [90 * MINUTE, "back after 1h 30m"],
+      [2 * HOUR, "back after 2h"]
     ];
     for (const [away_ms, text] of boundaries) {
       expect(
