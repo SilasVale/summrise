@@ -123,8 +123,10 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     process.env.TZ = "Asia/Shanghai";
     try {
       const at = Date.UTC(2025, 0, 1, 14, 1, 58);
+      // The relay-lost banner belongs to a down device source (relay is out of O1), so the
+      // fixture that draws it is device:"down", relay:"down".
       const { container } = render(<OpsWorkspace machine="m" events={[]} wired
-        sourceStates={{ device: "up", relay: "down" }} lastSeenMs={at} />);
+        sourceStates={{ device: "down", relay: "down" }} lastSeenMs={at} />);
       const banner = container.querySelector('[data-banner-key="relay-lost"]');
       expect(banner?.textContent).toContain("Last known view from 22:01:58 local");
       expect(banner?.textContent).not.toContain("14:01:58");
