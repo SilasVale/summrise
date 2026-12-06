@@ -15,6 +15,7 @@ import {
 } from "./runFormat";
 import { runLimitDetail } from "./runHonesty";
 import { readRunStatus, type StatusRead } from "./runStatus";
+import { useFieldError } from "./useFieldError";
 
 /**
  * One command on the machine, and the record of the run it just made.
@@ -52,6 +53,9 @@ export function RunForm({
   const [timeoutMs, setTimeoutMs] = useState(String(DEFAULT_TIMEOUT_MS));
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  // D8: the refusal sentence describes the command field, so the field says it is invalid and
+  // points at that sentence instead of leaving it as a paragraph a screen reader meets by chance.
+  const commandError = useFieldError(runError);
   const [result, setResult] = useState<RunResult | null>(null);
   const [resultFromAttempt, setResultFromAttempt] = useState(false);
   const [copied, setCopied] = useState<"stdout" | "stderr" | null>(null);
@@ -198,6 +202,7 @@ export function RunForm({
           <label htmlFor="runs-command">Command</label>
           <input
             id="runs-command"
+            {...commandError.props}
             value={command}
             onChange={(event) => setCommand(event.target.value)}
             placeholder={commandPlaceholder(osName, shell)}
@@ -259,7 +264,7 @@ export function RunForm({
           kills it, and the form stays disabled until it does.
         </p>
       )}
-      {runError && <p className="error" role="alert">{runError}</p>}
+      {runError && <p className="error" role="alert" id={commandError.id}>{runError}</p>}
       {runError && result && !resultFromAttempt && (
         <p className="hint">
           The result below is from the last run that finished; this attempt did not replace it.

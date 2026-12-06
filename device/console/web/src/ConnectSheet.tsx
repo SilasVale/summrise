@@ -7,6 +7,7 @@ import { Modal } from "./Modal";
 import { Sheet } from "./Sheet";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { toolsReadState } from "./toolsRead";
+import { useFieldError } from "./useFieldError";
 import { useLiveTools } from "./useLiveTools";
 import { useToolCatalogue, type CatalogueTool } from "./useToolCatalogue";
 import { mergeTokenRows, scopeLabel, tokenScope, type TokenScope } from "./tokenScopes";
@@ -366,6 +367,8 @@ function TokensSection({
   const [destructive, setDestructive] = useState(true);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  // D8: a refusal for the mint form is the Name field's error; the field carries the ARIA tie.
+  const nameError = useFieldError(createError);
   const [created, setCreated] = useState<Created | null>(null);
   // **THE LIST ANSWERS "WHICH DO I KEEP", SO IT DRAWS FIRST (backlog item 3).** The mint form
   // stays in the same markup, one press behind `New token`; `null` means the operator has not
@@ -908,6 +911,7 @@ function TokensSection({
             <label htmlFor={nameId}>Name</label>
             <input
               id={nameId}
+              {...nameError.props}
               value={name}
               maxLength={80}
               placeholder="laptop-dsh"
@@ -1041,7 +1045,7 @@ function TokensSection({
             Without this, tools marked destructive are refused. Other tools still need their documented session and transaction prerequisites.
           </p>
 
-          {createError && <p className="error" role="alert">{createError}</p>}
+          {createError && <p className="error" role="alert" id={nameError.id}>{createError}</p>}
           <div className="connect-actions">
             <button type="button" className="primary" disabled={creating || !canCreate} onClick={() => void create()}>
               {creating ? "Creating…" : "Create token"}
