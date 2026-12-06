@@ -52,7 +52,7 @@
         "back_at_ms": 1794133200000,
         "source": "device"
       },
-      "web_text": "back after 41 m",
+      "web_text": "back after 41m",
       "web_attribute": "device"
     },
     "both_sources": {
@@ -65,7 +65,7 @@
         "back_at_ms": 1794133200000,
         "source": "console"
       },
-      "web_text": "back after 5 m",
+      "web_text": "back after 5m",
       "web_attribute": "console",
       "note": "Console pair (5 m) wins over device gap (41 m); back_at is the console's join moment.",
       "console_gap_ms": 300000
@@ -164,7 +164,7 @@
         "back_at_ms": 1794133200000,
         "source": "device"
       },
-      "web_text": "back after 720 h",
+      "web_text": "back after 720h",
       "web_attribute": "device",
       "note": "Inclusive upper boundary; 30 d + 1 ms is rejected by over_30d."
     },
@@ -176,7 +176,7 @@
         "back_at_ms": 1794133200000,
         "source": "device"
       },
-      "web_text": "back after 5 m",
+      "web_text": "back after 5m",
       "web_attribute": "device"
     },
     "format_41m": {
@@ -187,7 +187,7 @@
         "back_at_ms": 1794133200000,
         "source": "device"
       },
-      "web_text": "back after 41 m",
+      "web_text": "back after 41m",
       "web_attribute": "device"
     },
     "format_90m": {
@@ -198,7 +198,7 @@
         "back_at_ms": 1794133200000,
         "source": "device"
       },
-      "web_text": "back after 1 h 30 m",
+      "web_text": "back after 1h 30m",
       "web_attribute": "device"
     },
     "format_120m": {
@@ -209,7 +209,7 @@
         "back_at_ms": 1794133200000,
         "source": "device"
       },
-      "web_text": "back after 2 h",
+      "web_text": "back after 2h",
       "web_attribute": "device"
     }
   },
