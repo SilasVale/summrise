@@ -46,6 +46,27 @@
     .requested-device { padding: 20px; }
     #retry { min-height: 40px; }
   }
+  /* ── S5 light alignment ────────────────────────────────────────────────────
+     Scoped override on the A3 literals above, the same shape as the device
+     panel's FINAL_S5 light layer. White ground, ink primary, hairline, 20px
+     card + soft ambient shadow; the brand mark keeps its terracotta verbatim.
+     No dark layer: the page has always declared one light scheme. */
+  body { background: #ffffff; color: #1d1d1f; }
+  .offline-sidebar { border-right-color: #ececf0; background: #ffffff; color: #1d1d1f; }
+  .brand-mark { background: #b4451f; }
+  .sidebar-caption { color: #6e6e73; }
+  .sidebar-location { border-left-color: #1d1d1f; background: #f2f2f5; color: #1d1d1f; }
+  .utility-header { border-bottom-color: #ececf0; background: #ffffff; color: #6e6e73; }
+  .eyebrow { color: #1d1d1f; }
+  #note { color: #6e6e73; }
+  .requested-device { border-color: #ececf0; border-radius: 20px; background: #ffffff; box-shadow: 0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9); }
+  .status { border-color: #ececf0; color: #a52a22; }
+  dt { color: #6e6e73; }
+  dd { color: #1d1d1f; }
+  #retry { border-color: #1d1d1f; border-radius: 10px; background: #1d1d1f; color: #ffffff; }
+  #retry:hover { background: #3a3a3c; }
+  #retry:focus-visible { outline-color: #1d1d1f; }
+  .recovery-help { color: #6e6e73; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
   @media (forced-colors: active) {
     body, .offline-sidebar, .requested-device, .utility-header { background: Canvas; color: CanvasText; }

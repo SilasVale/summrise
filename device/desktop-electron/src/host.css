@@ -104,6 +104,39 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .status[data-state="ready"] .state { color: #286044; }
 .status[data-state="loading"] .state { color: var(--warning); }
 .status[data-state="failed"] .state, .status[data-state="gone"] .state { border-color: var(--danger); color: var(--danger); }
+/* ── S5 light alignment ───────────────────────────────────────────────────────
+ * Scoped override, the same shape as the device panel's FINAL_S5 light layer:
+ * the A3 declarations above stay in place and this block wins the cascade.
+ * S5 = pure white ground, ink primary, 1px hairline, 20px cards with the soft
+ * ambient card shadow (design-system-s5.md §0, §5, §6.1). The brand mark keeps
+ * its terracotta verbatim (§0.3: the only colour allowed besides status dots
+ * and terminal ANSI). No dark layer is added: this shell has always declared
+ * one light scheme (`color-scheme: light`) and no system-theme block, and the
+ * console's shipped S5 overlay makes the same choice. */
+:root {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --ink: #1d1d1f;
+  --secondary: #6e6e73;
+  --helper: #6e6e73;
+  --accent: #1d1d1f;
+  --line: #ececf0;
+  --control-line: #8e8e93;
+  --sidebar: #ffffff;
+  --sidebar-ink: #1d1d1f;
+  --sidebar-secondary: #6e6e73;
+  --sidebar-selected: #f2f2f5;
+  --sidebar-focus: #1d1d1f;
+  --danger: #a52a22;
+  --warning: #7d5800;
+  --accent-wash: #f2f2f5;
+  --radius-card: 20px;
+  --shadow: 0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9);
+}
+.brand-mark { background: #b4451f; } /* the logo colour is verbatim, never the ink primary */
+.viewport-column { border-radius: var(--radius-card); box-shadow: var(--shadow); }
+.notice { background: var(--surface); }
+.primary:hover:not(:disabled) { background: #3a3a3c; }
 @media (max-width: 1100px) {
   .desktop-frame { grid-template-columns: 72px minmax(0, 1fr); }
   .host-sidebar { padding: 24px 12px; }
