@@ -18,6 +18,50 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.45 (2026-12-06) — PUBLISHED (canary / pre-release)
+
+A canary (pre-release) built from frozen `main` `616d08e893a39ab0bbca33a1baf5c98426e7755f`, the
+configurable-run-limit / **CRL** merge (PR #114, `feat/crl-r13`); attempt-1 CI `47584273276` was green
+5/5 on that exact commit and the installer run `47586358551` succeeded. This release ships the
+**client-facing run-limit disclosure**: the one stable sentence set (accepted runs are boot-scoped and
+not exit-durable; an unknown result is never a success/failure/zero exit; do not retry to find out; a
+finished record lives in `runs.get`) is carried verbatim in the Rust `runs.exec` guide/description and
+in the console's `runLimitDetail`, rendered at `data-run-limit="form"` and `data-run-limit="history"`
+with resolved variant `dedupe=durable512 / exit=supervisor / worker=typedRefusal`. `VERSIONINFO`
+`2.0.45.0` is verified on every released Rust executable and on both devices' authoritative
+`versions\2.0.45\summrise-device.exe`. `SUMMRISE_OPS_STREAM` remains default off. The console and both
+reachable devices were rolled forward to `2.0.45`; `DESKTOP-CPH4KB2` was offline and not upgraded.
+The bilingual summary is in the
+[2.0.45 canary release notes](release-notes-2026-12-06-2.0.45-canary.md).
+
+| item | value |
+|---|---|
+| source / tag | frozen `main` `616d08e893a39ab0bbca33a1baf5c98426e7755f`; annotated `v2.0.45` tag object `934540373dfe0121267d921c6e26a8b49a308a31`, **not signed**, peeled = source, pushed through the relay |
+| CI / installer | `47584273276` (attempt 1 success, 5/5 jobs on `616d08e8…`) / `47586358551` (installer success, `build-web.sh --check` green) |
+| draft / release | `470768278`, 16/16 assets; one finalize CAS → `PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true`; a second finalize was refused before mutation (`no_old_files_deleted`, pointer unchanged) |
+| public pointer | `2.0.45`, 605 B, sha256 `d9b1266b4f525a837b9fe51c84068a0b79201c4f2fabe0a22fc3143d4c14fa18` (previous 2.0.44 `7a0e05f7…bedde`), channel `canary`; `sha256` field = device exe `e6080735…f6d7`; local and public pointers identical, never hand-edited |
+| deployment / verdict | console `2.0.45` on `DESKTOP-9VH92BJ` with a single swap (`.bak-2.0.44` created and verified, `.bak-2.0.43` retained); loopback + public `/health` and page meta `2.0.45`, residual `2.0.44` count 0. Both devices `2.0.45 / previous 2.0.44`, versioned device EXE sha `e6080735…`, browser pack unchanged. Wire contract (a)–(d) PASS on both devices; `verify-release --version 2.0.45`: **41 PASS / 0 FAIL**. |
+| known limits | root runtime exes keep empty `VersionInfo` and `SummriseDesktop.exe` stays at `2.0.19.0` (not released Rust assets); the 84T pack-move-before-stop / ApiError `browser_pack_missing` drill is **N/A** this release (`browse.mode=off` on both devices) and was not executed or claimed — recorded as a deviation in the phase-3 evidence; `browser_pack_missing` is unproven-on-device unless the parallel lane proved it at code level; Windows cross-target compile remains unavailable on the Linux host; `SUMMRISE_OPS_STREAM` runtime enablement not claimed; `verify-release.sh` still expects generic `release-canary.json` vs the versioned asset (P2 tooling limitation, Python verifier authoritative). |
+
+| asset (16) | bytes | sha256 |
+|---|---:|---|
+| `READY` | 65 | `ae8051038aad344812ba91345fd28dfc78267ec45601555058bbabc471230be3` |
+| `SHA256SUMS` | 1,405 | `6b186313aa0a8343d7ebb6255cfa758861ed46eae30e6923b7754dc03b539c34` |
+| `SummriseSetup-2.0.45-canary.exe` | 187,277,233 | `0568b1c56c0ee31a8f0e898bf08ff6026edac727b7f35e0c797de0cde8bb4db6` |
+| `SummriseSetup-2.0.45-canary.sidecar.json` | 276 | `577e94bb3343cc0b1e51d3c35b8170ea88c4c0e89e2c6c5e82b43c86b61601cb` |
+| `inventory.json` | 3,133 | `f1d493dfc7b1bbe718cb449378a0a9e3e3fc2498c38662090b3eddcafa6f0784` |
+| `inventory.sidecar.json` | 276 | `24299e79e5e9cc53e51e90cfeaab5091ec1401b7c8657371fbc59327357e2d16` |
+| `release-2.0.45-canary.json` | 605 | `d9b1266b4f525a837b9fe51c84068a0b79201c4f2fabe0a22fc3143d4c14fa18` |
+| `release-2.0.45-canary.sidecar.json` | 276 | `54dbf29c1dfffef165e5b9e42ce15614c455a57a9226e8ac57a1cb2ce90c8564` |
+| `summrise-console-2.0.45-canary.exe` | 9,209,856 | `ac4b4e5e8f4cb87086fc5b8e22b359627b80a293924b398fdb997c90c97b1795` |
+| `summrise-console-2.0.45-canary.sidecar.json` | 276 | `b12e0c3f46c89c700619b55a609d5dca91290c4b1362735e10be5edafd54d4ed` |
+| `summrise-device-2.0.45-canary.exe` | 25,843,200 | `e6080735a337ed6eaf93ba253bac8ec393aed07922bf2327b681c03a2f9fd6d7` |
+| `summrise-device-2.0.45-canary.sidecar.json` | 276 | `f0535ecaa9503d6dd482a2ddf44858588a604d65aaf180a28dcbaca514804385` |
+| `summrise-launch-2.0.45-canary.exe` | 1,135,616 | `1abae7d265121c816b04c57d0f7ff989dce03e70389e3de309beb40596d11806` |
+| `summrise-launch-2.0.45-canary.sidecar.json` | 276 | `af064cc8a3ca97ec454b1d58fb8202f81b92ebc845f6160eb330216d7e332469` |
+| `summrise-shell-2.0.45-canary.exe` | 1,783,296 | `8e9b43e8cae3e9f4616fccb3484808f2f3a4529f7bfa6d2d0d7a215b474f8448` |
+| `summrise-shell-2.0.45-canary.sidecar.json` | 276 | `fe139e50ec49b8ced1ba05cce0a0030d6211e1cca4c5eb4c9b4c496c8cace93c` |
+
 ## Release 2.0.44 (2026-12-06) — PUBLISHED (canary / pre-release)
 
 A canary (pre-release) built from frozen `main` `be0b2af11150d7e57e2422a210db4e6aaae61e6f`, the browser-acceptance-determinism merge; attempt-1 CI `47570057560` was green 5/5 on that exact commit and the installer run `47571623851` succeeded. It carries the first Windows `VERSIONINFO` stamp: every released Rust executable now embeds `FileVersion`/`ProductVersion` `2.0.44.0` (the 2.0.43 gap is closed), alongside four merges since 2.0.43 — deterministic 200% zoom a11y (PR #109), S5 P2 visual polish (PR #111), the pty-exit projection race (PR #112) and browser-acceptance determinism (PR #113). Configurable rate limiting (CRL) was **held to 2.0.45** and is not in this canary. `SUMMRISE_OPS_STREAM` remains default off. The console and both reachable devices were rolled forward to `2.0.44`; `DESKTOP-CPH4KB2` was offline and not upgraded. The bilingual summary is in the
