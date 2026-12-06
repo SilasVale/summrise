@@ -286,7 +286,7 @@ jobs:
       # letting them read as green. Its classification is tested on its own here.
       - name: the suite's exit code means what it says
         working-directory: device/console/web
-        run: node --test scripts/test-guard.test.mjs
+        run: node --test scripts/test-guard.node.mjs
       # The page is embedded in the console binary with include_str!, so a source change that does
       # not update dist/index.html still compiles and still ships yesterday's UI. This is the gate.
       - name: the committed page is this source

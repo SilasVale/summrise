@@ -34,7 +34,7 @@ const VITEST = path.join(WEB, "node_modules", "vitest", "vitest.mjs");
 /**
  * Decide what the run means from its complete output and exit status.
  * Pure on purpose: the failure modes this guards against are hard to reproduce on demand, so the
- * classification is the part worth testing (scripts/test-guard.test.mjs).
+ * classification is the part worth testing (scripts/test-guard.node.mjs).
  *
  * @param {string} output combined stdout+stderr of the vitest process
  * @param {number|null} code the process exit code, null when it died on a signal
