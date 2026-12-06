@@ -21,7 +21,7 @@ const cliOutput = mkdtempSync(join(tmpdir(), 'device-ui-browser-cli-tests-'));
 // Their bodies and the public CDP/browser implementation remain production code.
 // No alternate driver, baseline source, or product page is supplied by these tests.
 const privateSource = driverSource
-  .replace(/(?<!export )async function (click|executeInteraction|key|keyboardStart|tabTo|installNetworkBoundary|resetInteraction|navigate|waitForDiffHold)\(/g, 'export async function $1(')
+  .replace(/(?<!export )async function (click|executeInteraction|key|keyboardStart|tabTo|installNetworkBoundary|resetInteraction|navigate|viewport|waitForDiffHold)\(/g, 'export async function $1(')
   .replace('function inspectEnrollmentContract(', 'export function inspectEnrollmentContract(')
   .replace('function workspaceFixtureView(', 'export function workspaceFixtureView(')
   .replace('const requireThat =', 'export const requireThat =');
@@ -2063,4 +2063,45 @@ test('current-page marker wait polls until settled and reports last facts when i
   const stuck = { evaluate: async () => transientAfterResize };
   await assert.rejects(() => driver.waitForCurrentPageMarker(stuck, 390, { timeout: 20, interval: 1 }),
     /current-page marker did not settle.*rail=1/);
+});
+
+// Every CI failure of this gate (artifacts 47539232482 at 200% zoom, 47560980526 and 47562364357
+// in Files) measured the document between the emulated metrics change and Chrome's async resize
+// event; panel-workspace.js moves the single aria-current="page" token in that handler. The wait
+// therefore belongs to the viewport change itself - the exact event - not to one capture site.
+test('a viewport change arms a resize witness before the override and waits for the event', async () => {
+  const calls = [];
+  let width = 640;
+  const cdp = {
+    evaluate: async expression => {
+      calls.push(['evaluate', expression]);
+      if (expression === 'innerWidth') return width;
+      if (String(expression).includes('__viewportResizeSeen')) return true;
+      return undefined;
+    },
+    send: async (method, params) => { calls.push(['send', method, params.width]); width = params.width; },
+    until: async (expression, detail) => { calls.push(['until', expression, detail]); },
+  };
+  await actions.viewport(cdp, 1280);
+  const sendIndex = calls.findIndex(call => call[0] === 'send');
+  const witnessIndex = calls.findIndex(call => call[0] === 'evaluate' && String(call[1]).includes('__viewportResizeWitness'));
+  const untilIndex = calls.findIndex(call => call[0] === 'until');
+  assert.ok(witnessIndex >= 0, 'the resize witness must be armed in the page');
+  assert.ok(witnessIndex < sendIndex, 'the witness must be armed before the metrics override can dispatch its resize');
+  assert.ok(untilIndex > sendIndex, 'the driver must wait for the resize event before any capture');
+});
+
+test('re-asserting the current width does not wait for a resize Chrome will not dispatch', async () => {
+  const calls = [];
+  const cdp = {
+    evaluate: async expression => {
+      calls.push(['evaluate', expression]);
+      if (expression === 'innerWidth') return 1280;
+      return false;
+    },
+    send: async (method, params) => { calls.push(['send', method, params.width]); },
+    until: async expression => { calls.push(['until', expression]); },
+  };
+  await actions.viewport(cdp, 1280);
+  assert.equal(calls.some(call => call[0] === 'until'), false);
 });
