@@ -29,6 +29,7 @@ pub(crate) mod health;
 pub(crate) mod heartbeat;
 pub(crate) mod query;
 pub(crate) mod replay;
+pub(crate) mod takeover;
 
 /// Per-subscriber queue cap. A full queue emits one `gap` and keeps the connection; it never grows
 /// without bound and never reports lag as completeness (backend §2).
@@ -104,6 +105,12 @@ pub(crate) const OPS_ROUTES: &[OpsRoute] = &[
         handler: "ops::health",
         status: "M0",
     },
+    OpsRoute {
+        path: "/ops/takeover",
+        methods: &["POST"],
+        handler: "ops::takeover",
+        status: "O1-L2",
+    },
 ];
 
 /// Whether a path belongs to this namespace. The capability layer uses this before it reads a
@@ -123,7 +130,9 @@ pub(crate) enum OpsMode {
 
 impl OpsMode {
     pub(crate) fn parse(raw: Option<&str>) -> Self {
-        match raw.unwrap_or_default().trim() {
+        // Literal match, like the device seam: a padded or upper-cased value is malformed and
+        // must fail closed, never be normalised into a rollout stage.
+        match raw.unwrap_or_default() {
             "local" => OpsMode::Local,
             "relay" => OpsMode::Relay,
             _ => OpsMode::Off,
@@ -793,11 +802,11 @@ mod tests {
 
     #[test]
     fn route_table_covers_the_whole_namespace_once() {
-        assert_eq!(OPS_ROUTES.len(), 8);
+        assert_eq!(OPS_ROUTES.len(), 9);
         let mut paths: Vec<&str> = OPS_ROUTES.iter().map(|r| r.path).collect();
         paths.sort_unstable();
         paths.dedup();
-        assert_eq!(paths.len(), 8, "no route is registered twice");
+        assert_eq!(paths.len(), 9, "no route is registered twice");
         for expected in [
             "/ops/query",
             "/ops/events",
@@ -807,6 +816,7 @@ mod tests {
             "/ops/replay",
             "/ops/frames/pack",
             "/ops/health",
+            "/ops/takeover",
         ] {
             assert!(paths.contains(&expected), "{expected} is missing");
         }
@@ -818,12 +828,15 @@ mod tests {
     #[test]
     fn mode_parsing_is_fail_closed() {
         assert_eq!(OpsMode::parse(None), OpsMode::Off);
-        assert_eq!(OpsMode::parse(Some("")), OpsMode::Off);
-        assert_eq!(OpsMode::parse(Some("off")), OpsMode::Off);
-        assert_eq!(OpsMode::parse(Some("unknown")), OpsMode::Off);
+        for raw in [
+            "", "off", "OFF", "shadow", "unknown", "on", "ON", " LOCAL ", "local ", " relay",
+        ] {
+            assert_eq!(OpsMode::parse(Some(raw)), OpsMode::Off, "raw={raw:?}");
+        }
         assert_eq!(OpsMode::parse(Some("local")), OpsMode::Local);
         assert_eq!(OpsMode::parse(Some("relay")), OpsMode::Relay);
         assert!(!OpsMode::Off.streams_enabled());
+        assert!(OpsMode::Local.streams_enabled());
         assert!(OpsMode::Relay.streams_enabled());
     }
 
