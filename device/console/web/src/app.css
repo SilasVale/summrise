@@ -2512,7 +2512,6 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
    ========================================================================== */
 .ops-workspace {
   --ops-row: 28px;
-  --ops-card-radius: 20px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -2572,7 +2571,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-banner[data-announce="alert"] { border-color: var(--danger); }
 .ops-banner-action { min-height: var(--control-h); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); cursor: pointer; }
 
-.ops-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--ops-card-radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
+.ops-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
 .ops-empty::before, .ops-empty::after { content: none; }
 .ops-empty-icon { color: var(--ink); }
 .ops-empty-message { margin: 0; max-width: 52ch; color: var(--ink); line-height: var(--lh-body); }
@@ -2589,7 +2588,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-group[data-level="0"] .ops-group-toggle { color: var(--ink); font-weight: var(--fw-semi); }
 .ops-tail { margin: var(--sp-3) 0; color: var(--muted); font-size: var(--fs-xs); }
 
-.ops-card { margin: var(--sp-1) 0 var(--sp-1) var(--sp-3); border: 1px solid var(--line); border-radius: var(--ops-card-radius); background: var(--panel); box-shadow: var(--shadow); padding: var(--sp-2) var(--sp-3); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ops-card { margin: var(--sp-1) 0 var(--sp-1) var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); padding: var(--sp-2) var(--sp-3); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .ops-card-head { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
 .ops-card-toggle { flex: 1 1 auto; min-width: 0; display: block; border: 0; background: transparent; text-align: left; padding: 0; cursor: pointer; color: var(--ink); }
 .ops-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); min-width: 0; font-size: var(--fs-xs); }
@@ -2635,7 +2634,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-confirm-label { display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-xs); margin-bottom: var(--sp-2); }
 .ops-confirm-input { min-height: var(--control-h); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); padding: 0 var(--sp-2); }
 
-.ops-artifacts { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: var(--ops-card-radius); background: var(--panel); box-shadow: var(--shadow); padding: var(--sp-3); }
+.ops-artifacts { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); padding: var(--sp-3); }
 .ops-artifacts-heading { margin: 0 0 var(--sp-2); font-size: var(--fs-md); }
 .ops-artifact-kicker { margin: 0; color: var(--muted); font-size: var(--fs-2xs); letter-spacing: var(--tracking-label); }
 .ops-artifact-title { margin: var(--sp-1) 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
@@ -2681,7 +2680,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 }
 
 /* M0-T5 review fixes: honest unwired/pending states, takeover seam, variable-height rows. */
-.ops-unwired { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--ops-card-radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
+.ops-unwired { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
 .ops-unwired p { margin: 0; line-height: var(--lh-body); }
 .ops-unwired-note { color: var(--muted); font-size: var(--fs-xs); }
 .ops-gaps { margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn); border-radius: var(--radius); color: var(--warn); font-size: var(--fs-xs); }
