@@ -7894,6 +7894,109 @@ mod tests {
             assert_eq!(value["error"], "unknown_session", "{value}");
         }
 
+        /// Poll a readiness condition until it succeeds or the budget expires. Every probe is
+        /// bounded by the remaining time, so a CDP endpoint that hangs cannot turn a bounded test
+        /// into an unbounded one; the failure records the last observation and the poll count.
+        async fn wait_for_ready<F, Fut>(
+            timeout: Duration,
+            interval: Duration,
+            mut probe: F,
+        ) -> Result<usize, String>
+        where
+            F: FnMut() -> Fut,
+            Fut: std::future::Future<Output = Result<(), String>>,
+        {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let expired = |polls: usize, last: &str| {
+                format!(
+                    "readiness did not settle within {} ms after {polls} polls; last: {last}",
+                    timeout.as_millis()
+                )
+            };
+            let mut polls = 0usize;
+            let mut last = "the condition was never sampled".to_owned();
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(expired(polls, &last));
+                }
+                polls += 1;
+                match tokio::time::timeout(remaining, probe()).await {
+                    Ok(Ok(())) => return Ok(polls),
+                    Ok(Err(reason)) => last = reason,
+                    Err(_) => last = format!("the probe exceeded the {timeout:?} readiness budget"),
+                }
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(expired(polls, &last));
+                }
+                tokio::time::sleep(interval.min(remaining)).await;
+            }
+        }
+
+        /// Start a screencast and wait for Chrome's first frame before the route asks for one.
+        /// The route itself only waits `CAST_WAIT_MS` (2000 ms); a loaded runner can miss that
+        /// window even though the endpoint is healthy. Each retry reuses the running reader, so
+        /// the bounded loop never weakens the route's own OK/target assertion below.
+        #[cfg(target_os = "linux")]
+        async fn wait_for_cast_ready(
+            browser: &browser::BrowserRegistry,
+            target: &str,
+        ) -> Result<usize, String> {
+            wait_for_ready(
+                Duration::from_secs(12),
+                Duration::from_millis(100),
+                || async move {
+                    browser
+                        .cast(target)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .await
+        }
+
+        /// A bounded readiness wait must keep polling until the condition arrives; a one-shot
+        /// sample would fail here on the third attempt.
+        #[tokio::test]
+        async fn readiness_wait_polls_until_the_condition_arrives() {
+            let attempts = std::sync::Arc::new(AtomicU64::new(0));
+            let result = wait_for_ready(Duration::from_secs(2), Duration::from_millis(10), || {
+                let attempts = std::sync::Arc::clone(&attempts);
+                async move {
+                    let seen = attempts.fetch_add(1, Ordering::Relaxed);
+                    if seen < 3 {
+                        Err("no frame yet".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }
+            })
+            .await;
+            assert_eq!(result, Ok(4), "late readiness is still readiness");
+        }
+
+        /// A condition that never arrives must fail closed with its last observation, not pass.
+        #[tokio::test]
+        async fn readiness_wait_fails_closed_with_the_last_observation() {
+            let result = wait_for_ready(
+                Duration::from_millis(120),
+                Duration::from_millis(10),
+                || async { Err::<(), _>("the CDP endpoint is still silent".to_owned()) },
+            )
+            .await;
+            let failure = result.expect_err("a condition that never arrives is a failure");
+            assert!(
+                failure.contains("the CDP endpoint is still silent"),
+                "the last state is recorded: {failure}"
+            );
+            assert!(
+                failure.contains("after"),
+                "the poll count is recorded: {failure}"
+            );
+        }
+
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn panel_browser_api_isolates_targets_by_session_and_machine_work() {
@@ -7984,6 +8087,14 @@ mod tests {
                 "cross-Session actions did not touch A"
             );
 
+            // Chrome's first screencast frame can miss the route's 2000 ms window on a loaded
+            // runner. Prime the stream under a 12 s bound first; the route still has to answer OK
+            // with A's target, so this replaces a race, not an assertion.
+            let cast_ready = wait_for_cast_ready(&fixture.browser, &target_a).await;
+            assert!(
+                cast_ready.is_ok(),
+                "Chrome never produced A's first screencast frame: {cast_ready:?}"
+            );
             let (status, value) = fixture
                 .call(
                     "GET",
