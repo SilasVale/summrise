@@ -8,7 +8,7 @@ long forms are [`CONNECT-MCP.md`](CONNECT-MCP.md) (the endpoint, tokens and gran
 ## 1. Install
 
 Install from the release; the assets, the silent flags and the uninstall are in
-[`README.md`](../README.md#install-from-a-release):
+[`OPERATIONS.md`](OPERATIONS.md#install-from-a-release):
 
 ```bat
 SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
@@ -16,7 +16,7 @@ SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
 
 Since 2.0.0 the setup file is channel-qualified (older releases used the unqualified name). The
 version to install is whatever `https://console.saisi.online/installers/release-canary.json` reports —
-at 2.0.42 it names 2.0.42, so the example asset is `SummriseSetup-2.0.42-canary.exe`. Do not treat a
+at 2.0.46 it names 2.0.46, so the example asset is `SummriseSetup-2.0.46-canary.exe`. Do not treat a
 version pinned in these docs as current; read the pointer first.
 
 The device's own panel is loopback only and has no login — if you can read it, you are on the box.
@@ -230,7 +230,7 @@ on the device; its tools appear behind the same endpoint, under the same token, 
    bootstrap tools, with destructive consent for creating the shell. Use step 5's create → begin
    flow, pass `{"name":"Ada","txn":"<txn-id>"}` to `hello.greet` while the transaction is working, then
    close the session before committing or aborting. Activity records the call. The MCP installation
-   example in [`README.md`](../README.md#plugins) also passes `txn` to `plugins.add`.
+   example in [`PLUGINS.md`](PLUGINS.md#installing-a-plugin-over-mcp) also passes `txn` to `plugins.add`.
 
 **Remove** forgets the plugin and stops its process; it never deletes `C:\SummrisePlugin\hello`. The
 full contract is [`PLUGINS.md`](PLUGINS.md). On the console host,

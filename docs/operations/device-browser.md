@@ -10,8 +10,8 @@ headless unless someone asks to watch").
 **Scope of this document:** what ships today is the installer-bundled browser pack plus the single-process
 CDP path in [`browser.rs`](../../device/device/src/capabilities/browser.rs). The separate Rust broker /
 sidecar lifecycle work is **PENDING — not shipped** (see the last section). Do not plan operations around
-it yet. **Known defect in 2.0.42: managed pack delivery on a version transition fails; fixed only in
-post-tag 2.0.43 work** — see §3 (PB-1/PB-2).
+it yet. **Historical: 2.0.42 had a managed-pack-delivery defect on a version transition; it was
+fixed in the post-tag 2.0.43 work, so current releases are not affected** — see §3 (PB-1/PB-2).
 
 ## 1. Managed pack layout
 

@@ -1,0 +1,142 @@
+# Operations
+
+The runbook index and the everyday commands: build it, test it, install it, update it, onboard a
+machine, cut a release. Each heavier operation has its own document, listed at the end. This page
+was moved out of `README.md` so the README can stay a product front page.
+
+## Build and test
+
+Rust 1.98.1 (`rust-toolchain.toml`).
+
+```bash
+scripts/check.sh              # the commands CI's `device` job runs, read out of ci.yml
+scripts/check.sh --fast       # format and lints only
+scripts/check.sh --windows    # also cross-compile the Windows target (needs cargo-xwin)
+```
+
+Windows is the target: the lifecycle suite only runs there (`ci.yml`'s `device-windows` job), and a
+Linux `cargo test` proves the portable half. `--windows` compiles the Windows-only paths from Linux;
+it proves they build, not that they pass.
+
+The console page is **React 19** (`device/console/web`). Vite builds it into one self-contained HTML
+file, `summrise-console` embeds that file with `include_str!`, and `/` serves it. `GET /next` is a
+303 shim that redeems a login code (`?code=…`, printed by `--login-link`) and hands the browser to the
+React page; the maud pages behind it were deleted on 2026-11-04. There is no Node at runtime.
+
+```bash
+cd device/console/web
+npm ci && npm run typecheck && npm test && npm run build
+cd ../../..
+scripts/build-web.sh --check     # fail when the committed dist is stale
+```
+
+CI's `console-web` job runs the typecheck, the freshness check and the browser gate. The jsdom suite
+is a local tool, not a required gate; the Rust suite covers logic and the token contract.
+
+The public page is plain static assets, checked without dependencies:
+
+```bash
+node landing/check.mjs
+```
+
+It refuses a translation that exists on only one side, a broken anchor, a missing asset, a contrast
+pair under WCAG AA, and a social card that is not 1200×630. CI's `landing` job runs the same check
+and `scripts/layout-gate.mjs` on the page.
+
+## Install (from a release)
+
+A release carries the installer, the app binary and the signed release document:
+
+| Asset | For |
+|---|---|
+| `SummriseSetup-<version>-<channel>.exe` | installing on a Windows machine |
+| `summrise-device-<version>.exe` | the updater's artifact (a device fetches it, not a human) |
+| `release-<version>.json` | the signed document the updater verifies |
+| `SHA256SUMS` | checking what you downloaded |
+
+Since 2.0.0 the installer name includes the channel; older releases used the unqualified
+`SummriseSetup-<version>.exe`. The version is whatever `release-canary.json` reports — at 2.0.46 the
+example asset is `SummriseSetup-2.0.46-canary.exe`.
+
+```bat
+:: interactive, or silent into a chosen directory (/D= must be last and unquoted)
+SummriseSetup-<version>-<channel>.exe /S /D=C:\SummriseInstall
+
+:: verify — <port> is the value in <data>\device.port (18090 on published canary builds)
+curl http://127.0.0.1:<port>/api/health
+summrise-launch.exe --self-check C:\SummriseInstall --data C:\ProgramData\Summrise
+```
+
+Defaults: install `%ProgramFiles%\Summrise`, data `%ProgramData%\Summrise`, service
+`SummriseLaunch`. **Port:** published canary devices listen on `127.0.0.1:18090` — read the live
+value from `<data>\device.port`. `18080` was the pre-1.3/legacy-installer default and is refused on
+those builds, where it would collide with the pre-1.3 agent. Uninstall from Add/Remove Programs or
+`uninstall.exe /S`; it removes the service and asks about the data directory only when interactive.
+
+A device updates itself once it is given a source, and never without a verified document:
+
+```bat
+summrise-device.exe --set-update-source <document-url> --channel canary --interval 21600 ^
+    --data C:\ProgramData\Summrise
+```
+
+`--allow-plaintext` is needed only for a plain-http mirror on a trusted tunnel; a device applies a
+release only after checking the signature, the artifact's SHA-256, the channel and the revocation
+list, and the supervisor rolls back to the previous generation if the new one fails its health probe.
+
+## Onboarding a machine
+
+The console's **Machines → Add a machine** mints a one-time code for this machine (it works once,
+for 15 minutes) and prints the command. Either path spends that code once and writes `console.json`
+and `console-token.json` under the data directory. The running app builds its console link at boot.
+
+- **From the panel (a person at the machine).** Open `http://127.0.0.1:<port>/` on the device, where
+  `<port>` is the value in `<data>\device.port` (`18090` on the published canary builds; `18080` was
+  the legacy pre-1.3 default). In the panel go to **Machine → Machine details → Replace the console
+  link → Enrol this machine**, paste the console URL and the code there, then press **Enroll**. The
+  page is served on loopback only and carries a per-boot token the endpoint requires, so enrollment
+  needs no command line and no login. Tick **Replace an existing enrollment** only to rotate this
+  machine's token: the old token stops working. On a supervised install, the panel asks the launcher
+  to restart the app and says so on the page.
+- **From a command line:**
+
+  ```bat
+  summrise-device.exe --enroll <console-url> <code> --data C:\ProgramData\Summrise
+  ```
+
+  Add `--force` to replace an existing registration, and `--allow-plaintext` only for a console on a
+  trusted plaintext tunnel. `--data` defaults to the running executable's parent plus `data`, which
+  on an installed binary is **not** the service's store — so pass `--data C:\ProgramData\Summrise`,
+  as above. After command-line enrollment, restart the `SummriseLaunch` service yourself.
+
+The machine appears online in **Machines** when the channel is up. Choosing it opens **Device →
+Overview**.
+
+## Cutting a release
+
+1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>
+   --launcher-key <seed> --release-key <seed> --out <dir>` builds the launcher and the app, signs both
+   sidecars and the release document, and builds the installer. It fails closed when a public key is
+   missing — an installer built without its keys cannot verify its own seed.
+2. **Prove the installer, not just the build**: run it on a canary machine (`/S /D=<dir>`), then
+   `summrise-launch --self-check <dir> --data <data>` and `curl http://127.0.0.1:<port>/api/health`.
+   Both must pass before the version is called released.
+3. **Tag and publish**: `git tag -a v<v> -m "..." && git push origin v<v>`. `installer.yml` builds the
+   assets, installs its own installer on the runner, and attaches them to the release when Actions can
+   start a job; when it cannot, assemble the release from the local build and say so in the notes.
+4. **Publish the checksums** and point the mirror's README at the new version.
+
+The full procedure, the evidence it must produce and the rollback are in [RELEASE.md](RELEASE.md).
+
+## Where operations live
+
+| Operation | Document |
+|---|---|
+| publishing, deploying and proving a release | [RELEASE.md](RELEASE.md) |
+| deploying the console and rolling it back | [console-deploy.md](console-deploy.md) |
+| the device browser: pack, discovery, diagnostics | [operations/device-browser.md](operations/device-browser.md) |
+| gate memory and process hygiene on the build host | [operations/gate-memory.md](operations/gate-memory.md) |
+| the public MCP door (`mcp.saisi.online`) | [mcp-endpoint.md](mcp-endpoint.md) |
+| the product UX standard every UI lane is held to | [ux-quality-bar.md](ux-quality-bar.md) |
+| the runtime map and repository layout | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| the documentation index | [README.md](README.md) |

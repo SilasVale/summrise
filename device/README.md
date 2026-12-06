@@ -2,10 +2,10 @@
 
 The two-runtime architecture
 (`docs/superpowers/specs/2026-10-20-the-two-runtime-architecture-design.md`) is implemented here
-through phase 4: the supervisor, the app, the capability layer, the console and the update path. The
-existing `agent/` tree is untouched and still serves the fleet until the phase-5 cutover deletes it.
+through the phase-5 cutover: the supervisor, the app, the capability layer, the console and the
+update path. The legacy `agent/` tree is gone.
 
-Six workspace members, six owners:
+Seventeen workspace members, six of which own decisions and files:
 
 | crate | what it owns | what it may write |
 |---|---|---|
@@ -16,12 +16,18 @@ Six workspace members, six owners:
 | `console` | the operator's control plane: the embedded operator page, auth, device registry, grant signing, the device channel, the `/mcp` proxy and `/mcp/all` aggregate, the audit index | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.jsonl`, `<data>/denials.jsonl` |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
+The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
+and its change feed), `console-page` and `console-logic` (the page role and its decisions),
+`plugin-host` and `plugin-sdk` (the plugin subsystem), `kiln` (remote compile), `shell` (the tray and
+window), `ui` (the design tokens), `winsec` and `winsys` (the Windows platform).
+
 **The two one-writer rules are the design.** Only the serving `device` app writes the state document
 (the stager writes files, never the document); only `launch` writes the app binary. If a change needs
 a second writer, the design is wrong, not the rule.
 
-The capability registry declares **28 tools** across `files`, `memory`, `terminal` (PTY, SSH and
-serial behind `terminal.create`), `browser`, `monitor`, `runs` and `state`.
+The capability registry declares **57 tools** across fourteen capabilities: `files`, `memory`,
+`terminal` (PTY, SSH and serial behind `terminal.create`), `browser`, `monitor`, `runs`, `system`,
+`host`, `screen`, `forward`, `state`, `journal`, `plugins` and `txn`.
 
 The baseline is three generation directories, never a flat pair:
 
@@ -200,27 +206,36 @@ and it recovers without a restart the moment the document is replaced.
 
 ## The operator page (`GET /`)
 
-The console serves one page at `/`: `console/src/page.html`, embedded with `include_str!` so the
-binary carries its own UI and there is no build step. Its CSS and JavaScript are inline and it uses
+The console serves the React page: `device/console/web` is built by Vite into one self-contained
+`dist/index.html`, and the `console-page` crate embeds and serves it; `/next` is a 303 shim that
+redeems a login code and hands the browser to it. The page asks for the operator token, exchanges it
+at `POST /auth`, and keeps the session token in memory, not in browser storage.
+
+A token can name several devices (`POST /tokens` with `device_ids`), and `POST /mcp/all` is the one
+standard MCP endpoint those tokens use: every tool takes a required `device` argument and every call
+still becomes an ordinary per-device sixty-second grant. The fleet page's **Fleet tokens** link
+mints, lists and revokes these tokens; the per-device card creates one-device tokens only.
+
+### Historical (before 2026-11-04): the maud page at `/`
+
+The section below describes the server-rendered page that `console/src/page.html` used to be. That
+file is no longer in the tree: the React page above replaced it on 2026-11-04. Kept as the record of
+what the old page did.
+
+The console served one page at `/`: `console/src/page.html`, embedded with `include_str!` so the
+binary carried its own UI and there was no build step. Its CSS and JavaScript were inline and it used
 no framework.
 
-The page asks for the operator token, exchanges it at `POST /auth`, and keeps the session token in a
-JavaScript variable. Nothing is written to browser storage; a comment in the page says the token
-stays in memory, and the integration test asserts the page contains no token and no storage call.
+The page asked for the operator token, exchanged it at `POST /auth`, and kept the session token in a
+JavaScript variable. Nothing was written to browser storage; a comment in the page said the token
+stays in memory, and the integration test asserted the page contains no token and no storage call.
 
-The page's **AI client** card creates one-device tokens. A token can also name several devices
-(`POST /tokens` with `device_ids`), and `POST /mcp/all` is the one standard MCP endpoint those
-tokens use: every tool takes a required `device` argument and every call still becomes an ordinary
-per-device sixty-second grant. The fleet page's **Fleet tokens** link mints, lists and revokes
-these tokens (the API is `POST /tokens` with `device_ids`); the per-device card creates one-device
-tokens only.
-
-It lists `GET /devices` with `last_seen_ms` rendered as an age, builds a grant form from a hardcoded
-list of the registry's 28 tool names (`POST /grants`), calls `state.get` through `POST /mcp` with
-that grant and pretty-prints the answer, and shows the newest 20 lines of `GET /audit?limit=20`. The
-page's tool list is compared with `summrise_core::registry` by a test, and every path in its route
-table is probed against the router, so a renamed tool or a missing route fails CI rather than a
-browser.
+It listed `GET /devices` with `last_seen_ms` rendered as an age, built a grant form from a hardcoded
+list of the registry's 28 tool names (then the whole registry; it now declares 57, `POST /grants`),
+called `state.get` through `POST /mcp` with that grant and pretty-printed the answer, and showed the
+newest 20 lines of `GET /audit?limit=20`. The page's tool list was compared with
+`summrise_core::registry` by a test, and every path in its route table was probed against the router,
+so a renamed tool or a missing route failed CI rather than a browser.
 
 ### Looking at it without a release
 
@@ -309,20 +324,19 @@ the launcher key cannot be applied as an update. That split is the point of the 
 
 ## Not here yet
 
-- **The mesh has no console surface.** A device joins the mesh when `--mesh-broker` is configured,
-  serves the same MCP frame the console sends, and writes `<data>/identity.key` as its peer id. The
-  console does not yet show mesh peers or dial one on the operator's behalf, so remote operator
-  traffic still goes through the console WebSocket.
+- **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
+  configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
+  peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
+  on the operator's behalf, so remote operator traffic still goes through the console WebSocket.
 - **A reflection is a hypothesis, not a guaranteed path.** `--mesh-stun` publishes the address the
   reflector saw on the socket QUIC owns; whether a direct path opens still depends on both peers'
   NATs (a per-destination NAT only forwards an inbound datagram from a source it has a mapping for),
   and the relay floor remains the fallback. The STUN exchange is one request with a two-second
   deadline at join time, never a per-connection cost.
-- The console has no state route: `/`, `/health`, `/auth`, `/enroll`, `/devices`,
-  `/devices/:id/channel`, `/grants`, `/mcp`, `/mcp/all` and `/audit` are its whole surface. The page at `/`
-  reads a device through the `state.get` tool over `/mcp` (see “Reading a device's state”); adding a
-  console state route would be a second data path and a second thing to authorize.
+- The console has no state route: the page at `/` reads a device through the `state.get` tool over
+  `/mcp` (see “Reading a device's state”), and adding a console state route would be a second data
+  path and a second thing to authorize. The full route table is `device/console/src/http.rs`.
 - The console does not generate the device's identity: `--enroll` uses `<data>/identity.key`, which
   is also the device's mesh peer id. A hand registration can use any key (the channel authenticates
   with the returned token), but only `identity.key` is the mesh name.
-- `agent/` is untouched.
+- ~~`agent/` is untouched.~~ The legacy `agent/` tree was deleted at the phase-5 cutover.

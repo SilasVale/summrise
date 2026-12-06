@@ -89,9 +89,10 @@ the exact asset names, their sizes and their links from it. The fetch is bounded
 is unreachable, every link still points at the releases page and the status says so — a page that
 prints a version somebody typed would lie after the next release.
 
-Measured 2026-12-05: the newest non-draft release is **v2.0.42** (canary, published 2026-12-04),
-whose setup asset is `SummriseSetup-2.0.42-canary.exe` (187,174,165 B ≈ 178.5 MB). The page never
-hardcodes either number; the screenshot fixture used for review mirrors these API facts.
+Measured 2026-12-05 (a snapshot, not a current claim: newer canaries have shipped since): the newest
+non-draft release was **v2.0.42** (canary, published 2026-12-04), whose setup asset was
+`SummriseSetup-2.0.42-canary.exe` (187,174,165 B ≈ 178.5 MB). The page never hardcodes either
+number; the screenshot fixture used for review mirrors these API facts.
 
 ## Fingerprint and cache
 
