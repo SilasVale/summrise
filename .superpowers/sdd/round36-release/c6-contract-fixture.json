@@ -1,0 +1,82 @@
+{
+  "schema": "c6-contract-fixture/1",
+  "purpose": "One source of truth for the C6 channel-gap wire and render contract. Rust serialization (L1), console derive (L2), vitest render (L3) and the browser legs (L4) must assert these same values.",
+  "wire": {
+    "key": "channel_gap_ms",
+    "json_type": "unsigned integer (u64), milliseconds",
+    "emit_on": "the first host frame after a measured channel loss only",
+    "omit_on": ["no measured loss", "zero gap", "every tick after the first"],
+    "last_outage_keys": ["away_ms", "back_at_ms", "source"],
+    "source_values": ["console", "device"],
+    "precedence": ["console pair", "device gap", "journal"],
+    "invariants": ["no estimate is ever fabricated", "audit.jsonl row shape is unchanged", "absent or unknown keys fall through to today's behavior"]
+  },
+  "constants": {
+    "minute_ms": 60000,
+    "day_ms": 86400000,
+    "max_channel_gap_ms": 2592000000,
+    "recovery_floor_ms": 300000,
+    "over_max_channel_gap_ms": 2592000001
+  },
+  "cases": {
+    "valid_41m": {
+      "channel_gap_ms": 2460000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 2460000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": "back after 41 m",
+      "web_attribute": "device"
+    },
+    "floor_2m": {
+      "channel_gap_ms": 120000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 120000, "back_at_ms": 1794133200000, "source": "device" },
+      "web_text": null,
+      "web_attribute": null,
+      "reason": "console accepts any u64 in 1..=30d; the web 5-minute floor draws no line for a 2 m blip"
+    },
+    "negative": {
+      "channel_gap_ms": -1,
+      "console_accepts": false,
+      "last_outage": null,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "null": {
+      "channel_gap_ms": null,
+      "console_accepts": false,
+      "last_outage": null,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "zero": {
+      "channel_gap_ms": 0,
+      "console_accepts": false,
+      "last_outage": null,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "over_30d": {
+      "channel_gap_ms": 2592000001,
+      "console_accepts": false,
+      "last_outage": null,
+      "web_text": null,
+      "web_attribute": null
+    },
+    "exactly_30d": {
+      "channel_gap_ms": 2592000000,
+      "console_accepts": true,
+      "last_outage": { "away_ms": 2592000000, "back_at_ms": 1794133200000, "source": "device" },
+      "note": "upper boundary is inclusive; no positive assertion existed in L2 (review finding 3)"
+    }
+  },
+  "return_instant": {
+    "iso": "2026-11-08T10:20:00.000Z",
+    "epoch_ms": 1794133200000,
+    "web_title": "each lane derives its exact title from epoch_ms with its own formatter (web: exactMoment); the UTC ISO in parens must equal this iso"
+  },
+  "parity_gate": {
+    "script_in_tree": false,
+    "status": "skipped",
+    "reason": "No C6 parity script exists in-tree. The L1/L2 RED-GREEN acceptance commands and the L3 vitest suite assert the same literal values; this fixture is the shared reference those legs should read when L4 adds the browser parity leg. Recorded, not weakened."
+  }
+}
