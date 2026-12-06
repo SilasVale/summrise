@@ -1,0 +1,228 @@
+# Operations runbook
+
+Local operational tools on this host (Linux VM `vm2`, `DSH_HOME=/home/zss/dsh-home`,
+DSH listening on `127.0.0.1:18081`). This file says **how** to run and roll back each tool.
+The **normative** retention policy is `data-retention-policy.md` in the round-18 evidence
+directory; it decides what may be deleted, moved or kept, and §8 restates its normative short
+form. When this runbook and the policy disagree, the policy wins.
+
+**Local-only paths.** Round-18 evidence lives under
+`.superpowers/sdd/round36-release/round18/` on this host. `.superpowers/` is gitignored, so
+none of it is part of the repository: paths starting with `.superpowers/` (or `round18/`,
+relative to that directory) are marked **local-only** wherever they appear below.
+
+## Tool summary
+
+| Tool | Path | Schedule | Destructive? | Rollback |
+|---|---|---|---|---|
+| Session archive | `.superpowers/sdd/round36-release/round18/scripts/session-archive.sh` (local-only) | manual window | moves sessions to archive | `restore --manifest FILE --apply` |
+| Unarchive-restore plugin | `round18/staged-plugins/session-unarchive-restore` (local-only) | not installed | no (renames back) | remove config block + dir, restart |
+| Projection-cache GC | `/home/zss/bin/projcache-gc.sh` → `projcache-gc.mjs` | cron Sun 04:30 | no: quarantine only | `rollback.mjs [manifest] [--apply]` |
+| relay-tee prune | `/home/zss/bin/relay-tee-prune.sh` | cron every 10 min | deletes old capture files | remove cron line (data is gone) |
+| Disk alert | `/home/zss/bin/disk-alert.sh` | cron every 30 min | no: logs and markers only | restore crontab backup |
+| Log rotation | `/etc/logrotate.d/dsh-home-logs`, `dsh-opencode-session-header`; pm2-logrotate | daily / weekly | deletes rotated logs | remove configs, restore archives |
+| Supervision | pm2 app `dsh` | always-on | restart drops every session | do **not** restart for cleanup |
+
+## 1. Session archive
+
+**What.** Moves session directories that the product already treats as archived
+(`archivedSessionIds`) out of the hot scan root into the archive root, with a verifiable
+manifest and automatic rollback on a failed move or verify.
+**Where.** Script (local-only): `.superpowers/sdd/round36-release/round18/scripts/session-archive.sh`.
+Sessions: `/home/zss/dsh-home/sessions`; archive: `/home/zss/dsh-home/sessions-archive`;
+manifests `MANIFEST-<UTC>.tsv` and restore wrappers `RESTORE-<UTC>.sh` in the archive root.
+**How.**
+
+```bash
+# local-only evidence script, not in the repository:
+S=.superpowers/sdd/round36-release/round18/scripts/session-archive.sh
+bash "$S" --help                                   # dry run is the default
+bash "$S" --manifest-out /tmp/archive-dry.tsv       # dry run, write the manifest
+bash "$S" --content-digest --jobs 8 --min-age-min 60 --apply   # move (window only)
+bash "$S" verify  --manifest /home/zss/dsh-home/sessions-archive/MANIFEST-<UTC>.tsv
+bash "$S" restore --manifest /home/zss/dsh-home/sessions-archive/MANIFEST-<UTC>.tsv           # dry run
+bash "$S" restore --manifest /home/zss/dsh-home/sessions-archive/MANIFEST-<UTC>.tsv --apply   # rollback
+```
+
+Selection: archived id (or an archived root ancestor), minus sessions that are locked/open by
+a process or modified within `--min-age-min` (default 60), minus `$DSH_SESSION_ID` and
+`--exclude-id`. Manifest columns (tab separated): `MOVE ws dir_uuid du_bytes file_bytes nfiles
+list_sha256 content_sha256 newest_mtime root_uuid src_rel dst_rel`.
+Exit codes: `0` ok, `2` usage/guard error, `3` archive move failed and was rolled back,
+`4` restore failed.
+**Cron.** None; runs in a maintenance window.
+**Rollback.** `restore --manifest MF --apply` (or `RESTORE-<UTC>.sh`). It runs in reverse
+manifest order and stops at the first restore target that already exists, so do not open or
+recreate those sessions before restoring. Keep the manifest and restore script for at least
+90 days.
+**Status.** One full run on 2026-12-06T13:51:47Z moved 1,087 sessions / 545.699 MB; verify
+reported 1,087 ok / 0 mismatch / 0 missing and the restore dry run listed 1,087 present.
+**Safety.** Never delete the archive: it is on the same filesystem as `sessions/`, so it is a
+cold copy, not a backup. Delete archive runs only after a restore drill and an off-box copy.
+
+## 2. Unarchive-restore plugin
+
+**What.** A `workspace/session-unarchiving` listener that restores the session directory from
+the archive before the unarchive write proceeds; if the restore or verification fails, the
+unarchive is refused and `workspace.json` is unchanged.
+**Where.** Staged tree (local-only) `round18/staged-plugins/session-unarchive-restore`; design
+and code in `round18/unarchive-restore-plugin.md`. **Not installed** in the live profile.
+**Install** (needs a DSH restart, so only in a maintenance window):
+
+```bash
+# local-only evidence tree, not in the repository:
+cp -a .superpowers/sdd/round36-release/round18/staged-plugins/session-unarchive-restore \
+      /home/zss/dsh-home/plugins/session-unarchive-restore
+# append the block from cordis.patch.example.yml to
+#   /home/zss/dsh-home/profiles/ssh-ws/cordis.patch.yml  (decide onMissing/verify first)
+DSH_HOME=/home/zss/dsh-home dsh --dump-config --profile ssh-ws | grep -A10 session-unarchive-restore
+pm2 restart dsh        # out of scope for this round; drops every live session
+tail -f /home/zss/dsh-home/logs/unarchive-restore.log
+```
+
+**Rollback.** Remove the `session-unarchive-restore` block from `cordis.patch.yml`,
+`rm -rf /home/zss/dsh-home/plugins/session-unarchive-restore`, then restart DSH.
+**Caveat.** `onMissing: reject` (the default) makes a GUI unarchive fail for archived ids whose
+directory exists nowhere (53 ids on this box); `allow` keeps today's silent-stranding
+behaviour. Decide before rollout.
+
+## 3. Projection-cache GC
+
+**What.** Quarantines cache entries that belong to sessions that no longer exist and are not
+archived or pinned (older than 30 days), plus stale atomic-write `.tmp` files (older than 1 day).
+It never deletes bytes: every file is renamed into
+`/home/zss/dsh-home/storages/session_projcache-quarantine/<date>/` with a manifest row.
+**Where.** `/home/zss/bin/projcache-gc.sh` (finds node) → `/home/zss/bin/projcache-gc.mjs`;
+log `/home/zss/dsh-home/logs/projcache-gc.log`.
+**How.**
+
+```bash
+/home/zss/bin/projcache-gc.sh --dry-run                 # what would move, no writes
+/home/zss/bin/projcache-gc.sh                           # real run (takes a lock)
+# rollback of a quarantine run (dry run first; a manifest argument is optional):
+node /home/zss/dsh-home/storages/session_projcache-quarantine/2026-12-06/scripts/rollback.mjs
+node /home/zss/dsh-home/storages/session_projcache-quarantine/2026-12-06/scripts/rollback.mjs --apply
+```
+
+Options: `--min-age-days N` (default 30), `--tmp-age-days N` (default 1). A single-run lock
+(`gc.lock`) prevents overlap. Rollback restores only when the original path is free, the
+quarantine copy still exists and its sha256 matches the manifest.
+**Cron.** Weekly, Sunday 04:30: `30 4 * * 0 /home/zss/bin/projcache-gc.sh >> /home/zss/dsh-home/logs/projcache-gc.log 2>&1`.
+**Rollback.** `rollback.mjs [manifest] [--apply]`; nothing is deleted.
+**Safety.** Quarantine only. There is no automatic expiry of the quarantine yet; it grows slowly.
+
+## 4. relay-tee retention
+
+**What.** Deletes regular files directly in `/home/zss/dsh-home/relay-tee` whose mtime is older
+than `RETENTION_MINUTES` (default 240 = 4 h). At the observed write rate this caps the
+directory at roughly 4.5 GB instead of growing ~25 GB/day. It never touches `tee.log`
+(the running tee holds it open) and never follows symlinks or leaves the directory.
+**Where.** `/home/zss/bin/relay-tee-prune.sh`; log `/home/zss/dsh-home/relay-tee-prune.log`
+(truncated above 10 MiB); lock `relay-tee-prune.lock`.
+**How.**
+
+```bash
+DRY=1 /home/zss/bin/relay-tee-prune.sh                    # dry run: count and bytes
+/home/zss/bin/relay-tee-prune.sh                          # what cron runs
+RETENTION_MINUTES=30 DRY=1 /home/zss/bin/relay-tee-prune.sh   # shorter window for testing
+tail -5 /home/zss/dsh-home/relay-tee-prune.log
+du -sh /home/zss/dsh-home/relay-tee
+```
+
+**Cron.** Every 10 minutes: `*/10 * * * * /home/zss/bin/relay-tee-prune.sh`.
+**Rollback.** Remove the cron line; deleted captures cannot be recovered, so copy evidence out
+with a hash *before* the window closes. Change the window via `RETENTION_MINUTES`.
+
+## 5. Disk-capacity alert
+
+**What.** Reads `df -P /`, compares the use% with thresholds, and appends one line to the alert
+log only when the level changes (`ok` < 85% ≤ `warn` < 92% ≤ `crit`). A state file deduplicates
+an ongoing condition; the sizes of `relay-tee`, `sessions` and the projection cache are written
+with each alert line. It never deletes data and never frees space.
+**Where.** `/home/zss/bin/disk-alert.sh`; outputs `/home/zss/dsh-home/logs/disk-alert.log`
+(1 MiB cap), `disk-alert.state`, markers `/home/zss/dsh-home/notes/DISK-ALERT-{warn,crit}`
+(renamed to `DISK-ALERT-resolved-<level>-<UTC>` on recovery, never removed).
+**How.**
+
+```bash
+/home/zss/bin/disk-alert.sh                               # what cron runs
+DISK_ALERT_FORCE=1 /home/zss/bin/disk-alert.sh            # log even if the level is unchanged
+DISK_ALERT_WARN_PCT=80 /home/zss/bin/disk-alert.sh        # threshold override
+cat /home/zss/dsh-home/logs/disk-alert.log
+```
+
+**Cron.** Every 30 minutes: `*/30 * * * * /home/zss/bin/disk-alert.sh >/dev/null 2>&1`.
+**Rollback.** Restore the pre-install crontab backup
+`/home/zss/dsh-home/notes/crontab.bak-20261206T140144Z-before-disk-alert`, then optionally move
+the script and artifacts aside. No DSH restart is needed.
+**After an alert.** Follow the emergency procedure in section 7 of the retention policy.
+
+## 6. DSH supervision and port checks
+
+**Current state.** DSH runs under pm2, app `dsh` (`/home/zss/dsh-wrapper.sh --profile ssh-ws
+--host 127.0.0.1 --port 18081 --no-open`). There is no systemd unit (`systemctl is-active dsh`
+→ `inactive`, `is-enabled` → `not-found`); the systemd plan in `round18/supervision-prep.md`
+was not executed.
+
+```bash
+PM2=/home/zss/.nvm/versions/node/v24.21.0/bin/pm2
+$PM2 describe dsh            # status/pid/restarts (pm2 list may print only a preload line)
+$PM2 jlist | head -c 500      # JSON form
+ss -ltnpH 'sport = :18081'    # exactly one listener: the pm2 child
+```
+
+**Never stop, restart or kill `dsh` for cleanup** unless a task explicitly says so: every live
+session (including this GUI) drops. `pm2 restart dsh` is not a rollback.
+
+**Port guard / health check.** `/tmp/dsh-port-guard.sh [port]` (exit 1 when the port is in use)
+and `/tmp/dsh-health-check.sh [url]` (HTTP 200 within 2 s). They are **ephemeral**: `/tmp` is
+lost on reboot and the content is recorded in `round18/supervision-prep.md` §4.
+
+## 7. Log rotation
+
+- `/etc/logrotate.d/dsh-home-logs`: `/home/zss/dsh-home/logs/*.log` daily, `rotate 7`,
+  `compress`, `copytruncate`, `maxage 7`, `su zss zss`.
+- `/etc/logrotate.d/dsh-opencode-session-header`: weekly, `rotate 4`, `compress`,
+  `copytruncate`, `maxage 7`.
+- pm2-logrotate 3.0.1 (`~/.pm2`): `max_size 10M`, `retain 7`, `compress`, daily rotation.
+- Check a config without rotating anything: `logrotate -d /etc/logrotate.d/dsh-home-logs`.
+- Rollback: `gunzip` the archived startup logs, remove the two logrotate configs; for pm2:
+  `pm2 uninstall pm2-logrotate` and restore `module_conf.json` from backup.
+- Note: `copytruncate` + `notifempty` does not strongly bound one-shot `startup-*.log`;
+  `maxage 7` is what expires them.
+
+## 8. Data retention policy (normative)
+
+The full policy (`data-retention-policy.md`: authority per class, never-delete list,
+quarterly review, emergency procedure) is local-only round-18 evidence and is not part of the
+repository. Its normative short form, the never-delete list:
+
+```
+/home/zss/dsh-home/storages/workspace.json
+/home/zss/dsh-home/storages/schedule.json
+/home/zss/dsh-home/sessions/**/session.v4.jsonl.zstd      # the only copy of a conversation
+/home/zss/dsh-home/sessions/**/session.lock               # of a live process
+/home/zss/dsh-home/attachments/**
+/home/zss/dsh-home/sessions-archive/MANIFEST-*.tsv
+/home/zss/dsh-home/sessions-archive/RESTORE-*.sh
+/home/zss/dsh-home/relay-tee/tee.log                      # while the tee runs
+/home/zss/dsh-home/logs/dsh-web.log
+any log younger than 24 h; the newest backup set
+```
+
+## Safety rules
+
+1. **Never delete sessions.** `session.v4.jsonl.zstd` is the only record of a conversation.
+   Move cold data to the archive with a manifest; delete only later, after a restore drill.
+2. **Archive is restored, not re-created.** Roll back with `session-archive.sh restore
+   --manifest MF --apply`; keep the manifest and `RESTORE-*.sh` for ≥ 90 days.
+3. **Cache GC is quarantine-only.** No tool here deletes projection-cache bytes; rollback is
+   `rollback.mjs`.
+4. **Verify before delete.** File count, byte count and list hash must match the manifest; no
+   manifest, no deletion.
+5. **Exact paths only.** No wildcard `rm -rf`; guard variables with `${VAR:?}`; `readlink -f`
+   and echo the resolved path before any recursive delete; put `timeout` on scans.
+6. **One writer per path.** Take the tool's lock (`flock`) and never overlap archive, GC and
+   prune runs on the same directory.
+7. **Never restart DSH to clean up.** All readers tolerate missing files.
+8. **No secrets in logs.** Do not print tokens or credentials when investigating.
