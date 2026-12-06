@@ -96,6 +96,7 @@ async fn refusal(audit: &crate::audit::Audit, now_ms: u64, denial: Denial) -> Re
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: None,
+            actor: None,
         })
         .await;
     (denial.status(), Json(body)).into_response()
@@ -145,6 +146,7 @@ pub(crate) async fn answer(
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: Some(trace),
+            actor: None,
         })
         .await;
     if !appended {

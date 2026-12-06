@@ -20,7 +20,8 @@ use super::{is_ops_path, OpsMode, Viewer};
 pub(crate) enum Refusal {
     /// `SUMMRISE_OPS_STREAM=off`: no new transport, no ops facts.
     Disabled,
-    /// A Bearer host-grant is required on `/ops/heartbeat` and was absent.
+    /// A Bearer is required on `/ops/heartbeat` and was absent. The gate verifies it as an
+    /// operator principal before this decision runs; this variant is only the shape's guard.
     BearerRequired,
     /// The viewer has no read grant at all.
     NoView,
@@ -65,7 +66,8 @@ fn readable(viewer: &Viewer) -> bool {
 
 /// The route-level decision. `/ops/health` is a diagnostic shape and is always answerable; every
 /// other route needs a read grant, and a streaming route also needs the flag enabled. The heartbeat
-/// is a host push, not a viewer read, so it needs the scoped `agent:heartbeat` grant.
+/// is a host push, not a viewer read, so it needs the scoped `agent:heartbeat` grant; the grant is
+/// derived from the verified principal in the gate, never from a header the caller sent.
 pub(crate) fn authorize(
     viewer: &Viewer,
     path: &str,
@@ -167,6 +169,7 @@ pub(crate) async fn handle(
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: None,
+            actor: None,
         })
         .await;
     match result {

@@ -1,9 +1,10 @@
 //! `POST /ops/heartbeat` — the host pushes intent into the console (source b).
 //!
-//! A Bearer host-grant is required, but M0 checks only its presence: this build accepts a
-//! plaintext loopback/relay hop and reports `tls_required: false`. TLS termination and grant crypto
-//! are the M3 door. The row is scrubbed *before* it is published, carries `lifecycle: reported`,
-//! and is never allowed to invent a step number.
+//! The Bearer is verified by the ops gate as an operator principal (session, Access identity or
+//! trusted proxy) before this handler runs; a missing or unknown credential is a 401. This build
+//! still accepts a plaintext loopback/relay hop and reports `tls_required: false`: TLS termination
+//! and host-grant crypto are the M3 door. The row is scrubbed *before* it is published, carries
+//! `lifecycle: reported`, and is never allowed to invent a step number.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -118,7 +119,10 @@ pub(crate) async fn handle(
             token_id: None,
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
-            trace: row["trace"].as_str(),
+            // Attribution is the verified principal's, and the client's `trace` is not an identity:
+            // it stays in the published row (the host's own step data) and never enters the audit.
+            trace: None,
+            actor: Some(viewer.id.as_str()),
         })
         .await;
     (
@@ -128,8 +132,9 @@ pub(crate) async fn handle(
             "cursor": cursor,
             "lifecycle": "reported",
             "redacted": viewer.redacted(),
-            // M0 accepts a plaintext loopback/relay hop with a presence-only Bearer. TLS and
-            // host-grant crypto are M3; never tell a client a guarantee this build does not enforce.
+            // The bearer is now a verified operator principal, but this build still accepts a
+            // plaintext loopback/relay hop. TLS and host-grant crypto are M3; never tell a client a
+            // guarantee this build does not enforce.
             "tls_required": false,
             "transport": "plaintext-loopback",
             "host_grant_verified": false,
