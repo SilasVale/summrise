@@ -54,7 +54,6 @@
 
   /* 2px ink focus ring; the 32px control floor and 14/13px body scale are already canonical. */
   --focus-ring:#1d1d1f;
-  --ring:0 0 0 2px var(--focus-ring);
 
   /* Soft, neutral dual ambient shadow with the S5 inset white top highlight (audit R1). */
   --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9);
