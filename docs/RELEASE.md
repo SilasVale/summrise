@@ -18,6 +18,50 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.47 (2026-12-06) — PUBLISHED (canary / pre-release)
+
+The canary (pre-release) that collects the CI and release-tooling fixes merged since 2.0.46: the
+`verify-release.sh` pointer-filename P2 (PR #123), the browser-gate fixes (#121/#122) and the `runs_exit`
+shutdown/SIGTERM fix (#120). The C6 recovery-gap disclosure carries over unchanged from 2.0.46 (no behaviour
+change); O1 is **not** in this version (`POST /ops/takeover` contract conflict unresolved), so no §(f) flag
+matrix is claimed. Frozen source `99392dd749fcd360ddd81f878a5be1a6f3bf85a4`, annotated `v2.0.47` tag object
+`197d6de4b7d24c0ed0787e37505beeea71cb5bec` (**not signed**), CI `47652501242`, installer `47666873200`,
+draft/finalize `471338773` / `E/evidence-2.0.47/release-final-t16ppcvn/` and public pointer
+`f8bf19708260c606b83d4af7a4b95398b78c3aa0cd2e0c219ab62ceb1f56293c` / `605` are all produced by the release
+lane and were live-read after publish. Every one of the **16** asset pins below is 2.0.47's own live-read
+pin; no 2.0.46 pin is reused. The bilingual release notes are in the
+[2.0.47 canary release notes](release-notes-2026-12-06-2.0.47-canary.md); scope and verification are in
+`E/release-2.0.47-plan.md` (`E/` = `.superpowers/sdd/round36-release/`, local draft evidence, not part of
+the published docs tree).
+
+| item | value |
+|---|---|
+| source / tag | `99392dd749fcd360ddd81f878a5be1a6f3bf85a4`; annotated `v2.0.47` tag object `197d6de4b7d24c0ed0787e37505beeea71cb5bec` (peeled = source; **not signed**; main was force-restored to this commit after PR #129 advanced it) |
+| CI / installer | `47652501242` (final main `ci.yml`, attempt-1 5/5) / `47666873200` (attempt 2 success; attempt 1 failed `authority source SHA differs`) |
+| draft / release | `471338773`, 16/16 assets; finalize receipts `E/evidence-2.0.47/release-final-t16ppcvn/` (the finalize wrapper hit a 900 s timeout during public-asset re-verification; the pointer CAS was completed through the finalizer's own `MirrorClient.promote`, end state HOLD OK / draft phase verified) |
+| public pointer | `f8bf19708260c606b83d4af7a4b95398b78c3aa0cd2e0c219ab62ceb1f56293c`, `605`, channel `canary`; `pointer_previous` = 2.0.46 raw 605 B sha `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a`, never hand-edited |
+| deployment / verdict | `9VH single swap 2.0.46→2.0.47, .bak-2.0.46 created (9373765b…a19a, 9,228,800 B), leaf 86736dbe…ab41/9,228,800 B, loopback+public /health 2.0.47, page meta 2.0.47, 2.0.46 residual 0, rollback NO, 0 FAIL (swap-2.0.47.log)`; `device auto-update: 84T applied 2.0.47 17:29:41Z, 9VH 18:19:25Z, verdict ok each; current/previous 2.0.47/2.0.46 on both, 9VH rolledBack=[] and exactly 1 update.applied`; `wire §(a)–(e) PASS E1–E5 on both devices (9VH 26 rows: 24 PASS / 2 FAIL, both §(f); 84T 26 rows: 25 PASS / 1 N/A / 0 FAIL)`; `41 PASS / 0 FAIL` / `PASS` (verifier run 2); wrapper `rc 0`; CPH4KB2 `offline/unupgraded, fleet version 2.0.0, not part of this release` |
+| known limits | `device_ui_browser_acceptance` remains a P1 flake and the pty exit test is FLAKE-SUSPECT (no rerun-once policy was invoked: release CI was attempt-1 5/5); 9VH §(f) F-3/F-5 FAIL because `SUMMRISE_OPS_STREAM=local` is set in its Machine environment (no flag change was made; 84T unset PASS; O1 is not in 2.0.47); the soak was 7 rounds / 30 min, not the planned ≥60 min (16/16 assets HEAD 200, 0 size mismatch, both devices online); no natural 41 m gap witness (only induced 1065 ms / 1108 ms); `browse.mode=off` on both devices, so the live `browser_pack_missing` drill is not a 2.0.47 gate; Windows runtime behaviour is not exercised on the Linux host; root runtime exes keep empty `VersionInfo` and the strict `--expect 2.0.47.0` setup check reports mismatch (raw setup string `2.0.47`); console V-12 (optional `/installer`, 401) and V-13 (`local` leg) UNVERIFIED by design |
+
+| asset (16) | bytes | sha256 |
+|---|---:|---|
+| `READY` | `65` | `53fccc2969b4704fa16ba8a4df415c80b57475ca186200cdecab5ea77ab686be` |
+| `SHA256SUMS` | `1405` | `187b7b5c872088e936d01ab21fdf98f2ff158d29dc9a6022a0e2f3a183d0dbb1` |
+| `SummriseSetup-2.0.47-canary.exe` | `187291408` | `12cfdde527bc24e9e390f9d0d6f8c6ae7db5a0b6f045cb766f60851b444641c9` |
+| `SummriseSetup-2.0.47-canary.sidecar.json` | `276` | `274692f7a1bb967f9c649323588e8be29adbb33070ecf5d1aff7ad6b4c50a1db` |
+| `inventory.json` | `3133` | `60d785a1f14b475347eab2aee6365b73a25eecedb030e9db529f0b22d055054b` |
+| `inventory.sidecar.json` | `276` | `aeb09b47ebe3d9d1fded49405b34679fe613be92e47ece14bd58ff6574b760a2` |
+| `release-2.0.47-canary.json` | `605` | `f8bf19708260c606b83d4af7a4b95398b78c3aa0cd2e0c219ab62ceb1f56293c` |
+| `release-2.0.47-canary.sidecar.json` | `276` | `c355f4bf0357bc52b82f068fdcb00c2dff4bec3215e9605ef5e8145f8983a862` |
+| `summrise-console-2.0.47-canary.exe` | `9228800` | `86736dbef8245fcfdac09a1bf1ceed8de224221349ecd9819ee35bfae601ab41` |
+| `summrise-console-2.0.47-canary.sidecar.json` | `276` | `d5583f03757c7951cb84e51d4c715c4fa9cb53b7e7a006af784cd9bd38813846` |
+| `summrise-device-2.0.47-canary.exe` | `25924608` | `2d14ea2e4eef2247570a44d5d61045cd3f6af8adef044e7266fd33ff69eed560` |
+| `summrise-device-2.0.47-canary.sidecar.json` | `276` | `ebd06fdd281b958e6cd61e4f8287967b193b70030f7999c79cda7b40d4a610c7` |
+| `summrise-launch-2.0.47-canary.exe` | `1135616` | `d72bf5f9c1a210aa28191c1f50d11c19ea8d92bdb51206d290b9921e6f14446b` |
+| `summrise-launch-2.0.47-canary.sidecar.json` | `276` | `2413d8d5a80ba2a443ff925b6ac7fc61a8854e0a32b4eedf4b439f25731301a3` |
+| `summrise-shell-2.0.47-canary.exe` | `1785344` | `ff21897f8ad0219a29e3bf2c82dac77bfe702d5f75aed888acba55e7633be734` |
+| `summrise-shell-2.0.47-canary.sidecar.json` | `276` | `4bec3c3cc6c478bb2b447d633c2177f683c0631ff7a7b14639521bb7d43af977` |
+
 ## Release 2.0.46 (2026-12-06) — PUBLISHED (canary / pre-release)
 
 The canary (pre-release) whose sole scope is **C6 recovery-gap disclosure** (device top-level `channel_gap_ms` → console `/fleet*` `last_outage={away_ms,back_at_ms,source}` → web `back after N` with `data-recovery-source`) plus PR #117 `test/browser-pack-missing` (code proof only, no product change). Precedence is console pair > device measurement > journal, with no estimate and no `audit.jsonl` row change; it is the only user-visible copy change. Frozen source `80a132e7a65e05514b9e91178225d050c9b0e825`, annotated `v2.0.46` tag object `78318c294b053a72d282b1d0b609ad742acdced8`, CI `47608392074`, installer `47609590880`, draft/finalize `470915976` / `E/evidence-2.0.46/release-final-3x50t2wp/ (one HOLD/draft/finalize CAS, pointer-promote.json sha ec18e86c…00a, second-attempt refusal pointer_unchanged=true)` and public pointer `ec18e86c65dd9974708178f2b9c1452e26a935f6ac2e22a4720760610c01f00a` / `605` are all produced by the release lane and were live-read after publish. C6's dist rebuild changes **all 16 pins**, so no 2.0.45 pin is reused and every row is live-read. The bilingual release notes are in the [2.0.46 canary release notes](release-notes-2026-12-06-2.0.46-canary.md); scope and verification are in `E/release-2.0.46-plan.md` (`E/` = `.superpowers/sdd/round36-release/`, local draft evidence, not part of the published docs tree).
