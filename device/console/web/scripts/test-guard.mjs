@@ -31,6 +31,15 @@ import process from "node:process";
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VITEST = path.join(WEB, "node_modules", "vitest", "vitest.mjs");
 
+// vitest colors its output whenever it thinks it is in CI (GitHub Actions sets GITHUB_ACTIONS, and
+// std-env treats that as isCI), even though this guard pipes it: the counts arrive as
+// "ESC[2m      Tests ESC[22m ...". Strip every ANSI escape once, before any matching, so the
+// patterns below see the same text locally and in CI.
+const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+function stripAnsi(text) {
+  return text.replace(ANSI_ESCAPE, "");
+}
+
 /**
  * Decide what the run means from its complete output and exit status.
  * Pure on purpose: the failure modes this guards against are hard to reproduce on demand, so the
@@ -42,11 +51,12 @@ const VITEST = path.join(WEB, "node_modules", "vitest", "vitest.mjs");
  * @returns {{ok: boolean, exit: number, reason: string}}
  */
 export function classify(output, code, signal = null) {
-  const failedWorkers = [...output.matchAll(/Failed to start (\S+) worker for test files (.+?)\.(?:\s|$)/g)]
+  const plain = stripAnsi(output);
+  const failedWorkers = [...plain.matchAll(/Failed to start (\S+) worker for test files (.+?)\.(?:\s|$)/g)]
     .map((match) => ({ pool: match[1], file: match[2] }));
-  const workerTimeout = /Timeout waiting for worker to respond/.test(output)
-    || /Timeout starting \S+ runner/.test(output);
-  const hasSummary = /Test Files\s+/.test(output) && /^\s*Tests\s+/m.test(output);
+  const workerTimeout = /Timeout waiting for worker to respond/.test(plain)
+    || /Timeout starting \S+ runner/.test(plain);
+  const hasSummary = /Test Files\s+/.test(plain) && /^\s*Tests\s+/m.test(plain);
 
   if (failedWorkers.length > 0 || workerTimeout) {
     const files = failedWorkers.length > 0

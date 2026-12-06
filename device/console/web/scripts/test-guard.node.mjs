@@ -10,6 +10,15 @@ const SUMMARY = `
    Duration  184.29s
 `;
 
+// The exact bytes GitHub Actions produced on PR #135 (pr135-triage.md): vitest colors the summary
+// because GITHUB_ACTIONS makes std-env report CI, even though the guard pipes the output.
+const COLORED_SUMMARY = "\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m113 passed\u001b[39m\u001b[22m\u001b[90m (113)\u001b[39m\n"
+  + "\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m2217 passed\u001b[39m\u001b[22m\u001b[90m (2217)\u001b[39m\n";
+
+const COLORED_FAILED = "\u001b[1m\u001b[31m FAIL \u001b[39m src/x.test.ts > x\n"
+  + "\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n"
+  + "\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n";
+
 const WORKER_TIMEOUT = `
 ⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯
 Error: [vitest-pool]: Failed to start forks worker for test files /repo/src/App.test.tsx.
@@ -59,4 +68,16 @@ test("an ordinary failing run passes its exit code through", () => {
 test("a complete green run is green", () => {
   const verdict = classify(" Test Files  105 passed (105)\n      Tests  1601 passed (1601)\n", 0);
   assert.deepEqual(verdict, { ok: true, exit: 0, reason: "" });
+});
+
+test("the CI-colored summary of a green run is green", () => {
+  const verdict = classify(COLORED_SUMMARY, 0);
+  assert.deepEqual(verdict, { ok: true, exit: 0, reason: "" });
+});
+
+test("a colored failed run is still red", () => {
+  const verdict = classify(COLORED_FAILED, 1);
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.exit, 1);
+  assert.match(verdict.reason, /exited 1/);
 });
