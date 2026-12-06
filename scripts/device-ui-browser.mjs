@@ -929,8 +929,34 @@ async function navigateDocument(cdp, url) {
     await cdp.evaluate('document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))');
   } finally { remove(); }
 }
+// THE VIEWPORT CHANGE AND THE PAGE'S RESIZE EVENT ARE TWO STEPS. Emulation.setDeviceMetricsOverride
+// updates layout and media queries synchronously, but the page sees the change as an async
+// `resize` event; panel-workspace.js moves the single aria-current="page" token in that handler
+// (syncCurrentPage). A capture taken in between measures the old nav ownership: CI artifacts
+// 47539232482 (200% zoom), 47560980526 and 47562364357 (Files) each failed ops-current-route /
+// ops-app-bar-current / navigation that way. Arm a page-side witness BEFORE the override and wait
+// for the actual event, so every capture site is synchronized without assuming a marker shape
+// (the Activity page legitimately renders more than one marker at phone widths).
+async function setViewportMetrics(cdp, params) {
+  let current = null;
+  try { current = await cdp.evaluate('innerWidth'); } catch { /* document mid-navigation: no capture follows */ }
+  await cdp.evaluate(`(() => {
+    window.__viewportResizeSeen = false;
+    if (!window.__viewportResizeWitness) {
+      window.__viewportResizeWitness = true;
+      addEventListener('resize', () => { window.__viewportResizeSeen = true; });
+    }
+  })()`);
+  await cdp.send('Emulation.setDeviceMetricsOverride', params);
+  // Chrome dispatches no resize when the width is unchanged; waiting would invent a timeout.
+  if (current !== null && current !== params.width) {
+    await cdp.until('window.__viewportResizeSeen === true',
+      `the ${params.width}px viewport resize did not dispatch`, 5000);
+  }
+}
+
 async function viewport(cdp, width) {
-  await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+  await setViewportMetrics(cdp, { width, height: 900, deviceScaleFactor: 1, mobile: false });
 }
 // A device-metrics change reaches the page as an async `resize` event. panel-workspace.js moves
 // the single aria-current="page" token in its resize handler (syncCurrentPage), so a layout
@@ -1007,7 +1033,7 @@ export function visualZoomFailure(facts, { zoom = 2, cssWidth = 1280 } = {}) {
 
 /** Establish 200% zoom deterministically, then measure it; never report an unapplied scale as pass. */
 export async function applyVisualZoom(cdp, { zoom = 2, cssWidth = 1280, height = 900 } = {}) {
-  await cdp.send('Emulation.setDeviceMetricsOverride', { width: cssWidth, height, deviceScaleFactor: 1, mobile: true });
+  await setViewportMetrics(cdp, { width: cssWidth, height, deviceScaleFactor: 1, mobile: true });
   let facts;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: zoom });
