@@ -27,8 +27,8 @@ describe("M1 mounting behind SUMMRISE_OPS_STREAM", () => {
     expect(container.querySelector('[data-takeover-seam="true"]')).not.toBeNull();
   });
 
-  it("mounts viewport, frame anchor and an inert takeover when the flag is on but no backend exists", () => {
-    setOpsStream("on");
+  it("mounts viewport, frame anchor and an inert takeover when the flag is local but no backend exists", () => {
+    setOpsStream("local");
     const { container } = render(<OpsWorkspace machine="m" events={events} wired />);
     const viewport = container.querySelector("[data-viewport-state]") as HTMLElement;
     expect(viewport).not.toBeNull();
@@ -45,7 +45,7 @@ describe("M1 mounting behind SUMMRISE_OPS_STREAM", () => {
   });
 
   it("binds the takeover card only to a real backend receipt and callback", () => {
-    setOpsStream("on");
+    setOpsStream("local");
     const onTakeover = vi.fn();
     const { container } = render(<OpsWorkspace machine="m" events={events} wired
       onTakeover={onTakeover} receipts={{ [receiptKey]: receipt }} />);
@@ -58,7 +58,7 @@ describe("M1 mounting behind SUMMRISE_OPS_STREAM", () => {
   });
 
   it("forwards only a real takeover request when a backend callback exists and no receipt is claimed", () => {
-    setOpsStream("on");
+    setOpsStream("local");
     const onTakeover = vi.fn();
     const { container } = render(<OpsWorkspace machine="m" events={events} wired onTakeover={onTakeover} />);
     toggleBrowser(container);

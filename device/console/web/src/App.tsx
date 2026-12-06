@@ -59,7 +59,7 @@ import { useMediaQuery } from "./useMediaQuery";
 import { PageHeading } from "./PageHeading";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
 import { opsStreamEnabled } from "./opsFlag";
-import { OpsWorkspace } from "./OpsWorkspace";
+import { OpsWorkspaceLive } from "./OpsWorkspaceLive";
 import { useTopDialog } from "./dialogStack";
 
 /// The selected machine survives a reload; it is deliberately not in the URL. A deep link to a
@@ -1578,16 +1578,14 @@ export function App() {
     />
   );
 
-  // M0 rollout gate. `off` (the default) returns the exact legacy tree above/below; none of the
-  // Ops components mount. The `/ops/*` API is not required here — the workspace is fed by props.
+  // O1 rollout gate. Only the literal `local` leaves the exact legacy tree above/below; on the
+  // off class none of the Ops components mount and no ops transport is opened. The live mount
+  // reads L2's `/ops/query` and binds takeover to the audited `/ops/takeover` POST.
   if (opsStreamEnabled()) {
     return (
-      <OpsWorkspace
+      <OpsWorkspaceLive
         machine={chosen ? chosen.name ?? shortId(chosen.id) : "No machine selected"}
-        session={undefined}
-        run={undefined}
-        // M0-T4 is not on this branch. Never claim an empty machine; say the stream is unwired.
-        wired={false}
+        deviceId={chosen?.id}
       />
     );
   }

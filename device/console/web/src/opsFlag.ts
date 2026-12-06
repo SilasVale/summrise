@@ -1,11 +1,15 @@
 /**
- * M0 rollout switch. Default (and every production build on the target SHA) is `off`: the legacy
- * shell is rendered byte-for-byte and none of the new Ops components mount.
+ * Ops rollout switch. The default (and every build with the flag unset) is `off`: the legacy
+ * console renders byte-for-byte and none of the new Ops components mount.
  *
- * There is no build-time flag on the target SHA, so detection is runtime and deliberately narrow:
- * an explicit host/test override wins, then the Vite `VITE_SUMMRISE_OPS_STREAM` env (used only by
- * gate harnesses that rebuild with it set). Anything else — including an unset value — is `off`.
+ * Detection is runtime and deliberately narrow: an explicit host/test override wins, then the Vite
+ * `VITE_SUMMRISE_OPS_STREAM` env (used only by gate harnesses that rebuild with it set). The ONLY
+ * value that mounts the ops web is the literal `local` — the same literal the console's `OpsMode`
+ * parses (O1-L2). `on` is a device-wire-only stage and is Off for console ops; `relay` is out of O1;
+ * unset, empty, `off`, `shadow` and every malformed casing are off. No case-fold, no trimming.
  */
+export type OpsStreamFlag = "local" | "relay" | "off";
+
 function rawFlag(): string {
   const g = globalThis as Record<string, unknown>;
   const env = (import.meta as unknown as { env?: Record<string, string> }).env;
@@ -13,8 +17,15 @@ function rawFlag(): string {
   return value == null ? "off" : String(value);
 }
 
+export function opsStreamFlag(): OpsStreamFlag {
+  const value = rawFlag();
+  if (value === "local") return "local";
+  if (value === "relay") return "relay";
+  return "off";
+}
+
 export function opsStreamEnabled(): boolean {
-  return rawFlag().trim().toLowerCase() === "on";
+  return opsStreamFlag() === "local";
 }
 
 /** Test/host helper; never called by the app. */
