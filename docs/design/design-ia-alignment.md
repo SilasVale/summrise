@@ -2,12 +2,12 @@
 
 **Date:** 2026-12-05 (UTC). **Status:** documentation only — no UI code changed, nothing pushed.
 **Scope:** docs-side addendum to the S5 baseline in
-[`panel-s5-soft-card.md`](../../.superpowers/sdd/round36-release/panel-s5-soft-card.md),
-[`design-system-s5.md`](../../.superpowers/sdd/round36-release/design-system-s5.md) and
-[`console-s5-plan.md`](../../.superpowers/sdd/round36-release/console-s5-plan.md). Those files remain
+`E/panel-s5-soft-card.md` (`E/` = `.superpowers/sdd/round36-release/`; local evidence, not in the
+repository), `E/design-system-s5.md` (local evidence, not in the repository) and
+`E/console-s5-plan.md` (local evidence, not in the repository). Those files remain
 the historical token spec; where they describe navigation, §1 below is authoritative. Evidence for
 this addendum is the visual audit
-[`s5-visual-audit.md`](../../.superpowers/sdd/round36-release/s5-visual-audit.md) (task-658 / R10-407,
+`E/s5-visual-audit.md` (local evidence, not in the repository; task-658 / R10-407,
 sampled 2026-12-05), its measured data `s5-visual-audit-data.json` and screenshots under
 `.superpowers/sdd/round36-release/s5-visual-audit-shots/`.
 
@@ -19,7 +19,7 @@ baseline is **superseded**; `Work` and `Live` are **legacy labels**, not missing
 
 | Surface | Authoritative top-level IA | Implemented at | Evidence |
 |---|---|---|---|
-| Panel (flat rail + mobile tabbar) | **Overview / Activity / Terminal / Machine** | `device/device/src/panel.rs:1180-1184` | `4453e837` (feature, 2026-12-05), `d82620c5` (rendered-expectation migration, 2026-12-05); audit D1a + G1; [`review-panel-ia.md`](../../.superpowers/sdd/round36-release/review-panel-ia.md) verified the four destinations at 390/768/1280/2015 |
+| Panel (flat rail + mobile tabbar) | **Overview / Activity / Terminal / Machine** | `device/device/src/panel.rs:1180-1184` | `4453e837` (feature, 2026-12-05), `d82620c5` (rendered-expectation migration, 2026-12-05); audit D1a + G1; `E/review-panel-ia.md` (local evidence, not in the repository) verified the four destinations at 390/768/1280/2015 |
 | Console (rail + mobile tabbar) | **Overview / Machines / Activity / Access / Device** (five entries, two groups) | `device/console/web/src/Rail.tsx:9-14`, `DEVICE_TABS:22` | `d82620c5`; audit D1b + G1. Machine sub-tabs are Terminal / Screen / Files / Runs / Tools / Memory / Machine |
 
 - This IA was chosen after user feedback and is already implemented and gated; the audit's D1a/D1b
@@ -61,7 +61,7 @@ screenshot lazy-load capture artifact (audit "Unmeasurable / not claimed").
 
 - Decision source: Lead ruling 2026-12-05 on task-676; implemented by panel commits `4453e837` and
   `d82620c5` (both dated 2026-12-05), expectation migration verified by `review-panel-ia.md`.
-- Audit: [`s5-visual-audit.md`](../../.superpowers/sdd/round36-release/s5-visual-audit.md) §Deviation
+- Audit: `E/s5-visual-audit.md` (local evidence, not in the repository) §Deviation
   table D1–D9, §Global deviations G1–G6; raw `s5-visual-audit-data.json` and 24 PNGs under
   `.superpowers/sdd/round36-release/s5-visual-audit-shots/`.
 - This file: `docs/design/design-ia-alignment.md` (docs-only writer scope; the S5 evidence tree is
