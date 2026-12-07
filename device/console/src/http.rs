@@ -3987,6 +3987,8 @@ struct TaggedExchange {
     answered: Answered,
     trace: String,
     txn: Option<String>,
+    /// The implicit session-bound transaction this call opened for itself, when it did.
+    one_shot: Option<OneShot>,
 }
 
 /// A tagged exchange that did not happen, with the transaction and trace the record names for it.
@@ -4357,6 +4359,245 @@ async fn session_txn(
     }
 }
 
+/// The implicit session-bound transaction a client's bare `runs.exec` rides (MCP P2).
+///
+/// A client credential may not begin a device-scope transaction and a session-less machine call
+/// without one is refused `session_required`, so the console opens both on the caller's behalf:
+/// one terminal session, one transaction bound to it, the call tagged with the transaction, and the
+/// transaction ended when the call returns. The ids are handed back in the result.
+struct OneShot {
+    session: String,
+    txn: String,
+}
+
+/// Whether an argument is absent: missing, or JSON null. An empty `txn` string is absent too, the
+/// same rule [`tag_request`] applies.
+fn absent_argument(arguments: &Value, key: &str) -> bool {
+    match arguments.get(key) {
+        None | Some(Value::Null) => true,
+        Some(value) if key == WORKING_TXN_ARG => value.as_str() == Some(""),
+        Some(_) => false,
+    }
+}
+
+/// Whether this request is a bare `runs.exec`: the tool, with neither a session nor a transaction
+/// the caller named. Any explicit value keeps the caller's behavior exactly.
+fn bare_runs_exec(request: &Value) -> bool {
+    if requested_tool(request).ok().flatten() != Some("runs.exec") {
+        return false;
+    }
+    let arguments = requested_arguments(request);
+    absent_argument(arguments, "session") && absent_argument(arguments, WORKING_TXN_ARG)
+}
+
+/// The session id a `terminal.create` answer minted: its text JSON body, else its structured one.
+fn created_session(reply: &Reply) -> Option<String> {
+    let body: Value = serde_json::from_str(tool_text(reply)?).ok()?;
+    if let Some(id) = body.get("id").and_then(Value::as_str) {
+        return Some(id.to_owned());
+    }
+    tool_result(reply)?
+        .get("structuredContent")?
+        .get("id")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// One console-orchestrated call on the caller's behalf, under the caller's own credential.
+///
+/// Not [`console_exchange`]: the implicit session and transaction are the caller's work, so they
+/// ride the caller's grant, and a grant that does not reach them is refused by the device exactly
+/// as the caller's own call would be.
+async fn granted_exchange(
+    app: &AppState,
+    device_id: &str,
+    auth: &RequestAuth<'_>,
+    tool: &str,
+    arguments: Value,
+) -> Result<Reply, TxnUnavailable> {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    });
+    let trace = app.channels.mint_trace();
+    let answer = tokio::time::timeout(
+        app.mcp_timeout,
+        app.channels.request(device_id, request, auth, &trace),
+    )
+    .await;
+    match answer {
+        Err(_) => Err(TxnUnavailable::Timeout),
+        Ok(Err(error)) => Err(TxnUnavailable::Link(error)),
+        Ok(Ok(reply)) => Ok(reply),
+    }
+}
+
+/// Close the implicit session a one-shot call opened. Best effort: a device that does not answer
+/// leaves it open, which is the honest state a reader sees.
+async fn close_one_shot_session(
+    app: &AppState,
+    device_id: &str,
+    auth: &RequestAuth<'_>,
+    session: &str,
+) {
+    let _ = granted_exchange(
+        app,
+        device_id,
+        auth,
+        "terminal.close",
+        json!({ "id": session }),
+    )
+    .await;
+}
+
+/// End the implicit transaction: commit the work, or abort it and close its session when the call
+/// did not succeed. Never both, and exactly once.
+async fn end_one_shot(
+    app: &AppState,
+    device_id: &str,
+    auth: &RequestAuth<'_>,
+    one: &OneShot,
+    failed: bool,
+) {
+    if failed {
+        let _ = granted_exchange(
+            app,
+            device_id,
+            auth,
+            "txn.abort",
+            json!({
+                "txn": one.txn,
+                "reason": "the one-shot call did not succeed; the console ends its own record",
+            }),
+        )
+        .await;
+        close_one_shot_session(app, device_id, auth, &one.session).await;
+    } else {
+        let _ = granted_exchange(
+            app,
+            device_id,
+            auth,
+            "txn.commit",
+            json!({ "txn": one.txn }),
+        )
+        .await;
+    }
+}
+
+/// Open the implicit session and transaction for a bare `runs.exec`, when the caller's grant can
+/// reach `terminal.create`; tag the request with the transaction it minted.
+///
+/// A grant that cannot create a session gets today's behavior unchanged: the call is forwarded
+/// untagged and the device's own gate answers it. A device without the transaction tools is the
+/// same: the one session is closed and the call goes untagged, as an old device expects.
+async fn begin_one_shot(
+    app: &AppState,
+    device_id: &str,
+    auth: &RequestAuth<'_>,
+    request: &mut Value,
+) -> Result<Option<OneShot>, TxnUnavailable> {
+    if !bare_runs_exec(request) || !summrise_core::auth::permits(auth.tools(), "terminal.create") {
+        return Ok(None);
+    }
+    let created = granted_exchange(
+        app,
+        device_id,
+        auth,
+        "terminal.create",
+        json!({ "kind": "pty" }),
+    )
+    .await?;
+    let session = match created_session(&created) {
+        Some(session) => session,
+        None => {
+            let sentence = begin_refusal(&created).unwrap_or_else(|| {
+                "the device answered terminal.create without a session id".to_owned()
+            });
+            return Err(TxnUnavailable::Refused(Box::new(
+                ApiError::bad_gateway("session_unavailable")
+                    .saying(sentence)
+                    .into_response(),
+            )));
+        }
+    };
+    let purpose = format!("one runs.exec on {}", device_txn_label(app, device_id));
+    let begun = match granted_exchange(
+        app,
+        device_id,
+        auth,
+        "txn.begin",
+        json!({ "session": session, "purpose": purpose }),
+    )
+    .await
+    {
+        Ok(begun) => begun,
+        Err(error) => {
+            close_one_shot_session(app, device_id, auth, &session).await;
+            return Err(error);
+        }
+    };
+    match begin_answer(&begun) {
+        BeginAnswer::Id(txn) => {
+            if let Some(arguments) = request_arguments_mut(request) {
+                arguments.insert(WORKING_TXN_ARG.to_owned(), json!(txn));
+            }
+            Ok(Some(OneShot { session, txn }))
+        }
+        BeginAnswer::NoTool => {
+            close_one_shot_session(app, device_id, auth, &session).await;
+            Ok(None)
+        }
+        // A record already holds the caller's slot. It is not the console's to end: the device's
+        // own refusal is the answer, and the session this call opened is closed again.
+        BeginAnswer::AlreadyOpen { refusal, .. } | BeginAnswer::Refused(refusal) => {
+            close_one_shot_session(app, device_id, auth, &session).await;
+            Err(TxnUnavailable::Refused(refusal))
+        }
+    }
+}
+
+/// Copy the implicit session and transaction ids into the call's own result, beside the run's
+/// facts, so the caller can group or continue the work it did not open itself.
+fn attach_one_shot_ids(reply: &mut Reply, one: &OneShot) {
+    let Reply::Result(response) = reply else {
+        return;
+    };
+    let result = match response.get_mut("result") {
+        Some(result) => result,
+        None => response,
+    };
+    if let Some(structured) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        structured.insert("txn".to_owned(), json!(one.txn));
+        structured.insert("session".to_owned(), json!(one.session));
+        structured.insert("auto".to_owned(), json!(true));
+    }
+    let Some(text) = result
+        .get_mut("content")
+        .and_then(|content| content.get_mut(0))
+        .and_then(|item| item.get_mut("text"))
+    else {
+        return;
+    };
+    let Some(mut body) = text
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
+        return;
+    };
+    let Some(object) = body.as_object_mut() else {
+        return;
+    };
+    object.insert("txn".to_owned(), json!(one.txn));
+    object.insert("session".to_owned(), json!(one.session));
+    object.insert("auto".to_owned(), json!(true));
+    *text = json!(body.to_string());
+}
+
 /// **THE ONE PLACE A CONSOLE-FORWARDED FRAME IS TAGGED.**
 ///
 /// The policy is read from `summrise_core::registry` — the same table the device's gate reads — so
@@ -4522,38 +4763,73 @@ async fn exchange_tagged(
     auto: bool,
 ) -> Result<TaggedExchange, TaggedFailure> {
     let mut trace = app.channels.mint_trace();
+    // **MCP P2: A CLIENT'S BARE `runs.exec` RIDES AN IMPLICIT SESSION-BOUND TRANSACTION.** The
+    // console opens a session and its transaction under the caller's grant, tags the call, and
+    // ends the transaction when the call returns. Any explicit session or txn keeps the old path.
+    let one_shot = if auto {
+        None
+    } else {
+        match begin_one_shot(app, device_id, auth, &mut request).await {
+            Ok(one_shot) => one_shot,
+            Err(error) => {
+                return Err(TaggedFailure {
+                    error,
+                    trace,
+                    txn: None,
+                })
+            }
+        }
+    };
     let mut txn = match tag_request(app, device_id, &mut request, auto).await {
-        Ok(txn) => txn,
+        Ok(txn) => txn.or_else(|| one_shot.as_ref().map(|one| one.txn.clone())),
         Err(error) => {
+            if let Some(one) = &one_shot {
+                end_one_shot(app, device_id, auth, one, true).await;
+            }
             return Err(TaggedFailure {
                 error,
                 trace,
                 txn: None,
-            })
+            });
         }
     };
     let mut answer = send_once(app, device_id, auth, &request, &trace, wait).await;
-    if let Ok(answered) = &answer {
-        if let Some(stale) = txn.as_deref().filter(|_| transaction_gone(&answered.reply)) {
-            forget_console_txn(app, device_id, stale).await;
-            if let Some(arguments) = request_arguments_mut(&mut request) {
-                arguments.remove(WORKING_TXN_ARG);
+    // A one-shot record is used once: a re-begin would be a second transaction for the same call.
+    if one_shot.is_none() {
+        if let Ok(answered) = &answer {
+            if let Some(stale) = txn.as_deref().filter(|_| transaction_gone(&answered.reply)) {
+                forget_console_txn(app, device_id, stale).await;
+                if let Some(arguments) = request_arguments_mut(&mut request) {
+                    arguments.remove(WORKING_TXN_ARG);
+                }
+                trace = app.channels.mint_trace();
+                txn = match tag_request(app, device_id, &mut request, auto).await {
+                    Ok(txn) => txn,
+                    Err(error) => return Err(TaggedFailure { error, trace, txn }),
+                };
+                answer = send_once(app, device_id, auth, &request, &trace, wait).await;
             }
-            trace = app.channels.mint_trace();
-            txn = match tag_request(app, device_id, &mut request, auto).await {
-                Ok(txn) => txn,
-                Err(error) => return Err(TaggedFailure { error, trace, txn }),
-            };
-            answer = send_once(app, device_id, auth, &request, &trace, wait).await;
         }
     }
     match answer {
-        Ok(answered) => Ok(TaggedExchange {
-            answered,
-            trace,
-            txn,
-        }),
-        Err(error) => Err(TaggedFailure { error, trace, txn }),
+        Ok(answered) => {
+            if let Some(one) = &one_shot {
+                let failed = tool_failure(&answered.reply, Some("runs.exec")).is_some();
+                end_one_shot(app, device_id, auth, one, failed).await;
+            }
+            Ok(TaggedExchange {
+                answered,
+                trace,
+                txn,
+                one_shot,
+            })
+        }
+        Err(error) => {
+            if let Some(one) = &one_shot {
+                end_one_shot(app, device_id, auth, one, true).await;
+            }
+            Err(TaggedFailure { error, trace, txn })
+        }
     }
 }
 
@@ -4959,6 +5235,7 @@ async fn proxy_reply(
         answered,
         trace,
         txn: mut row_txn,
+        one_shot,
     } = match exchange_tagged(app, device_id, auth, request, wait, identity.auto_txn).await {
         Ok(tagged) => tagged,
         Err(TaggedFailure {
@@ -5059,6 +5336,11 @@ async fn proxy_reply(
         let machine_seq = answered.journal_seq;
         let mut reply = answered.reply;
         add_txn_next_hint(&mut reply);
+        // The implicit session and transaction are the caller's to read back: the result carries
+        // their ids beside the run's own facts.
+        if let Some(one) = &one_shot {
+            attach_one_shot_ids(&mut reply, one);
+        }
         // A device answers -32002 when a destructive call's credential did not consent to it.
         // There is no ninety-second hold: the token's consent was the decision, and a call it
         // did not authorize is refused now, with a sentence that says how to authorize it.
@@ -10350,5 +10632,74 @@ mod ops_http_tests {
             panic!("the reply stays a result");
         };
         assert!(result.get("structuredContent").is_none(), "{result}");
+    }
+
+    /// A bare `runs.exec` is the one-shot's case; every explicit value keeps the old path.
+    #[test]
+    fn a_bare_runs_exec_is_the_only_one_shot() {
+        let call = |tool: &str, arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments },
+            })
+        };
+        assert!(bare_runs_exec(&call(
+            "runs.exec",
+            json!({ "command": "hostname" })
+        )));
+        assert!(!bare_runs_exec(&call(
+            "runs.exec",
+            json!({ "command": "hostname", "txn": "txn-1" })
+        )));
+        assert!(!bare_runs_exec(&call(
+            "runs.exec",
+            json!({ "command": "hostname", "session": "session-1" })
+        )));
+        assert!(!bare_runs_exec(&call(
+            "files.write",
+            json!({ "path": "x", "content": "y" })
+        )));
+        // An empty txn is absent, the same rule tag_request applies.
+        assert!(bare_runs_exec(&call(
+            "runs.exec",
+            json!({ "command": "hostname", "txn": "" })
+        )));
+    }
+
+    /// The one-shot's ids join the run's own facts in the result the caller reads back.
+    #[test]
+    fn a_one_shot_result_carries_its_ids() {
+        let one = OneShot {
+            session: "session-1".to_owned(),
+            txn: "txn-1".to_owned(),
+        };
+        let run = json!({ "id": "run-1", "exit_code": 0 });
+        let mut reply = Reply::Result(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{ "type": "text", "text": run.to_string() }],
+                "isError": false,
+                "structuredContent": run,
+            }
+        }));
+        attach_one_shot_ids(&mut reply, &one);
+        let Reply::Result(response) = reply else {
+            panic!("a result")
+        };
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("the run's text");
+        let body: Value = serde_json::from_str(text).expect("the run's JSON");
+        assert_eq!(body["txn"], json!("txn-1"));
+        assert_eq!(body["session"], json!("session-1"));
+        assert_eq!(body["auto"], json!(true));
+        assert_eq!(body["exit_code"], json!(0), "the run's own facts are kept");
+        assert_eq!(
+            response["result"]["structuredContent"]["txn"],
+            json!("txn-1")
+        );
     }
 }
