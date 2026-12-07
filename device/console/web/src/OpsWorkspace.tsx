@@ -226,7 +226,7 @@ export function OpsWorkspace({
 
       <div className="ops-body">
         <OpsRail version={version} machine={machine} detailsOpen={detailsOpen}
-          active={filter === "all" ? "ops" : filter === "agent_step" ? "steps" : undefined}
+          active={filter === "agent_step" ? "steps" : "ops"}
           onOps={() => setFilter("all")}
           onToggleDetails={() => setDetailsOpen((open) => !open)}
           onSteps={() => setFilter("agent_step")}

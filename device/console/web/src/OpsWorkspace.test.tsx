@@ -5,14 +5,16 @@ import { makeOpsEvent, TEN_CARDS } from "./opsFixture";
 import type { OpsReceipt } from "./opsTypes";
 
 describe("OpsWorkspace — one workspace, one source of truth", () => {
-  it("renders typed cards with no aria-current and the active filter pressed", () => {
+  it("renders typed cards with exactly one aria-current and the active filter pressed", () => {
     const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />);
     // The timeline windows rows by measured height; the exhaustive 10-variant switch is
     // covered by TypedCard.test.tsx. Here we assert the real workspace mounts typed cards.
     expect(container.querySelectorAll("article[data-ui-card]").length).toBeGreaterThan(4);
     expect(container.querySelector('article[data-ui-card="browser"]')).not.toBeNull();
-    // O17: a filter button carries aria-pressed, never a hardcoded aria-current="page".
-    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    // O17 keeps aria-pressed for the filter state; C-04/PG-7 keep one current-page marker.
+    const current = document.querySelectorAll('[aria-current="page"]');
+    expect(current).toHaveLength(1);
+    expect(current[0]).toHaveAttribute("data-ops-nav", "ops");
     expect(container.querySelector('[data-ops-nav="ops"]')).toHaveAttribute("aria-pressed", "true");
     expect(container.querySelector('[data-ops-nav="steps"]')).toHaveAttribute("aria-pressed", "false");
   });
@@ -172,7 +174,7 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(labels).toEqual(["Ops", "Steps", "Terminal", "Machine"]);
     fireEvent.click(container.querySelector('[data-appbar="machine-details"]') as HTMLElement);
     expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
-    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   });
 
   it("escapes the sheet after opening a card frame", () => {
