@@ -12,15 +12,18 @@ class FakeSocket {
   static instances: FakeSocket[] = [];
   url: string;
   protocols: string | string[];
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   onclose: (() => void) | null = null;
+  sent: string[] = [];
 
   constructor(url: string, protocols?: string | string[]) {
     this.url = url;
     this.protocols = protocols as string | string[];
     FakeSocket.instances.push(this);
   }
+  send(data: string): void { this.sent.push(data); }
   close(): void { /* the stream's own close */ }
 }
 
@@ -68,7 +71,19 @@ describe("live ops workspace takeover path", () => {
     render(<OpsWorkspaceLive machine="m" deviceId="dev-a" />);
 
     await waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
-    expect(FakeSocket.instances[0].url).toContain("target=cdp-1&mode=live&codec=h264");
+    expect(FakeSocket.instances[0].url).toContain("target=cdp-1&mode=live&codec=jpeg");
+  });
+
+  it("feeds the health target and the device id to the picker", async () => {
+    setOpsStream("local");
+    stubFetch("cdp-1");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const { container } = render(<OpsWorkspaceLive machine="m" deviceId="dev-a" />);
+    await waitFor(() => expect(container.querySelector("[data-target-picker]")).not.toBeNull());
+    const picker = container.querySelector("[data-target-picker]") as HTMLElement;
+    expect(picker.getAttribute("data-device-id")).toBe("dev-a");
+    expect(picker.getAttribute("data-current-target")).toBe("cdp-1");
+    expect((picker.querySelector("select") as HTMLSelectElement).value).toBe("cdp-1");
   });
 
   it("sends the lease_ms and the confirmation the backend requires", async () => {

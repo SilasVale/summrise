@@ -13,7 +13,12 @@ import { opsClock } from "./opsTime";
 import { StallHint } from "./StallHint";
 import type { OpsFrame } from "./opsTypes";
 
-export type ViewportState = "connecting" | "live" | "stalled" | "polling" | "no-pack" | "not-wired";
+export type ViewportState =
+  | "connecting" | "live" | "stalled" | "polling" | "no-pack" | "not-wired"
+  /** The socket dropped and a bounded-backoff retry is pending. */
+  | "reconnecting"
+  /** The relay refused in a way retrying cannot fix (capability, target, limits). */
+  | "failed";
 
 /** Normalised frame shape; `src` is a caller-created object URL from real encoded bytes only. */
 export interface ViewportFrame {
@@ -95,6 +100,7 @@ export function BrowserViewport({
   stats = {},
   lastFrameAtMs,
   pollIntervalMs = 1500,
+  stateReason,
   onRefreshFrame,
   onHowToInstall
 }: {
@@ -103,6 +109,8 @@ export function BrowserViewport({
   stats?: ViewportStats;
   lastFrameAtMs?: number;
   pollIntervalMs?: number;
+  /** Why the connection is in its current state (a refusal code, a transport reason). */
+  stateReason?: string;
   onRefreshFrame?: () => void;
   onHowToInstall?: (key: "E6") => void;
 }) {
@@ -111,7 +119,7 @@ export function BrowserViewport({
   // ArtifactSheet. Mount this component in either carrier; both render safely at 390.
   return (
     <section className="ops-artifacts m1t2-viewport" data-viewport-state={state}
-      data-fps-cap="none" aria-label="Live browser viewport">
+      data-state-reason={stateReason ?? ""} data-fps-cap="none" aria-label="Live browser viewport">
       <style data-m1t2-viewport-style>{VIEWPORT_CSS}</style>
       <h2 className="ops-artifacts-heading">Live browser viewport</h2>
       {state === "not-wired" ? (
@@ -130,6 +138,14 @@ export function BrowserViewport({
               <p className="m1t2-frame-meta">frame {frame.w}×{frame.h} · pixels not supplied</p>
             ) : state === "connecting" ? (
               <p className="m1t2-connecting" aria-busy="true">Connecting to this machine…</p>
+            ) : state === "reconnecting" ? (
+              <p className="m1t2-reconnecting" role="status">
+                Reconnecting…{stateReason ? ` (${stateReason})` : ""}
+              </p>
+            ) : state === "failed" ? (
+              <p className="m1t2-failed" role="alert">
+                Connection failed{stateReason ? `: ${stateReason}` : ""}
+              </p>
             ) : (
               <p className="m1t2-no-frame">No frame captured</p>
             )}
