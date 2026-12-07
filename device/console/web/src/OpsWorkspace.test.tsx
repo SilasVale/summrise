@@ -39,14 +39,14 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     const { container: down } = render(
       <OpsWorkspace machine="m" events={[]} wired sourceStates={{ device: "down" }} />);
     expect(down.querySelector(".ops-status-health")).toHaveAttribute("data-health", "offline");
-    expect(down.querySelector(".ops-status-health")?.textContent).toContain("device stopped sending");
+    expect(down.querySelector(".ops-status-health")?.textContent).toContain("machine stopped sending");
   });
 
-  it("keeps version in one place (Machine details) and Machine in one drawer", () => {
-    render(<OpsWorkspace machine="DESKTOP-9VH92BJ" version="2.0.40" events={TEN_CARDS} wired />);
+  it("keeps version in one place (Machine details) and Machine details in one drawer", () => {
+    const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" version="2.0.40" events={TEN_CARDS} wired />);
     expect(screen.queryByText("Version 2.0.40")).toBeNull();
     expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: /Machine details/ }));
+    fireEvent.click(container.querySelector('[data-ops-nav="machine-details"]') as HTMLElement);
     expect(screen.getAllByText("Version 2.0.40")).toHaveLength(1);
     expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
   });
@@ -168,10 +168,10 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(onTakeover).toHaveBeenCalledWith({ target: "frame31", lease_ms: 30_000 });
   });
 
-  it("uses the specified Ops/Steps/Terminal/Machine app bar and one drawer", () => {
+  it("uses the specified Activity/Steps/Terminal/Machine details app bar and one drawer", () => {
     const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
     const labels = [...container.querySelectorAll(".ops-appbar button")].map((button) => button.textContent);
-    expect(labels).toEqual(["Ops", "Steps", "Terminal", "Machine"]);
+    expect(labels).toEqual(["Activity", "Steps", "Terminal", "Machine details"]);
     fireEvent.click(container.querySelector('[data-appbar="machine-details"]') as HTMLElement);
     expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
     expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
@@ -210,7 +210,7 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
       sourceStates={{ device: "down", relay: "down" }} lastSeenMs={at} />);
     const banner = container.querySelector('[data-banner-key="relay-lost"]') as HTMLElement;
     expect(banner).not.toBeNull();
-    expect(banner.textContent).toContain("The device stopped sending. Last known view from");
+    expect(banner.textContent).toContain("The machine stopped sending. Last known view from");
     expect(banner.textContent).not.toContain("Live relay lost");
     // X3: the time carries its zone, so it cannot be read as the other clock.
     expect(banner.textContent).toMatch(/\d{2}:\d{2}:\d{2} (UTC|local)/);

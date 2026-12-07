@@ -275,7 +275,7 @@ function ssrWorkspace({ alert = false, region = "unreadable" } = {}) {
     const id = region === "unreadable" ? "workspace-unreadable" : "workspace-empty";
     const text = region === "unreadable"
       ? "The activity record could not be read. Nothing is shown until it is available."
-      : "No call has been recorded on this device.";
+      : "No call has been recorded on this machine.";
     activity.append(noteElement(id, text));
   } else if (region === "scroll") {
     const scroll = new Element("div");
@@ -1598,7 +1598,7 @@ test("Files inherited refusal keys take the generic failed-state path", async ()
     const page = filesPage([{ status: 500, body: { error: code, detail: "/tmp/private-workspace" } }]);
     await page.show();
     assert.equal(page.status.dataset.state, "failed", code);
-    assert.equal(page.status.textContent, "Files could not be loaded. Check the device connection, then retry.", code);
+    assert.equal(page.status.textContent, "Files could not be loaded. Check the machine connection, then retry.", code);
     assert.equal(page.retry.hidden, false, code);
     assert.doesNotMatch(page.filesPane.textContent, /function|native code|constructor|tostring|private|\/tmp/i, code);
   }
@@ -1637,7 +1637,7 @@ test("Files transport and invalid-listing failures stay distinct from refusals a
     FILES_ROOT,
   ]);
   await page.show();
-  assert.equal(page.status.textContent, "Files could not be loaded. Check the device connection, then retry.");
+  assert.equal(page.status.textContent, "Files could not be loaded. Check the machine connection, then retry.");
   assert.equal(page.status.dataset.state, "failed");
   assert.equal(page.retry.hidden, false);
   assert.deepEqual(page.rows(), []);

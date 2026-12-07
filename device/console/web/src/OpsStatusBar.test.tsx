@@ -11,7 +11,7 @@ describe("OpsStatusBar health", () => {
 
   it("is Unknown when a wired stream has no source state yet", () => {
     expect(deriveOpsHealth({ wired: true }))
-      .toEqual({ state: "Unknown", reason: "device has not reported source state" });
+      .toEqual({ state: "Unknown", reason: "machine has not reported source state" });
   });
 
   it("is Online only when the device source is up", () => {
@@ -21,14 +21,14 @@ describe("OpsStatusBar health", () => {
 
   it("is Offline when the device source is down", () => {
     expect(deriveOpsHealth({ wired: true, sourceStates: { device: "down" } }))
-      .toEqual({ state: "Offline", reason: "device stopped sending" });
+      .toEqual({ state: "Offline", reason: "machine stopped sending" });
   });
 
   it("degrades on an unavailable or stale host but not on a relay that local mode does not have", () => {
     expect(deriveOpsHealth({ wired: true, sourceStates: { device: "up", host: "unavailable" } }))
-      .toEqual({ state: "Degraded", reason: "host unavailable" });
+      .toEqual({ state: "Degraded", reason: "machine facts unavailable" });
     expect(deriveOpsHealth({ wired: true, sourceStates: { device: "up", host: "stale" } }))
-      .toEqual({ state: "Degraded", reason: "host facts stale" });
+      .toEqual({ state: "Degraded", reason: "machine facts stale" });
     expect(deriveOpsHealth({ wired: true, sourceStates: { device: "up", relay: "down" } }))
       .toEqual({ state: "Online" });
   });
@@ -58,6 +58,6 @@ describe("OpsStatusBar health", () => {
       <OpsStatusBar machine="m" health={deriveOpsHealth({ wired: true, sourceStates: { device: "up", host: "stale" } })} />
     );
     expect(degraded.querySelector(".ops-status-health")).toHaveAttribute("data-health", "degraded");
-    expect(degraded.textContent).toContain("host facts stale");
+    expect(degraded.textContent).toContain("machine facts stale");
   });
 });

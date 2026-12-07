@@ -1912,7 +1912,7 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
                             }
                         }
                         p class="none" id="no-events" hidden[!facts.events.is_empty()] {
-                            "No event has been recorded on this device."
+                            "No event has been recorded on this machine."
                         }
                     }
                 }
@@ -3809,7 +3809,7 @@ mod tests {
         unreadable.audit = None;
         let html = page(&unreadable, None, "test-boot").into_string();
         assert!(html.contains("id=\"workspace-unreadable\""));
-        assert!(!html.contains("No call has been recorded on this device."));
+        assert!(!html.contains("No call has been recorded on this machine."));
         // Unknown is not zero: an unreadable audit has no counts to report, so the counts row is
         // suppressed rather than printing "0 calls 0 failures 0 refused" beside the note.
         assert!(
@@ -3880,7 +3880,7 @@ mod tests {
         let html = page(&facts, None, "test-boot").into_string();
 
         assert!(html.contains("No live session on this machine."));
-        assert!(html.contains("No event has been recorded on this device."));
+        assert!(html.contains("No event has been recorded on this machine."));
         assert!(html.contains("No call has been recorded on this machine yet."));
         assert!(
             !html.contains(r#"id="no-events" hidden"#),

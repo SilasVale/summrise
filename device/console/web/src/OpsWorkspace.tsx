@@ -234,7 +234,7 @@ export function OpsWorkspace({
   // `relay-lost`; the sentence names what actually stopped and when the last view arrived.
   const deviceLost = sourceStates?.device === "down";
   const deviceLostMessage = deviceLost
-    ? `The device stopped sending. Last known view from ${lastSeenMs != null ? opsClock(lastSeenMs) : "an unknown time"} (not live).`
+    ? `The machine stopped sending. Last known view from ${lastSeenMs != null ? opsClock(lastSeenMs) : "an unknown time"} (not live).`
     : undefined;
   // The strip is the one place health is stated, so it gets the real derivation, not a default.
   const health = useMemo(() => deriveOpsHealth({ wired, sourceStates }), [wired, sourceStates]);
@@ -312,11 +312,11 @@ export function OpsWorkspace({
       </div>
 
       <nav className="ops-appbar" aria-label="Ops quick navigation">
-        <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>Ops</button>
+        <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>Activity</button>
         <button type="button" aria-pressed={filter === "agent_step"} onClick={() => setFilter("agent_step")}>Steps</button>
         <button type="button" data-appbar="terminal" onClick={() => onAction?.("terminal")}>Terminal</button>
         <button type="button" data-appbar="machine-details" aria-expanded={detailsOpen}
-          aria-controls="ops-machine-details" onClick={() => setDetailsOpen((open) => !open)}>Machine</button>
+          aria-controls="ops-machine-details" onClick={() => setDetailsOpen((open) => !open)}>Machine details</button>
       </nav>
 
       <div id="ops-artifact-sheet">
