@@ -181,9 +181,10 @@ struct Inner {
     /// The ops namespace's rollout mode and bounded event buffer. `off` is the default, so adding
     /// this field changes no legacy route's answer; the buffer is memory-only and forgotten on restart.
     ops: ops::OpsHub,
-    /// Where the frame relay may dial and with which device token. Both come from startup
-    /// configuration only; a request can neither read nor replace them.
-    ops_frames: ops::frames::FrameFeedSettings,
+    /// The frame relay's one registry: where it may dial, with which device token, and the feeds
+    /// it owns. All of it comes from startup configuration only; a request can neither read nor
+    /// replace it.
+    ops_frames: Arc<ops::frames::FeedRegistry>,
 }
 
 /// The page role's reads, over the control role's own handles.
@@ -334,14 +335,14 @@ impl Console {
                 mesh_broker: config.mesh_broker.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops_mode),
-                ops_frames: ops::frames::FrameFeedSettings::new(
+                ops_frames: ops::frames::FeedRegistry::new(ops::frames::FrameFeedSettings::new(
                     config.ops_frame_upstream.clone(),
                     match &config.ops_device_token_file {
                         Some(path) => Some(load_ops_device_token(path)?),
                         None => None,
                     },
                     config.ops_frame_device.clone(),
-                ),
+                )),
                 access: match &config.access {
                     Some(access) => Some(
                         crate::access::Access::from_jwks_file(

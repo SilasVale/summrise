@@ -20,8 +20,9 @@
 
 #![allow(dead_code)] // The upstream device feed is attached by the M1 wiring, not by this module.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::extract::ws::Message;
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
@@ -64,21 +65,192 @@ pub(crate) fn e6_message() -> Value {
     })
 }
 
-/// The in-module bounded relay hub. It is process-local and forgets everything on restart, like the
-/// console's other live streams; a device feed publishes into it and each WS viewer subscribes.
-static FRAME_HUB: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
-
-pub(crate) fn hub() -> &'static broadcast::Sender<Value> {
-    FRAME_HUB.get_or_init(|| broadcast::channel(FRAME_SUBSCRIBER_CAPACITY).0)
+/// The console's frame relay state, injected rather than process-global: one entry per target with
+/// its device feed task, bounded hub and viewer count. Stage A is fixed-target, so every viewer
+/// keys the same entry - exactly the one hub this replaces - but the state now belongs to an
+/// instance, so a test can run its own without another test's frames reaching it.
+pub(crate) struct FeedRegistry {
+    settings: FrameFeedSettings,
+    inner: Mutex<RegistryInner>,
 }
 
-/// Publish one frame message. `0` receivers is a success with no subscribers, not a failure.
-pub(crate) fn publish(message: Value) -> usize {
-    hub().send(message).unwrap_or(0)
+#[derive(Default)]
+struct RegistryInner {
+    feeds: HashMap<String, FeedEntry>,
+    viewers: usize,
+    next_gen: u64,
 }
 
-pub(crate) fn publish_e6() -> usize {
-    publish(e6_message())
+struct FeedEntry {
+    feed: Arc<Feed>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// One target's frame feed: the bounded hub every viewer of that target subscribes to. The device
+/// WebSocket task that publishes into it is owned by the registry entry and aborted with it.
+pub(crate) struct Feed {
+    target: String,
+    hub: broadcast::Sender<Value>,
+    viewers: AtomicUsize,
+}
+
+impl Feed {
+    /// Publish one frame message. `0` receivers is a success with no subscribers, not a failure.
+    fn publish(&self, message: Value) -> usize {
+        self.hub.send(message).unwrap_or(0)
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.hub.subscribe()
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+/// What health and the tests read about the registry without touching its map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FeedCounts {
+    pub(crate) feeds: usize,
+    pub(crate) viewers: usize,
+}
+
+/// One viewer's hold on a feed. Dropping it is the whole unsubscribe path: the counts fall, and the
+/// last viewer removes the feed and aborts its device task.
+pub(crate) struct FeedSubscription {
+    registry: Arc<FeedRegistry>,
+    feed: Arc<Feed>,
+    receiver: broadcast::Receiver<Value>,
+    generation: u64,
+}
+
+impl FeedSubscription {
+    pub(crate) fn feed(&self) -> &Arc<Feed> {
+        &self.feed
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl Drop for FeedSubscription {
+    fn drop(&mut self) {
+        // The lock is what makes "last viewer" exact: a concurrent subscribe waits here instead
+        // of taking a subscription on a feed this drop is about to remove.
+        let mut inner = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.viewers = inner.viewers.saturating_sub(1);
+        if self.feed.viewers.fetch_sub(1, Ordering::SeqCst) == 1 {
+            if let Some(entry) = inner.feeds.remove(self.feed.target()) {
+                entry.task.abort();
+            }
+        }
+    }
+}
+
+impl FeedRegistry {
+    pub(crate) fn new(settings: FrameFeedSettings) -> Arc<Self> {
+        Arc::new(Self {
+            settings,
+            inner: Mutex::new(RegistryInner::default()),
+        })
+    }
+
+    pub(crate) fn settings(&self) -> &FrameFeedSettings {
+        &self.settings
+    }
+
+    /// The one target the fixed upstream names. `""` stands for "unnamed": Stage A dials exactly
+    /// one configured URL, target or not, so an unnamed upstream is still one feed.
+    fn fixed_target(&self) -> String {
+        self.settings.target().unwrap_or_default()
+    }
+
+    pub(crate) fn counts(&self) -> FeedCounts {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        FeedCounts {
+            feeds: inner.feeds.len(),
+            viewers: inner.viewers,
+        }
+    }
+
+    /// Get-or-create the fixed target's feed and take a subscription on it. The lock is held for
+    /// the whole decision, so two simultaneous viewers cannot dial the device twice; nothing in
+    /// the guarded section awaits.
+    pub(crate) fn subscribe(
+        self: &Arc<Self>,
+        signing: &GrantSigning,
+    ) -> Result<FeedSubscription, FeedError> {
+        let target = self.fixed_target();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let existing = inner
+            .feeds
+            .get(&target)
+            .map(|entry| (entry.feed.clone(), entry.feed.subscribe()));
+        let (feed, receiver) = match existing {
+            Some(pair) => pair,
+            None => {
+                let config = self.settings.resolve(signing)?;
+                let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+                let feed = Arc::new(Feed {
+                    target: target.clone(),
+                    hub,
+                    viewers: AtomicUsize::new(0),
+                });
+                // Subscribe the first viewer before the task can publish: a broadcast with no
+                // receiver would drop the device's very first frame.
+                let receiver = feed.subscribe();
+                let task = spawn_device_feed(feed.clone(), config);
+                inner.feeds.insert(
+                    target,
+                    FeedEntry {
+                        feed: feed.clone(),
+                        task,
+                    },
+                );
+                (feed, receiver)
+            }
+        };
+        feed.viewers.fetch_add(1, Ordering::SeqCst);
+        inner.viewers += 1;
+        inner.next_gen += 1;
+        let generation = inner.next_gen;
+        drop(inner);
+        Ok(FeedSubscription {
+            registry: self.clone(),
+            feed,
+            receiver,
+            generation,
+        })
+    }
+}
+
+/// One target's device feed task: dial, publish, and on a dropped stream publish an explicit gap
+/// and retry, so viewers get a gap rather than silence. It ends when the last viewer's drop aborts
+/// it.
+fn spawn_device_feed(feed: Arc<Feed>, config: FeedConfig) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = device_feed(&config, &feed.hub).await {
+                let gap = json!({
+                    "gap": { "reason": "relay_rejected", "detail": error.code() }
+                });
+                feed.publish(gap);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    })
 }
 
 /// Why a frame message was refused at the relay.
@@ -537,31 +709,13 @@ pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
         .into_response()
 }
 
-static FEED_STARTED: AtomicBool = AtomicBool::new(false);
-
-/// Start the single upstream feed for this process. A second viewer never opens a second device
-/// screencast: one CDP stream fans out to all subscribers through the bounded hub.
-pub(crate) fn start_device_feed(config: FeedConfig) {
-    if FEED_STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = device_feed(&config).await {
-                let gap = json!({
-                    "gap": { "reason": "relay_rejected", "detail": error.code() }
-                });
-                publish(gap);
-            }
-            // A dropped device stream is retried; the viewers get an explicit gap, never silence.
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-    });
-}
-
-/// Dial the device frame stream and publish every valid v1 message to the hub. Bounded by the hub's
+/// Dial the device frame stream and publish every valid v1 message to `hub`. Bounded by the hub's
 /// 256-slot channel; a slow viewer gets `relay_lag` rather than stalling this loop (backend §6).
-pub(crate) async fn device_feed(config: &FeedConfig) -> Result<(), FeedError> {
+pub(crate) async fn device_feed(
+    config: &FeedConfig,
+    hub: &broadcast::Sender<Value>,
+) -> Result<(), FeedError> {
+    let publish = |message: Value| hub.send(message).unwrap_or(0);
     // `into_client_request` mints the Sec-WebSocket-Key/Version a bare `Request::builder` would
     // omit; the device's axum upgrade rejects a client that leaves them out.
     let mut request = config
@@ -678,16 +832,16 @@ pub(crate) async fn handle(
         key: Arc::new(app.grant_key.clone()),
         now: app.now.clone(),
     };
-    let feed = match feed_for(&app.ops_frames, &params, &headers, &signing) {
-        Ok(feed) => feed,
-        Err(error) => return feed_refusal(error),
-    };
+    if let Err(error) = feed_for(app.ops_frames.settings(), &params, &headers, &signing) {
+        return feed_refusal(error);
+    }
 
-    // One device screencast for every viewer: the hub fans one upstream feed out to N subscribers.
-    start_device_feed(feed);
+    // One device screencast for every viewer of the fixed target: the registry fans one upstream
+    // feed out to N subscribers and owns the feed's lifecycle.
+    let registry = app.ops_frames.clone();
     upgrade
         .protocols([PROTOCOL])
-        .on_upgrade(move |socket| serve_viewer_socket(socket, viewer, params))
+        .on_upgrade(move |socket| serve_viewer_socket(socket, viewer, params, registry, signing))
 }
 
 /// Per-viewer socket loop. Split out of the handler so the whole device-feed → hub → WS-client path
@@ -696,8 +850,19 @@ pub(crate) async fn serve_viewer_socket(
     mut socket: axum::extract::ws::WebSocket,
     viewer: Viewer,
     params: FrameParams,
+    registry: Arc<FeedRegistry>,
+    signing: GrantSigning,
 ) {
-    let mut incoming = hub().subscribe();
+    let mut subscription = match registry.subscribe(&signing) {
+        Ok(subscription) => subscription,
+        Err(error) => {
+            // Unreachable from the handler, which resolved the feed before the upgrade; a direct
+            // caller still gets an explicit refusal instead of a silent close.
+            let gap = json!({ "gap": { "reason": "relay_rejected", "detail": error.code() } });
+            let _ = socket.send(Message::Text(gap.to_string())).await;
+            return;
+        }
+    };
     let viewer_id = viewer.id.clone();
     let hello = json!({
         "hello": {
@@ -715,7 +880,7 @@ pub(crate) async fn serve_viewer_socket(
     let mut paused = false;
     loop {
         tokio::select! {
-            next = incoming.recv() => match next {
+            next = subscription.receiver.recv() => match next {
                 Ok(value) => {
                     if value.get("empty_state").is_some() {
                         if socket.send(Message::Text(value.to_string())).await.is_err() {
@@ -813,13 +978,15 @@ impl FrameRejection {
 mod tests {
     use super::*;
 
-    // FRAME_HUB is process-wide: an E6 publish terminates every subscribed viewer socket. The
-    // wired relay test owns a live subscriber while the E6 shape test publishes, so the two must
-    // not overlap when the crate's tests run in parallel. This serialises only those two tests;
-    // production behaviour and every assertion stay unchanged.
-    static HUB_PUBLISH_TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    fn hub_publish_test_lock() -> &'static tokio::sync::Mutex<()> {
-        HUB_PUBLISH_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    /// An isolated feed hub with no device task: the bounded-queue and E6 shape tests need only the
+    /// hub, and a per-test instance is why they no longer serialise against each other.
+    fn test_feed() -> Arc<Feed> {
+        let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+        Arc::new(Feed {
+            target: "t1".to_owned(),
+            hub,
+            viewers: AtomicUsize::new(0),
+        })
     }
 
     fn message() -> Value {
@@ -951,9 +1118,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn missing_pack_is_an_e6_empty_state_with_no_dead_button() {
-        let _guard = hub_publish_test_lock().lock().await;
+    #[test]
+    fn missing_pack_is_an_e6_empty_state_with_no_dead_button() {
         let message = e6_message();
         assert_eq!(message["empty_state"]["key"], "E6");
         assert_eq!(message["empty_state"]["code"], "E6-no-managed-chrome");
@@ -965,7 +1131,14 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("No managed Chrome pack"));
-        publish_e6();
+        // It reaches a viewer verbatim: the UI swaps the viewport for the install hint.
+        let feed = test_feed();
+        let mut receiver = feed.subscribe();
+        feed.publish(message);
+        assert_eq!(
+            receiver.try_recv().expect("the E6 empty state")["empty_state"]["key"],
+            "E6"
+        );
     }
 
     #[test]
@@ -1209,12 +1382,13 @@ mod tests {
 
     #[test]
     fn a_slow_subscriber_gets_a_bounded_lag_gap() {
-        let mut receiver = hub().subscribe();
+        let feed = test_feed();
+        let mut receiver = feed.subscribe();
         for seq in 0..(FRAME_SUBSCRIBER_CAPACITY + 8) {
             let mut value = message();
             value["frame"]["seq"] = json!(seq);
             value["frame"]["frame_id"] = json!(format!("backpressure:{seq}"));
-            publish(value);
+            feed.publish(value);
         }
         let mut saw_lag = false;
         loop {
@@ -1243,13 +1417,193 @@ mod tests {
         })
     }
 
+    /// A mock device WS endpoint: counts connections, emits `frames` on each, and records the
+    /// close when the console drops the feed.
+    #[derive(Default)]
+    struct DeviceWitness {
+        connections: AtomicUsize,
+        closed: AtomicUsize,
+    }
+
+    async fn mock_device(
+        frames: Vec<Value>,
+    ) -> (u16, Arc<DeviceWitness>, tokio::task::JoinHandle<()>) {
+        use axum::extract::ws::WebSocketUpgrade;
+        use axum::routing::get;
+        use axum::Router;
+
+        let witness = Arc::new(DeviceWitness::default());
+        let route_witness = witness.clone();
+        let device = Router::new().route(
+            "/ops/frames",
+            get(move |upgrade: WebSocketUpgrade| {
+                let witness = route_witness.clone();
+                let frames = frames.clone();
+                async move {
+                    upgrade
+                        .protocols([PROTOCOL])
+                        .on_upgrade(move |mut socket| async move {
+                            witness.connections.fetch_add(1, Ordering::SeqCst);
+                            for frame in frames {
+                                if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            // Hold the socket until the console closes it: that close is the
+                            // evidence the feed task really stopped.
+                            while let Some(Ok(_)) = socket.recv().await {}
+                            witness.closed.fetch_add(1, Ordering::SeqCst);
+                        })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback mock device");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, device).await;
+        });
+        (port, witness, server)
+    }
+
+    fn registry_for(port: u16) -> Arc<FeedRegistry> {
+        FeedRegistry::new(FrameFeedSettings::new(
+            Some(format!("ws://127.0.0.1:{port}/ops/frames")),
+            Some("device-token".to_owned()),
+            None,
+        ))
+    }
+
+    async fn wait_for(mut condition: impl FnMut() -> bool, what: &str) {
+        for _ in 0..500 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn two_viewers_share_one_feed_and_one_device_connection() {
+        let (port, witness, server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let mut first = registry.subscribe(&signing()).expect("a configured feed");
+        let mut second = registry.subscribe(&signing()).expect("a configured feed");
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 2
+            }
+        );
+        assert!(Arc::ptr_eq(first.feed(), second.feed()));
+        assert!(second.generation() > first.generation());
+        wait_for(
+            || witness.connections.load(Ordering::SeqCst) == 1,
+            "the single device connection",
+        )
+        .await;
+        // One hub fans the same frame to both viewers.
+        first.feed().publish(device_frame(0, "shared"));
+        assert_eq!(
+            first.receiver.try_recv().expect("the first viewer")["frame"]["frame_id"],
+            "shared:0"
+        );
+        assert_eq!(
+            second.receiver.try_recv().expect("the second viewer")["frame"]["frame_id"],
+            "shared:0"
+        );
+        drop(first);
+        drop(second);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn last_viewer_leaving_removes_the_feed_and_stops_the_device_task() {
+        let (port, witness, server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let subscription = registry.subscribe(&signing()).expect("a configured feed");
+        wait_for(
+            || witness.connections.load(Ordering::SeqCst) == 1,
+            "the first device connection",
+        )
+        .await;
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 1
+            }
+        );
+
+        drop(subscription);
+        assert_eq!(registry.counts(), FeedCounts::default());
+        wait_for(
+            || witness.closed.load(Ordering::SeqCst) == 1,
+            "the device WS close",
+        )
+        .await;
+
+        // A later viewer redials instead of reusing the removed feed.
+        let again = registry.subscribe(&signing()).expect("a configured feed");
+        wait_for(
+            || witness.connections.load(Ordering::SeqCst) == 2,
+            "the second device connection",
+        )
+        .await;
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 1
+            }
+        );
+        drop(again);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_feed_is_keyed_by_the_fixed_target() {
+        let (port, _witness, server) = mock_device(Vec::new()).await;
+        let registry = FeedRegistry::new(FrameFeedSettings::new(
+            Some(format!("ws://127.0.0.1:{port}/ops/frames?target=cdp-1")),
+            Some("device-token".to_owned()),
+            None,
+        ));
+        let first = registry.subscribe(&signing()).expect("a configured feed");
+        let second = registry.subscribe(&signing()).expect("a configured feed");
+        assert_eq!(first.feed().target(), "cdp-1");
+        assert!(Arc::ptr_eq(first.feed(), second.feed()));
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 2
+            }
+        );
+        drop(first);
+        drop(second);
+        server.abort();
+    }
+
+    #[test]
+    fn subscribe_without_a_configured_upstream_is_refused() {
+        let registry = FeedRegistry::new(FrameFeedSettings::default());
+        assert_eq!(
+            registry.subscribe(&signing()).err(),
+            Some(FeedError::UpstreamRequired)
+        );
+        assert_eq!(registry.counts(), FeedCounts::default());
+    }
+
     /// The whole wired path: a device-style WS stream → console upstream feed → bounded hub →
     /// console viewer socket → a real WS client. The device crate cannot be a console test
     /// dependency, so the mock emits the exact envelope `ops_frames::FramePublisher` produces; that
     /// producer itself is pinned by its own device-side tests.
     #[tokio::test]
     async fn device_stream_reaches_a_ws_client_through_the_relay_without_a_malformed_gap() {
-        let _guard = hub_publish_test_lock().lock().await;
         use axum::extract::ws::WebSocketUpgrade;
         use axum::routing::get;
         use axum::Router;
@@ -1287,19 +1641,32 @@ mod tests {
         let device_port = device_listener.local_addr().unwrap().port();
         let device_server = tokio::spawn(async move { axum::serve(device_listener, device).await });
 
+        // The registry is this test's own: the fixed upstream is the mock device, so no other
+        // test's frames can reach this viewer and no process-global hub is involved.
+        let registry = FeedRegistry::new(FrameFeedSettings::new(
+            Some(format!("ws://127.0.0.1:{device_port}/ops/frames")),
+            Some("device-token".to_owned()),
+            None,
+        ));
+        let viewer_registry = registry.clone();
         let viewer = Router::new().route(
             "/ops/frames",
-            get(|upgrade: WebSocketUpgrade| async move {
-                upgrade.protocols([PROTOCOL]).on_upgrade(|socket| {
-                    serve_viewer_socket(
-                        socket,
-                        Viewer::default(),
-                        FrameParams {
-                            target: Some("t1".to_owned()),
-                            ..FrameParams::default()
-                        },
-                    )
-                })
+            get(move |upgrade: WebSocketUpgrade| {
+                let registry = viewer_registry.clone();
+                async move {
+                    upgrade.protocols([PROTOCOL]).on_upgrade(move |socket| {
+                        serve_viewer_socket(
+                            socket,
+                            Viewer::default(),
+                            FrameParams {
+                                target: Some("t1".to_owned()),
+                                ..FrameParams::default()
+                            },
+                            registry,
+                            signing(),
+                        )
+                    })
+                }
             }),
         );
         let viewer_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1328,12 +1695,14 @@ mod tests {
         assert_eq!(hello["hello"]["protocol"], PROTOCOL);
         // The viewer's target is echoed honestly in hello; the feed itself is the configured one.
         assert_eq!(hello["hello"]["target"], "t1");
-
-        let feed = FeedConfig {
-            url: format!("ws://127.0.0.1:{device_port}/ops/frames"),
-            credential: Credential::PanelToken("device-token".to_owned()),
-        };
-        let feeder = tokio::spawn(async move { device_feed(&feed).await });
+        // The viewer's subscription is the only one, and it started the registry's device feed.
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 1
+            }
+        );
 
         let mut frames = Vec::new();
         let mut gaps = Vec::new();
@@ -1351,7 +1720,7 @@ mod tests {
             if value.get("gap").is_some() {
                 gaps.push(value.clone());
             }
-            // Other tests share the process-local hub; only our own tagged frames count here.
+            // Only this test's tagged frames count; a gap is collected separately.
             if value["frame"]["frame_id"]
                 .as_str()
                 .is_some_and(|id| id.starts_with(&format!("{tag}:")))
@@ -1371,7 +1740,6 @@ mod tests {
                 .all(|gap| gap["gap"]["reason"] != "relay_rejected"),
             "the control ack must not be rejected as frame_malformed: {gaps:?}"
         );
-        feeder.abort();
         device_server.abort();
         viewer_server.abort();
     }
