@@ -3037,6 +3037,12 @@ async fn expect_call(socket: &mut DeviceSocket, tool: &str) -> Value {
     frame
 }
 
+/// The device must receive nothing further in a short window: a path that ends its work once.
+async fn expect_no_more(socket: &mut DeviceSocket) {
+    let extra = tokio::time::timeout(Duration::from_millis(150), next_json_raw(socket)).await;
+    assert!(extra.is_err(), "nothing further is sent: {extra:?}");
+}
+
 /// Answer a `tools/call` with a successful text result.
 async fn answer_tool(socket: &mut DeviceSocket, frame: &Value, body: Value) {
     answer(
@@ -8669,6 +8675,203 @@ async fn a_revoked_token_cannot_begin_a_transaction() {
     assert!(
         frame.is_err(),
         "a revoked record must not reach the device: {frame:?}"
+    );
+}
+
+/// **A CLIENT'S BARE `runs.exec` NEEDS NO SESSION OR TXN (MCP P2).** The console opens one session
+/// and one session-bound transaction under the caller's grant, tags the call with it, commits it,
+/// and hands both ids back in the result. A failed run aborts the record and closes the session; an
+/// explicit txn opens nothing; a record already holding the caller's slot is a clear refusal, and
+/// the console never aborts work it did not begin.
+#[tokio::test]
+async fn a_bare_runs_exec_rides_an_implicit_session_bound_transaction() {
+    let fixture = Fixture::new("runs-exec-one-shot");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, mut device) =
+        connected_device(&fixture, &server, &signing_key(0xbb)).await;
+    let session = fixture.authenticate().await;
+    let (status, created) = fixture
+        .create_token(
+            &session,
+            &device_id,
+            "dsh-one-shot",
+            &["runs.exec", "terminal.create"],
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let token = created["token"].as_str().expect("the token").to_owned();
+    let exec = |id: u64, arguments: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "runs.exec", "arguments": arguments } })
+    };
+    // 1. Success: create -> begin{session} -> tagged exec -> one commit, and the ids come back.
+    let http = send(
+        fixture.app(),
+        post_token(
+            &device_id,
+            &token,
+            exec(41, json!({ "command": "hostname" })),
+        ),
+    );
+    let device_side = async {
+        let create = expect_call(&mut device, "terminal.create").await;
+        assert_eq!(frame_arguments(&create)["kind"], json!("pty"), "{create}");
+        answer_tool(
+            &mut device,
+            &create,
+            json!({ "id": "session-41", "kind": "pty" }),
+        )
+        .await;
+
+        let (begin, purpose) = expect_begin(&mut device).await;
+        assert_eq!(
+            frame_arguments(&begin)["session"],
+            json!("session-41"),
+            "the implicit transaction is session-bound: {begin}"
+        );
+        assert!(
+            purpose.contains("runs.exec"),
+            "the purpose says what it is for: {purpose}"
+        );
+        answer_begin(&mut device, &begin, "txn-41").await;
+
+        let run = expect_call(&mut device, "runs.exec").await;
+        assert_eq!(frame_txn(&run), Some("txn-41"), "{run}");
+        answer_tool(
+            &mut device,
+            &run,
+            json!({ "id": "run-41", "exit_code": 0, "timed_out": false, "duration_ms": 1 }),
+        )
+        .await;
+
+        let commit = expect_call(&mut device, "txn.commit").await;
+        assert_eq!(frame_arguments(&commit)["txn"], json!("txn-41"), "{commit}");
+        answer_tool(
+            &mut device,
+            &commit,
+            json!({ "txn": "txn-41", "state": "committed" }),
+        )
+        .await;
+        // One commit, not two: the success path ends the record exactly once.
+        expect_no_more(&mut device).await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_body: Value = serde_json::from_str(
+        body["result"]["content"][0]["text"]
+            .as_str()
+            .expect("the run's text"),
+    )
+    .expect("the run's JSON");
+    assert_eq!(run_body["txn"], json!("txn-41"), "{body}");
+    assert_eq!(run_body["session"], json!("session-41"), "{body}");
+    assert_eq!(run_body["auto"], json!(true), "{body}");
+    assert_eq!(run_body["id"], json!("run-41"), "the run's facts are kept");
+
+    // 2. Failure: the run refuses, so the record is aborted and its session closed, never committed.
+    let http = send(
+        fixture.app(),
+        post_token(&device_id, &token, exec(42, json!({ "command": "false" }))),
+    );
+    let device_side = async {
+        let create = expect_call(&mut device, "terminal.create").await;
+        answer_tool(
+            &mut device,
+            &create,
+            json!({ "id": "session-42", "kind": "pty" }),
+        )
+        .await;
+        let (begin, _) = expect_begin(&mut device).await;
+        answer_begin(&mut device, &begin, "txn-42").await;
+
+        let run = expect_call(&mut device, "runs.exec").await;
+        assert_eq!(frame_txn(&run), Some("txn-42"), "{run}");
+        answer_refused(&mut device, &run, "runs.exec: the command failed").await;
+
+        let abort = expect_call(&mut device, "txn.abort").await;
+        assert_eq!(frame_arguments(&abort)["txn"], json!("txn-42"), "{abort}");
+        answer_tool(
+            &mut device,
+            &abort,
+            json!({ "txn": "txn-42", "state": "aborted" }),
+        )
+        .await;
+        let close = expect_call(&mut device, "terminal.close").await;
+        assert_eq!(
+            frame_arguments(&close)["id"],
+            json!("session-42"),
+            "the session is closed with the record: {close}"
+        );
+        answer_tool(&mut device, &close, json!({ "id": "session-42" })).await;
+        expect_no_more(&mut device).await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    // 3. An explicit txn keeps today's behavior exactly: the frame is forwarded, nothing opens.
+    let http = send(
+        fixture.app(),
+        post_token(
+            &device_id,
+            &token,
+            exec(43, json!({ "command": "hostname", "txn": "txn-explicit" })),
+        ),
+    );
+    let device_side = async {
+        let run = expect_call(&mut device, "runs.exec").await;
+        assert_eq!(frame_txn(&run), Some("txn-explicit"), "{run}");
+        answer_tool(&mut device, &run, json!({ "id": "run-43", "exit_code": 0 })).await;
+        expect_no_more(&mut device).await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| !text.contains("\"auto\"")),
+        "an explicit call is not decorated: {body}"
+    );
+
+    // 4. The caller's slot is already held (two working records can do this): the device's refusal
+    // is the answer, the session is closed again, and the open record is left alone.
+    let http = send(
+        fixture.app(),
+        post_token(
+            &device_id,
+            &token,
+            exec(44, json!({ "command": "hostname" })),
+        ),
+    );
+    let device_side = async {
+        let create = expect_call(&mut device, "terminal.create").await;
+        answer_tool(
+            &mut device,
+            &create,
+            json!({ "id": "session-44", "kind": "pty" }),
+        )
+        .await;
+        let (begin, _) = expect_begin(&mut device).await;
+        answer_already_open(&mut device, &begin, "txn-held", "someone else's purpose").await;
+        let close = expect_call(&mut device, "terminal.close").await;
+        assert_eq!(
+            frame_arguments(&close)["id"],
+            json!("session-44"),
+            "{close}"
+        );
+        answer_tool(&mut device, &close, json!({ "id": "session-44" })).await;
+        // No abort: the record is not this call's to end.
+        expect_no_more(&mut device).await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["error"], json!("transaction_unavailable"), "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("txn_already_open")),
+        "the device's own sentence is the refusal: {body}"
     );
 }
 
