@@ -87,8 +87,34 @@ describe("live takeover confirmation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Take over browser" }));
     fireEvent.click(screen.getByRole("checkbox", { name: /confirm/i }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm takeover" }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/confirmation_required/i));
+    const alert = await waitFor(() => screen.getByRole("alert"));
+    expect(alert).toHaveTextContent(/The takeover did not go through/i);
+    expect(alert).toHaveTextContent(/Try again, or open the activity record for the reason/i);
+    expect(alert).toHaveAttribute("title", "confirmation_required");
     expect(container.querySelector("[data-receipt-trace]")).toBeNull();
+  });
+
+  it("maps a known refusal code to a next step and keeps the code in title", async () => {
+    const api = vi.fn().mockRejectedValue(new Error("invalid_takeover"));
+    render(<TakeoverConfirm target="dev-a" api={api} />);
+    fireEvent.click(screen.getByRole("button", { name: "Take over browser" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /confirm/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm takeover" }));
+    const alert = await waitFor(() => screen.getByRole("alert"));
+    expect(alert).toHaveTextContent(/The device rejected the takeover request/i);
+    expect(alert).toHaveTextContent(/Check that the browser target is still available/i);
+    expect(alert).toHaveAttribute("title", "invalid_takeover");
+  });
+
+  it("shortens the takeover target and lease in the heading without losing the full values", () => {
+    const target = "a1b2".repeat(16);
+    const { container } = render(<TakeoverConfirm target={target} api={vi.fn()} />);
+    const heading = container.querySelector(".ops-takeover-confirm-title") as HTMLElement;
+    expect(heading.textContent).toBe("Browser takeover · a1b2a1b2…");
+    expect(heading).toHaveAttribute("title", target);
+    const scope = container.querySelector("[data-lease-ms]") as HTMLElement;
+    expect(scope).toHaveAttribute("data-lease-ms", "30000");
+    expect(scope.textContent).toContain("Lease 30 s ·");
   });
 
   it("keeps S5 tokens, 390/1280 fit, keyboard focus and reduced-motion/forced-colors intact", () => {
