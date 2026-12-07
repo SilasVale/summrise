@@ -129,6 +129,14 @@ pub(crate) fn load_or_mint(data: &Path) -> Result<Identity, IdentityError> {
     }
 }
 
+/// This device's registered id: the identity public key, hex.
+///
+/// A read, never a mint: verifying a grant must not create an identity as a side effect, and a
+/// device with no identity file is a device no grant can name (`None`).
+pub(crate) fn peer_id(data: &Path) -> Result<Option<String>, IdentityError> {
+    Ok(read(&data.join(IDENTITY_FILE))?.map(|identity| identity.public_hex()))
+}
+
 /// Read the identity the file holds, or `None` when there is no file yet.
 fn read(path: &Path) -> Result<Option<Identity>, IdentityError> {
     let metadata = match fs::metadata(path) {

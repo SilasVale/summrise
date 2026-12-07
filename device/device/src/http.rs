@@ -167,6 +167,9 @@ fn router_with_browser(
     // always builds it here; a test may inject its own so it can capture into the exact store the
     // router reads without standing up an MCP transaction.
     let baselines = baselines_override.unwrap_or_else(|| Arc::new(Baselines::new()));
+    // One nonce log for the process: the MCP service admits console grants, and so does the
+    // panel's frame route; a grant admitted by one must not be admitted again by the other.
+    let nonces = crate::remote::NonceLog::new();
     let (mcp_service, terminal, browser, txns, runs) =
         crate::mcp::service_with_terminal_and_baselines(
             config,
@@ -180,6 +183,7 @@ fn router_with_browser(
             bus.clone(),
             txn_boot,
             Arc::clone(&baselines),
+            nonces.clone(),
         );
     let browser = browser_override.unwrap_or(browser);
     #[cfg(test)]
@@ -211,6 +215,11 @@ fn router_with_browser(
         txns: Arc::clone(&txns),
         baselines,
         bus,
+        console_auth: crate::ops_console::ConsoleAuth {
+            device_id: crate::identity::peer_id(&config.data).ok().flatten(),
+            key: crate::console::pinned_console_key().ok(),
+            nonces,
+        },
     };
 
     // `/mcp` is the same secret as `/api/state`: the gate runs before the MCP service sees the
@@ -577,6 +586,9 @@ struct AppState {
     /// its pair of `call.*` events goes here too: without it the person standing at the machine
     /// would be the one actor whose work the journal cannot show.
     bus: Option<Arc<summrise_bus::Bus>>,
+    /// What `/ops/frames` knows about the console: this device's id, the pinned console key, and the
+    /// process's one grant-nonce log.
+    console_auth: crate::ops_console::ConsoleAuth,
 }
 
 impl AppState {
@@ -850,7 +862,13 @@ async fn activity_api(
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    // The panel token is this boot's credential; a console may instead present a short-lived,
+    // frames-only grant. The answer stays the generic `unauthorized` so a caller learns nothing
+    // about which check refused it.
+    if !app.panel_authorized(&headers)
+        && crate::ops_console::authorize(&headers, &app.console_auth, now_ms().max(0) as u64)
+            .is_err()
+    {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -4739,6 +4757,7 @@ mod tests {
                     txns: self.txns.clone(),
                     baselines: Arc::new(Baselines::new()),
                     bus: None,
+                    console_auth: crate::ops_console::ConsoleAuth::default(),
                 }
             }
         }
@@ -6121,6 +6140,7 @@ mod tests {
                     txns: Arc::new(crate::txns::TxnRegistry::new("close-panel")),
                     baselines: Arc::new(Baselines::new()),
                     bus: None,
+                    console_auth: crate::ops_console::ConsoleAuth::default(),
                 });
                 Self {
                     app,
@@ -12191,6 +12211,7 @@ mod tests {
             txns: Arc::clone(device.txns()),
             baselines: Arc::new(Baselines::new()),
             bus: None,
+            console_auth: crate::ops_console::ConsoleAuth::default(),
         };
         Router::new()
             .route("/activity", axum::routing::get(activity_page))
@@ -14006,6 +14027,24 @@ mod tests {
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
         let token = served_token(&client, &server).await;
+
+        // Neither this boot's panel token nor a verifiable console grant: refused before the
+        // stream flag is consulted, with the same generic answer whichever check failed.
+        let anonymous = client
+            .get(format!("{}/ops/frames?target=t1", server.base_url))
+            .send()
+            .await
+            .expect("the route is registered");
+        assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
+        let body: Value = serde_json::from_str(&anonymous.text().await.unwrap()).unwrap();
+        assert_eq!(body["error"], json!("unauthorized"));
+        let unverifiable = client
+            .get(format!("{}/ops/frames?target=t1", server.base_url))
+            .header("x-summrise-console-grant", "{}")
+            .send()
+            .await
+            .expect("the route is registered");
+        assert_eq!(unverifiable.status(), StatusCode::FORBIDDEN);
 
         std::env::set_var("SUMMRISE_OPS_STREAM", "off");
         let off = client

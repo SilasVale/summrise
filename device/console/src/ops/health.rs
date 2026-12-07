@@ -105,6 +105,7 @@ mod tests {
         let frames = FrameFeedSettings::new(
             Some("ws://127.0.0.1:7738/ops/frames?target=cdp-1&mode=live".to_owned()),
             Some("server-token".to_owned()),
+            None,
         );
         for mode in [OpsMode::Off, OpsMode::Local] {
             let response = answer(mode, &OpsBuffer::new(), 1_000, 5, &frames);
@@ -124,6 +125,7 @@ mod tests {
             frames_report(&FrameFeedSettings::new(
                 Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
                 Some("server-token".to_owned()),
+                None,
             )),
             json!({ "configured": true, "target": null })
         );

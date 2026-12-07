@@ -986,6 +986,7 @@ async fn an_adopted_token_is_listed_without_any_workspace_id() {
         mesh_broker: None,
         ops_frame_upstream: None,
         ops_device_token_file: None,
+        ops_frame_device: None,
     };
     let console = Console::load(&config).expect("a legacy token file starts the console");
 

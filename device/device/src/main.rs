@@ -34,6 +34,7 @@ mod identity;
 mod lock;
 mod mcp;
 mod mesh;
+mod ops_console;
 mod panel;
 mod panel_file_diff;
 mod panel_ops;

@@ -21,13 +21,14 @@
 #![allow(dead_code)] // The upstream device feed is attached by the M1 wiring, not by this module.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use axum::extract::ws::Message;
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ed25519_dalek::SigningKey;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -276,18 +277,26 @@ pub(crate) struct FrameParams {
     pub(crate) upstream: Option<String>,
 }
 
-/// Why an upstream feed could not be attached. Every case fails closed: no URL or no token, no
-/// frames.
+/// Why an upstream feed could not be attached. Every case fails closed: no URL or no credential,
+/// no frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FeedError {
     /// The console was started without a frame upstream.
     UpstreamRequired,
-    /// The console was started without the device capability token.
+    /// The console was started without a frame credential.
     TokenRequired,
     /// The request named an upstream; the console accepts only its configured one.
     UpstreamNotAllowed,
     /// The request carried the device token; the console accepts only its configured one.
     ClientToken,
+    /// The request carried a console grant; the console signs its own, per attempt.
+    ClientGrant,
+    /// Both a device token and a device id are configured. Startup refuses this; resolve is total.
+    CredentialAmbiguous,
+    /// The device refused the credential on the handshake (403).
+    Refused,
+    /// The console could not sign a grant (an unknown tool or an impossible lifetime).
+    Signing,
     /// The configured upstream did not complete the WebSocket handshake.
     Handshake,
 }
@@ -299,21 +308,33 @@ impl FeedError {
             Self::TokenRequired => "device_token_required",
             Self::UpstreamNotAllowed => "upstream_not_allowed",
             Self::ClientToken => "device_token_not_client_supplied",
+            Self::ClientGrant => "console_grant_not_client_supplied",
+            Self::CredentialAmbiguous => "frame_credential_ambiguous",
+            Self::Refused => "device_refused_credential",
+            Self::Signing => "console_grant_signing_failed",
             Self::Handshake => "upstream_unreachable",
         }
     }
 
-    /// One sentence the handler returns with the code. It never repeats a URL or a token.
+    /// One sentence the handler returns with the code. It never repeats a URL or a credential.
     pub(crate) fn detail(self) -> &'static str {
         match self {
             Self::UpstreamRequired => "the console has no frame upstream configured",
-            Self::TokenRequired => "the console has no device token configured",
+            Self::TokenRequired => "the console has no frame credential configured",
             Self::UpstreamNotAllowed => {
                 "the upstream is a console setting; a request cannot name it"
             }
             Self::ClientToken => {
                 "the device token is a console setting; a request cannot supply it"
             }
+            Self::ClientGrant => {
+                "the console grant is signed by the console; a request cannot supply it"
+            }
+            Self::CredentialAmbiguous => "the console has both a device token and a device id",
+            Self::Refused => {
+                "the device refused the console grant; is the console grant key pinned in that device build?"
+            }
+            Self::Signing => "the console could not sign a frame grant",
             Self::Handshake => "the configured upstream did not accept the handshake",
         }
     }
@@ -324,25 +345,104 @@ impl FeedError {
 /// console, and accepting one from the client would let a caller choose the credential.
 pub(crate) const DEVICE_TOKEN_HEADER: &str = "x-summrise-ops-device-token";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FeedConfig {
-    pub(crate) url: String,
-    pub(crate) token: String,
+/// The header a console grant travels in. It is the device's constant too, shared from
+/// `summrise-core`, so the two ends of the signature cannot drift.
+pub(crate) use summrise_core::grant::CONSOLE_GRANT_HEADER;
+
+/// The one tool the frame route needs, as the registry names it.
+const FRAME_TOOL: &str = "browser.cast";
+
+/// How long one frame grant lives: long enough for the handshake that uses it, short enough that a
+/// leaked envelope is stale almost immediately.
+const GRANT_LIFETIME_S: u64 = 60;
+
+/// What the console signs frame grants with: the operator's grant key and the console clock.
+#[derive(Clone)]
+pub(crate) struct GrantSigning {
+    pub(crate) key: Arc<SigningKey>,
+    pub(crate) now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
-/// The frame feed as the console was started with. Both facts are server configuration: nothing in
+/// One attempt's grant signer: a fresh, single-use envelope for every handshake.
+#[derive(Clone)]
+pub(crate) struct GrantSigner {
+    device_id: String,
+    signing: GrantSigning,
+}
+
+impl std::fmt::Debug for GrantSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The key never appears in a log line, a panic message or a gap detail.
+        f.debug_struct("GrantSigner")
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GrantSigner {
+    pub(crate) fn new(device_id: String, signing: GrantSigning) -> Self {
+        Self { device_id, signing }
+    }
+
+    /// Sign one envelope for the next handshake attempt.
+    ///
+    /// A reconnect signs again: the device keeps no state to refresh, and the nonce makes the
+    /// previous envelope unusable after its one admission.
+    pub(crate) fn fresh(&self) -> Result<crate::grants::GrantEnvelope, crate::grants::GrantError> {
+        let signed = crate::grants::sign(
+            &self.signing.key,
+            &self.device_id,
+            vec![FRAME_TOOL.to_owned()],
+            GRANT_LIFETIME_S,
+            false,
+            (self.signing.now)(),
+        )?;
+        Ok(crate::grants::GrantEnvelope {
+            grant: signed.grant,
+            signature: crate::hex::encode(&signed.signature.to_bytes()),
+        })
+    }
+}
+
+/// The credential a frame feed presents on the device handshake.
+#[derive(Clone, Debug)]
+pub(crate) enum Credential {
+    /// This boot's panel token, from the operator's private file (break-glass).
+    PanelToken(String),
+    /// A per-attempt, frames-only console grant.
+    ConsoleGrant(GrantSigner),
+}
+
+/// One resolved feed: where to dial and what to present.
+#[derive(Clone, Debug)]
+pub(crate) struct FeedConfig {
+    pub(crate) url: String,
+    pub(crate) credential: Credential,
+}
+
+/// The frame feed as the console was started with. Every fact is server configuration: nothing in
 /// a request can add to, replace or read them back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FrameFeedSettings {
     /// The one upstream this console may dial. `None` means it relays no frames at all.
     upstream: Option<String>,
-    /// The device capability token sent on that handshake, from a private file.
+    /// The device capability token sent on that handshake, from a private file (break-glass).
     token: Option<String>,
+    /// The device a signed frame grant names, instead of the token.
+    device: Option<String>,
 }
 
 impl FrameFeedSettings {
-    pub(crate) fn new(upstream: Option<String>, token: Option<String>) -> Self {
-        Self { upstream, token }
+    pub(crate) fn new(
+        upstream: Option<String>,
+        token: Option<String>,
+        device: Option<String>,
+    ) -> Self {
+        Self {
+            upstream,
+            token,
+            device,
+        }
     }
 
     /// The configured upstream, if the console was started with one.
@@ -375,34 +475,41 @@ impl FrameFeedSettings {
             && candidate.into_client_request().is_ok()
     }
 
-    /// Resolve the feed from configuration only. Every failure is closed: no URL or no token means
-    /// no frames, never a fallback to something the request named.
-    pub(crate) fn resolve(&self) -> Result<FeedConfig, FeedError> {
+    /// Resolve the feed from configuration only. Every failure is closed: no URL or no credential
+    /// means no frames, never a fallback to something the request named.
+    pub(crate) fn resolve(&self, signing: &GrantSigning) -> Result<FeedConfig, FeedError> {
         let url = self
             .configured_upstream()
             .ok_or(FeedError::UpstreamRequired)?;
         if !self.allows(url) {
             return Err(FeedError::UpstreamNotAllowed);
         }
-        let token = self
-            .token
-            .as_deref()
-            .filter(|token| !token.is_empty())
-            .ok_or(FeedError::TokenRequired)?;
+        let token = self.token.as_deref().filter(|token| !token.is_empty());
+        let device = self.device.as_deref().filter(|device| !device.is_empty());
+        let credential = match (token, device) {
+            (Some(token), None) => Credential::PanelToken(token.to_owned()),
+            (None, Some(device)) => {
+                Credential::ConsoleGrant(GrantSigner::new(device.to_owned(), signing.clone()))
+            }
+            (None, None) => return Err(FeedError::TokenRequired),
+            // Startup refuses both credentials; resolve stays total rather than silently choosing.
+            (Some(_), Some(_)) => return Err(FeedError::CredentialAmbiguous),
+        };
         Ok(FeedConfig {
             url: url.to_owned(),
-            token: token.to_owned(),
+            credential,
         })
     }
 }
 
-/// One request's feed decision. Neither an upstream nor a device token named by the client is used
+/// One request's feed decision. Neither an upstream nor a credential named by the client is used
 /// as a source: both are refused, so the only URL ever dialed and the only credential ever sent are
 /// the ones startup configured.
 pub(crate) fn feed_for(
     settings: &FrameFeedSettings,
     params: &FrameParams,
     headers: &HeaderMap,
+    signing: &GrantSigning,
 ) -> Result<FeedConfig, FeedError> {
     if params.upstream.is_some() {
         return Err(FeedError::UpstreamNotAllowed);
@@ -410,15 +517,18 @@ pub(crate) fn feed_for(
     if headers.contains_key(DEVICE_TOKEN_HEADER) {
         return Err(FeedError::ClientToken);
     }
-    settings.resolve()
+    if headers.contains_key(CONSOLE_GRANT_HEADER) {
+        return Err(FeedError::ClientGrant);
+    }
+    settings.resolve(signing)
 }
 
 /// The 4xx answer for a feed that could not be attached. A missing or client-supplied credential is
 /// a refusal (403); a missing or client-named upstream is a bad request (400).
 pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
     let status = match error {
-        FeedError::TokenRequired | FeedError::ClientToken => StatusCode::FORBIDDEN,
-        _ => StatusCode::BAD_REQUEST,
+        FeedError::UpstreamRequired | FeedError::UpstreamNotAllowed => StatusCode::BAD_REQUEST,
+        _ => StatusCode::FORBIDDEN,
     };
     (
         status,
@@ -462,19 +572,40 @@ pub(crate) async fn device_feed(config: &FeedConfig) -> Result<(), FeedError> {
     request
         .headers_mut()
         .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
-    request.headers_mut().insert(
-        DEVICE_TOKEN_HEADER,
-        config.token.parse().map_err(|_| FeedError::Handshake)?,
-    );
-    // The device's `/ops/frames` uses the same loopback panel-token gate as its other reads; the
-    // console's capability token is that boot's panel token, never a new credential store (§5).
-    request.headers_mut().insert(
-        "x-summrise-panel",
-        config.token.parse().map_err(|_| FeedError::Handshake)?,
-    );
-    let (mut socket, _) = connect_async(request)
-        .await
-        .map_err(|_| FeedError::Handshake)?;
+    match &config.credential {
+        Credential::PanelToken(token) => {
+            request.headers_mut().insert(
+                DEVICE_TOKEN_HEADER,
+                token.parse().map_err(|_| FeedError::Handshake)?,
+            );
+            // The device's `/ops/frames` uses the same loopback panel-token gate as its other reads;
+            // the console's capability token is that boot's panel token, never a new store (§5).
+            request.headers_mut().insert(
+                "x-summrise-panel",
+                token.parse().map_err(|_| FeedError::Handshake)?,
+            );
+        }
+        Credential::ConsoleGrant(signer) => {
+            // One fresh envelope per attempt: the device admits a nonce once, so a reconnect must
+            // sign again rather than replay the envelope that just closed.
+            let envelope = signer.fresh().map_err(|_| FeedError::Signing)?;
+            let text = serde_json::to_string(&envelope).map_err(|_| FeedError::Signing)?;
+            request.headers_mut().insert(
+                CONSOLE_GRANT_HEADER,
+                text.parse().map_err(|_| FeedError::Signing)?,
+            );
+        }
+    }
+    let (mut socket, _) = connect_async(request).await.map_err(|error| match error {
+        // A 403 is the device saying "this credential is not acceptable": report it as a
+        // credential failure, not as an unreachable upstream.
+        tokio_tungstenite::tungstenite::Error::Http(response)
+            if response.status().as_u16() == StatusCode::FORBIDDEN.as_u16() =>
+        {
+            FeedError::Refused
+        }
+        _ => FeedError::Handshake,
+    })?;
     while let Some(message) = socket.next().await {
         let text = match message {
             Ok(UpstreamMessage::Text(text)) => text,
@@ -543,7 +674,11 @@ pub(crate) async fn handle(
     };
     // The upstream and its credential are startup facts. A request that names either is refused
     // before a viewer socket opens: a viewer must never appear live on a feed it chose.
-    let feed = match feed_for(&app.ops_frames, &params, &headers) {
+    let signing = GrantSigning {
+        key: Arc::new(app.grant_key.clone()),
+        now: app.now.clone(),
+    };
+    let feed = match feed_for(&app.ops_frames, &params, &headers, &signing) {
         Ok(feed) => feed,
         Err(error) => return feed_refusal(error),
     };
@@ -849,10 +984,27 @@ mod tests {
         );
     }
 
+    /// The signing context tests use: a fixed grant key and a fixed clock.
+    fn signing() -> GrantSigning {
+        GrantSigning {
+            key: Arc::new(SigningKey::from_bytes(&[0x22; 32])),
+            now: Arc::new(|| 1_700_000_000_000),
+        }
+    }
+
     fn configured_feed() -> FrameFeedSettings {
         FrameFeedSettings::new(
             Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
             Some("server-token".to_owned()),
+            None,
+        )
+    }
+
+    fn configured_grant_feed() -> FrameFeedSettings {
+        FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
+            None,
+            Some("ab".repeat(32)),
         )
     }
 
@@ -861,6 +1013,7 @@ mod tests {
         let settings = FrameFeedSettings::new(
             Some("ws://127.0.0.1:7738/ops/frames?target=cdp-1&mode=live".to_owned()),
             Some("server-token".to_owned()),
+            None,
         );
         assert_eq!(settings.target().as_deref(), Some("cdp-1"));
         // No query is no target; an empty value is not a target either.
@@ -869,6 +1022,7 @@ mod tests {
             FrameFeedSettings::new(
                 Some("ws://127.0.0.1:7738/ops/frames?target=".to_owned()),
                 Some("server-token".to_owned()),
+                None,
             )
             .target(),
             None
@@ -893,8 +1047,9 @@ mod tests {
                 ..FrameParams::default()
             };
             assert_eq!(
-                feed_for(&settings, &params, &HeaderMap::new()),
-                Err(FeedError::UpstreamNotAllowed),
+                feed_for(&settings, &params, &HeaderMap::new(), &signing())
+                    .expect_err("a client-named upstream"),
+                FeedError::UpstreamNotAllowed,
                 "requested={requested}"
             );
         }
@@ -910,31 +1065,45 @@ mod tests {
         assert!(!settings.allows("ws://127.0.0.1:7738/ops/frames/"));
         assert!(!settings.allows("wss://evil.example/ops/frames"));
 
-        assert_eq!(
-            feed_for(&settings, &FrameParams::default(), &HeaderMap::new()),
-            Ok(FeedConfig {
-                url: "ws://127.0.0.1:7738/ops/frames".to_owned(),
-                token: "server-token".to_owned(),
-            })
-        );
+        let feed = feed_for(
+            &settings,
+            &FrameParams::default(),
+            &HeaderMap::new(),
+            &signing(),
+        )
+        .expect("a configured feed");
+        assert_eq!(feed.url, "ws://127.0.0.1:7738/ops/frames");
+        assert!(matches!(
+            feed.credential,
+            Credential::PanelToken(token) if token == "server-token"
+        ));
         // A console with no upstream (or no token) relays nothing; it never falls back.
         assert_eq!(
             feed_for(
                 &FrameFeedSettings::default(),
                 &FrameParams::default(),
-                &HeaderMap::new()
-            ),
-            Err(FeedError::UpstreamRequired)
+                &HeaderMap::new(),
+                &signing()
+            )
+            .expect_err("no upstream"),
+            FeedError::UpstreamRequired
         );
         assert_eq!(
-            FrameFeedSettings::new(Some("ws://127.0.0.1:7738/ops/frames".to_owned()), None)
-                .resolve(),
-            Err(FeedError::TokenRequired)
+            FrameFeedSettings::new(
+                Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
+                None,
+                None
+            )
+            .resolve(&signing())
+            .expect_err("no credential"),
+            FeedError::TokenRequired
         );
         // An upstream that is not dialable is not in the allowlist either.
         assert_eq!(
-            FrameFeedSettings::new(Some("not-a-url".to_owned()), Some("t".to_owned())).resolve(),
-            Err(FeedError::UpstreamNotAllowed)
+            FrameFeedSettings::new(Some("not-a-url".to_owned()), Some("t".to_owned()), None)
+                .resolve(&signing())
+                .expect_err("not dialable"),
+            FeedError::UpstreamNotAllowed
         );
     }
 
@@ -947,8 +1116,9 @@ mod tests {
             "client-token".parse().expect("a valid header value"),
         );
         assert_eq!(
-            feed_for(&settings, &FrameParams::default(), &headers),
-            Err(FeedError::ClientToken)
+            feed_for(&settings, &FrameParams::default(), &headers, &signing())
+                .expect_err("a client token"),
+            FeedError::ClientToken
         );
         // Repeating the configured value does not help: the header itself is refused.
         headers.insert(
@@ -956,19 +1126,85 @@ mod tests {
             "server-token".parse().expect("a valid header value"),
         );
         assert_eq!(
-            feed_for(&settings, &FrameParams::default(), &headers),
-            Err(FeedError::ClientToken)
+            feed_for(&settings, &FrameParams::default(), &headers, &signing())
+                .expect_err("a client token"),
+            FeedError::ClientToken
         );
         // The resolved feed always carries the server's token, never a request value.
-        assert_eq!(
-            settings.resolve().expect("a configured feed").token,
-            "server-token"
-        );
+        assert!(matches!(
+            settings.resolve(&signing()).expect("a configured feed").credential,
+            Credential::PanelToken(token) if token == "server-token"
+        ));
         assert_eq!(
             FeedError::ClientToken.code(),
             "device_token_not_client_supplied"
         );
         assert_eq!(FeedError::UpstreamNotAllowed.code(), "upstream_not_allowed");
+    }
+
+    #[test]
+    fn ops_grant_mode_names_the_device_and_signs_a_frames_only_grant() {
+        let settings = configured_grant_feed();
+        let feed = feed_for(
+            &settings,
+            &FrameParams::default(),
+            &HeaderMap::new(),
+            &signing(),
+        )
+        .expect("a grant feed");
+        assert_eq!(feed.url, "ws://127.0.0.1:7738/ops/frames");
+        let Credential::ConsoleGrant(signer) = feed.credential else {
+            panic!("a device id must resolve to a console grant");
+        };
+
+        let first = signer.fresh().expect("a frame grant");
+        assert_eq!(first.grant.device_id, "ab".repeat(32));
+        assert_eq!(first.grant.tools, vec!["browser.cast".to_owned()]);
+        assert!(!first.grant.allow_destructive);
+        assert_eq!(first.grant.expires_at_ms, 1_700_000_000_000 + 60_000);
+        assert_eq!(first.grant.nonce.len(), 32);
+        // The console's signature is exactly what the device verifies against its pinned key.
+        summrise_core::grant::verify(
+            &first.grant,
+            &first.signature,
+            &signing().key.verifying_key(),
+        )
+        .expect("the device's verification accepts the console's grant");
+
+        let second = signer.fresh().expect("a second frame grant");
+        assert_ne!(
+            first.grant.nonce, second.grant.nonce,
+            "a reconnect must sign a new grant, not replay the admitted one"
+        );
+    }
+
+    #[test]
+    fn ops_console_grant_is_never_taken_from_the_client() {
+        let settings = configured_grant_feed();
+        let mut headers = HeaderMap::new();
+        headers.insert(CONSOLE_GRANT_HEADER, "{}".parse().expect("a header value"));
+        assert_eq!(
+            feed_for(&settings, &FrameParams::default(), &headers, &signing())
+                .expect_err("a client grant"),
+            FeedError::ClientGrant
+        );
+        assert_eq!(
+            FeedError::ClientGrant.code(),
+            "console_grant_not_client_supplied"
+        );
+    }
+
+    #[test]
+    fn ops_two_credentials_are_ambiguous_not_a_silent_choice() {
+        let settings = FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
+            Some("server-token".to_owned()),
+            Some("ab".repeat(32)),
+        );
+        assert_eq!(
+            settings.resolve(&signing()).expect_err("two credentials"),
+            FeedError::CredentialAmbiguous
+        );
     }
 
     #[test]
@@ -1095,7 +1331,7 @@ mod tests {
 
         let feed = FeedConfig {
             url: format!("ws://127.0.0.1:{device_port}/ops/frames"),
-            token: "device-token".to_owned(),
+            credential: Credential::PanelToken("device-token".to_owned()),
         };
         let feeder = tokio::spawn(async move { device_feed(&feed).await });
 

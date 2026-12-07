@@ -340,6 +340,7 @@ impl Console {
                         Some(path) => Some(load_ops_device_token(path)?),
                         None => None,
                     },
+                    config.ops_frame_device.clone(),
                 ),
                 access: match &config.access {
                     Some(access) => Some(
@@ -9390,6 +9391,7 @@ mod ops_http_tests {
             mesh_broker: None,
             ops_frame_upstream: None,
             ops_device_token_file: None,
+            ops_frame_device: None,
             version: "m0-t4-test".to_owned(),
         };
         Console::load_with_clock(&config, || 1_000).unwrap()
