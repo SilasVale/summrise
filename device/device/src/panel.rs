@@ -716,6 +716,12 @@ pub(crate) const S5_DEVICE_COMPONENTS: &str = r##"
 .local-workspace .card { box-shadow: var(--shadow); }
 .local-workspace .term-host { background: var(--term-canvas); }
 .local-workspace :focus-visible { outline-color: var(--focus-ring); }
+/* The light layer's --muted (#6e6e73) on the A3 segment track (#ebebee) is 4.26:1, below AA.
+   The tab strip already intends --panel-2 (panel_workspace.rs), which is 4.78:1 under the S5
+   tokens. Light only: the dark scheme keeps its #1f1f21 track, where --muted is 6.40:1. */
+@media (prefers-color-scheme: light) {
+  .local-workspace #live-tabs { background: var(--panel-2); }
+}
 "##;
 
 /// P1: a mobile master-detail sheet, restrained micro-interactions and dark polish. Kept as a
@@ -4733,6 +4739,24 @@ mod final_view_tests {
         assert!(
             css.contains(".local-workspace :focus-visible { outline-color: var(--focus-ring); }")
         );
+        // The light layer's --muted on the A3 segment track is 4.26:1; the tab strip restores its
+        // intended --panel-2 ground in the light scheme, where that pair reads 4.78:1.
+        let tab_strip = ".local-workspace #live-tabs { background: var(--panel-2); }";
+        let light = S5_DEVICE_COMPONENTS
+            .split("@media (prefers-color-scheme: light)")
+            .nth(1)
+            .expect("the live-tabs fix is scoped to the light scheme");
+        assert!(
+            light.contains(tab_strip),
+            "inactive live tabs need the --panel-2 ground in light: {light}"
+        );
+        let fixed = contrast_ratio("#6e6e73", "#f8f8f8");
+        assert!(
+            fixed >= 4.5,
+            "inactive live tabs must reach AA: {fixed:.2}:1"
+        );
+        // The dark scheme keeps the #1f1f21 track, where --muted stays well above AA.
+        assert!(contrast_ratio("#a1a1a6", "#1f1f21") >= 4.5);
     }
 
     /// The empty canvas already carries a "New terminal" action. The toolbar copy must yield to it
