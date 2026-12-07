@@ -103,6 +103,7 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   .term-new, .term-serial-fields { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); }
   .term-field { display: grid; gap: var(--sp-1); width: 8rem; max-width: 100%; }
   .term-field label { color: var(--muted); font-size: var(--fs-base); }
+  .term-attach-label { align-self: center; color: var(--muted); font-size: var(--fs-base); }
   .term-close { margin-left: auto; }
   /* The terminal sizes itself from the box this pane offers it, so that box must be the
      content area: a border-box height hides this pane's own padding and border from the
@@ -1620,7 +1621,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
             div class="term-controls final-term-tools" {
                 div class="term-new" role="group" aria-label="New terminal session" {
                     button id="term-pty" class="btn-secondary" type="button" { "New terminal" }
-                    label class="sr-only" for="term-attach-select" { "Choose a live session" }
+                    label class="term-attach-label" for="term-attach-select" { "Choose a live session" }
                     select id="term-attach-select" disabled[facts.sessions.is_empty()] aria-describedby="term-attach-reason" {
                         @if facts.sessions.is_empty() {
                             option value="" { "No live session" }
@@ -5046,6 +5047,24 @@ mod final_view_tests {
         assert!(
             FINAL_P1.contains(".p2-reason") && FINAL_P1.contains("clip:rect(0,0,0,0)"),
             "the reason is available to assistive tech without moving the layout"
+        );
+    }
+
+    /// The attach select is in the Live view an operator meets by default, so its label must
+    /// be visible text: an sr-only hint names the control for assistive tech but gives a sighted
+    /// user nothing to associate with the select (the a11y gate fails it as `input-label`).
+    #[test]
+    fn p2_attach_select_has_a_visible_label() {
+        let html = page_with_view(&facts(), None, Some("live"), "test-boot").into_string();
+        assert!(
+            html.contains(
+                r#"<label class="term-attach-label" for="term-attach-select">Choose a live session</label>"#
+            ),
+            "the attach select needs a visible label: {html}"
+        );
+        assert!(
+            !html.contains(r#"<label class="sr-only" for="term-attach-select">"#),
+            "the attach select's label must not be for assistive technology only"
         );
     }
 
