@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use std::convert::Infallible;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -123,6 +124,9 @@ pub struct Page {
     page: &'static str,
     /// The brand mark, served at `/favicon.ico` and `/assets/icon.png`.
     icon: &'static [u8],
+    /// An operator-supplied directory to read the page from at request time. `None` serves the
+    /// embedded build above, so a bare binary behaves exactly as before.
+    page_dir: Option<PathBuf>,
 }
 
 impl Page {
@@ -137,7 +141,31 @@ impl Page {
             source,
             page: stamped_page(),
             icon: assets::ICON,
+            page_dir: None,
         }
+    }
+
+    /// Serve the page from `dir` (an `index.html` inside it) instead of the embedded copy.
+    ///
+    /// A configured but unreadable directory is an error at request time, never a silent fallback
+    /// to the embedded page: the operator asked for that page and must learn it is not there.
+    pub fn with_page_dir(mut self, dir: Option<PathBuf>) -> Page {
+        self.page_dir = dir;
+        self
+    }
+
+    /// The page bytes for this request: the embedded build, or the directory's `index.html`
+    /// stamped with the same version and ops mode the embedded page carries.
+    pub fn page_html(&self) -> std::io::Result<String> {
+        let Some(dir) = &self.page_dir else {
+            return Ok(self.page.to_owned());
+        };
+        let raw = std::fs::read_to_string(dir.join("index.html"))?;
+        let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
+        let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
+        Ok(raw
+            .replace("__CONSOLE_VERSION__", version)
+            .replace("__OPS_STREAM__", ops_mode))
     }
 }
 
@@ -171,14 +199,26 @@ async fn root(State(page): State<Arc<Page>>, uri: Uri) -> Response {
     if login_code {
         Redirect::to(&format!("/next?{}", uri.query().unwrap_or_default())).into_response()
     } else {
-        Html(page.page).into_response()
+        match page.page_html() {
+            Ok(html) => Html(html).into_response(),
+            Err(error) => {
+                eprintln!("console page unreadable: {error}");
+                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "the console page is unreadable").into_response()
+            }
+        }
     }
 }
 
 /// `GET /app`: the React console page, one embedded file. It carries no data of its own; the page
 /// authenticates with the console's own session and calls the JSON routes that already exist.
-async fn react_page(State(page): State<Arc<Page>>) -> Html<&'static str> {
-    Html(page.page)
+async fn react_page(State(page): State<Arc<Page>>) -> Response {
+    match page.page_html() {
+        Ok(html) => Html(html).into_response(),
+        Err(error) => {
+            eprintln!("console page unreadable: {error}");
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "the console page is unreadable").into_response()
+        }
+    }
 }
 
 /// `GET /favicon.ico`: the brand mark, as PNG, at the path a browser asks for on its own.
@@ -537,6 +577,30 @@ mod tests {
     /// proves the names of the control role's state never enter it: no signing key, no operator
     /// credential, no session list, no permanent-token store, no device channel and no proxy trust.
     /// The needles are assembled from fragments so this test does not itself mention them.
+    #[test]
+    fn a_page_from_a_directory_is_served_from_disk_not_the_embedded_copy() {
+        let dir = std::env::temp_dir().join(format!("console-page-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("index.html"),
+            "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\">FROM-DISK",
+        )
+        .expect("write page");
+        let page = Page::new(Arc::new(TestSource::empty()), "", "")
+            .with_page_dir(Some(dir.clone()));
+        let html = page.page_html().expect("a readable page");
+        assert!(html.contains("FROM-DISK"), "the directory's page wins");
+        assert!(!html.contains("__CONSOLE_VERSION__"), "the disk page is stamped too");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_configured_directory_that_is_missing_is_an_error_not_an_empty_page() {
+        let page = Page::new(Arc::new(TestSource::empty()), "", "")
+            .with_page_dir(Some("/nonexistent/console-page-dir".into()));
+        assert!(page.page_html().is_err());
+    }
+
     #[test]
     fn the_page_holds_nothing_secret() {
         let source = include_str!("lib.rs");
