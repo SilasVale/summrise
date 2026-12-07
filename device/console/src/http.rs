@@ -5121,7 +5121,7 @@ async fn proxy_reply(
     device_id: &str,
     auth: &RequestAuth<'_>,
     identity: CallIdentity<'_>,
-    request: Value,
+    mut request: Value,
     invalid_params_status: StatusCode,
     filter: Option<&[String]>,
 ) -> Result<Reply, Box<Response>> {
@@ -5133,6 +5133,10 @@ async fn proxy_reply(
     let trace = app.channels.mint_trace();
     let started = Instant::now();
     let request_id = request.get("id").cloned().unwrap_or(Value::Null);
+    // A stable alias (`runs_exec`) is the same device tool as its dotted name (`runs.exec`).
+    // Rewrite it before the permission check, so a grant that names the device tool covers it and
+    // the device is asked for a name it declares. An exact name is never rewritten.
+    crate::mcp::resolve_tool_alias(&mut request, auth.tools());
     let tool = match requested_tool(&request) {
         Ok(tool) => tool.map(str::to_owned),
         Err(()) => {
@@ -6273,6 +6277,10 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                 Ok(Reply::Result(mut result)) => {
                     let devices = aggregate_devices(&app, &allowed);
                     crate::mcp::add_device_argument(&mut result, &devices);
+                    // The aggregate surface is the one a harness registers as one server: give
+                    // every dotted tool a stable alias beside its device name. The per-device
+                    // route keeps its list exactly as the device sent it.
+                    crate::mcp::add_tool_aliases(&mut result);
                     (StatusCode::OK, Json(result)).into_response()
                 }
                 Ok(Reply::Error(error)) => (StatusCode::OK, Json(error)).into_response(),

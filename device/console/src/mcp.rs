@@ -392,6 +392,99 @@ pub(crate) fn filter_tools(response: &mut Value, allowed: &[String]) {
     });
 }
 
+/// The stable model-facing alias of a device tool name: every dot flattened to an underscore.
+///
+/// A harness normalizes an MCP tool name to its function-name contract and appends a hash whenever
+/// the normalization changed something (`runs.exec` -> `runs_exec_<12 hex>`). The flattened name is
+/// already legal, so it registers verbatim (`runs_exec`) and can be read back beside error text
+/// that still names the device's `runs.exec`. `None` when the name needs no alias.
+pub(crate) fn stable_alias(name: &str) -> Option<String> {
+    let alias = name.replace('.', "_");
+    (alias != name).then_some(alias)
+}
+
+/// Advertise the stable alias beside every tool whose device name a harness would hash.
+///
+/// The device's own entry is left exactly as it was: an existing client keeps the name it already
+/// calls, and the alias is an addition, never a rename. An alias that would collide with a real
+/// tool name (or with another alias) is skipped: a duplicate public name makes the whole server
+/// fail to register, which is worse than a hashed name. A response without `result.tools` is left
+/// alone.
+pub(crate) fn add_tool_aliases(response: &mut Value) {
+    let Some(tools) = response
+        .get_mut("result")
+        .and_then(|result| result.get_mut("tools"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut taken: Vec<String> = tools
+        .iter()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let mut aliases = Vec::new();
+    for tool in tools.iter() {
+        let Some(name) = tool.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(alias) = stable_alias(name) else {
+            continue;
+        };
+        if taken.contains(&alias) {
+            continue;
+        }
+        let Some(mut entry) = tool.as_object().cloned() else {
+            continue;
+        };
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        entry.insert("name".to_owned(), json!(alias));
+        entry.insert(
+            "description".to_owned(),
+            json!(
+                format!("Stable alias of `{name}`: the same tool and arguments. {description}")
+                    .trim_end()
+            ),
+        );
+        taken.push(alias);
+        aliases.push(Value::Object(entry));
+    }
+    tools.extend(aliases);
+}
+
+/// Rewrite a `tools/call` that names a stable alias to the device tool it aliases.
+///
+/// Only a name the credential does not permit is considered: an exact (or wildcard) permission
+/// always wins, so a real tool whose name happens to look flattened is never redirected. A match
+/// must be unique in the credential's list; an ambiguous alias is left as it was and refused by the
+/// ordinary permission check rather than guessed. Returns the device name the request was rewritten
+/// to, if any.
+pub(crate) fn resolve_tool_alias(request: &mut Value, allowed: &[String]) -> Option<String> {
+    if request.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let name = request
+        .get("params")
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)?;
+    if name.is_empty() || summrise_core::auth::permits(allowed, name) {
+        return None;
+    }
+    let mut matches = allowed
+        .iter()
+        .filter(|tool| stable_alias(tool).as_deref() == Some(name));
+    let canonical = matches.next()?.clone();
+    if matches.next().is_some() {
+        return None;
+    }
+    let params = request.get_mut("params")?.as_object_mut()?;
+    params.insert("name".to_owned(), json!(canonical));
+    Some(canonical)
+}
+
 /// Whether a tool names a device the caller's workspace does not own.
 ///
 /// A tool is bound when it carries an explicit `workspace`/`owner` marker beside a `device` value —
@@ -945,6 +1038,110 @@ mod tests {
             names,
             vec!["terminal.list", "files.exec", "txn.begin"],
             "only tools bound to this workspace (or to no specific device) survive"
+        );
+    }
+
+    #[test]
+    fn a_dotted_tool_is_listed_beside_its_stable_alias() {
+        let legacy = json!({
+            "name": "runs.exec",
+            "description": "Run a command.",
+            "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}}
+        });
+        let mut result = json!({"result": {"tools": [legacy.clone(), {"name": "files.read"}]}});
+        add_tool_aliases(&mut result);
+        let tools = result["result"]["tools"].as_array().expect("tools");
+        assert_eq!(
+            tools.len(),
+            4,
+            "one alias per dotted tool, the originals kept"
+        );
+        assert_eq!(
+            tools[0], legacy,
+            "the existing entry is byte-for-byte unchanged"
+        );
+        assert_eq!(tools[2]["name"], json!("runs_exec"));
+        assert_eq!(
+            tools[2]["inputSchema"], legacy["inputSchema"],
+            "the alias carries the same schema"
+        );
+        assert!(tools[2]["description"]
+            .as_str()
+            .expect("a description")
+            .starts_with("Stable alias of `runs.exec`"));
+    }
+
+    #[test]
+    fn an_alias_that_would_collide_is_skipped() {
+        let mut result = json!({"result": {"tools": [{"name": "a.b"}, {"name": "a_b"}]}});
+        add_tool_aliases(&mut result);
+        let names = result["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("a name"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec!["a.b", "a_b"],
+            "a duplicate public name is never minted"
+        );
+    }
+
+    #[test]
+    fn only_a_dotted_name_gets_an_alias() {
+        let mut dotted = json!({"result": {"tools": [{"name": "txn.begin"}]}});
+        add_tool_aliases(&mut dotted);
+        assert_eq!(
+            dotted["result"]["tools"].as_array().expect("tools").len(),
+            2
+        );
+        let mut flat = json!({"result": {"tools": [{"name": "txn_begin"}]}});
+        add_tool_aliases(&mut flat);
+        assert_eq!(flat["result"]["tools"].as_array().expect("tools").len(), 1);
+    }
+
+    #[test]
+    fn a_permitted_alias_is_rewritten_to_the_device_tool() {
+        let mut request = json!({"method": "tools/call", "params": {"name": "runs_exec"}});
+        let allowed = vec!["runs.exec".to_owned()];
+        assert_eq!(
+            resolve_tool_alias(&mut request, &allowed),
+            Some("runs.exec".to_owned())
+        );
+        assert_eq!(request["params"]["name"], json!("runs.exec"));
+    }
+
+    #[test]
+    fn an_exact_tool_name_is_never_rewritten() {
+        // `system_net_test` is itself a real tool name; the exact permission wins over the
+        // flattened reading of `system.net_test`.
+        let mut request = json!({"method": "tools/call", "params": {"name": "system_net_test"}});
+        let allowed = vec!["system.net_test".to_owned(), "system_net_test".to_owned()];
+        assert_eq!(resolve_tool_alias(&mut request, &allowed), None);
+        assert_eq!(request["params"]["name"], json!("system_net_test"));
+    }
+
+    #[test]
+    fn an_ambiguous_alias_is_left_for_the_permission_check() {
+        let mut request = json!({"method": "tools/call", "params": {"name": "a_b_c"}});
+        let allowed = vec!["a.b_c".to_owned(), "a.b.c".to_owned()];
+        assert_eq!(resolve_tool_alias(&mut request, &allowed), None);
+        assert_eq!(request["params"]["name"], json!("a_b_c"));
+    }
+
+    #[test]
+    fn an_unknown_name_and_a_non_call_are_left_alone() {
+        let mut unknown = json!({"method": "tools/call", "params": {"name": "nope"}});
+        assert_eq!(
+            resolve_tool_alias(&mut unknown, &["runs.exec".to_owned()]),
+            None
+        );
+        assert_eq!(unknown["params"]["name"], json!("nope"));
+        let mut list = json!({"method": "tools/list"});
+        assert_eq!(
+            resolve_tool_alias(&mut list, &["runs.exec".to_owned()]),
+            None
         );
     }
 }
