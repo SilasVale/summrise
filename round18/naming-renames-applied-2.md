@@ -34,6 +34,13 @@ device state", `panel-workspace.js:231` "No operations recorded in Machine work.
 
 ## PR / merge
 
-- PR #187 https://github.com/SilasVale/summrise/pull/187 - opened 2026-12-07T19:4xZ.
-- CI: awaiting checks (GitHub Actions partial outage reported by the lead). Not merged without
-  green checks. Final merge sha is reported in the lane's answer to the lead.
+- PR #187 https://github.com/SilasVale/summrise/pull/187 - opened 2026-12-07T19:47Z.
+- CI run 47904750784: landing PASS, macOS smoke PASS, console web FAIL, device core and Windows
+  lifecycle still running at the time this lane stopped.
+- The console web failure is the browser gate's rendered UI matrix (4 measurements:
+  `activity-evidence` labels "Outcome/Status/Input/Call context/Tool/Token" contrast
+  4.410 < 4.5 minimum). It is **pre-existing on main**, not caused by this copy change: the latest
+  main run at the same base `9b9e6f56` has console web, device core and landing all red too.
+- **Not merged** - the rule is merge only when checks are green, and main itself is red at the
+  base commit (plus GitHub Actions is in a partial outage per githubstatus.com, Actions
+  `major_outage`). This lane's change is copy-only and touches no console web source.
