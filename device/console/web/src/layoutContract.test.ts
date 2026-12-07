@@ -1,4 +1,4 @@
-// A3 light source and semantic contracts. Values come from the accepted design.
+// S5 light source and semantic contracts. Values come from the accepted design.
 // Exact selector/condition reads do not simulate browser specificity, layout or paint.
 // Rendered geometry, actual painted AA and platform behavior have separate gates.
 import { describe, expect, it } from "vitest";
@@ -22,12 +22,9 @@ const readRepo = (name: string) => readFileSync(path.join(repo, name), "utf8");
 const readSource = (name: string) => readFileSync(path.join(here, name), "utf8");
 const css = () => readSource("app.css");
 const tokens = () => readSource("tokens.css");
-const overlay = () => readSource("s5-tokens.css");
-/** The palette a page actually computes: the generated sheet, then the S5 overlay in source order. */
-const effectiveTokens = () => `${tokens()}\n${overlay()}`;
 
 type Contract = {
-  version: "A3-light";
+  version: "S5-light";
   ground: { light: string; surface: string; dark: null; decorativeGradients: boolean };
   palette: { ink: string; muted: string; faint: string; accent: string; danger: string;
     semantic: string[]; accentFamily: { hover: string; onSoft: string; washValue: string };
@@ -349,9 +346,9 @@ function deviceDom(hidden = false): HTMLElement {
 }
 const localStyles = ["styles/fleet-overview.css", "styles/activity.css", "styles/records.css", "styles/workspaces.css", "styles/tools-machine.css"];
 
-describe("A3 light layout contract", () => {
-  it("records the independent A3 hierarchy and its audit-consumer field", () => {
-    expect(contract).toMatchObject({ version: "A3-light", page: { max: 1440, pad: 32, phonePad: 16 },
+describe("S5 light layout contract", () => {
+  it("records the independent S5 hierarchy and its audit-consumer field", () => {
+    expect(contract).toMatchObject({ version: "S5-light", page: { max: 1440, pad: 32, phonePad: 16 },
       title: { size: 28, line: 36, weight: 650 }, section: { h2: { size: 18, line: 26, weight: 600 } },
       metric: { size: 32, line: 40, weight: 650 }, space: { controlH: 32, target: 32, targetTouch: 40 },
       head: { maxHeadsPerPage: 1, pageLevel: 1, toolLevel: 2 },
@@ -446,13 +443,13 @@ describe("A3 light layout contract", () => {
     expect(() => resolveRole(':root { --a: var(--b); --b: var(--a); }', "a")).toThrow("Cyclic role");
   });
 
-  // D9: the S5 overlay re-declares the public palette after tokens.css, so the guard above
-  // measured a palette the page does not paint. The merged read applies the overlay last.
-  it("checks the S5 overlay palette with the same contrast pairs", () => {
-    const source = effectiveTokens();
-    // The merge really follows the overlay, not the generated sheet it overrides.
-    expect(declared(source, "radius")).toBe(declared(overlay(), "radius"));
-    expect(rgbRole(source, "ink")).toEqual(rgbRole(overlay(), "ink"));
+  // D9/S5: the S5 palette used to live in an overlay after tokens.css, so the guard above
+  // measured a palette the page did not paint. It is promoted into :root now; the merged read
+  // is the generated sheet itself, and the same pairs are measured on it.
+  it("checks the promoted S5 palette with the same contrast pairs", () => {
+    const source = tokens();
+    expect(tokenPx(source, "radius")).toBe(20);
+    expect(rgbRole(source, "ink")).toEqual([29, 29, 31]);
     for (const [ink, surface] of textPairs())
       expect(contrast(rgbRole(source, ink), rgbRole(source, surface)), `S5 ${ink} on ${surface}`).toBeGreaterThanOrEqual(contract.accessibility.textContrast);
     for (const [ink, surface] of controlPairs())
@@ -685,9 +682,9 @@ describe("A3 light layout contract", () => {
   it("retains named radius and neutral separator/control-boundary roles", () => {
     for (const [role, wanted] of [["radius", contract.radius.page.card], ["radius-sm", contract.radius.page.row], ["radius-sm2", contract.radius.page.control], ["radius-xs", contract.radius.page.mark], ["radius-lg", contract.radius.overlay.sheet], ["radius-pill", contract.radius.pill]] as const)
       expect(tokenPx(tokens(), role), role).toBe(wanted);
-    expect(declared(tokens(), "line")).toBe(contract.hairline.line);
-    expect(declared(tokens(), "line-strong")).toBe(contract.hairline.strong);
-    expect(declared(tokens(), "line-soft")).toBe(contract.hairline.soft);
+    expect(resolveRole(tokens(), "line")).toBe(contract.hairline.line);
+    expect(resolveRole(tokens(), "line-strong")).toBe(contract.hairline.strong);
+    expect(resolveRole(tokens(), "line-soft")).toBe(contract.hairline.soft);
     expect(valueFor(css(), "button", "border")).toBe("1px solid var(--line-strong)");
     expect(valueFor(css(), ".card", "border")).toBe("1px solid var(--line)");
   });
@@ -707,14 +704,14 @@ describe("A3 light layout contract", () => {
     // s5-visual-gap-audit-round14 R1: console --shadow had the two ambient layers but not the
     // inset white top highlight the panel already paints. The audit id is kept in the test so a
     // future token edit cannot silently drop the layer again.
-    const overlay = readSource("s5-tokens.css");
-    const shadow = declared(overlay, "shadow");
+    expect(declared(tokens(), "shadow")).toBe("var(--s5-card-shadow)");
+    const shadow = declared(tokens(), "s5-shadow");
     expect(shadow).toContain("0 8px 30px rgba(17,17,26,.06)");
     expect(shadow).toContain("0 2px 8px rgba(17,17,26,.04)");
-    expect(shadow).toContain("inset 0 1px 0 rgba(255,255,255,.9)");
+    expect(declared(tokens(), "s5-inner-highlight")).toBe("inset 0 1px 0 rgba(255,255,255,.9)");
     expect(valueFor(css(), ".card", "box-shadow")).toBe("var(--shadow)");
     for (const alias of ["shadow-pop", "shadow-2", "elev-2"])
-      expect(declared(overlay, alias)).toBe("var(--shadow)");
+      expect(declared(tokens(), alias)).toBe("var(--shadow)");
   });
 
   it("announces loading, preserves failed-read recovery and does not call an unread fleet empty", () => {
@@ -777,7 +774,8 @@ describe("M0 Ops workspace layout additions", () => {
     // o1-s5-audit D1: the ops cards painted --radius-lg (16px) while the S5 overlay moves
     // --radius to 20px. They consume the canonical --radius, not a private alias: the Rust
     // token gate (console/tests/tokens.rs) accepts only the six scale radius tokens.
-    expect(declared(readSource("s5-tokens.css"), "radius")).toBe("20px");
+    expect(declared(tokens(), "radius")).toBe("var(--s5-r-card)");
+    expect(tokenPx(tokens(), "radius")).toBe(20);
     for (const selector of [".ops-card", ".ops-empty", ".ops-artifacts", ".ops-unwired"])
       expect(valueFor(css(), selector, "border-radius"), selector).toBe("var(--radius)");
   });
