@@ -2184,7 +2184,7 @@ describe("ActivityTimeline's machine rows", () => {
       entry.textContent?.includes("screen.capture ran on Alpha")
     );
     expect(row).toBeTruthy();
-    expect(row?.querySelector(".timeline-door")).toHaveTextContent("panel");
+    expect(row?.querySelector(".timeline-door")).toHaveTextContent("arrived through the machine's panel");
     // The console's own row keeps its word: a door is not a second caller column.
     const consoleRow = [...document.querySelectorAll(".timeline-row")].find((entry) =>
       entry.textContent?.includes("files.read ran on Alpha")

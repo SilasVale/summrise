@@ -1317,7 +1317,7 @@ async function selectConnectionSection(scope, label) {
   if (!id || await tab.getAttribute('aria-selected') !== 'true') throw new Error(`${label}: no selected owned connection panel`);
   const panel = scope.locator(`[role="tabpanel"][id=${JSON.stringify(id)}]`);
   await panel.waitFor({ state: 'visible', timeout: 10_000 });
-  if (label === 'Clients') {
+  if (label === 'Clients and tokens') {
     const client = panel.getByRole('tablist', { name: 'Client', exact: true }).getByRole('tab', { selected: true });
     const clientId = await client.getAttribute('aria-controls');
     if (!clientId) throw new Error('Selected connection client has no owned panel');
@@ -8320,7 +8320,7 @@ try {
     await page.goto(base + '/#access', { waitUntil: 'domcontentloaded' });
     const access = page.locator('.access-page');
     await access.getByRole('heading', { name: 'Access', level: 1, exact: true }).waitFor({ timeout: 10_000 });
-    await selectConnectionSection(access, 'Tokens');
+    await selectConnectionSection(access, 'Clients and tokens');
     await access.getByRole('button', { name: 'New token', exact: true }).click();
     await access.getByLabel('Name', { exact: true }).fill('a3-page-draft');
     await access.getByLabel('Expires', { exact: true }).selectOption(String(30 * 86400));
@@ -8357,7 +8357,7 @@ try {
     await quickTokens.waitFor({ state: 'detached', timeout: 5_000 });
     if (await page.locator('body').innerText().then((text) => text.includes(once))) throw new Error('Closing quick Tokens did not forget its one-time value');
     await clickWorkspace('Machines'); await clickWorkspace('Access');
-    await selectConnectionSection(page.locator('.access-page'), 'Tokens');
+    await selectConnectionSection(page.locator('.access-page'), 'Clients and tokens');
     if (await page.locator('.created-token').count() || (await page.locator('body').innerText()).includes(once)) throw new Error('Reopening Access restored a dismissed one-time value');
     const mintedRow = page.locator('.access-page .token-row').filter({ hasText: 'a3-quick-scope' });
     await mintedRow.locator('.token-disclosure').click();
