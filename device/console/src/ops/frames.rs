@@ -46,13 +46,23 @@ use super::{is_ops_path, not_implemented, OpsMode, Viewer};
 /// Mirror of the device's encoded-frame ceiling. Both sides enforce it; the relay never trusts a
 /// sender to have applied its own bound.
 pub(crate) const ENCODED_FRAME_CEILING_BYTES: usize = 2 * 1024 * 1024;
+/// A frame's `data` is base64 of the encoded bytes, so the largest legal string is 4/3 the ceiling,
+/// rounded up. Bounding the string (not only the reported `bytes`) is what makes the budget real: a
+/// sender that under-reports `bytes` must not be able to put an unbounded payload in the hub.
+pub(crate) const FRAME_DATA_CEILING_BYTES: usize = ENCODED_FRAME_CEILING_BYTES.div_ceil(3) * 4;
+/// Room for the frame envelope (ids, geometry, codec, transport, label) around `data`.
+const FRAME_ENVELOPE_HEADROOM_BYTES: usize = 64 * 1024;
+/// The largest message the hub may ever hold. `gap` and `empty_state` are relayed without
+/// `normalize`, so the upstream text itself is checked against this before it is parsed.
+pub(crate) const MESSAGE_CEILING_BYTES: usize =
+    FRAME_DATA_CEILING_BYTES + FRAME_ENVELOPE_HEADROOM_BYTES;
 /// One feed's frame queue budget. A slow viewer lags only its own receiver; the feed keeps
 /// publishing to the others.
 pub(crate) const FEED_BYTE_BUDGET: usize = 16 * 1024 * 1024;
 /// One feed's queue, sized by bytes rather than messages: the worst case is bounded at compile
-/// time, and a full ring drops the oldest message for a slow receiver (`relay_lag`), never for the
-/// feed.
-pub(crate) const FEED_QUEUE_SLOTS: usize = FEED_BYTE_BUDGET / ENCODED_FRAME_CEILING_BYTES;
+/// time from the largest admitted message, and a full ring drops the oldest message for a slow
+/// receiver (`relay_lag`), never for the feed.
+pub(crate) const FEED_QUEUE_SLOTS: usize = FEED_BYTE_BUDGET / MESSAGE_CEILING_BYTES;
 /// At most this many device screencasts (one feed each) are relayed at once.
 pub(crate) const MAX_FEEDS: usize = 4;
 /// At most this many viewers share one feed.
@@ -68,9 +78,9 @@ const TARGET_LIST_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_TARGETS_LISTED: usize = 64;
 /// Retry backoff for a dropped device stream: 1, 2, 4, 8, 16, 30 s, then 30 s.
 const RETRY_DELAYS_MS: [u64; 6] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
-// Raising a limit must not silently raise the worst-case memory (4 feeds x 8 slots x 2 MiB).
-const _: () =
-    assert!(MAX_FEEDS * FEED_QUEUE_SLOTS * ENCODED_FRAME_CEILING_BYTES <= 64 * 1024 * 1024);
+// A slot must hold one message, and raising a limit must not silently raise the worst-case memory.
+const _: () = assert!(FEED_QUEUE_SLOTS >= 1);
+const _: () = assert!(MAX_FEEDS * FEED_QUEUE_SLOTS * MESSAGE_CEILING_BYTES <= 64 * 1024 * 1024);
 /// One pending keyframe per feed is the whole policy: a second request while one is pending is
 /// coalesced onto it, because the pending keyframe already satisfies it.
 const UPSTREAM_CONTROL_SLOTS: usize = 1;
@@ -705,10 +715,13 @@ pub(crate) fn normalize(message: &Value) -> Result<Value, FrameRejection> {
     if bytes > ENCODED_FRAME_CEILING_BYTES {
         return Err(FrameRejection::Overrun { bytes });
     }
-    frame
+    let data = frame
         .get("data")
         .and_then(Value::as_str)
         .ok_or(FrameRejection::Malformed("data"))?;
+    if data.len() > FRAME_DATA_CEILING_BYTES {
+        return Err(FrameRejection::Overrun { bytes: data.len() });
+    }
     message
         .get("transport")
         .and_then(Value::as_str)
@@ -1104,6 +1117,15 @@ pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
         .into_response()
 }
 
+/// Parse one upstream message under the hub's per-message ceiling. `gap` and `empty_state` are
+/// relayed without `normalize`, so the bound is on the raw text, before classification.
+fn bounded_upstream(text: &str) -> Result<Value, FrameRejection> {
+    if text.len() > MESSAGE_CEILING_BYTES {
+        return Err(FrameRejection::Overrun { bytes: text.len() });
+    }
+    serde_json::from_str(text).map_err(|_| FrameRejection::Malformed("json"))
+}
+
 /// Dial the device frame stream and publish every valid v1 message to `hub`. Bounded by the hub's
 /// byte-sized channel; a slow viewer gets `relay_lag` rather than stalling this loop (backend §6).
 pub(crate) async fn device_feed(
@@ -1166,9 +1188,12 @@ pub(crate) async fn device_feed(
                     Ok(_) => continue,
                     Err(_) => break,
                 };
-                let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
-                    publish(malformed_gap(&FrameRejection::Malformed("json")));
-                    continue;
+                let value = match bounded_upstream(text.as_str()) {
+                    Ok(value) => value,
+                    Err(rejection) => {
+                        publish(malformed_gap(&rejection));
+                        continue;
+                    }
                 };
                 match classify(&value) {
                     // A control echo is not a frame. Dropping it here is the malformed-gap fix.
@@ -1358,9 +1383,9 @@ pub(crate) async fn serve_viewer_socket(
         }
     };
     let viewer_id = viewer.id.clone();
-    let bound_target = subscription.as_ref().map(|s| s.feed().target().to_owned());
-    let generation = subscription.as_ref().map(FeedSubscription::generation);
-    let feed = subscription.as_ref().map(|s| s.feed().clone());
+    let mut bound_target = subscription.as_ref().map(|s| s.feed().target().to_owned());
+    let mut generation = subscription.as_ref().map(FeedSubscription::generation);
+    let mut feed = subscription.as_ref().map(|s| s.feed().clone());
     let hello = json!({
         "hello": {
             "route": FRAMES_PATH,
@@ -1434,8 +1459,8 @@ pub(crate) async fn serve_viewer_socket(
                     }
                     // The ack reports what actually happened: a keyframe is only applied if the
                     // feed queued it (never a hub publish - that made the relay read its own ack
-                    // as a malformed device frame), and a target moves only when the request
-                    // names the bound target - in-band switching is Stage B6.
+                    // as a malformed device frame), and a target moves only when the connection
+                    // really rebinds.
                     let ack = match control {
                         Control::Pause(value) => {
                             paused = value;
@@ -1467,33 +1492,65 @@ pub(crate) async fn serve_viewer_socket(
                                 "reason": "unbound",
                             }),
                         },
-                        Control::Target(target) => match (&feed, &bound_target) {
-                            (Some(feed), Some(bound)) if !target.is_empty() && target == *bound => {
+                        Control::Target(target) => {
+                            // In-band switch: the connection's binding moves; the old feed stays
+                            // for its other viewers. Takeover was checked above. A viewer-chosen
+                            // target must be on the device's list before it dials; a fixed
+                            // upstream is configuration, not a choice.
+                            if target.is_empty() {
+                                json!({
+                                    "control": "target",
+                                    "applied": false,
+                                    "reason": "target_invalid",
+                                })
+                            } else if bound_target.as_deref() == Some(target.as_str()) {
                                 json!({
                                     "control": "target",
                                     "applied": true,
-                                    "target": feed.target(),
+                                    "target": target,
                                     "gen": generation,
                                 })
-                            }
-                            (Some(_), Some(_)) if registry.settings().target().is_some() => {
+                            } else if registry.settings().target().is_some() {
                                 json!({
                                     "control": "target",
                                     "applied": false,
                                     "reason": "target_fixed",
                                 })
+                            } else {
+                                match registry.bind_allowed(&target).await {
+                                    Err(refusal) => json!({
+                                        "control": "target",
+                                        "applied": false,
+                                        "reason": refusal.code(),
+                                    }),
+                                    Ok(()) => match registry.subscribe(&target, &signing) {
+                                        Ok(next) => {
+                                            let next_gen = next.generation();
+                                            // Replace in this same iteration: recv_next reads the
+                                            // new receiver from the next one, so no frame of the
+                                            // old target can arrive after this ack.
+                                            drop(subscription.replace(next));
+                                            feed = subscription
+                                                .as_ref()
+                                                .map(|subscription| subscription.feed().clone());
+                                            bound_target = Some(target.clone());
+                                            generation = Some(next_gen);
+                                            json!({
+                                                "control": "target",
+                                                "applied": true,
+                                                "target": target,
+                                                "gen": next_gen,
+                                            })
+                                        }
+                                        Err(error) => json!({
+                                            "control": "target",
+                                            "applied": false,
+                                            "reason": error.code(),
+                                        }),
+                                    },
+                                }
                             }
-                            (Some(_), Some(_)) => json!({
-                                "control": "target",
-                                "applied": false,
-                                "reason": "switch_not_available",
-                            }),
-                            _ => json!({
-                                "control": "target",
-                                "applied": false,
-                                "reason": "unbound",
-                            }),
-                        },
+                        }
                     };
                     if socket.send(Message::Text(ack.to_string())).await.is_err() {
                         break;
@@ -1591,6 +1648,30 @@ mod tests {
         let mut edge = message();
         edge["frame"]["bytes"] = json!(ENCODED_FRAME_CEILING_BYTES);
         assert!(normalize(&edge).is_ok());
+    }
+
+    #[test]
+    fn a_message_is_bounded_by_its_wire_size_not_its_reported_byte_count() {
+        let mut frame = message();
+        // The payload string is bounded on its own: a sender that reports one byte must not be
+        // able to park an unbounded base64 string in the hub.
+        frame["frame"]["data"] = json!("A".repeat(FRAME_DATA_CEILING_BYTES + 1));
+        frame["frame"]["bytes"] = json!(1u64);
+        assert!(matches!(
+            normalize(&frame),
+            Err(FrameRejection::Overrun { .. })
+        ));
+        // The largest legal payload plus its envelope fits one queue slot, and the worst case is
+        // asserted from the message size, not from the decoded frame size.
+        frame["frame"]["data"] = json!("A".repeat(FRAME_DATA_CEILING_BYTES));
+        assert!(normalize(&frame).is_ok());
+        assert!(
+            serde_json::to_string(&frame).expect("a frame").len() <= MESSAGE_CEILING_BYTES,
+            "the envelope headroom covers the worst-case frame"
+        );
+        // Non-frame messages (`gap`, `empty_state`) are bounded before they are parsed.
+        assert!(bounded_upstream(&"x".repeat(MESSAGE_CEILING_BYTES + 1)).is_err());
+        assert!(bounded_upstream(&message().to_string()).is_ok());
     }
 
     #[test]
@@ -2157,6 +2238,17 @@ mod tests {
         serde_json::from_str(message.into_text().unwrap().as_str()).unwrap()
     }
 
+    async fn next_json_within(
+        client: &mut ViewerClient,
+        window: std::time::Duration,
+    ) -> Option<Value> {
+        let message = tokio::time::timeout(window, client.next())
+            .await
+            .ok()??
+            .ok()?;
+        serde_json::from_str(message.into_text().unwrap().as_str()).ok()
+    }
+
     #[tokio::test]
     async fn keyframe_requests_coalesce_and_report_a_closed_feed() {
         let (hub, _) = broadcast::channel(FEED_QUEUE_SLOTS);
@@ -2276,6 +2368,136 @@ mod tests {
                 viewers: 1
             }
         );
+        drop(client);
+        viewer_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
+    async fn in_band_target_switch_needs_takeover_and_moves_the_subscription() {
+        let frames = vec![
+            device_frame(0, "a"),
+            device_frame(1, "b"),
+            device_frame(2, "c"),
+        ];
+        let (port, witness, device_server) =
+            mock_device_with_targets(frames, vec!["t1".to_owned(), "t2".to_owned()]).await;
+        let registry = registry_for(port);
+        let operator = Viewer {
+            id: "operator".to_owned(),
+            grants: vec![Viewer::VIEW.to_owned(), Viewer::TAKEOVER.to_owned()],
+        };
+        let (mut client, viewer_server) = viewer_client(
+            registry.clone(),
+            operator,
+            FrameParams {
+                target: Some("t1".to_owned()),
+                ..FrameParams::default()
+            },
+        )
+        .await;
+        let hello = next_json(&mut client).await;
+        let first_gen = hello["hello"]["gen"].as_u64().expect("a generation");
+        assert_eq!(hello["hello"]["target"], "t1");
+
+        // A viewer without the takeover grant is refused and keeps the old binding.
+        let (mut plain, plain_server) = viewer_client(
+            registry.clone(),
+            Viewer::default(),
+            FrameParams {
+                target: Some("t1".to_owned()),
+                ..FrameParams::default()
+            },
+        )
+        .await;
+        assert_eq!(next_json(&mut plain).await["hello"]["target"], "t1");
+        plain
+            .send(UpstreamMessage::Text(json!({ "target": "t2" }).to_string()))
+            .await
+            .expect("the viewer writes a control");
+        let refusal = loop {
+            let message = next_json(&mut plain).await;
+            if message.get("error").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(
+            refusal,
+            json!({ "error": "capability_refused", "required": Viewer::TAKEOVER })
+        );
+        plain
+            .send(UpstreamMessage::Text(
+                json!({ "list_targets": true }).to_string(),
+            ))
+            .await
+            .expect("the viewer writes a control");
+        let listed = loop {
+            let message = next_json(&mut plain).await;
+            if message.get("targets").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(listed["targets"]["current"], "t1");
+        assert_eq!(
+            witness.by_target.lock().unwrap().get("t2"),
+            None,
+            "a refused switch never dials the device"
+        );
+        drop(plain);
+        plain_server.abort();
+        wait_for(
+            || {
+                registry.counts()
+                    == FeedCounts {
+                        feeds: 1,
+                        viewers: 1,
+                    }
+            },
+            "the refused viewer's subscription to drop",
+        )
+        .await;
+
+        client
+            .send(UpstreamMessage::Text(json!({ "target": "t2" }).to_string()))
+            .await
+            .expect("the viewer writes a control");
+        let ack = loop {
+            let message = next_json(&mut client).await;
+            if message.get("control").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(ack["control"], "target");
+        assert_eq!(ack["applied"], true);
+        assert_eq!(ack["target"], "t2");
+        let second_gen = ack["gen"].as_u64().expect("a generation");
+        assert!(second_gen > first_gen, "a switch is a new generation");
+        wait_for(
+            || witness.by_target.lock().unwrap().get("t2") == Some(&1),
+            "the t2 device connection",
+        )
+        .await;
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 1
+            },
+            "the old target's feed is released by the switch"
+        );
+        // Frames after the ack come from the new subscription only: the mock replays a:0, b:1,
+        // c:2 on every connection, so a leaked old receiver would deliver the old remainder too.
+        for expected in ["a:0", "b:1", "c:2"] {
+            let frame = next_json(&mut client).await;
+            assert_eq!(frame["frame"]["frame_id"], expected);
+        }
+        assert!(
+            next_json_within(&mut client, std::time::Duration::from_millis(250))
+                .await
+                .is_none(),
+            "no old-target frame follows the switch ack"
+        );
+
         drop(client);
         viewer_server.abort();
         device_server.abort();
