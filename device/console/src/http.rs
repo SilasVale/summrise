@@ -6027,6 +6027,8 @@ enum DeviceResolution {
     /// A name or id no machine in the fleet has: a typo or a removed machine, not a scope refusal.
     Unknown,
     Ambiguous,
+    /// A service name several in-scope machines registered: the caller must pick one.
+    AmbiguousService(Vec<DeviceRef>),
 }
 
 /// Resolve the `device` argument against the token's allowed ids and the registered names.
@@ -6035,11 +6037,17 @@ enum DeviceResolution {
 /// outside the scope is an out-of-scope request, not a hint; a name shared by two allowed devices is
 /// ambiguous rather than resolved by order. A value that names no machine at all is [`Unknown`]:
 /// the operator needs to check the id, not mint another token.
+///
+/// A value that names no machine may still name a service. `offering` is the in-scope devices that
+/// registered it (computed by the caller from the workspace-scoped directory, so it can never hold
+/// another workspace's device): one is that machine, several are [`AmbiguousService`], none stays
+/// [`Unknown`]. A service never overrides a device id or name - the explicit paths are unchanged.
 fn resolve_aggregate_device(
     allowed: &[String],
     in_scope: &[DeviceRef],
     fleet: &[DeviceRef],
     requested: &str,
+    offering: &[DeviceRef],
 ) -> DeviceResolution {
     if allowed.iter().any(|id| id == requested) {
         return DeviceResolution::Resolved(requested.to_owned());
@@ -6058,7 +6066,11 @@ fn resolve_aggregate_device(
             if exists {
                 DeviceResolution::OutOfScope
             } else {
-                DeviceResolution::Unknown
+                match offering {
+                    [] => DeviceResolution::Unknown,
+                    [only] => DeviceResolution::Resolved(only.id.clone()),
+                    several => DeviceResolution::AmbiguousService(several.to_vec()),
+                }
             }
         }
         _ => DeviceResolution::Ambiguous,
@@ -6352,7 +6364,24 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                 }
             };
             let fleet = fleet_devices(&app);
-            let resolution = resolve_aggregate_device(&allowed, &devices, &fleet, &requested);
+            // A `device` value that names no machine may still name a service. Routing is
+            // workspace-scoped and then narrowed to this token's devices: the directory knows
+            // only the caller's workspace, and the token's list is the one authorization rule.
+            let offering: Vec<DeviceRef> = match summrise_protocol::ServiceName::parse(&requested) {
+                Ok(name) => {
+                    let holders = app
+                        .channels
+                        .route_service(&app.principal().workspace, &name);
+                    devices
+                        .iter()
+                        .filter(|device| holders.contains(&device.id))
+                        .cloned()
+                        .collect()
+                }
+                Err(_) => Vec::new(),
+            };
+            let resolution =
+                resolve_aggregate_device(&allowed, &devices, &fleet, &requested, &offering);
             match &resolution {
                 DeviceResolution::Resolved(device_id) => {
                     if let Err(error) = ensure_registered(&app, device_id) {
@@ -6423,7 +6452,9 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                         Some(json!({ "device": requested })),
                     )
                 }
-                DeviceResolution::OutOfScope | DeviceResolution::Ambiguous => {
+                DeviceResolution::OutOfScope
+                | DeviceResolution::Ambiguous
+                | DeviceResolution::AmbiguousService(_) => {
                     // The audit records the `device` value as sent: a name is a legal input, and an
                     // ambiguous one is exactly what an operator needs to see. The wire code stays
                     // the plan's one scope refusal, so it cannot probe for a device outside the
@@ -6445,6 +6476,11 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                         DeviceResolution::Ambiguous => format!(
                             "device name {requested} is ambiguous: it matches more than one \
                              machine in this token's fleet; use the machine id instead"
+                        ),
+                        DeviceResolution::AmbiguousService(candidates) => format!(
+                            "device {requested} is ambiguous: it names a service offered by more \
+                             than one machine in this token's fleet: {}; use the machine id instead",
+                            crate::mcp::device_list_bounded(candidates)
                         ),
                         _ => format!(
                             "device {requested} is not permitted by this token; it is not in the \
@@ -6622,7 +6658,7 @@ async fn rename_device(
         online: app.channels.online(&device.id),
         services: app
             .channels
-            .services(&device.id)
+            .services(&app.principal().workspace, &device.id)
             .into_iter()
             .map(|name| name.as_str().to_owned())
             .collect(),
@@ -6952,7 +6988,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
             online: app.channels.online(&device.id),
             services: app
                 .channels
-                .services(&device.id)
+                .services(&app.principal().workspace, &device.id)
                 .into_iter()
                 .map(|name| name.as_str().to_owned())
                 .collect(),
@@ -9160,19 +9196,19 @@ mod tests {
         ];
         let allowed = vec!["a".to_string(), "b".to_string()];
         assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "b"),
+            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "b", &[]),
             DeviceResolution::Resolved("b".to_owned())
         );
         assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "BETA"),
+            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "BETA", &[]),
             DeviceResolution::Resolved("b".to_owned())
         );
         assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "GAMMA"),
+            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "GAMMA", &[]),
             DeviceResolution::OutOfScope
         );
         assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "nope"),
+            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "nope", &[]),
             DeviceResolution::Unknown
         );
     }
@@ -9181,13 +9217,13 @@ mod tests {
     fn an_unknown_machine_is_not_a_scope_refusal() {
         let fleet = vec![device("a", Some("ALPHA"))];
         assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet, &fleet, "deadbeef"),
+            resolve_aggregate_device(&["a".into()], &fleet, &fleet, "deadbeef", &[]),
             DeviceResolution::Unknown
         );
         // A machine that exists outside the token is the scope's refusal, not a typo.
         let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
         assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "BETA"),
+            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "BETA", &[]),
             DeviceResolution::OutOfScope
         );
     }
@@ -9196,13 +9232,75 @@ mod tests {
     fn a_shared_device_name_is_ambiguous() {
         let fleet = vec![device("a", Some("SAME")), device("b", Some("SAME"))];
         assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "SAME"),
+            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "SAME", &[]),
             DeviceResolution::Ambiguous
         );
         // The same name outside the scope is not a match at all.
         assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "SAME"),
+            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "SAME", &[]),
             DeviceResolution::Resolved("a".to_owned())
+        );
+    }
+
+    /// A service name is a routing hint only after ids and device names: one in-scope device that
+    /// registered it is the answer, and none stays the unknown-device refusal.
+    #[test]
+    fn a_service_name_routes_to_the_one_machine_offering_it() {
+        let fleet = vec![device("a", Some("ALPHA")), device("b", None)];
+        let offering = vec![fleet[1].clone()];
+
+        assert_eq!(
+            resolve_aggregate_device(
+                &["a".into(), "b".into()],
+                &fleet,
+                &fleet,
+                "files",
+                &offering
+            ),
+            DeviceResolution::Resolved("b".to_owned())
+        );
+        assert_eq!(
+            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "files", &[]),
+            DeviceResolution::Unknown,
+            "no machine registered it, so it is the unknown-device refusal"
+        );
+        // An explicit id or device name wins over a service with the same spelling.
+        assert_eq!(
+            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "a", &offering),
+            DeviceResolution::Resolved("a".to_owned())
+        );
+        assert_eq!(
+            resolve_aggregate_device(
+                &["a".into(), "b".into()],
+                &fleet,
+                &fleet,
+                "ALPHA",
+                &offering
+            ),
+            DeviceResolution::Resolved("a".to_owned())
+        );
+    }
+
+    /// Several machines offering one service are never resolved by order: the candidates are
+    /// carried back so the refusal can name them, and the sentence stays bounded.
+    #[test]
+    fn a_service_offered_by_several_machines_is_ambiguous_and_bounded() {
+        let fleet: Vec<DeviceRef> = (0..12)
+            .map(|index| device(&format!("d{index:02}"), None))
+            .collect();
+        let offering = fleet.clone();
+
+        let DeviceResolution::AmbiguousService(candidates) =
+            resolve_aggregate_device(&[], &fleet, &fleet, "files", &offering)
+        else {
+            panic!("twelve machines offering one name is ambiguous");
+        };
+        assert_eq!(candidates.len(), 12);
+        let listed = crate::mcp::device_list_bounded(&candidates);
+        assert!(listed.contains("d00") && listed.contains("d09"), "{listed}");
+        assert!(
+            !listed.contains("d10") && listed.contains("and 2 more"),
+            "the list is capped and the rest counted: {listed}"
         );
     }
 
@@ -9267,7 +9365,7 @@ mod tests {
             Ok("nope".to_owned())
         );
         assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "nope"),
+            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "nope", &[]),
             DeviceResolution::Unknown
         );
         // A malformed argument is still the old refusal even when a default exists.

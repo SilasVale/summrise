@@ -4932,6 +4932,105 @@ async fn a_device_registers_services_on_its_channel_and_they_leave_with_it() {
     );
 }
 
+/// **A SERVICE NAME IS A ROUTE, NOT A GUESS.** An aggregate token's `device` argument may name a
+/// service: exactly one machine in scope offering it is that machine, several are refused with the
+/// candidates named, and none is the unknown-device refusal.
+#[tokio::test]
+async fn an_aggregate_device_argument_routes_a_service_name() {
+    let fixture = Fixture::new("aggregate-service-route");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xd1)).await;
+    let (b, _tb, mut db) = connected_device(&fixture, &server, &signing_key(0xd2)).await;
+    let session = fixture.authenticate().await;
+
+    // Only A offers `files` at first.
+    da.send(WsMessage::Text(
+        json!({ "services": { "v": 1, "names": ["files"] } }).to_string(),
+    ))
+    .await
+    .expect("the registration is sent");
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    let (token_id, token) =
+        aggregate_token_for(&fixture, &session, &[a.clone(), b.clone()], &["files.read"]).await;
+
+    // One machine offers it: the call is forwarded to A and the device never sees `device`.
+    let http = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "routed", "device": "files"}}
+            }),
+        ),
+    );
+    let device_side = async {
+        let frame = next_json(&mut da).await;
+        assert_eq!(frame["mcp"]["params"]["arguments"]["path"], json!("routed"));
+        assert!(frame["mcp"]["params"]["arguments"].get("device").is_none());
+        answer(
+            &mut da,
+            &frame,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("mcp")
+            && line["device_id"] == json!(a)
+            && line["token_id"] == json!(token_id)),
+        "the routed call is audited on the machine that served it: {audit:?}"
+    );
+
+    // B registers the same name: the argument is ambiguous, refused, and names both candidates.
+    db.send(WsMessage::Text(
+        json!({ "services": { "v": 1, "names": ["files"] } }).to_string(),
+    ))
+    .await
+    .expect("the second registration is sent");
+    wait_for_services(&fixture, &session, &b, Some(&["files"])).await;
+    let (status, body) = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "routed", "device": "files"}}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let message = body["error"]["message"].as_str().expect("a reason");
+    assert!(
+        message.contains("ambiguous") && message.contains(&a) && message.contains(&b),
+        "an ambiguous service names its bounded candidates: {message}"
+    );
+
+    // A name nobody registered stays the unknown-device refusal, not a scope refusal.
+    let (status, body) = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "routed", "device": "terminal"}}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unknown device")),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn an_operator_mcp_call_is_one_audit_line_without_its_payload() {
     let fixture = Fixture::new("audit-mcp");

@@ -531,20 +531,49 @@ impl ChannelRegistry {
         lock(&self.last_frames).get(device_id).copied()
     }
 
-    /// The service names the device's live channel registered, sorted.
+    /// The service names the device's live channel registered in `workspace`, sorted.
     ///
     /// Empty when the channel is not online: a socket silent past [`PRESENCE_WINDOW`] is not
     /// evidence that its services are still served, so the claim expires with the presence and the
     /// stale row is dropped here rather than kept until the socket finally closes. A device that
     /// comes back registers again.
-    pub(crate) fn services(&self, device_id: &str) -> Vec<ServiceName> {
+    pub(crate) fn services(&self, workspace: &WorkspaceId, device_id: &str) -> Vec<ServiceName> {
         let online = self.online(device_id);
         let mut directory = lock(&self.directory);
         if !online {
-            directory.remove(device_id);
+            directory.remove(workspace, device_id);
             return Vec::new();
         }
-        directory.list(device_id).into_iter().cloned().collect()
+        directory
+            .list(workspace, device_id)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The online devices in `workspace` that registered `name`, sorted.
+    ///
+    /// This is A4's routing answer: a service name resolves to device ids inside one workspace and
+    /// nowhere else. A row whose channel is not online is dropped first - presence is the evidence
+    /// the service is still served - so a stale row can never route a call. The caller still decides
+    /// which of the devices its credential may reach, and refuses an ambiguous name rather than
+    /// picking one.
+    pub(crate) fn route_service(&self, workspace: &WorkspaceId, name: &ServiceName) -> Vec<String> {
+        let holders: Vec<String> = lock(&self.directory)
+            .holders(workspace, name)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut routed = Vec::new();
+        for device_id in holders {
+            if self.online(&device_id) {
+                routed.push(device_id);
+            } else {
+                // A half-open socket is not serving its names: forget the row, never route to it.
+                lock(&self.directory).remove(workspace, &device_id);
+            }
+        }
+        routed
     }
 
     /// Record the services a frame from `generation`'s channel registered.
@@ -562,7 +591,13 @@ impl ChannelRegistry {
             Some(channel) if channel.generation == generation => {}
             _ => return,
         }
-        if let Err(error) = lock(&self.directory).replace(device_id, names) {
+        // The row belongs to the workspace that owns the channel, recorded at connect from the
+        // registry - never to a workspace the frame could name.
+        let owner = lock(&self.owners)
+            .get(device_id)
+            .copied()
+            .unwrap_or(self.local);
+        if let Err(error) = lock(&self.directory).replace(&owner, device_id, names) {
             eprintln!("summrise-console: refused {device_id}'s service registration: {error:?}");
         }
     }
@@ -1031,7 +1066,11 @@ impl ChannelRegistry {
         lock(&self.versions).remove(device_id);
         lock(&self.names).remove(device_id);
         // A revoked device serves nothing: its registration goes with the channel.
-        lock(&self.directory).remove(device_id);
+        let owner = lock(&self.owners)
+            .get(device_id)
+            .copied()
+            .unwrap_or(self.local);
+        lock(&self.directory).remove(&owner, device_id);
         // A removed device's last-seen moment belonged to a registration that no longer exists; a
         // later registration under the same key must not inherit it.
         lock(&self.last_frames).remove(device_id);
@@ -1084,7 +1123,7 @@ impl ChannelRegistry {
     async fn open(&self, device_id: &str) -> OpenChannel {
         // A channel the legacy path opens belongs to this store's namespace. A real owner recorded
         // by Task 8 survives a reconnect, so a re-open never reclassifies an admitted device.
-        lock(&self.owners)
+        let owner = *lock(&self.owners)
             .entry(device_id.to_owned())
             .or_insert(self.local);
         let joined_at = (self.now)();
@@ -1118,7 +1157,7 @@ impl ChannelRegistry {
         // A registration belongs to the channel that made it. The replacement starts with none and
         // its own frame fills them in; the old socket's late frame is refused by the generation
         // guard above, so it cannot put them back.
-        lock(&self.directory).remove(device_id);
+        lock(&self.directory).remove(&owner, device_id);
 
         self.changed.notify_waiters();
         // A gap belongs to the join that carried it; the new generation starts with no claim.
@@ -1154,7 +1193,11 @@ impl ChannelRegistry {
         if closed {
             // The channel that registered these services is gone; a row that outlived it would
             // resolve a name to a machine that is not serving it.
-            lock(&self.directory).remove(device_id);
+            let owner = lock(&self.owners)
+                .get(device_id)
+                .copied()
+                .unwrap_or(self.local);
+            lock(&self.directory).remove(&owner, device_id);
             self.record_boundary(device_id, audit::DEVICE_LEFT, left_at)
                 .await;
         }
@@ -2200,11 +2243,14 @@ mod tests {
         registry.record_frame(&id, open.generation);
 
         registry.register_services(&id, open.generation, &names(&["browser", "files"]));
-        assert_eq!(registry.services(&id), names(&["browser", "files"]));
+        assert_eq!(
+            registry.services(&registry.local, &id),
+            names(&["browser", "files"])
+        );
 
         registry.close(&id, open.generation, &open.pending).await;
         assert!(
-            registry.services(&id).is_empty(),
+            registry.services(&registry.local, &id).is_empty(),
             "a closed channel serves nothing"
         );
     }
@@ -2220,20 +2266,23 @@ mod tests {
         let second = registry.open(&id).await;
         registry.record_frame(&id, second.generation);
         assert!(
-            registry.services(&id).is_empty(),
+            registry.services(&registry.local, &id).is_empty(),
             "the replacement starts with none of the old channel's names"
         );
         // A late frame from the replaced socket cannot put them back.
         registry.register_services(&id, first.generation, &names(&["stale"]));
-        assert!(registry.services(&id).is_empty());
+        assert!(registry.services(&registry.local, &id).is_empty());
 
         registry.register_services(&id, second.generation, &names(&["terminal"]));
-        assert_eq!(registry.services(&id), names(&["terminal"]));
+        assert_eq!(
+            registry.services(&registry.local, &id),
+            names(&["terminal"])
+        );
 
         registry
             .close(&id, second.generation, &second.pending)
             .await;
-        assert!(registry.services(&id).is_empty());
+        assert!(registry.services(&registry.local, &id).is_empty());
     }
 
     #[tokio::test]
@@ -2243,11 +2292,14 @@ mod tests {
         let open = registry.open(&id).await;
         registry.record_frame(&id, open.generation);
         registry.register_services(&id, open.generation, &names(&["terminal"]));
-        assert_eq!(registry.services(&id), names(&["terminal"]));
+        assert_eq!(
+            registry.services(&registry.local, &id),
+            names(&["terminal"])
+        );
 
         clock.fetch_add(200_000, Ordering::Relaxed);
         assert!(
-            registry.services(&id).is_empty(),
+            registry.services(&registry.local, &id).is_empty(),
             "a channel silent past the presence window no longer serves its names"
         );
     }
@@ -2262,15 +2314,76 @@ mod tests {
             .map(|index| ServiceName::parse(&format!("svc-{index:02}")).expect("valid"))
             .collect();
         registry.register_services(&id, open.generation, &full);
-        assert_eq!(registry.services(&id).len(), full.len());
+        assert_eq!(registry.services(&registry.local, &id).len(), full.len());
 
         let mut one_more = full.clone();
         one_more.push(ServiceName::parse("one-more").expect("valid"));
         registry.register_services(&id, open.generation, &one_more);
         assert_eq!(
-            registry.services(&id),
+            registry.services(&registry.local, &id),
             full,
             "a refused registration changes nothing"
+        );
+    }
+
+    /// A service name routes to the devices of one workspace that registered it, and to nothing
+    /// from another workspace - even when the device id and the name are the same.
+    #[tokio::test]
+    async fn route_service_answers_inside_one_workspace_only() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = crate::workspace::Workspace::fixture(1).id;
+        let b = crate::workspace::Workspace::fixture(2).id;
+        let first = "aa".repeat(32);
+        let second = "bb".repeat(32);
+        let foreign = "cc".repeat(32);
+        for (id, workspace) in [(&first, &a), (&second, &a), (&foreign, &b)] {
+            registry.admit_for(id, workspace);
+            let open = registry.open(id).await;
+            registry.record_frame(id, open.generation);
+            registry.register_services(id, open.generation, &names(&["files"]));
+        }
+
+        assert_eq!(
+            registry.route_service(&a, &names(&["files"])[0]),
+            vec![first.clone(), second.clone()],
+            "only workspace A's devices, sorted"
+        );
+        assert_eq!(
+            registry.route_service(&b, &names(&["files"])[0]),
+            vec![foreign],
+            "B sees only its own device"
+        );
+        assert!(registry
+            .route_service(&a, &names(&["terminal"])[0])
+            .is_empty());
+    }
+
+    /// Presence is the evidence a service is still served: a silent channel never routes a call,
+    /// and its stale row is dropped on the way.
+    #[tokio::test]
+    async fn route_service_drops_a_row_whose_channel_is_gone() {
+        let (registry, clock) = registry_with_clock(1_000_000);
+        let a = crate::workspace::Workspace::fixture(1).id;
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+        assert_eq!(
+            registry.route_service(&a, &names(&["terminal"])[0]),
+            vec![id.clone()]
+        );
+
+        clock.fetch_add(200_000, Ordering::Relaxed);
+        assert!(
+            registry
+                .route_service(&a, &names(&["terminal"])[0])
+                .is_empty(),
+            "a channel silent past the presence window routes nothing"
+        );
+        assert!(
+            registry.services(&a, &id).is_empty(),
+            "the stale row was dropped, not kept"
         );
     }
 }
