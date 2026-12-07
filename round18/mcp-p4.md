@@ -76,5 +76,5 @@ public name is a function of the raw name, so removing `runs.exec` from the list
 
 ## PR / merge
 
-- PR: recorded on delivery
-- Merge sha: recorded on delivery
+- PR: #177 (https://github.com/SilasVale/summrise/pull/177)
+- Merge sha: `59088b86` (squash, merged to main)
