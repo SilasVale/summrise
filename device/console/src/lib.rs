@@ -27,6 +27,7 @@ mod config;
 mod connections;
 mod denials;
 mod devices;
+mod directory;
 mod grants;
 mod hash;
 mod hex;
