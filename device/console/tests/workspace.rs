@@ -217,6 +217,7 @@ impl Fixture {
             mesh_broker: None,
             ops_frame_upstream: None,
             ops_device_token_file: None,
+            ops_frame_device: None,
         };
         let mut config = config;
         if access {

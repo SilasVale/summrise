@@ -344,6 +344,7 @@ pub(crate) fn service_with_terminal(
         bus,
         boot,
         Arc::new(Baselines::new()),
+        crate::remote::NonceLog::new(),
     )
 }
 
@@ -361,6 +362,7 @@ pub(crate) fn service_with_terminal_and_baselines(
     bus: Option<Arc<summrise_bus::Bus>>,
     boot: &str,
     baselines: Arc<Baselines>,
+    nonces: crate::remote::NonceLog,
 ) -> ServiceWithRegistries {
     let server = DeviceServer::new_with_plugins(config, limits, plugins)
         .with_txn_boot(boot)
@@ -368,7 +370,8 @@ pub(crate) fn service_with_terminal_and_baselines(
         .with_audit(audit)
         .with_update_check(update_check)
         .with_bus(bus.clone())
-        .with_baselines(baselines);
+        .with_baselines(baselines)
+        .with_nonces(nonces);
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
@@ -701,6 +704,15 @@ impl DeviceServer {
     /// capture and the panel's later read address the same in-memory record.
     pub(crate) fn with_baselines(mut self, baselines: Arc<Baselines>) -> DeviceServer {
         self.baselines = baselines;
+        self
+    }
+
+    /// Share the process's one nonce log.
+    ///
+    /// The MCP service and the panel's frame route admit the same console grants; one log means one
+    /// consent is one use whichever transport presented it.
+    pub(crate) fn with_nonces(mut self, nonces: crate::remote::NonceLog) -> DeviceServer {
+        self.nonces = nonces;
         self
     }
 

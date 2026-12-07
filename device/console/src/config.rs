@@ -78,6 +78,14 @@ pub const OPS_FRAME_UPSTREAM_FLAG: &str = "--ops-frame-upstream";
 /// because it is a credential: command lines are visible to every process on the host.
 pub const OPS_DEVICE_TOKEN_FLAG: &str = "--ops-device-token-file";
 
+/// The flag naming the device a per-attempt frame grant is signed for.
+///
+/// The preferred credential: the console signs a short-lived, frames-only grant with the grant key
+/// the device already pins, instead of presenting this boot's broad panel token. Required with
+/// [`OPS_FRAME_UPSTREAM_FLAG`] unless the legacy [`OPS_DEVICE_TOKEN_FLAG`] is given, and mutually
+/// exclusive with it. The value is the device id: 64 lowercase hex characters.
+pub const OPS_FRAME_DEVICE_FLAG: &str = "--ops-frame-device";
+
 /// The port the console serves on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 18_082;
 
@@ -120,6 +128,10 @@ pub struct Config {
     ///
     /// Set exactly when [`Config::ops_frame_upstream`] is; read once at startup and never echoed.
     pub ops_device_token_file: Option<PathBuf>,
+    /// The device id a per-attempt frame grant names, when the console signs instead of presenting
+    /// the device token. Exactly one of this and [`Config::ops_device_token_file`] is set with an
+    /// upstream.
+    pub ops_frame_device: Option<String>,
     /// The build label this console reports on `/health`.
     ///
     /// A console is deployed by replacing a binary, so "which build is running?" used to be
@@ -227,6 +239,7 @@ impl Config {
         let mut ops_takeover = None;
         let mut ops_frame_upstream = None;
         let mut ops_device_token_file = None;
+        let mut ops_frame_device = None;
 
         let mut arguments = args.into_iter();
         while let Some(argument) = arguments.next() {
@@ -265,6 +278,15 @@ impl Config {
                         })?);
                 }
                 Flag::OpsDeviceToken => ops_device_token_file = Some(PathBuf::from(value)),
+                Flag::OpsFrameDevice => {
+                    let text = value.to_string_lossy().into_owned();
+                    validate_device_id(&text).map_err(|()| ConfigError::Invalid {
+                        option: OPS_FRAME_DEVICE_FLAG,
+                        value: text.clone(),
+                        expected: "the device id: 64 lowercase hex characters",
+                    })?;
+                    ops_frame_device = Some(text);
+                }
                 Flag::TrustedProxy => {
                     let text = value.to_string_lossy();
                     let address = text.parse::<IpAddr>().map_err(|_| ConfigError::Invalid {
@@ -296,10 +318,25 @@ impl Config {
 
         // A half-configured frame relay is a startup error, not a runtime surprise: an upstream
         // without its credential can never attach, and a credential without an upstream is a
-        // secret the operator thinks is in use when it is not.
-        match (&ops_frame_upstream, &ops_device_token_file) {
-            (Some(_), None) => return Err(ConfigError::Missing(OPS_DEVICE_TOKEN_FLAG)),
-            (None, Some(_)) => return Err(ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)),
+        // secret the operator thinks is in use when it is not. Two credentials at once would make
+        // which one is on the wire an accident, so one path is always chosen explicitly.
+        if ops_device_token_file.is_some() && ops_frame_device.is_some() {
+            return Err(ConfigError::Invalid {
+                option: OPS_FRAME_DEVICE_FLAG,
+                value: ops_frame_device.clone().unwrap_or_default(),
+                expected: "one credential: --ops-frame-device or --ops-device-token-file, not both",
+            });
+        }
+        match (&ops_frame_upstream, &ops_device_token_file, &ops_frame_device) {
+            (None, None, None) => {}
+            (None, _, _) => return Err(ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)),
+            (Some(_), None, None) => {
+                return Err(ConfigError::Invalid {
+                    option: OPS_FRAME_UPSTREAM_FLAG,
+                    value: ops_frame_upstream.clone().unwrap_or_default(),
+                    expected: "a frame credential: --ops-frame-device <device id> or --ops-device-token-file <file>",
+                })
+            }
             _ => {}
         }
 
@@ -333,6 +370,7 @@ impl Config {
             },
             ops_frame_upstream,
             ops_device_token_file,
+            ops_frame_device,
             access: match (access_jwks, access_aud, access_iss) {
                 (None, None, None) => None,
                 (Some(jwks), Some(audience), Some(issuer)) => Some(AccessConfig {
@@ -364,6 +402,7 @@ enum Flag {
     OpsTakeover,
     OpsFrameUpstream,
     OpsDeviceToken,
+    OpsFrameDevice,
 }
 
 impl Flag {
@@ -384,6 +423,7 @@ impl Flag {
             OPS_TAKEOVER_FLAG => Some(Flag::OpsTakeover),
             OPS_FRAME_UPSTREAM_FLAG => Some(Flag::OpsFrameUpstream),
             OPS_DEVICE_TOKEN_FLAG => Some(Flag::OpsDeviceToken),
+            OPS_FRAME_DEVICE_FLAG => Some(Flag::OpsFrameDevice),
             _ => None,
         }
     }
@@ -405,6 +445,7 @@ impl Flag {
             Flag::OpsTakeover => OPS_TAKEOVER_FLAG,
             Flag::OpsFrameUpstream => OPS_FRAME_UPSTREAM_FLAG,
             Flag::OpsDeviceToken => OPS_DEVICE_TOKEN_FLAG,
+            Flag::OpsFrameDevice => OPS_FRAME_DEVICE_FLAG,
         }
     }
 }
@@ -443,6 +484,21 @@ fn validate_frame_upstream(value: &str) -> Result<String, ()> {
         .parse::<axum::http::Uri>()
         .map(|_| value.to_owned())
         .map_err(|_| ())
+}
+
+/// Validate a device id: 64 lowercase hex characters, the identity public key's spelling.
+///
+/// A typo must be a startup error rather than a feed that silently 403s: the device compares the
+/// id byte for byte.
+fn validate_device_id(value: &str) -> Result<(), ()> {
+    let lowercase_hex = value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
+    if value.len() == 64 && lowercase_hex && crate::hex::decode_32(value).is_some() {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 /// Why the service could not start.
@@ -686,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn ops_frame_upstream_and_token_are_configured_together_and_validated() {
+    fn ops_frame_upstream_and_credential_are_configured_together_and_validated() {
         let base = [
             OPERATOR_TOKEN_FLAG,
             "op.token",
@@ -695,22 +751,35 @@ mod tests {
             DATA_FLAG,
             "data",
         ];
+        let device_id = "ab".repeat(32);
+        let upstream = "ws://127.0.0.1:7738/ops/frames";
+
+        // The preferred form: a device id, signed per attempt. The token file is the break-glass.
         let mut configured = base.to_vec();
         configured.extend([
             OPS_FRAME_UPSTREAM_FLAG,
-            "ws://127.0.0.1:7738/ops/frames",
+            upstream,
+            OPS_FRAME_DEVICE_FLAG,
+            device_id.as_str(),
+        ]);
+        let config = Config::parse(args(&configured)).expect("a ws origin and a device id");
+        assert_eq!(config.ops_frame_upstream.as_deref(), Some(upstream));
+        assert_eq!(config.ops_frame_device.as_deref(), Some(device_id.as_str()));
+        assert_eq!(config.ops_device_token_file, None);
+
+        let mut token = base.to_vec();
+        token.extend([
+            OPS_FRAME_UPSTREAM_FLAG,
+            upstream,
             OPS_DEVICE_TOKEN_FLAG,
             "device.token",
         ]);
-        let config = Config::parse(args(&configured)).expect("a ws origin is accepted");
-        assert_eq!(
-            config.ops_frame_upstream.as_deref(),
-            Some("ws://127.0.0.1:7738/ops/frames")
-        );
+        let config = Config::parse(args(&token)).expect("the legacy token file is still accepted");
         assert_eq!(
             config.ops_device_token_file,
             Some(PathBuf::from("device.token"))
         );
+        assert_eq!(config.ops_frame_device, None);
 
         // Anything the relay cannot dial as a WebSocket is refused at startup.
         for bad in [
@@ -734,17 +803,77 @@ mod tests {
             );
         }
 
-        // Half a configuration is a named missing flag, never a silent no-op.
+        // A device id is 64 lowercase hex: a typo is a startup error, not a later 403.
+        for bad in [
+            "".to_owned(),
+            "ab".repeat(31),
+            "AB".repeat(32),
+            "zz".repeat(32),
+            format!("{}g", "ab".repeat(31)),
+        ] {
+            let mut arguments = base.to_vec();
+            arguments.extend([
+                OPS_FRAME_UPSTREAM_FLAG,
+                upstream,
+                OPS_FRAME_DEVICE_FLAG,
+                bad.as_str(),
+            ]);
+            assert!(
+                matches!(
+                    Config::parse(args(&arguments)),
+                    Err(ConfigError::Invalid {
+                        option: OPS_FRAME_DEVICE_FLAG,
+                        ..
+                    })
+                ),
+                "device id={bad:?}"
+            );
+        }
+
+        // Two credentials at once is ambiguous: one path is always chosen explicitly.
+        let mut both = base.to_vec();
+        both.extend([
+            OPS_FRAME_UPSTREAM_FLAG,
+            upstream,
+            OPS_FRAME_DEVICE_FLAG,
+            device_id.as_str(),
+            OPS_DEVICE_TOKEN_FLAG,
+            "device.token",
+        ]);
+        assert!(
+            matches!(
+                Config::parse(args(&both)),
+                Err(ConfigError::Invalid {
+                    option: OPS_FRAME_DEVICE_FLAG,
+                    ..
+                })
+            ),
+            "both credentials must be refused"
+        );
+
+        // Half a configuration is a named error, never a silent no-op.
         let mut upstream_only = base.to_vec();
-        upstream_only.extend([OPS_FRAME_UPSTREAM_FLAG, "ws://127.0.0.1:7738/ops/frames"]);
-        assert_eq!(
-            Config::parse(args(&upstream_only)).expect_err("no token file"),
-            ConfigError::Missing(OPS_DEVICE_TOKEN_FLAG)
+        upstream_only.extend([OPS_FRAME_UPSTREAM_FLAG, upstream]);
+        assert!(
+            matches!(
+                Config::parse(args(&upstream_only)),
+                Err(ConfigError::Invalid {
+                    option: OPS_FRAME_UPSTREAM_FLAG,
+                    ..
+                })
+            ),
+            "an upstream with no credential names the two alternatives"
         );
         let mut token_only = base.to_vec();
         token_only.extend([OPS_DEVICE_TOKEN_FLAG, "device.token"]);
         assert_eq!(
             Config::parse(args(&token_only)).expect_err("no upstream"),
+            ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)
+        );
+        let mut device_only = base.to_vec();
+        device_only.extend([OPS_FRAME_DEVICE_FLAG, device_id.as_str()]);
+        assert_eq!(
+            Config::parse(args(&device_only)).expect_err("no upstream"),
             ConfigError::Missing(OPS_FRAME_UPSTREAM_FLAG)
         );
     }
