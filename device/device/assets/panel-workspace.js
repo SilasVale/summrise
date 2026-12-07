@@ -6,6 +6,9 @@
 
   const WORKSPACE_POLL_MS = 1_000;
   const WORKSPACE_TIMEOUT_MS = 5_000;
+  // J5-A3: a poll that keeps failing must not reschedule itself forever (a rotated token would
+  // poll a 403 every second). After this many consecutive failures the loop stops and says so.
+  const WORKSPACE_RETRY_LIMIT = 3;
   const CAST_POLL_MS = 200;
   const SCREENSHOT_POLL_MS = 1_500;
   const BROWSER_LIST_TIMEOUT_MS = 5_000;
@@ -38,6 +41,33 @@
   const byId = (id) => document.getElementById(id);
   const tokenMeta = document.querySelector('meta[name="summrise-panel"]');
   const activity = byId("workspace-events");
+  // P8: the update check is a real POST. Disable the control while it is in flight so a double
+  // submit cannot start two checks, say what is happening in the polite status line, and restore
+  // the control when the page comes back from the update page or the bfcache.
+  const updateForm = document.querySelector("form[action='/api/panel/update']");
+  const updateButton = byId("update-now");
+  const updateStatus = byId("update-status");
+  if (updateForm && updateButton) {
+    const updateLabel = updateButton.textContent;
+    updateForm.addEventListener("submit", () => {
+      updateButton.disabled = true;
+      updateButton.setAttribute("aria-busy", "true");
+      updateButton.textContent = "Checking for updates…";
+      if (updateStatus) {
+        updateStatus.hidden = false;
+        updateStatus.textContent = "Checking for updates…";
+      }
+    });
+    window.addEventListener("pageshow", () => {
+      updateButton.disabled = false;
+      updateButton.removeAttribute("aria-busy");
+      updateButton.textContent = updateLabel;
+      if (updateStatus) {
+        updateStatus.hidden = true;
+        updateStatus.textContent = "";
+      }
+    });
+  }
   if (!tokenMeta || !activity) return;
 
   const sessionSelect = byId("session-select");
@@ -714,6 +744,9 @@
     return view === 'work' || view === 'activity' || view === 'live';
   }
   let lastWorkspaceSignature = null;
+  // J5-A3: consecutive failed polls. Reset by a success (or a new selection), and never allowed
+  // to grow past WORKSPACE_RETRY_LIMIT because the loop stops rescheduling at the limit.
+  let workspaceFailures = 0;
 
   async function pollWorkspace() {
     if (retired || workspaceInFlight || !workspaceActive()) return;
@@ -724,6 +757,7 @@
       const query = new URLSearchParams({ session: selectedSession, limit: "50" });
       const view = await call(`/api/panel/workspace?${query}`, {}, WORKSPACE_TIMEOUT_MS);
       if (!retired && generation === workspaceGeneration) {
+        workspaceFailures = 0;
         // Include the whole projection (goal, session state, counts, rows): a same-events poll
         // whose goal changed is not a no-op and must still paint. Only an identical projection
         // is skipped.
@@ -734,11 +768,23 @@
         }
       }
     } catch {
-      if (!retired && generation === workspaceGeneration) setWorkspaceStatus("Live updates disconnected", true);
+      if (!retired && generation === workspaceGeneration) {
+        workspaceFailures += 1;
+        setWorkspaceStatus(
+          workspaceFailures >= WORKSPACE_RETRY_LIMIT
+            ? "Live updates stale. Reload to retry."
+            : `Live updates disconnected · retry ${workspaceFailures}/${WORKSPACE_RETRY_LIMIT}`,
+          true,
+        );
+      }
     } finally {
       if (flight === workspaceFlight) {
         workspaceInFlight = false;
-        if (!retired) workspaceTimer = window.setTimeout(pollWorkspace, WORKSPACE_POLL_MS);
+        // The retry is bounded: at the limit the status says the feed is stale and the next
+        // attempt belongs to the operator's reload, not to another timer.
+        if (!retired && workspaceFailures < WORKSPACE_RETRY_LIMIT) {
+          workspaceTimer = window.setTimeout(pollWorkspace, WORKSPACE_POLL_MS);
+        }
       }
     }
   }
@@ -747,6 +793,7 @@
     workspaceGeneration += 1;
     workspaceFlight += 1;
     workspaceInFlight = false;
+    workspaceFailures = 0;
     if (workspaceTimer) window.clearTimeout(workspaceTimer);
     workspaceTimer = null;
     void pollWorkspace();
