@@ -2592,7 +2592,7 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta name="summrise-panel" content=(facts.panel_token);
                 title { "Summrise — operations" }
-                style { (PreEscaped(summrise_ui::style(STYLES))) }
+                style { (PreEscaped(summrise_ui::style(&format!("{STYLES}{}", panel::S5_DEVICE)))) }
             }
             body class="activity-page local-workspace" {
                 (summrise_ui::device_navigation(summrise_ui::DevicePage::Activity, Markup::default()))
@@ -5313,6 +5313,23 @@ mod tests {
                 "{selector} is the document face: {declarations}"
             );
         }
+    }
+
+    /// The Activity document is a device page too: its sheet ends with the same S5 light layer
+    /// the panel appends, and the workspace scope on its body is what lets the layer apply.
+    #[test]
+    fn the_page_ends_with_the_s5_device_layer() {
+        let html = page(&transcript(vec![], NOW)).into_string();
+        assert!(
+            html.contains(r#"<body class="activity-page local-workspace""#),
+            "the S5 scope matches the page body"
+        );
+        let css = css_of(&html);
+        assert!(
+            css.ends_with(panel::S5_DEVICE),
+            "the S5 layer is the last declaration block"
+        );
+        assert!(!css.contains("data-theme"), "one light theme, no toggle");
     }
 
     /// **EVERY CONTROL CARRIES THE VISIBLE ACCENT OUTLINE, ON BOTH RUST PAGES.** A link, a button, the

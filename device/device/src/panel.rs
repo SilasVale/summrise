@@ -667,6 +667,63 @@ pub(crate) const FINAL_S5: &str = r##"
 @media (prefers-reduced-motion:reduce) { .settings-row > summary .chevron { transition:none; } }
 "##;
 
+/// S5 "White + Soft Card" light layer for the device's own pages.
+///
+/// A3 is still the canonical sheet (`summrise_ui::TOKENS`); this block is appended after every A3
+/// layer and re-declares only the *public* custom properties, so each component moves to S5 by
+/// reading the names it already reads - no layout, component structure or business logic changes.
+/// The values are the shipped console overlay (`device/console/web/src/s5-tokens.css`), which is
+/// the S5 contract's console-side implementation; scoping them to the workspace body leaves the
+/// dark block above and any non-workspace surface byte-identical. Light only: the block is scoped
+/// to `prefers-color-scheme: light`, so it never re-declares a token in the dark scheme (whose
+/// terminal canvas needs its own ink); the single-light contract still forbids authoring a
+/// second scheme here.
+pub(crate) const S5_DEVICE: &str = r##"
+@media (prefers-color-scheme: light) {
+body.local-workspace {
+  /* Surfaces: pure white ground, white cards, no grey panels. */
+  --bg:#ffffff; --surface-solid:#ffffff; --panel:#ffffff;
+  --panel-2:color-mix(in srgb, var(--ink) 3%, #ffffff);
+  --panel-3:color-mix(in srgb, var(--ink) 5%, #ffffff);
+  --sidebar:#ffffff; --surface:var(--panel); --surface-chip:var(--panel-3);
+  --surface-recessed:#ffffff;
+  /* Text and hairlines: ink + semantic greys only. */
+  --ink:#1d1d1f; --muted:#6e6e73; --faint:#6e6e73;
+  --line:#ececf0; --line-soft:#ececf0; --line-strong:#8e8e93;
+  /* Ink primary / white secondary buttons; neutral washes instead of terracotta. */
+  --accent:#1d1d1f; --accent-solid:#1d1d1f; --accent-hover:#3a3a3c;
+  --accent-fg:#ffffff; --accent-soft:#f2f2f5; --accent-on-soft:#1d1d1f;
+  --sidebar-ink:#1d1d1f; --sidebar-muted:#6e6e73;
+  --sidebar-selected:#ffffff; --sidebar-focus:#1d1d1f;
+  /* Semantic status colours: the only non-ink accents on the page. */
+  --ok:#1a7138; --warn:#7d5800; --danger:#a52a22;
+  --focus-ring:#1d1d1f;
+  /* One soft neutral ambient shadow, 20px cards and a white terminal. */
+  --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9);
+  --shadow-pop:var(--shadow); --shadow-2:var(--shadow); --elev-2:var(--shadow);
+  --radius:20px;
+  --term-canvas:#ffffff; --term-selection:rgba(29,29,31,.14);
+  --scrim:color-mix(in srgb, #1d1d1f 36%, transparent);
+}
+}
+"##;
+
+/// The S5 component deltas the token layer cannot express. The panel is the surface that renders
+/// these components, so only its sheet appends this block; the Activity document keeps the token
+/// layer alone and inherits the same colours.
+pub(crate) const S5_DEVICE_COMPONENTS: &str = r##"
+/* S5 component deltas the token layer cannot express. */
+.local-workspace .card { box-shadow: var(--shadow); }
+.local-workspace .term-host { background: var(--term-canvas); }
+.local-workspace :focus-visible { outline-color: var(--focus-ring); }
+/* The light layer's --muted (#6e6e73) on the A3 segment track (#ebebee) is 4.26:1, below AA.
+   The tab strip already intends --panel-2 (panel_workspace.rs), which is 4.78:1 under the S5
+   tokens. Light only: the dark scheme keeps its #1f1f21 track, where --muted is 6.40:1. */
+@media (prefers-color-scheme: light) {
+  .local-workspace #live-tabs { background: var(--panel-2); }
+}
+"##;
+
 /// P1: a mobile master-detail sheet, restrained micro-interactions and dark polish. Kept as a
 /// separate cascade layer so P0's measured light tokens remain untouched.
 pub(crate) const FINAL_P1: &str = r##"
@@ -847,7 +904,7 @@ pub(crate) const OPS_PARITY: &str = r##"
 fn style_sheet() -> String {
     let base = format!("{COMPONENTS}{}", panel_workspace::WORKSPACE_COMPONENTS);
     summrise_ui::style(&format!(
-        "{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}{OPS_PARITY}{FINAL_PHONE_APP_BAR}"
+        "{base}{MACOS_V2}{MACOS_V2_LAYOUT}{FINAL_S5}{FINAL_P1}{OPS_PARITY}{S5_DEVICE}{S5_DEVICE_COMPONENTS}{FINAL_PHONE_APP_BAR}"
     ))
 }
 
@@ -4558,6 +4615,148 @@ mod final_view_tests {
         assert!(
             css.contains("min-height:64px") || css.contains("64px + env(safe-area-inset-bottom")
         );
+    }
+
+    /// The S5 light layer completes the A3 sheet on the device pages: every public name the
+    /// shipped console overlay re-declares is re-declared here with the same value, after every
+    /// A3 layer, and scoped to the workspace body. Light only - the block is scoped to
+    /// `prefers-color-scheme: light`, so it never overrides the dark scheme, and no theme
+    /// attribute may appear in this layer.
+    #[test]
+    fn s5_device_layer_completes_the_palette_after_a3() {
+        let css = style_sheet();
+        let layer = css
+            .find(S5_DEVICE)
+            .expect("the S5 device layer is appended");
+        for earlier in [
+            summrise_ui::TOKENS,
+            MACOS_V2,
+            MACOS_V2_LAYOUT,
+            FINAL_S5,
+            OPS_PARITY,
+        ] {
+            assert!(
+                css.find(earlier).expect("the earlier layer") < layer,
+                "S5 is appended after every A3 layer"
+            );
+        }
+        // The phone layout layer is deliberately the last rule set in the sheet; S5 is a token
+        // layer, so it must not push the phone fix out of that position.
+        assert!(
+            layer < css.find(FINAL_PHONE_APP_BAR).expect("the phone layer"),
+            "the phone fix stays last"
+        );
+        // Light only: the legacy dark block keeps its own ink on the dark terminal canvas, so
+        // the ANSI black/white roles stay readable there.
+        assert!(S5_DEVICE.contains("@media (prefers-color-scheme: light)"));
+        assert!(!S5_DEVICE.contains("prefers-color-scheme: dark"));
+        assert!(!S5_DEVICE.contains("data-theme"));
+        let scope = S5_DEVICE
+            .split("body.local-workspace {")
+            .nth(1)
+            .expect("the workspace scope")
+            .split("\n}")
+            .next()
+            .unwrap();
+        // The shipped console overlay's 37 declarations: 33 changed, 1 new (--surface-solid)
+        // and 3 re-declared unchanged (--accent-fg, --surface, --surface-chip).
+        let declared = [
+            ("--bg", "#ffffff"),
+            ("--surface-solid", "#ffffff"),
+            ("--panel", "#ffffff"),
+            ("--panel-2", "color-mix(in srgb, var(--ink) 3%, #ffffff)"),
+            ("--panel-3", "color-mix(in srgb, var(--ink) 5%, #ffffff)"),
+            ("--sidebar", "#ffffff"),
+            ("--surface", "var(--panel)"),
+            ("--surface-chip", "var(--panel-3)"),
+            ("--surface-recessed", "#ffffff"),
+            ("--ink", "#1d1d1f"),
+            ("--muted", "#6e6e73"),
+            ("--faint", "#6e6e73"),
+            ("--line", "#ececf0"),
+            ("--line-soft", "#ececf0"),
+            ("--line-strong", "#8e8e93"),
+            ("--accent", "#1d1d1f"),
+            ("--accent-solid", "#1d1d1f"),
+            ("--accent-hover", "#3a3a3c"),
+            ("--accent-fg", "#ffffff"),
+            ("--accent-soft", "#f2f2f5"),
+            ("--accent-on-soft", "#1d1d1f"),
+            ("--sidebar-ink", "#1d1d1f"),
+            ("--sidebar-muted", "#6e6e73"),
+            ("--sidebar-selected", "#ffffff"),
+            ("--sidebar-focus", "#1d1d1f"),
+            ("--ok", "#1a7138"),
+            ("--warn", "#7d5800"),
+            ("--danger", "#a52a22"),
+            ("--focus-ring", "#1d1d1f"),
+            (
+                "--shadow",
+                "0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9)",
+            ),
+            ("--shadow-pop", "var(--shadow)"),
+            ("--shadow-2", "var(--shadow)"),
+            ("--elev-2", "var(--shadow)"),
+            ("--radius", "20px"),
+            ("--term-canvas", "#ffffff"),
+            ("--term-selection", "rgba(29,29,31,.14)"),
+            ("--scrim", "color-mix(in srgb, #1d1d1f 36%, transparent)"),
+        ];
+        assert_eq!(
+            declared.len(),
+            37,
+            "the layer is the shipped overlay, not a new mapping"
+        );
+        for (name, value) in declared {
+            assert!(
+                scope.contains(&format!("{name}:{value}")),
+                "{name} is S5's {value}: {scope}"
+            );
+            assert_eq!(
+                scope.matches(&format!("{name}:")).count(),
+                1,
+                "{name} is declared once"
+            );
+        }
+        // Every text pair the layer paints reads at AA on its white ground, and the control
+        // boundary keeps the 3:1 non-text floor the base sheet's #d9d9de missed.
+        for (name, value) in [
+            ("--ink", "#1d1d1f"),
+            ("--muted", "#6e6e73"),
+            ("--faint", "#6e6e73"),
+            ("--ok", "#1a7138"),
+            ("--warn", "#7d5800"),
+            ("--danger", "#a52a22"),
+        ] {
+            let ratio = contrast_ratio(value, "#ffffff");
+            assert!(ratio >= 4.5, "{name} must reach AA on white: {ratio:.2}:1");
+        }
+        assert!(contrast_ratio("#8e8e93", "#ffffff") >= 3.0);
+        // The component deltas the token layer cannot express: S5 card elevation, the light
+        // terminal canvas and the ink focus ring.
+        assert!(css.contains(".local-workspace .card { box-shadow: var(--shadow); }"));
+        assert!(css.contains(".local-workspace .term-host { background: var(--term-canvas); }"));
+        assert!(
+            css.contains(".local-workspace :focus-visible { outline-color: var(--focus-ring); }")
+        );
+        // The light layer's --muted on the A3 segment track is 4.26:1; the tab strip restores its
+        // intended --panel-2 ground in the light scheme, where that pair reads 4.78:1.
+        let tab_strip = ".local-workspace #live-tabs { background: var(--panel-2); }";
+        let light = S5_DEVICE_COMPONENTS
+            .split("@media (prefers-color-scheme: light)")
+            .nth(1)
+            .expect("the live-tabs fix is scoped to the light scheme");
+        assert!(
+            light.contains(tab_strip),
+            "inactive live tabs need the --panel-2 ground in light: {light}"
+        );
+        let fixed = contrast_ratio("#6e6e73", "#f8f8f8");
+        assert!(
+            fixed >= 4.5,
+            "inactive live tabs must reach AA: {fixed:.2}:1"
+        );
+        // The dark scheme keeps the #1f1f21 track, where --muted stays well above AA.
+        assert!(contrast_ratio("#a1a1a6", "#1f1f21") >= 4.5);
     }
 
     /// The empty canvas already carries a "New terminal" action. The toolbar copy must yield to it
