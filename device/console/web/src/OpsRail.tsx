@@ -64,7 +64,10 @@ export function OpsRail({
           onClick={() => onSteps?.()}>
           <span aria-hidden="true">⌁</span><span>Steps</span>
         </button>
-        <button type="button" className="ops-rail-btn" data-ops-nav="fleet" onClick={() => onFleet?.()}>
+        {/* O5: Fleet has no view yet. A disabled entry with a build title is honest; an enabled
+            button that only answers with a milestone name is a dead end. */}
+        <button type="button" className="ops-rail-btn" data-ops-nav="fleet"
+          disabled title="Fleet view is not available yet" onClick={() => onFleet?.()}>
           <span aria-hidden="true">▦</span><span>Machines</span>
         </button>
       </div>
