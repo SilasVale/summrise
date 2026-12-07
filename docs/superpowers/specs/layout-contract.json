@@ -9,8 +9,8 @@
   },
   "palette": {
     "ink": "#1d1d1f",
-    "muted": "#6e6e73",
-    "faint": "#6e6e73",
+    "muted": "#69696e",
+    "faint": "#69696e",
     "accent": "#1d1d1f",
     "danger": "#a52a22",
     "semantic": ["ok", "warn", "danger", "focus"],
@@ -22,7 +22,7 @@
     "sidebar": {
       "surface": "#ffffff",
       "ink": "#1d1d1f",
-      "muted": "#6e6e73",
+      "muted": "#69696e",
       "selected": "#ffffff",
       "onSelected": "#1d1d1f",
       "focus": "#1d1d1f"

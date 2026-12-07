@@ -19,7 +19,8 @@ use maud::{html, Markup};
 /// The palette is S5 "White + Soft Card": pure white ground, hairlines, ink primary, one soft
 /// ambient card shadow. The `--s5-*` names carry the values and the legacy vocabulary is aliases
 /// of them, so the two names cannot drift into two palettes. Two S5 literals are deliberately
-/// adapted for AA and documented at their declaration (`--s5-hairline-strong`, `--s5-faint`).
+/// adapted for AA and documented at their declaration (`--s5-hairline-strong`, `--s5-muted`,
+/// `--s5-faint`).
 pub const TOKENS: &str = r#":root {
   color-scheme: light;
   /* S5 "White + Soft Card": the one value set. Legacy names at the bottom are aliases. */
@@ -29,9 +30,12 @@ pub const TOKENS: &str = r#":root {
      neutral grey ink, not a fill, and the console's S5 sheet already carried it. */
   --s5-hairline-strong:#8e8e93;
   --s5-text:#1d1d1f; --s5-ink:#1d1d1f; --s5-ink-hover:#3a3a3c;
-  --s5-muted:#6e6e73;
-  /* S5 adaptation: #8b8b90 is 3.39:1 as text; #6e6e73 is 5.07:1 on white. */
-  --s5-faint:#6e6e73;
+  /* S5 AA: #6e6e73 is 5.07:1 on white but 4.41:1 on --surface-recessed (#efefef), where the
+     segmented track and the evidence panel draw muted text. #69696e keeps the neutral hue and
+     measures 4.75:1 there (4.63:1 on the hairline fill). */
+  --s5-muted:#69696e;
+  /* Faint is the same neutral grey and is text too (ids, chevrons); it shares the AA value. */
+  --s5-faint:#69696e;
   --s5-success:#1a8a4a; --s5-success-text:#1a7138; --s5-success-soft:#e7f5ec;
   --s5-warning:#b8801a; --s5-warning-text:#7d5800; --s5-warning-soft:#fdf3e0;
   --s5-danger:#c0392b; --s5-danger-text:#a52a22; --s5-danger-soft:#fdecea;

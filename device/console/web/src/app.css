@@ -380,9 +380,9 @@ button.link:hover { background: transparent; color: var(--accent); border-color:
   box-shadow: none;
 }
 .seg button {
-  /* S5 AA: the muted label is 4.41:1 on the recessed track; 85% of it toward ink is 5.29:1. */
+  /* S5 AA: --s5-muted now clears AA on the recessed track itself (4.75:1), so no per-element mix. */
   border: 1px solid transparent; background: transparent;
-  color: color-mix(in srgb, var(--ink-muted) 85%, var(--ink));
+  color: var(--ink-muted);
   padding: var(--sp-1) var(--sp-2); border-radius: var(--radius-xs);
   min-height: var(--control-h); font-size: var(--fs-base);
 }
