@@ -6101,7 +6101,7 @@ try {
         `the sheet's tab strip is outside the body: ${JSON.stringify(sheetFacts.tabStrip)}`
       );
     }
-    if (sheetFacts.tabs.map((tab) => tab.label).join(' · ') !== 'Endpoint · Clients · Tokens') {
+    if (sheetFacts.tabs.map((tab) => tab.label).join(' · ') !== 'Endpoint · Clients and tokens') {
       phoneProblems.push(
         `the sheet's tabs read ${JSON.stringify(sheetFacts.tabs.map((tab) => tab.label))}`
       );
@@ -6363,7 +6363,7 @@ try {
   await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
   const connect = page.getByRole('dialog', { name: 'Connect a client' });
   await connect.waitFor({ timeout: 10_000 });
-  await connect.getByRole('tab', { name: 'Tokens' }).click();
+  await connect.getByRole('tab', { name: 'Clients and tokens' }).click();
   const tokenRows = page.locator('.token-table tbody tr');
   await tokenRows.first().waitFor({ timeout: 10_000 });
   const drawn = await tokenRows.count();
@@ -6762,7 +6762,7 @@ try {
   await page.getByRole('button', { name: 'Tokens', exact: true }).click();
   const tokensDoor = page.getByRole('dialog', { name: 'Connect a client' });
   await tokensDoor.waitFor({ timeout: 10_000 });
-  const tokensDoorTab = tokensDoor.getByRole('tab', { name: 'Tokens', exact: true });
+  const tokensDoorTab = tokensDoor.getByRole('tab', { name: 'Clients and tokens', exact: true });
   if ((await tokensDoorTab.getAttribute('aria-selected')) !== 'true') {
     throw new Error("the fleet's Tokens door opened the sheet on another section");
   }
@@ -8005,14 +8005,14 @@ try {
       await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
       const sheet = page.getByRole('dialog', { name: 'Connect a client' });
       await sheet.waitFor({ timeout: 10_000 });
-      for (const section of ['Endpoint', 'Clients', 'Tokens']) {
+      for (const section of ['Endpoint', 'Clients and tokens']) {
         const sectionTab = sheet.getByRole('tablist', { name: 'Connect sections', exact: true }).getByRole('tab', { name: section, exact: true });
         await sectionTab.click();
         const panelId = await sectionTab.getAttribute('aria-controls');
         if (!panelId || await sectionTab.getAttribute('aria-selected') !== 'true') throw new Error(`Connect ${section} has no selected owned panel`);
         const panel = sheet.locator(`[role="tabpanel"][id=${JSON.stringify(panelId)}]`);
         await panel.waitFor({ state: 'visible' });
-        if (section === 'Clients') {
+        if (section === 'Clients and tokens') {
           const clientTab = panel.getByRole('tablist', { name: 'Client', exact: true }).getByRole('tab', { selected: true });
           const clientPanelId = await clientTab.getAttribute('aria-controls');
           if (!clientPanelId) throw new Error('Selected Connect client has no owned panel');
@@ -8099,11 +8099,11 @@ try {
         }, null, { timeout: 10_000 });
       }
       // Arrow keys must move the selected tab, not merely the focus ring.
-      await sheet.getByRole('tab', { name: 'Tokens', exact: true }).focus();
+      await sheet.getByRole('tab', { name: 'Clients and tokens', exact: true }).focus();
       await page.keyboard.press('Home');
       if (await sheet.getByRole('tab', { name: 'Endpoint', exact: true }).getAttribute('aria-selected') !== 'true') throw new Error('Connect Home did not activate Endpoint');
       await page.keyboard.press('ArrowRight');
-      if (await sheet.getByRole('tab', { name: 'Clients', exact: true }).getAttribute('aria-selected') !== 'true') throw new Error('Connect ArrowRight did not activate Clients');
+      if (await sheet.getByRole('tab', { name: 'Clients and tokens', exact: true }).getAttribute('aria-selected') !== 'true') throw new Error('Connect ArrowRight did not activate Clients and tokens');
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'detached' });
       if (!await page.getByRole('button', { name: 'Connect a client', exact: true }).evaluate((el) => el === document.activeElement)) throw new Error('Connect did not restore its trigger');
