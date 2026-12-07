@@ -2538,7 +2538,10 @@ mod tests {
             "updateButton.textContent = \"Checking for updates…\"",
             "window.addEventListener(\"pageshow\"",
         ] {
-            assert!(js.contains(snippet), "the update busy state needs {snippet}");
+            assert!(
+                js.contains(snippet),
+                "the update busy state needs {snippet}"
+            );
         }
     }
 
@@ -2551,7 +2554,10 @@ mod tests {
             js.contains("const WORKSPACE_RETRY_LIMIT = 3"),
             "the retry is bounded: {js}"
         );
-        assert!(js.contains("workspaceFailures += 1"), "failures are counted");
+        assert!(
+            js.contains("workspaceFailures += 1"),
+            "failures are counted"
+        );
         assert!(
             js.contains("workspaceFailures < WORKSPACE_RETRY_LIMIT"),
             "the loop stops rescheduling at the limit"
