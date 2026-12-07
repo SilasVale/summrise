@@ -104,4 +104,89 @@ describe("DevicePicker", () => {
       unmount();
     }
   });
+
+  it("draws a machine's service names under its name, as a second way to reach it", () => {
+    // `/fleet` carries the live channel's registered services. The machine's name stays the row's
+    // subject; a service is secondary text, not a second machine.
+    render(
+      <DevicePicker
+        devices={[{ ...devices[0], services: ["files", "terminal"] }]}
+        onChoose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Choose service files on Alpha" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Choose service terminal on Alpha" })
+    ).toBeInTheDocument();
+  });
+
+  it("chooses a service by name, so the device argument is the service", () => {
+    // The console routes an aggregate `device` argument that names a service to its one holder;
+    // the picker therefore hands the NAME up, not a device id it resolved itself.
+    const onChoose = vi.fn();
+    render(
+      <DevicePicker
+        devices={[{ ...devices[0], services: ["files"] }]}
+        onChoose={onChoose}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose service files on Alpha" }));
+    expect(onChoose).toHaveBeenCalledWith("files");
+  });
+
+  it("says nothing for a machine with no services", () => {
+    // An older device registers none and `/fleet` omits the field: no empty chip, no "0 services".
+    render(<DevicePicker devices={devices} onChoose={vi.fn()} />);
+
+    expect(document.querySelector(".picker-services")).toBeNull();
+  });
+
+  it("bounds a long service list and opens the rest on request", () => {
+    const many = ["a", "b", "c", "d", "e"];
+    render(<DevicePicker devices={[{ ...devices[0], services: many }]} onChoose={vi.fn()} />);
+
+    // Three chips, then the count of what is left: five chips in a row is a paragraph, not a row.
+    const chosenServices = () =>
+      screen.getAllByRole("button", { name: /^Choose service/ });
+    expect(chosenServices()).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Choose service d on Alpha" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more services on Alpha" }));
+    expect(chosenServices()).toHaveLength(5);
+    expect(screen.getByRole("button", { name: "Choose service e on Alpha" })).toBeInTheDocument();
+    // And back: the row is the operator's to open and close.
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer services on Alpha" }));
+    expect(chosenServices()).toHaveLength(3);
+  });
+
+  it("refuses a service two machines offer, in the console's words, instead of guessing", () => {
+    // The console answers this name with `AmbiguousService` (403): resolving it to the first row
+    // would pick a machine the console would refuse.
+    const onChoose = vi.fn();
+    render(
+      <DevicePicker
+        devices={[
+          { ...devices[0], services: ["files"] },
+          { ...devices[1], services: ["files"] }
+        ]}
+        onChoose={onChoose}
+      />
+    );
+
+    const ambiguous = screen.getAllByRole("button", {
+      name: "Service files is offered by 2 machines"
+    });
+    expect(ambiguous).toHaveLength(2);
+    fireEvent.click(ambiguous[0]);
+    expect(onChoose).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "device files is ambiguous: it names a service offered by more than one machine: Alpha, Beta; use the machine id instead"
+    );
+    // The refusal is dismissible: it is an answer about one press, not a page state.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

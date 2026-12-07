@@ -181,6 +181,16 @@ export type Device = {
   name: string | null;
   online: boolean;
   version: string | null;
+  /**
+   * The service names this machine's live channel registered, from `/fleet`, sorted. Absent when it
+   * registered none (an older device sends no registration) or its channel is offline, so a page
+   * draws nothing rather than an empty chip.
+   *
+   * A service name is a second way to name a machine, not a machine of its own: the console routes
+   * it where an aggregate call's `device` argument is accepted, and a name two machines offer is
+   * refused as ambiguous. A page that resolves one must therefore resolve only a unique holder.
+   */
+  services?: string[];
   last_seen_ms: number | null;
   /**
    * When the console last saw a frame from this device, in Unix milliseconds. `online` is this
