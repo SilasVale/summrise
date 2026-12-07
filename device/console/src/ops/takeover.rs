@@ -78,7 +78,12 @@ impl Denial {
 
 /// Every refusal is audited, but never carries a body, a target or a lease: those are request
 /// fields, and the audit line is a fact about the decision.
-async fn refusal(audit: &crate::audit::Audit, now_ms: u64, denial: Denial) -> Response {
+async fn refusal(
+    audit: &crate::audit::Audit,
+    now_ms: u64,
+    denial: Denial,
+    actor: Option<&str>,
+) -> Response {
     let mut body = json!({ "error": denial.code() });
     if let Some(grant) = denial.required() {
         body["required"] = json!(grant);
@@ -96,7 +101,7 @@ async fn refusal(audit: &crate::audit::Audit, now_ms: u64, denial: Denial) -> Re
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: None,
-            actor: None,
+            actor,
         })
         .await;
     (denial.status(), Json(body)).into_response()
@@ -104,6 +109,7 @@ async fn refusal(audit: &crate::audit::Audit, now_ms: u64, denial: Denial) -> Re
 
 /// Pure apart from the audit file: everything the receipt says is either a validated parameter or
 /// a line that was actually read back from `audit.jsonl`.
+#[allow(clippy::too_many_arguments)] // the audit, the decision inputs, the correlation id and the actor
 pub(crate) async fn answer(
     audit: &crate::audit::Audit,
     now_ms: u64,
@@ -112,6 +118,7 @@ pub(crate) async fn answer(
     params: &TakeoverParams,
     trace: &str,
     known_target: bool,
+    actor: Option<&str>,
 ) -> Response {
     let target = params.target.as_deref().filter(|value| {
         !value.is_empty() && value.len() <= MAX_TARGET_LEN && !value.chars().any(char::is_control)
@@ -135,7 +142,7 @@ pub(crate) async fn answer(
         None
     };
     if let Some(denial) = denial {
-        return refusal(audit, now_ms, denial).await;
+        return refusal(audit, now_ms, denial, actor).await;
     }
 
     let appended = audit
@@ -151,11 +158,11 @@ pub(crate) async fn answer(
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: Some(trace),
-            actor: None,
+            actor,
         })
         .await;
     if !appended {
-        return refusal(audit, now_ms, Denial::AuditFailed).await;
+        return refusal(audit, now_ms, Denial::AuditFailed, actor).await;
     }
     let recorded = audit
         .newest(16)
@@ -182,18 +189,25 @@ pub(crate) async fn answer(
             })),
         )
             .into_response(),
-        None => refusal(audit, now_ms, Denial::AuditFailed).await,
+        None => refusal(audit, now_ms, Denial::AuditFailed, actor).await,
     }
 }
 
 pub(crate) async fn handle(
     State(app): State<AppState>,
     Extension(viewer): Extension<Viewer>,
+    Extension(actor): Extension<super::Actor>,
     body: Bytes,
 ) -> Response {
     let now_ms = (app.now)();
     let Some(params) = parse_body(&body) else {
-        return refusal(&app.audit, now_ms, Denial::Invalid("invalid_body")).await;
+        return refusal(
+            &app.audit,
+            now_ms,
+            Denial::Invalid("invalid_body"),
+            actor.as_deref(),
+        )
+        .await;
     };
     // `target` is a device id, so it must name a device this console knows. A poisoned registry
     // admits nothing: an unknown target is a refusal, never an unchecked audit row.
@@ -217,6 +231,7 @@ pub(crate) async fn handle(
         &params,
         &trace,
         known_target,
+        actor.as_deref(),
     )
     .await
 }
@@ -257,6 +272,7 @@ mod tests {
             &params(Some(true)),
             "ops-takeover-shape",
             true,
+            Some("session"),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -277,8 +293,9 @@ mod tests {
                 "detail",
                 "caller",
                 "trace",
+                "actor",
             ]),
-            "no new audit field, no body field"
+            "F-F: the actor is the one added field, and still no body field"
         );
     }
 
@@ -308,6 +325,7 @@ mod tests {
             &params(Some(true)),
             "ops-takeover-1",
             true,
+            Some("session"),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -353,6 +371,7 @@ mod tests {
                 &params(confirm),
                 "ops-takeover-unconfirmed",
                 true,
+                Some("session"),
             )
             .await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -372,6 +391,7 @@ mod tests {
             &params(Some(true)),
             "ops-takeover-nogran",
             true,
+            Some("session"),
         )
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -400,6 +420,7 @@ mod tests {
                 &params(Some(true)),
                 "ops-takeover-off",
                 true,
+                Some("session"),
             )
             .await;
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -444,6 +465,7 @@ mod tests {
                 &bad,
                 "ops-takeover-bad",
                 true,
+                Some("session"),
             )
             .await;
             assert!(response.status().is_client_error());
@@ -465,6 +487,7 @@ mod tests {
             &params(Some(true)),
             "ops-takeover-unknown",
             false,
+            Some("session"),
         )
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -499,6 +522,7 @@ mod tests {
                 &params(Some(true)),
                 trace,
                 true,
+                Some("session"),
             )
             .await;
             assert_eq!(response.status(), StatusCode::OK);

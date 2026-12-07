@@ -1834,6 +1834,10 @@ async fn ops_capability_gate(
     // One authentication read serves both the 401 below and the viewer: the capability set is
     // derived from this principal, never from a header it sent.
     let operator = app.operator_from(&parts.headers, peer);
+    // The audit's actor is the authenticated principal alone, in the bounded `Operator::label`
+    // vocabulary (`session` / `access:<email>` / `proxy:<login>`). It is computed here, from the
+    // verified identity, so no request header or body can choose it.
+    let actor = ops::Actor(operator.as_ref().map(Operator::label));
     // Migration only: the configured trusted proxy is the one peer allowed to assert the legacy
     // ops headers (it is expected to strip the client's copies). Without the flag they are inert.
     let trusted_headers = app
@@ -1874,22 +1878,10 @@ async fn ops_capability_gate(
     // Auth precedes the flag: an anonymous caller never learns whether ops is enabled, and a
     // client-supplied capability header is never a credential. Health is a diagnostic shape.
     if path != "/ops/health" && path != "/ops/heartbeat" && operator.is_none() {
-        let _ = app
-            .audit
-            .append(&audit::Entry {
-                ts_ms: now_ms,
-                kind: "ops_denied",
-                device_id: None,
-                status: StatusCode::UNAUTHORIZED.as_u16(),
-                detail: Some("unauthorized"),
-                tool: None,
-                txn: None,
-                token_id: None,
-                caller: Some(audit::Caller::Client),
-                machine_seq: None,
-                trace: None,
-                actor: None,
-            })
+        // An unauthenticated caller must never be able to rotate the operator's audit history:
+        // the refusal goes to the rate-limited, capped denial log, never to `audit.jsonl`
+        // (F-D; `audit.rs` and `denials.rs` state the same boundary).
+        app.refuse_as(None, ApiError::unauthorized(), "unauthorized")
             .await;
         return (
             StatusCode::UNAUTHORIZED,
@@ -1898,7 +1890,6 @@ async fn ops_capability_gate(
             .into_response();
     }
     // Every subscribe/resume/refusal is an audit line (backend §5). No body, id or secret is written.
-    let heartbeat_actor = (path == "/ops/heartbeat").then(|| viewer.id.clone());
     let audit_line = |status: u16, detail: Option<&'static str>| audit::Entry {
         ts_ms: now_ms,
         kind: if status < 400 {
@@ -1915,7 +1906,7 @@ async fn ops_capability_gate(
         caller: Some(audit::Caller::Client),
         machine_seq: None,
         trace: None,
-        actor: heartbeat_actor.as_deref(),
+        actor: actor.as_deref(),
     };
     match ops::capability::authorize(&viewer, &path, app.ops.mode, has_bearer) {
         Ok(()) => {
@@ -1924,6 +1915,7 @@ async fn ops_capability_gate(
                 .append(&audit_line(200, Some("ops_view_granted")))
                 .await;
             parts.extensions.insert(viewer);
+            parts.extensions.insert(actor.clone());
             next.run(axum::extract::Request::from_parts(parts, body))
                 .await
         }
@@ -9927,6 +9919,108 @@ mod ops_http_tests {
             denials.len(),
             2,
             "each rejected credential is one denial line: {denials:?}"
+        );
+        assert!(denials.iter().all(|line| line["kind"] == json!("denied")));
+    }
+
+    /// F-F: every ops audit line attributes the action to the authenticated principal, in the
+    /// bounded `Operator::label` vocabulary, and a header cannot choose that actor.
+    #[tokio::test]
+    async fn ops_audit_lines_attribute_the_authenticated_principal() {
+        let mut console = real_console();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
+        let device_id = crate::hex::encode(&key.verifying_key().to_bytes());
+        {
+            let inner =
+                Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            inner.ops.mode = ops::OpsMode::Local;
+            inner.ops_policy.takeover = true;
+        }
+        lock(&console.inner.devices)
+            .register(&device_id, &device_id, None, &[3u8; 32], 1_000)
+            .expect("the test device registers");
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+
+        let view = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/ops/query?limit=5")
+                    .header("authorization", operator.clone())
+                    // Inert without `--trusted-proxy`: it may not become the audit actor.
+                    .header("x-summrise-ops-viewer", "evil")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(view.status(), StatusCode::OK);
+
+        let takeover = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/ops/takeover")
+                    .header("authorization", operator)
+                    .header("content-type", "application/json")
+                    .header("x-summrise-ops-viewer", "evil")
+                    .body(Body::from(format!(
+                        r#"{{"target":"{device_id}","lease_ms":30000,"confirm":true}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(takeover.status(), StatusCode::OK);
+
+        let audit = record_lines(&console, "audit");
+        let view = audit
+            .iter()
+            .find(|line| line["kind"] == json!("ops_view"))
+            .expect("the read is audited");
+        assert_eq!(view["actor"], json!("session"));
+        let takeover = audit
+            .iter()
+            .find(|line| line["kind"] == json!("ops_takeover"))
+            .expect("the takeover is audited");
+        assert_eq!(takeover["actor"], json!("session"));
+        assert!(
+            audit.iter().all(|line| line["actor"] != json!("evil")),
+            "a viewer header never becomes the audit actor: {audit:?}"
+        );
+    }
+
+    /// F-D: an anonymous flood is bounded by the denial log's rate limit and never touches the
+    /// operator's audit history.
+    #[tokio::test]
+    async fn anonymous_ops_flood_is_bounded_by_the_denial_log() {
+        let console = real_console();
+        let router = console.router();
+        let before = record_lines(&console, "audit");
+        for _ in 0..130 {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/ops/query")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(
+            record_lines(&console, "audit"),
+            before,
+            "unauthenticated traffic never rotates the audit history"
+        );
+        let denials = record_lines(&console, "denials");
+        assert_eq!(
+            denials.len(),
+            crate::denials::DENIALS_PER_WINDOW as usize,
+            "the denial log keeps at most one window's lines: {denials:?}"
         );
         assert!(denials.iter().all(|line| line["kind"] == json!("denied")));
     }

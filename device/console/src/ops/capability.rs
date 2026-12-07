@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use super::{is_ops_path, OpsMode, Viewer};
+use super::{is_ops_path, Actor, OpsMode, Viewer};
 
 /// Why a viewer was refused. Each has a stable wire code the UI can switch on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +136,7 @@ pub(crate) fn answer(viewer: &Viewer, now_ms: u64, requested_full: bool) -> Resu
 pub(crate) async fn handle(
     State(app): State<super::super::AppState>,
     Extension(viewer): Extension<Viewer>,
+    Extension(actor): Extension<Actor>,
     body: Bytes,
 ) -> Response {
     // An empty or malformed body is a read-only report, never an elevation.
@@ -169,7 +170,7 @@ pub(crate) async fn handle(
             caller: Some(crate::audit::Caller::Client),
             machine_seq: None,
             trace: None,
-            actor: None,
+            actor: actor.as_deref(),
         })
         .await;
     match result {
@@ -191,10 +192,6 @@ mod tests {
         assert_eq!(
             authorize_action(&viewer, Viewer::TAKEOVER),
             Err(Refusal::Missing(Viewer::TAKEOVER))
-        );
-        assert_eq!(
-            authorize_action(&viewer, Viewer::AUDIT),
-            Err(Refusal::Missing(Viewer::AUDIT))
         );
     }
 
@@ -262,15 +259,10 @@ mod tests {
     fn explicit_full_capability_lifts_redaction_and_grants_actions() {
         let viewer = Viewer {
             id: "op".to_owned(),
-            grants: vec![
-                Viewer::VIEW.to_owned(),
-                Viewer::TAKEOVER.to_owned(),
-                Viewer::AUDIT.to_owned(),
-            ],
+            grants: vec![Viewer::VIEW.to_owned(), Viewer::TAKEOVER.to_owned()],
         };
         assert!(!viewer.redacted());
         assert!(authorize_action(&viewer, Viewer::TAKEOVER).is_ok());
-        assert!(authorize_action(&viewer, Viewer::AUDIT).is_ok());
     }
 
     #[test]
