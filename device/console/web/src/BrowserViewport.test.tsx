@@ -84,4 +84,14 @@ describe("BrowserViewport — documented frame adapter and honest states", () =>
     expect(style!.textContent).toContain("@media (min-width: 1280px)");
     expect(style!.textContent).toContain("max-width: 100%");
   });
+
+  it("paints the frame and degraded text with S5 tokens, never the UA Canvas system colours", () => {
+    const { container } = render(<BrowserViewport state="live" frame={adaptFrameMessage(WIRE_FRAME)!} />);
+    const css = container.querySelector("style[data-m1t2-viewport-style]")!.textContent!;
+    // D7: `Canvas`/`CanvasText` are color-scheme system colours, not the product palette.
+    expect(css).not.toContain("CanvasText");
+    expect(css).not.toMatch(/(^|[^-\w])Canvas([^\w]|$)/);
+    expect(css).toMatch(/\.m1t2-viewport-frame\s*\{[^}]*background: var\(--surface-solid\)/);
+    expect(css).toMatch(/\.m1t2-degraded\s*\{[^}]*color: var\(--ink\)/);
+  });
 });

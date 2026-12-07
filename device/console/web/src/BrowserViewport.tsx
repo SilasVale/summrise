@@ -75,11 +75,11 @@ const VIEWPORT_CSS = `
 .m1t2-viewport, .m1t2-viewport * { box-sizing: border-box; }
 .m1t2-viewport { min-width: 0; max-width: 100%; overflow: hidden; }
 .m1t2-viewport-frame { min-width: 0; max-width: 100%; overflow: hidden; aspect-ratio: 16 / 9;
-  display: flex; align-items: center; justify-content: center; background: Canvas; }
+  display: flex; align-items: center; justify-content: center; background: var(--surface-solid); }
 .m1t2-viewport-frame img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
 .m1t2-viewport p { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .m1t2-stats, .m1t2-degraded { display: flex; flex-wrap: wrap; gap: 0 1ch; margin: 0 0 0.5rem; font-size: 0.75rem; }
-.m1t2-degraded { color: CanvasText; }
+.m1t2-degraded { color: var(--ink); }
 @media (max-width: 480px) {
   .m1t2-viewport-frame { max-height: 56vh; }
   .m1t2-stats, .m1t2-degraded { font-size: 0.6875rem; }

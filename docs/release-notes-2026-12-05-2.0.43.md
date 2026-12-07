@@ -1,6 +1,6 @@
-# 2.0.43 发布说明草稿（2026-12-05，**DRAFT / UNRELEASED**）
+# 2.0.43 发布说明（2026-12-05 草稿快照）— **已发布：canary / pre-release**
 
-> **状态：DRAFT / UNRELEASED。本文件不是发布记录。** 截至本稿写作，2.0.43 **没有** annotated tag、没有 attempt-1 CI / installer 绿、没有 GitHub release draft、没有 finalize、没有公共指针推进，也没有 console / 设备升级。禁止据本稿推断「已发布」。最终发布门与红线见 [release-2.0.43-plan.md](../../.superpowers/sdd/round36-release/release-2.0.43-plan.md)（证据目录，非 tracked）；前序已发布版见 [2.0.42 发布记录](release-notes-2026-12-05-2.0.42.md)；总索引见 [RELEASE.md](RELEASE.md)。
+> **状态：已发布（canary / pre-release，channel `canary`，public pointer `2.0.43` sha256 `654e3548…`）。** 发布记录见 [RELEASE.md](RELEASE.md) 的「Release 2.0.43 (2026-12-05) — PUBLISHED (canary / pre-release)」，已发布的双语说明见 [2.0.43 canary 发布说明](release-notes-2026-12-05-2.0.43-canary.md)。本文件是发布前的草稿快照，正文保留写作时原文：「截至本稿写作，没有 tag / CI 绿 / finalize / 指针推进」描述的是写作当时的状态，不是当前状态。最终发布门与红线见 `E/release-2.0.43-plan.md`（`E/` = `.superpowers/sdd/round36-release/`，本地证据，不在仓库中）；前序已发布版见 [2.0.42 发布记录](release-notes-2026-12-05-2.0.42.md)；总索引见 [RELEASE.md](RELEASE.md)。
 
 本稿盘点 2.0.42（`be3b2697`）之后的内容。每一项「on main」均先用本地 git 对象、再用匿名 GitHub API 核实后才写入（§1）。写作时公开 `origin/main` = **`d82620c56008685b73284d7202e7cd20bfa8bb39`**（API `commits/main` 回读，2026-12-05；本地 `refs/heads/main` `936e9d01` 不是权威口径）。**如实提示：2.0.42 的受管 pack 交付在真机版本转换中 FAILED，2.0.43 未经第 3 节三断言不得宣布 good。**
 

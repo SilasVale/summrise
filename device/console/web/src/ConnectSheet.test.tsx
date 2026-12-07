@@ -485,9 +485,14 @@ describe("ConnectSheet", () => {
     fireEvent.change(within(tokenForm()).getByLabelText("Name"), { target: { value: "plugin" } });
     fireEvent.click(screen.getByRole("button", { name: "Create token" }));
 
-    expect(
-      await screen.findByText("the device does not advertise hello.greet; connect it and try again")
-    ).toBeInTheDocument();
+    const refusal = await screen.findByText(
+      "the device does not advertise hello.greet; connect it and try again"
+    );
+    expect(refusal).toBeInTheDocument();
+    // D8: the Name field says it is invalid and names the sentence that explains why.
+    const nameField = within(tokenForm()).getByLabelText("Name");
+    expect(nameField).toHaveAttribute("aria-invalid", "true");
+    expect(nameField).toHaveAttribute("aria-describedby", refusal.id);
   });
 
   it("rotates a token after naming the cost, then shows the new value once", async () => {

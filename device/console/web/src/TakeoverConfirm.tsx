@@ -10,6 +10,47 @@ import type { OpsTakeoverRequest } from "./opsTypes";
 
 type Stage = "review" | "confirm" | "pending" | "audited" | "refused";
 
+export type DeviceAckState = "pending" | "acknowledged" | "refused" | "unknown";
+
+export interface DeviceAckCopy {
+  state: DeviceAckState;
+  text: string;
+  note: string;
+}
+
+/**
+ * The receipt sentence is the backend's `device_ack`, never a fixed "pending". Anything the
+ * contract does not name is `unknown` and names the raw value; it is never rounded to pending.
+ */
+export function deviceAckCopy(deviceAck: string): DeviceAckCopy {
+  switch (deviceAck) {
+    case "pending":
+      return {
+        state: "pending",
+        text: "Takeover requested · waiting for the device to acknowledge",
+        note: "Ownership is not claimed until the device acknowledges; no switch is asserted here."
+      };
+    case "acknowledged":
+      return {
+        state: "acknowledged",
+        text: "Takeover acknowledged by the device",
+        note: "The device acknowledged the request; no browser switch is asserted here."
+      };
+    case "refused":
+      return {
+        state: "refused",
+        text: "Takeover requested · the device did not acknowledge",
+        note: "The device refused or did not acknowledge; ownership was not granted."
+      };
+    default:
+      return {
+        state: "unknown",
+        text: `Takeover requested · device acknowledgement unknown (${deviceAck || "no value"})`,
+        note: "The device's acknowledgement is unknown; ownership is not claimed."
+      };
+  }
+}
+
 export interface TakeoverConfirmProps {
   target: string;
   leaseMs?: number;
@@ -23,6 +64,7 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
   const [checked, setChecked] = useState(false);
   const [answer, setAnswer] = useState<OpsTakeoverResponse>();
   const [error, setError] = useState<string>();
+  const ack = answer ? deviceAckCopy(answer.device_ack) : undefined;
   const request: OpsTakeoverRequest = {
     target,
     // The lease is part of the request, not just the caption: L2's `/ops/takeover` answers 403
@@ -53,19 +95,18 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
         Lease {leaseMs ?? 30_000} ms · existing operator session
       </p>
 
-      {stage === "audited" && answer ? (
+      {stage === "audited" && answer && ack ? (
         <>
-          <p className="ops-takeover-confirm-state" data-device-ack={answer.device_ack}>
-            Takeover requested · device acknowledgement pending
+          <p className="ops-takeover-confirm-state" data-device-ack={answer.device_ack}
+            data-device-ack-state={ack.state}>
+            {ack.text}
           </p>
           <p className="ops-takeover-confirm-receipt" data-receipt-trace={answer.receipt.trace}
             data-audited={answer.receipt.audited ? "true" : "false"}>
             Audited receipt · trace <code>{answer.receipt.trace}</code> ·{" "}
             {answer.receipt.audited ? "audit line recorded" : "audit line not recorded"}
           </p>
-          <p className="ops-takeover-confirm-note">
-            Ownership is not claimed until the device acknowledges; no switch is asserted here.
-          </p>
+          <p className="ops-takeover-confirm-note">{ack.note}</p>
           <button type="button" className="ops-takeover-confirm-btn" onClick={() => {
             setStage("review"); setChecked(false); setAnswer(undefined);
           }}>Done</button>
