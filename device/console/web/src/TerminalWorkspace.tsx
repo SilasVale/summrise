@@ -411,6 +411,15 @@ function unreachableSentence(cause: unknown): string {
 }
 
 /**
+ * The sentence a failed `terminal.*` call deserves, whichever call asked: the refusal when the
+ * console or the machine refused this session, and the link's own sentence otherwise. One mapping
+ * for every call site, so the sessions list and a tab never describe the same failure two ways.
+ */
+function terminalFault(cause: unknown): string {
+  return sessionRefusal(cause) ?? unreachableSentence(cause);
+}
+
+/**
  * The arguments one dialog draft implies.
  *
  * The device's `terminal.create` has `additionalProperties: false` and refuses a field another kind
@@ -2053,7 +2062,7 @@ export function TerminalWorkspace({
         );
       }
     } catch (cause) {
-      setListError("Could not read this machine's sessions: " + message(cause));
+      setListError("Could not read this machine's sessions. " + terminalFault(cause));
     } finally {
       setListing(false);
     }
@@ -2065,7 +2074,7 @@ export function TerminalWorkspace({
   // comes back, when the page comes in front, and on demand.
   //
   // A MACHINE THE FLEET SAYS IS DOWN IS NOT ASKED. The call cannot reach it, and its failure used to
-  // print "Could not read this device's sessions" under a banner that had just said the same thing
+  // print "Could not read this machine's sessions" under a banner that had just said the same thing
   // in better words. The fleet polls, so `offline` becoming false is the read's cue.
   //
   // A PAGE OR A TAB NOBODY IS LOOKING AT IS NOT ASKED EITHER. The workspace stays mounted behind
@@ -2363,7 +2372,7 @@ export function TerminalWorkspace({
 
   return (
     <div className={"terminal-workspace" + (tabs.length === 0 ? " terminal-workspace-empty" : "")}>
-      <PageHeading level={2} title="Terminal" kicker="Remote workspace" description="Sessions, output and recorded activity on this machine." />
+      <PageHeading level={2} title="Terminal" kicker="Machine workspace" description="Sessions, output and recorded activity on this machine." />
       {/* THE MACHINE'S STATE IS THE FIRST FACT ON THE PAGE, not a sentence produced after a failed
           call. An offline machine is why a page can be legitimately empty, and saying so here is the
           difference between "the console is broken" and "the machine will be back". */}

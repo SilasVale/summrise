@@ -486,6 +486,9 @@ button.primary:disabled { background: var(--panel-2); border-color: var(--line-s
 input[type="radio"] { accent-color: var(--accent); }
 button.chip { min-height: var(--control-h); }
 .error { color: var(--error); font-size: var(--fs-base); }
+/* D8: a control the device refused is marked invalid, not only coloured red below it. */
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--error); }
+input[aria-invalid="true"]:focus, select[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { outline-color: var(--error); }
 .columns { display: grid; gap: var(--sp-4); align-items: start; min-width: 0; }
 .col { display: grid; gap: var(--sp-4); align-content: start; min-width: 0; }
 /* One resolvable layer: an opaque panel on the white canvas. A translucent outer shadow under

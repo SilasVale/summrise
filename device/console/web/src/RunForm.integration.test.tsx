@@ -48,8 +48,13 @@ describe("a real MCP response reaches the run form", () => {
     submit();
     expect(await screen.findByText("run-success")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeEnabled());
+    expect(screen.getByLabelText("Command")).not.toHaveAttribute("aria-invalid");
     submit("fail-test");
-    expect(await screen.findByRole("alert")).toHaveTextContent("run-failed exited 7");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("run-failed exited 7");
+    // D8: the refusal is tied to the command field, not only announced once.
+    expect(screen.getByLabelText("Command")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("Command")).toHaveAttribute("aria-describedby", alert.id);
     expect(resultSection().getByText("run-failed")).toBeInTheDocument();
     expect(resultSection().getByText("exit 7")).toBeInTheDocument();
     expect(resultSection().getByText("current partial output")).toBeInTheDocument();
