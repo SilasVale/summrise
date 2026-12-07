@@ -1,31 +1,31 @@
 {
-  "$comment": "A3 light presentation decisions for the current React Console and Rust/Maud Device. These are design roles, not measured screenshot budgets. Static checks establish source/semantic contracts; browser and platform gates establish rendered behavior. Device shares the canonical prefix and owns its task-specific composition.",
-  "version": "A3-light",
+  "$comment": "S5 light presentation decisions for the current React Console and Rust/Maud Device. These are design roles, not measured screenshot budgets. Static checks establish source/semantic contracts; browser and platform gates establish rendered behavior. Device shares the canonical prefix and owns its task-specific composition.",
+  "version": "S5-light",
   "ground": {
-    "light": "#f3f0e8",
-    "surface": "#fbf9f4",
+    "light": "#ffffff",
+    "surface": "#ffffff",
     "dark": null,
     "decorativeGradients": false
   },
   "palette": {
-    "ink": "#1d1c1a",
-    "muted": "#6f6a61",
-    "faint": "#6b6252",
-    "accent": "#b4451f",
-    "danger": "#a53a37",
+    "ink": "#1d1d1f",
+    "muted": "#6e6e73",
+    "faint": "#6e6e73",
+    "accent": "#1d1d1f",
+    "danger": "#a52a22",
     "semantic": ["ok", "warn", "danger", "focus"],
     "accentFamily": {
-      "hover": "#9a3716",
-      "onSoft": "#9a3716",
-      "washValue": "#f6e5d8"
+      "hover": "#3a3a3c",
+      "onSoft": "#1d1d1f",
+      "washValue": "#f2f2f5"
     },
     "sidebar": {
-      "surface": "#fbf9f4",
-      "ink": "#1d1c1a",
-      "muted": "#6b6252",
-      "selected": "#f6e5d8",
-      "onSelected": "#9a3716",
-      "focus": "#b4451f"
+      "surface": "#ffffff",
+      "ink": "#1d1d1f",
+      "muted": "#6e6e73",
+      "selected": "#ffffff",
+      "onSelected": "#1d1d1f",
+      "focus": "#1d1d1f"
     }
   },
   "page": {
@@ -82,16 +82,16 @@
     "targetTouch": 40,
     "$comment": "Control geometry and native checkbox/radio glyphs are separate from the spacing rhythm. Fixed action clearances and local task layouts are not global list budgets."
   },
-  "card": { "radius": 12, "pad": 24, "gap": 16 },
+  "card": { "radius": 20, "pad": 24, "gap": 16 },
   "radius": {
-    "page": { "card": 12, "row": 10, "control": 8, "mark": 6 },
-    "overlay": { "sheet": 16, "dialog": 12 },
+    "page": { "card": 20, "row": 12, "control": 10, "mark": 10 },
+    "overlay": { "sheet": 20, "dialog": 20 },
     "pill": 999
   },
   "hairline": {
-    "line": "#e5e1da",
-    "strong": "#8b8070",
-    "soft": "color-mix(in srgb, var(--ink) 7%, var(--panel))",
+    "line": "#ececf0",
+    "strong": "#8e8e93",
+    "soft": "#ececf0",
     "stateMarksCarryOwnColour": true,
     "stateMarksCarryWord": true
   },

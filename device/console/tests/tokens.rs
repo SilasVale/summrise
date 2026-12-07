@@ -66,18 +66,22 @@ fn colour_of(sheet: &str, value: &str) -> (f64, f64, f64) {
     blend(sheet, value).unwrap_or_else(|| rgb(value))
 }
 
-/// The literal behind an alias (`--surface:var(--panel)` follows to `--panel`). One hop is enough:
-/// the sheet's aliases point at real values, not at each other.
+/// The literal behind an alias (`--surface:var(--panel)` follows to `--panel`, and `--panel` on to
+/// `--s5-surface-solid`). S5 keeps its values under `--s5-*` names, so a legacy name can be two
+/// hops from its literal.
 fn follows<'a>(sheet: &'a str, name: &str) -> Option<&'a str> {
     // An alias declared once in :root still has to be followed to the value it names.
-    let raw = declared(sheet, name).or_else(|| declared(TOKENS, name))?;
-    match raw
+    let mut raw = declared(sheet, name).or_else(|| declared(TOKENS, name))?;
+    let mut seen = 0;
+    while let Some(inner) = raw
         .strip_prefix("var(--")
         .and_then(|inner| inner.strip_suffix(')'))
     {
-        Some(inner) => declared(sheet, inner).or_else(|| declared(TOKENS, inner)),
-        None => Some(raw),
+        raw = declared(sheet, inner).or_else(|| declared(TOKENS, inner))?;
+        seen += 1;
+        assert!(seen < 8, "an alias cycle at --{name}");
     }
+    Some(raw)
 }
 
 fn all_declared<'a>(css: &'a str, prefix: &str) -> Vec<&'a str> {
@@ -139,12 +143,13 @@ fn one_spacing_rhythm_and_the_canonical_radii() {
         "radius-lg",
     ]
     .into_iter()
-    .map(|name| declared(TOKENS, name).unwrap_or_else(|| panic!("--{name} is missing")))
+    .map(|name| follows(TOKENS, name).unwrap_or_else(|| panic!("--{name} is missing")))
     .collect();
-    assert_eq!(radii, ["6px", "8px", "10px", "12px", "16px"]);
-    assert_eq!(declared(TOKENS, "accent"), Some("#b4451f"));
-    assert_eq!(declared(TOKENS, "accent-solid"), Some("#b4451f"));
-    assert_eq!(declared(TOKENS, "radius-pill"), Some("999px"));
+    // S5's radius scale: card 20, nav 12, control 10, pill 999. The legacy names keep their roles.
+    assert_eq!(radii, ["10px", "10px", "12px", "20px", "20px"]);
+    assert_eq!(follows(TOKENS, "accent"), Some("#1d1d1f"));
+    assert_eq!(follows(TOKENS, "accent-solid"), Some("#1d1d1f"));
+    assert_eq!(follows(TOKENS, "radius-pill"), Some("999px"));
 }
 
 #[test]
