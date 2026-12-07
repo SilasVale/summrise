@@ -33,6 +33,8 @@ scripts/build-web.sh --check     # fail when the committed dist is stale
 CI's `console-web` job runs the typecheck, the freshness check and the browser gate. The jsdom suite
 is a local tool, not a required gate; the Rust suite covers logic and the token contract.
 
+A console PR that is dirty only in `dist/index.html`: `scripts/refresh-console-dist.sh --worktree <worktree> --push` merges main, rebuilds the page, runs `--check` and pushes (it refuses a dirty worktree or any conflict beyond `dist`).
+
 The public page is plain static assets, checked without dependencies:
 
 ```bash
