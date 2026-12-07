@@ -76,6 +76,10 @@ pub(crate) const TARGET_LIST_TTL: Duration = Duration::from_secs(2);
 const TARGET_LIST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Bound the message a target list can become.
 pub(crate) const MAX_TARGETS_LISTED: usize = 64;
+/// A target switch can start a new cast on the device, so one viewer connection may switch at
+/// most this often. A refused switch changes nothing: the binding and its stream stay as they
+/// were.
+pub(crate) const SWITCH_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Retry backoff for a dropped device stream: 1, 2, 4, 8, 16, 30 s, then 30 s.
 const RETRY_DELAYS_MS: [u64; 6] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 // A slot must hold one message, and raising a limit must not silently raise the worst-case memory.
@@ -1401,6 +1405,8 @@ pub(crate) async fn serve_viewer_socket(
         return;
     }
     let mut paused = false;
+    // Per connection, not per feed: the device cast a switch may start belongs to this viewer.
+    let mut last_switch: Option<Instant> = None;
     loop {
         tokio::select! {
             next = recv_next(&mut subscription) => match next {
@@ -1516,6 +1522,14 @@ pub(crate) async fn serve_viewer_socket(
                                     "applied": false,
                                     "reason": "target_fixed",
                                 })
+                            } else if last_switch
+                                .is_some_and(|at| at.elapsed() < SWITCH_MIN_INTERVAL)
+                            {
+                                json!({
+                                    "control": "target",
+                                    "applied": false,
+                                    "reason": "target_switch_rate_limited",
+                                })
                             } else {
                                 match registry.bind_allowed(&target).await {
                                     Err(refusal) => json!({
@@ -1535,6 +1549,7 @@ pub(crate) async fn serve_viewer_socket(
                                                 .map(|subscription| subscription.feed().clone());
                                             bound_target = Some(target.clone());
                                             generation = Some(next_gen);
+                                            last_switch = Some(Instant::now());
                                             json!({
                                                 "control": "target",
                                                 "applied": true,
@@ -2497,6 +2512,136 @@ mod tests {
                 .is_none(),
             "no old-target frame follows the switch ack"
         );
+
+        drop(client);
+        viewer_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
+    async fn switch_rate_limit_refuses_a_second_switch_without_changing_state() {
+        let frames = vec![
+            device_frame(0, "a"),
+            device_frame(1, "b"),
+            device_frame(2, "c"),
+        ];
+        let (port, witness, device_server) = mock_device_with_targets(
+            frames,
+            vec!["t1".to_owned(), "t2".to_owned(), "t3".to_owned()],
+        )
+        .await;
+        let registry = registry_for(port);
+        let operator = Viewer {
+            id: "operator".to_owned(),
+            grants: vec![Viewer::VIEW.to_owned(), Viewer::TAKEOVER.to_owned()],
+        };
+        let (mut client, viewer_server) = viewer_client(
+            registry.clone(),
+            operator,
+            FrameParams {
+                target: Some("t1".to_owned()),
+                ..FrameParams::default()
+            },
+        )
+        .await;
+        assert_eq!(next_json(&mut client).await["hello"]["target"], "t1");
+
+        // The first switch is allowed and moves the binding to t2.
+        client
+            .send(UpstreamMessage::Text(json!({ "target": "t2" }).to_string()))
+            .await
+            .expect("the viewer writes a control");
+        let ack = loop {
+            let message = next_json(&mut client).await;
+            if message.get("control").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(ack["applied"], true);
+        assert_eq!(ack["target"], "t2");
+        let switched_gen = ack["gen"].as_u64().expect("a generation");
+
+        // A second switch inside the interval is refused with a code...
+        client
+            .send(UpstreamMessage::Text(json!({ "target": "t3" }).to_string()))
+            .await
+            .expect("the viewer writes a control");
+        let mut relayed = Vec::new();
+        let refusal = loop {
+            let message = next_json(&mut client).await;
+            if let Some(frame) = message.get("frame") {
+                relayed.push(frame["frame_id"].as_str().expect("a frame id").to_owned());
+            } else if message.get("control").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(
+            refusal,
+            json!({
+                "control": "target",
+                "applied": false,
+                "reason": "target_switch_rate_limited",
+            })
+        );
+
+        // ...it neither dials the new target nor replaces the subscription...
+        assert_eq!(
+            witness.by_target.lock().unwrap().get("t3"),
+            None,
+            "a refused switch never dials the device"
+        );
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 1
+            }
+        );
+
+        // ...and the t2 stream keeps relaying in order from where it was: no restart at a:0.
+        while relayed.len() < 3 {
+            let message = next_json(&mut client).await;
+            if let Some(frame) = message.get("frame") {
+                relayed.push(frame["frame_id"].as_str().expect("a frame id").to_owned());
+            }
+        }
+        assert_eq!(relayed, ["a:0", "b:1", "c:2"]);
+
+        // The binding is still t2, as the target list reports.
+        client
+            .send(UpstreamMessage::Text(
+                json!({ "list_targets": true }).to_string(),
+            ))
+            .await
+            .expect("the viewer writes a control");
+        let listed = loop {
+            let message = next_json(&mut client).await;
+            if message.get("targets").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(listed["targets"]["current"], "t2");
+
+        // After the interval the same switch is allowed.
+        tokio::time::sleep(SWITCH_MIN_INTERVAL + std::time::Duration::from_millis(100)).await;
+        client
+            .send(UpstreamMessage::Text(json!({ "target": "t3" }).to_string()))
+            .await
+            .expect("the viewer writes a control");
+        let ack = loop {
+            let message = next_json(&mut client).await;
+            if message.get("control").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(ack["applied"], true);
+        assert_eq!(ack["target"], "t3");
+        assert!(ack["gen"].as_u64().expect("a generation") > switched_gen);
+        wait_for(
+            || witness.by_target.lock().unwrap().get("t3") == Some(&1),
+            "the t3 device connection",
+        )
+        .await;
 
         drop(client);
         viewer_server.abort();
