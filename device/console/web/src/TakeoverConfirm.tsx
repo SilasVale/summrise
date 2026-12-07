@@ -27,26 +27,26 @@ export function deviceAckCopy(deviceAck: string): DeviceAckCopy {
     case "pending":
       return {
         state: "pending",
-        text: "Takeover requested · waiting for the device to acknowledge",
-        note: "Ownership is not claimed until the device acknowledges; no switch is asserted here."
+        text: "Takeover requested · waiting for the machine to acknowledge",
+        note: "Ownership is not claimed until the machine acknowledges; no switch is asserted here."
       };
     case "acknowledged":
       return {
         state: "acknowledged",
-        text: "Takeover acknowledged by the device",
-        note: "The device acknowledged the request; no browser switch is asserted here."
+        text: "Takeover acknowledged by the machine",
+        note: "The machine acknowledged the request; no browser switch is asserted here."
       };
     case "refused":
       return {
         state: "refused",
-        text: "Takeover requested · the device did not acknowledge",
-        note: "The device refused or did not acknowledge; ownership was not granted."
+        text: "Takeover requested · the machine did not acknowledge",
+        note: "The machine refused or did not acknowledge; ownership was not granted."
       };
     default:
       return {
         state: "unknown",
-        text: `Takeover requested · device acknowledgement unknown (${deviceAck || "no value"})`,
-        note: "The device's acknowledgement is unknown; ownership is not claimed."
+        text: `Takeover requested · machine acknowledgement unknown (${deviceAck || "no value"})`,
+        note: "The machine's acknowledgement is unknown; ownership is not claimed."
       };
   }
 }
