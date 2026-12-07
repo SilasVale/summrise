@@ -8877,12 +8877,20 @@ try {
         await page.locator('.ops-takeover-confirm[data-takeover-stage="refused"]').waitFor({ state: 'visible', timeout: 10_000 });
         const alert = card.getByRole('alert');
         await alert.waitFor({ state: 'visible', timeout: 10_000 });
-        if (!(await alert.innerText()).includes(o1.takeover.refusal_error)) throw new Error('o1: refusal code not shown');
+        // O14: the refusal names the reason and the next step; the raw code is kept addressable in
+        // `title`, never as the sentence the operator has to decode. The fixture's
+        // `capability_refused` has no specific mapping, so the generic fallback is the contract.
+        const alertText = await alert.innerText();
+        if (await alert.getAttribute('title') !== o1.takeover.refusal_error) throw new Error('o1: refusal code not kept in title');
+        if (!alertText.includes('Takeover refused.')) throw new Error('o1: refusal not named');
+        if (!alertText.includes('The takeover did not go through.')) throw new Error('o1: refusal reason missing');
+        if (!alertText.includes('Try again, or open the activity record for the reason.')) throw new Error('o1: refusal next step missing');
+        if (alertText.includes(o1.takeover.refusal_error)) throw new Error('o1: raw refusal code still the sentence');
         if (await card.locator('.ops-takeover-confirm-receipt').count() !== 0) throw new Error('o1: refusal drew a receipt');
       } finally {
         state.opsTakeoverRefuse = false;
       }
-      step('o1_takeover_refusal: refusal code shown with no receipt');
+      step('o1_takeover_refusal: reason and next step shown, code in title, no receipt');
     } finally {
       await o1SetFlag(null);
     }

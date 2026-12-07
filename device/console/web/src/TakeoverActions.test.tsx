@@ -17,6 +17,17 @@ describe("TakeoverActions — real receipts only, no re-auth", () => {
     expect(screen.getByText(/No re-auth · existing operator session/)).toBeInTheDocument();
   });
 
+  it("shortens the target id and the lease but keeps the full values addressable", () => {
+    const target = "7f3a".repeat(16);
+    const { container } = render(<TakeoverActions request={{ target, lease_ms: 30_000 }} />);
+    const heading = container.querySelector(".ops-interactive-title") as HTMLElement;
+    expect(heading.textContent).toBe("Browser takeover · 7f3a7f3a…");
+    expect(heading).toHaveAttribute("title", target);
+    const scope = container.querySelector("[data-lease-ms]") as HTMLElement;
+    expect(scope).toHaveAttribute("data-lease-ms", "30000");
+    expect(scope.textContent).toContain("Lease 30 s ·");
+  });
+
   it("calls the seam with target, lease and a start timestamp when wired", () => {
     const onTakeover = vi.fn();
     render(<TakeoverActions request={REQUEST} wired onTakeover={onTakeover} nowMs={() => START} />);

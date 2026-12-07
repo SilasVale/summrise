@@ -54,7 +54,8 @@ function artifactFor(event: OpsEventView | undefined): OpsArtifact | undefined {
     return {
       id: event.frame.id,
       kind: event.frame.kind === "capture" ? "frame" : event.frame.kind,
-      title: `${event.ui_card} · ${event.args_summary}`,
+      // O11: the title leads with the human card name, not the raw wire key.
+      title: `${FILTER_LABELS[event.ui_card]} · ${event.args_summary}`,
       frame: event.frame,
       href: event.links?.shot ?? event.links?.evidence
     };
@@ -96,6 +97,8 @@ export interface OpsWorkspaceProps {
   receipts?: Readonly<Record<string, OpsReceipt>>;
   /** `/ops/query` slots (master §6). Absent means the source has not been wired yet. */
   wired?: boolean;
+  /** A wired caller is still reading its first answer: show a loading state, not "unwired". */
+  connecting?: boolean;
   next?: string | null;
   more?: boolean;
   gaps?: readonly OpsGap[];
@@ -113,7 +116,7 @@ export function OpsWorkspace({
   machine, deviceId, session, frameTarget, run, version, mode: initialMode = "live",
   events = [], counts, readable = true, reportedOnly = false,
   capReached = false, managedChrome = true, retainedFrameIds, banners = [], receipts,
-  wired = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
+  wired = false, connecting = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
   onDecision, onTakeover, takeoverApi, onAction
 }: OpsWorkspaceProps) {
   const [filter, setFilter] = useState<OpsUiCard | "all">("all");
@@ -252,7 +255,7 @@ export function OpsWorkspace({
           onOps={() => setFilter("all")}
           onToggleDetails={() => setDetailsOpen((open) => !open)}
           onSteps={() => setFilter("agent_step")}
-          onFleet={() => setLiveMessage("Fleet view is not available in M0")} />
+          onFleet={() => setLiveMessage("Fleet view is not available yet")} />
 
         <main className="ops-main" id="main" tabIndex={-1}>
           {deviceLost && <OpsBanner bannerKey="relay-lost" message={deviceLostMessage}
@@ -272,10 +275,16 @@ export function OpsWorkspace({
           )}
 
           {!wired ? (
-            <div className="ops-unwired" data-ops-unwired="true" role="status">
-              <p>Ops stream not wired (M0-T4 pending). No event data is shown.</p>
-              <p className="ops-unwired-note">This is not a claim that the machine has no session.</p>
-            </div>
+            connecting ? (
+              <div className="ops-unwired" data-ops-loading="true" role="status">
+                <p>Connecting to the ops stream…</p>
+              </div>
+            ) : (
+              <div className="ops-unwired" data-ops-unwired="true" role="status">
+                <p>The ops stream is not connected. No event data is shown.</p>
+                <p className="ops-unwired-note">This is not a claim that the machine has no session.</p>
+              </div>
+            )
           ) : (
             <>
               <div className="ops-toolbar" role="group" aria-label="Card type filters">

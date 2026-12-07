@@ -4,7 +4,8 @@
  * audited OpsReceipt. Nothing here invents an audit id, an ownership claim or a timing number.
  */
 import { useState } from "react";
-import { opsClock } from "./opsTime";
+import { shortId } from "./opsMerge";
+import { leaseText, opsClock } from "./opsTime";
 import type { OpsReceipt, OpsTakeoverRequest } from "./opsTypes";
 
 export interface TakeoverAttempt {
@@ -54,9 +55,10 @@ export function TakeoverActions({
   return (
     <div className="ops-interactive ops-takeover-card" data-takeover-target={request.target}
       data-wired={wired ? "true" : "false"}>
-      <p className="ops-interactive-title">Browser takeover · {request.target}</p>
-      <p className="ops-interactive-scope">
-        Lease {request.lease_ms ?? 30_000} ms · No re-auth · existing operator session
+      {/* O13: a wire id is not a label, and a lease is a duration. Full values stay in title/data. */}
+      <p className="ops-interactive-title" title={request.target}>Browser takeover · {shortId(request.target)}</p>
+      <p className="ops-interactive-scope" data-lease-ms={request.lease_ms ?? 30_000}>
+        Lease {leaseText(request.lease_ms ?? 30_000)} · No re-auth · existing operator session
       </p>
       {receipt ? (
         <>
