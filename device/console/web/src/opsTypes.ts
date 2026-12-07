@@ -157,7 +157,7 @@ export const OPS_EMPTY_SPECS: Readonly<Record<OpsEmptyKey, OpsEmptySpec>> = {
   },
   E2: {
     key: "E2", trigger: "host-reported-only",
-    message: "Only host-reported steps in this window (reported); no proxied calls recorded.",
+    message: "Only steps the machine reported itself. No calls through the console were recorded in this window.",
     action: "Show reported only", announce: "status"
   },
   E3: {

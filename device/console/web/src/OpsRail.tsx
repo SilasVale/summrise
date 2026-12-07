@@ -57,7 +57,7 @@ export function OpsRail({
         <button type="button" className="ops-rail-btn" data-ops-nav="ops"
           aria-pressed={active === "ops"} aria-current={active === "ops" ? "page" : undefined}
           onClick={() => onOps?.()}>
-          <span aria-hidden="true">◫</span><span>Ops</span>
+          <span aria-hidden="true">◫</span><span>Activity</span>
         </button>
         <button type="button" className="ops-rail-btn" data-ops-nav="steps"
           aria-pressed={active === "steps"} aria-current={active === "steps" ? "page" : undefined}
@@ -65,7 +65,7 @@ export function OpsRail({
           <span aria-hidden="true">⌁</span><span>Steps</span>
         </button>
         <button type="button" className="ops-rail-btn" data-ops-nav="fleet" onClick={() => onFleet?.()}>
-          <span aria-hidden="true">▦</span><span>Fleet</span>
+          <span aria-hidden="true">▦</span><span>Machines</span>
         </button>
       </div>
       <div className="ops-rail-context">

@@ -32,12 +32,12 @@ export function deriveOpsHealth({
   sourceStates?: OpsSourceStates;
 }): OpsHealthState {
   if (!wired) return { state: "Unknown", reason: "ops stream not connected" };
-  if (!sourceStates) return { state: "Unknown", reason: "device has not reported source state" };
-  if (sourceStates.device === "down") return { state: "Offline", reason: "device stopped sending" };
-  if (sourceStates.host === "unavailable") return { state: "Degraded", reason: "host unavailable" };
-  if (sourceStates.host === "stale") return { state: "Degraded", reason: "host facts stale" };
+  if (!sourceStates) return { state: "Unknown", reason: "machine has not reported source state" };
+  if (sourceStates.device === "down") return { state: "Offline", reason: "machine stopped sending" };
+  if (sourceStates.host === "unavailable") return { state: "Degraded", reason: "machine facts unavailable" };
+  if (sourceStates.host === "stale") return { state: "Degraded", reason: "machine facts stale" };
   if (sourceStates.device === "up") return { state: "Online" };
-  return { state: "Unknown", reason: "device source state unknown" };
+  return { state: "Unknown", reason: "machine source state unknown" };
 }
 
 export function OpsStatusBar({

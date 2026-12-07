@@ -494,7 +494,7 @@
     // single extractable slice (the poll only needs E1/E5/E3; the rest are server-rendered).
     const EMPTY_COPY = Object.freeze({
       E1: "No call has been recorded on this machine yet.",
-      E2: "Only host-reported steps in this window (reported); no proxied calls recorded.",
+      E2: "Only steps the machine reported itself. No calls through the console were recorded in this window.",
       E3: "The activity record could not be read. Nothing is shown until it is available.",
       E4: "Showing newest 200 records · older not retained",
       E5: "No steps match these filters.",
@@ -816,7 +816,7 @@
       }
     } catch {
       if (!retired && opsVisible && generation === opsGeneration && session === opsSession && opsStatus) {
-        opsStatus.textContent = "Operations could not be loaded. Check the device connection, then retry.";
+        opsStatus.textContent = "Operations could not be loaded. Check the machine connection, then retry.";
         opsStatus.dataset.state = "failed";
       }
     } finally {
@@ -1249,7 +1249,7 @@
       const code = typeof error?.message === "string" ? error.message : "";
       const reason = Object.hasOwn(FILES_PREVIEW_REFUSALS, code) ? FILES_PREVIEW_REFUSALS[code] : null;
       const message = reason ? `Preview refused: ${reason}.`
-        : "Preview could not be loaded. Check the device connection, then retry.";
+        : "Preview could not be loaded. Check the machine connection, then retry.";
       // Refusals (notably not_text and too_large) keep the last good window on screen.
       if (reason && lastGoodPreview && filesPreviewPane && !filesPreviewPane.hidden) {
         filesPreviewText.textContent = lastGoodPreview.text;
@@ -1291,7 +1291,7 @@
       else if (code === "files_unavailable") {
         setFilesState("failed", "Files could not be loaded: the workspace could not be read.");
       } else {
-        setFilesState("failed", "Files could not be loaded. Check the device connection, then retry.");
+        setFilesState("failed", "Files could not be loaded. Check the machine connection, then retry.");
       }
     }
   }
@@ -1398,7 +1398,7 @@
       const code = typeof error?.message === "string" ? error.message : "";
       const reason = Object.hasOwn(FILES_DIFF_REFUSALS, code) ? FILES_DIFF_REFUSALS[code] : null;
       const message = reason ? `Diff refused: ${reason}.`
-        : "Diff could not be loaded. Check the device connection, then retry.";
+        : "Diff could not be loaded. Check the machine connection, then retry.";
       // Typed refusals (notably no_baseline and not_text) keep the last good diff visible.
       if (lastGoodDiff && fileDiffPane && !fileDiffPane.hidden) {
         paintDiff(lastGoodDiff);

@@ -286,7 +286,7 @@ test('closing a pre-opened run disclosure performs no request', async () => {
 // ---- M0-T6: device panel Ops workspace parity (AI Ops UI §2/§3/§6/§11) -----------------------
 const EMPTY_COPY = {
   E1: 'No call has been recorded on this machine yet.',
-  E2: 'Only host-reported steps in this window (reported); no proxied calls recorded.',
+  E2: 'Only steps the machine reported itself. No calls through the console were recorded in this window.',
   E3: 'The activity record could not be read. Nothing is shown until it is available.',
   E4: 'Showing newest 200 records · older not retained',
   E5: 'No steps match these filters.',

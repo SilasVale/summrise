@@ -2502,7 +2502,7 @@ async function filesInteractions({ cdp, baseUrl, record, network, runDir, helper
       await key(cdp, 'Enter', 'Enter', 13);
       await waitForFilesState(cdp, 'failed');
       await assertState('panel-files-failed', { path: '', rows: [],
-        status: 'Files could not be loaded. Check the device connection, then retry.', state: 'failed', retryHidden: false });
+        status: 'Files could not be loaded. Check the machine connection, then retry.', state: 'failed', retryHidden: false });
 
       mode = 'actual';
       await tabTo(cdp, '#files-retry');

@@ -292,7 +292,7 @@ pub(crate) const EMPTY_STATE_KEYS: [&str; 7] = ["E1", "E2", "E3", "E4", "E5", "E
 pub(crate) fn empty_state_copy(key: &str) -> &'static str {
     match key {
         "E1" => "No call has been recorded on this machine yet.",
-        "E2" => "Only host-reported steps in this window (reported); no proxied calls recorded.",
+        "E2" => "Only steps the machine reported itself. No calls through the console were recorded in this window.",
         "E3" => "The activity record could not be read. Nothing is shown until it is available.",
         "E4" => "Showing newest 200 records · older not retained",
         "E5" => "No steps match these filters.",
