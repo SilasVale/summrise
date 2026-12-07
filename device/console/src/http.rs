@@ -4418,6 +4418,59 @@ fn transaction_gone(reply: &Reply) -> bool {
     sentence.contains("txn_unknown") || sentence.contains("txn_ended")
 }
 
+/// Give a `txn_ended` refusal a machine-readable next step beside its sentence.
+///
+/// The record the call rode was ended (committed, aborted or reaped), so the call never ran and
+/// the only useful next action is a fresh `txn.begin`. The prose already says that; this adds the
+/// same fact as data a client can act on without parsing English: `error.data.next` on a JSON-RPC
+/// error, `result.structuredContent.next` on a tool-level `isError` answer. Any other answer is
+/// left byte-identical, and an existing `next`/`structuredContent` field is never overwritten.
+fn add_txn_next_hint(reply: &mut Reply) {
+    let Some(sentence) = begin_refusal(reply) else {
+        return;
+    };
+    if !sentence.contains("txn_ended") {
+        return;
+    }
+    let next = json!({
+        "action": "begin_txn",
+        "tool": "txn.begin",
+        "reason": "txn_ended",
+        "hint": "the transaction this call rode has ended; begin a new one with txn.begin, then retry the call",
+    });
+    match reply {
+        Reply::Error(error) => {
+            let Some(inner) = error.get_mut("error") else {
+                return;
+            };
+            match inner.get_mut("data") {
+                Some(Value::Object(data)) => {
+                    data.entry("next").or_insert(next);
+                }
+                Some(data) => *data = json!({ "next": next }),
+                None => inner["data"] = json!({ "next": next }),
+            }
+        }
+        Reply::Result(result) => {
+            let Some(object) = result.as_object_mut() else {
+                return;
+            };
+            if object.get("isError").and_then(Value::as_bool) != Some(true) {
+                return;
+            }
+            match object.get_mut("structuredContent") {
+                Some(Value::Object(structured)) => {
+                    structured.entry("next").or_insert(next);
+                }
+                Some(structured) => *structured = json!({ "next": next }),
+                None => {
+                    object.insert("structuredContent".to_owned(), json!({ "next": next }));
+                }
+            }
+        }
+    }
+}
+
 /// Send one exchange and keep the machine's position for it.
 async fn send_once(
     app: &AppState,
@@ -5005,6 +5058,7 @@ async fn proxy_reply(
         // from the machine by its own sequence rather than guessed from two clocks.
         let machine_seq = answered.journal_seq;
         let mut reply = answered.reply;
+        add_txn_next_hint(&mut reply);
         // A device answers -32002 when a destructive call's credential did not consent to it.
         // There is no ninety-second hold: the token's consent was the decision, and a call it
         // did not authorize is refused now, with a sentence that says how to authorize it.
@@ -10231,5 +10285,70 @@ mod ops_http_tests {
             "the denial log keeps at most one window's lines: {denials:?}"
         );
         assert!(denials.iter().all(|line| line["kind"] == json!("denied")));
+    }
+
+    /// A `txn_ended` JSON-RPC error gains a structured next step and keeps its own fields.
+    #[test]
+    fn a_txn_ended_error_names_the_next_call() {
+        let mut reply = Reply::Error(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "error": {
+                "code": -32000,
+                "message": "runs.exec: txn_ended: that transaction has ended; begin a new one",
+            },
+        }));
+        add_txn_next_hint(&mut reply);
+        let Reply::Error(error) = reply else {
+            panic!("the reply stays an error");
+        };
+        assert_eq!(error["id"], json!(7));
+        assert_eq!(error["error"]["data"]["next"]["action"], json!("begin_txn"));
+        assert_eq!(error["error"]["data"]["next"]["tool"], json!("txn.begin"));
+        assert_eq!(error["error"]["data"]["next"]["reason"], json!("txn_ended"));
+    }
+
+    /// A tool-level `txn_ended` refusal gets the same data under `structuredContent`, merged.
+    #[test]
+    fn a_txn_ended_tool_refusal_merges_the_next_hint() {
+        let mut reply = Reply::Result(json!({
+            "content": [{ "type": "text", "text": "runs.exec: txn_ended: begin a new one" }],
+            "isError": true,
+            "structuredContent": { "txn": "txn-1" },
+        }));
+        add_txn_next_hint(&mut reply);
+        let Reply::Result(result) = reply else {
+            panic!("the reply stays a result");
+        };
+        assert_eq!(result["structuredContent"]["txn"], json!("txn-1"));
+        assert_eq!(
+            result["structuredContent"]["next"]["action"],
+            json!("begin_txn")
+        );
+    }
+
+    /// Every other answer is left exactly as the device sent it.
+    #[test]
+    fn a_plain_refusal_is_not_given_a_next_hint() {
+        let mut error = Reply::Error(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": { "code": -32000, "message": "runs.exec: session_required: create a session" },
+        }));
+        add_txn_next_hint(&mut error);
+        let Reply::Error(error) = error else {
+            panic!("the reply stays an error");
+        };
+        assert!(error["error"].get("data").is_none(), "{error}");
+
+        let mut result = Reply::Result(json!({
+            "content": [{ "type": "text", "text": "ok" }],
+            "isError": false,
+        }));
+        add_txn_next_hint(&mut result);
+        let Reply::Result(result) = result else {
+            panic!("the reply stays a result");
+        };
+        assert!(result.get("structuredContent").is_none(), "{result}");
     }
 }
