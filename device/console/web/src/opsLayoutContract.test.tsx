@@ -56,7 +56,9 @@ describe("Ops workspace 390 / 1280 static layout contract", () => {
       <OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />
     );
     // One assertion, not a loop over identical markup: width is a CSS concern checked above.
+    // O17 keeps aria-pressed on the filter buttons; the active rail entry is the one current page.
     expect((markup.match(/aria-current="page"/g) ?? []).length).toBe(1);
+    expect(markup).toContain('data-ops-nav="ops" aria-pressed="true" aria-current="page"');
     expect(markup).toContain('data-ops-stream="on"');
     expect(markup).toContain('data-wired="true"');
 

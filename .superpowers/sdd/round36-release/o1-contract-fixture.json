@@ -18,7 +18,7 @@
     "honest_states": ["not-wired", "no-pack"],
     "not_wired_text": "Frame channel not wired · no live frames"
   },
-  "appbar": ["Ops", "Activity", "Terminal", "Machine"],
+  "appbar": ["Ops", "Steps", "Terminal", "Machine"],
   "takeover": {
     "receipt": {
       "receipt": {

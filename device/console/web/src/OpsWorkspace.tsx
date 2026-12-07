@@ -10,10 +10,10 @@ import { ArtifactSheet } from "./ArtifactSheet";
 import { BrowserViewport } from "./BrowserViewport";
 import { EmptyStateKit, OpsBanner } from "./EmptyStateKit";
 import { FrameAnchorTarget } from "./FrameAnchor";
-import { clockTimeSeconds } from "./format";
 import { opsStreamEnabled } from "./opsFlag";
 import { groupOpsEvents, selectOpsEmptyKey } from "./opsMerge";
 import { OpsRail } from "./OpsRail";
+import { opsClock } from "./opsTime";
 import { deriveOpsHealth, OpsStatusBar, type OpsMode } from "./OpsStatusBar";
 import type { OpsTakeoverResponse } from "./opsApi";
 import { Timeline } from "./Timeline";
@@ -28,6 +28,24 @@ const FILTERS: readonly (OpsUiCard | "all")[] = [
   "all", "agent_step", "terminal", "browser", "screenshot", "file_diff",
   "screen_op", "file_op", "release_ci", "approval", "decision"
 ];
+
+/**
+ * O3: the buttons used to print the raw wire key (`agent_step`, `file_diff`, …). One human name per
+ * key, in the operator's words; `data-filter-value` keeps the raw key for the contract.
+ */
+const FILTER_LABELS: Readonly<Record<OpsUiCard | "all", string>> = {
+  all: "All",
+  agent_step: "Steps",
+  terminal: "Terminal",
+  browser: "Browser",
+  screenshot: "Screenshots",
+  file_diff: "File changes",
+  screen_op: "Screen actions",
+  file_op: "File actions",
+  release_ci: "Release/CI",
+  approval: "Approvals",
+  decision: "Decisions"
+};
 
 function artifactFor(event: OpsEventView | undefined): OpsArtifact | undefined {
   if (!event) return undefined;
@@ -193,14 +211,13 @@ export function OpsWorkspace({
     setSheetOpen(true);
   }, []);
 
-  // `relay` is out of O1: in local mode there is no relay at all, so L2 reports relay:"down" by
-  // definition and a permanent "Live relay lost" banner would be false. The device source is the
-  // live path O1 serves; a relay-loss banner belongs to the relay stage, not this one.
-  const relayLost = sourceStates?.device === "down";
-  const relayMessage = relayLost
-    ? `Live relay lost. Last known view from ${
-        lastSeenMs ? `${clockTimeSeconds(lastSeenMs)} local` : "an unknown time"
-      } (not live).`
+  // O7: this banner is about the DEVICE source, not the relay. In local mode there is no relay at
+  // all, so L2 reports relay:"down" by definition and a permanent "relay lost" banner would be
+  // false (deriveOpsHealth ignores relay for the same reason). The closed banner key stays
+  // `relay-lost`; the sentence names what actually stopped and when the last view arrived.
+  const deviceLost = sourceStates?.device === "down";
+  const deviceLostMessage = deviceLost
+    ? `The device stopped sending. Last known view from ${lastSeenMs != null ? opsClock(lastSeenMs) : "an unknown time"} (not live).`
     : undefined;
   // The strip is the one place health is stated, so it gets the real derivation, not a default.
   const health = useMemo(() => deriveOpsHealth({ wired, sourceStates }), [wired, sourceStates]);
@@ -214,13 +231,14 @@ export function OpsWorkspace({
 
       <div className="ops-body">
         <OpsRail version={version} machine={machine} detailsOpen={detailsOpen}
+          active={filter === "agent_step" ? "steps" : "ops"}
+          onOps={() => setFilter("all")}
           onToggleDetails={() => setDetailsOpen((open) => !open)}
-          onActivity={() => setFilter("agent_step")}
-          onFleet={() => setLiveMessage("Fleet view is not available in M0")}
-          onClearFilters={() => setFilter("all")} />
+          onSteps={() => setFilter("agent_step")}
+          onFleet={() => setLiveMessage("Fleet view is not available in M0")} />
 
         <main className="ops-main" id="main" tabIndex={-1}>
-          {relayLost && <OpsBanner bannerKey="relay-lost" message={relayMessage}
+          {deviceLost && <OpsBanner bannerKey="relay-lost" message={deviceLostMessage}
             onAction={() => onAction?.("reconnect")} />}
           {banners.filter((key) => key !== "relay-lost").map((banner) => (
             <OpsBanner key={banner} bannerKey={banner} onAction={() => onAction?.(banner)} />
@@ -247,16 +265,19 @@ export function OpsWorkspace({
                 {FILTERS.map((entry) => (
                   <button key={entry} type="button" className="ops-filter" aria-pressed={filter === entry}
                     data-filter-value={entry} onClick={() => setFilter(entry)}>
-                    {entry === "all" ? "All" : entry}
+                    {FILTER_LABELS[entry]}
                   </button>
                 ))}
+                {/* O16: clearing is a toolbar action, not a rail destination. */}
+                <button type="button" className="ops-filter ops-filter-clear"
+                  disabled={filter === "all"} onClick={() => setFilter("all")}>Clear filters</button>
               </div>
 
               {emptyKey ? (
-                <EmptyStateKit emptyKey={emptyKey} machine={machine}
+                <EmptyStateKit emptyKey={emptyKey} machine={machine} cap={counts?.cap}
                   onAction={(key) => { setFilter("all"); onAction?.(key); }} />
               ) : (
-                <Timeline rows={rows} counts={counts} next={next} more={more}
+                <Timeline rows={rows} counts={counts} next={next} more={more} capReached={capReached}
                   expandedIds={expanded} onToggleCard={toggleCard} onOpenFrame={openFrame}
                   onDecision={decide} decisionPending={sentDecisions}
                   onTakeover={takeover} takeoverWired={Boolean(wired && onTakeover)}
@@ -274,7 +295,7 @@ export function OpsWorkspace({
 
       <nav className="ops-appbar" aria-label="Ops quick navigation">
         <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>Ops</button>
-        <button type="button" aria-pressed={filter === "agent_step"} onClick={() => setFilter("agent_step")}>Activity</button>
+        <button type="button" aria-pressed={filter === "agent_step"} onClick={() => setFilter("agent_step")}>Steps</button>
         <button type="button" data-appbar="terminal" onClick={() => onAction?.("terminal")}>Terminal</button>
         <button type="button" data-appbar="machine-details" aria-expanded={detailsOpen}
           aria-controls="ops-machine-details" onClick={() => setDetailsOpen((open) => !open)}>Machine</button>

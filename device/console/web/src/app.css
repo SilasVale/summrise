@@ -2559,9 +2559,10 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-rail-context { margin-top: var(--sp-4); }
 .ops-rail-label { margin: 0 0 var(--sp-1); color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: var(--tracking-label); }
 .ops-rail-btn { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--control-h); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink); padding: 0 var(--sp-2); text-align: left; cursor: pointer; }
-.ops-rail-btn[aria-current="page"] { background: var(--accent-soft); color: var(--accent-on-soft); font-weight: var(--fw-semi); }
+.ops-rail-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-on-soft); font-weight: var(--fw-semi); }
 .ops-machine-drawer { margin-top: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); overflow-wrap: anywhere; }
 .ops-machine-drawer p { margin: 0 0 var(--sp-1); font-size: var(--fs-xs); }
+.ops-machine-drawer-close { min-height: var(--control-h); margin: 0 0 var(--sp-1); padding: 0 var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-size: var(--fs-xs); cursor: pointer; }
 
 /* The legacy shell's `main { grid-area: main }` is for its named workspace grid. In the ops grid it
    invents implicit tracks and collapses the artifact column, so the ops main opts out of it. */
@@ -2569,6 +2570,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-toolbar { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-bottom: var(--sp-3); }
 .ops-filter { min-height: var(--control-h); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--panel); padding: 0 var(--sp-2); font-size: var(--fs-xs); cursor: pointer; }
 .ops-filter[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.ops-filter:disabled { cursor: default; opacity: 0.55; }
 
 .ops-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); font-size: var(--fs-xs); }
 .ops-banner[data-announce="alert"] { border-color: var(--danger); }

@@ -8,19 +8,27 @@ import { OPS_BANNER_SPECS, OPS_EMPTY_SPECS } from "./opsTypes";
 
 const HAIRLINE = "M4 12h16M12 4v16";
 
+/** E1 names the machine; E4 carries the server's real cap when the caller knows it (O10). */
+function emptyMessage(key: OpsEmptyKey, machine?: string, cap?: number): string {
+  if (key === "E1" && machine) return `No call has been recorded on ${machine} yet.`;
+  if (key === "E4" && cap != null) return `Showing newest ${cap} steps · older not retained`;
+  return OPS_EMPTY_SPECS[key].message;
+}
+
 export function EmptyStateKit({
   emptyKey,
   machine,
+  cap,
   onAction
 }: {
   emptyKey: OpsEmptyKey;
   machine?: string;
+  /** The server's retained-step cap; absent means it is not known, never 200 as a stand-in. */
+  cap?: number;
   onAction?: (key: OpsEmptyKey) => void;
 }) {
   const spec = OPS_EMPTY_SPECS[emptyKey];
-  const message = emptyKey === "E1" && machine
-    ? `No call has been recorded on ${machine} yet.`
-    : spec.message;
+  const message = emptyMessage(emptyKey, machine, cap);
   return (
     <div className="ops-empty" data-empty-key={emptyKey} data-announce={spec.announce}
       role={spec.announce === "alert" ? "alert" : "status"}>

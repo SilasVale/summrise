@@ -4,7 +4,7 @@
  * audited OpsReceipt. Nothing here invents an audit id, an ownership claim or a timing number.
  */
 import { useState } from "react";
-import { clockTimeSeconds } from "./format";
+import { opsClock } from "./opsTime";
 import type { OpsReceipt, OpsTakeoverRequest } from "./opsTypes";
 
 export interface TakeoverAttempt {
@@ -69,7 +69,7 @@ export function TakeoverActions({
           )}
           <p className="ops-interactive-receipt" data-decision={receipt.value} data-audit={receipt.audit}>
             <span aria-hidden="true">{receipt.value === "allow" ? "✓" : "⊗"}</span>{" "}
-            {DECISION_LABEL[receipt.value]} by {receipt.by} · {clockTimeSeconds(receipt.at_ms)} · audit {receipt.audit}
+            {DECISION_LABEL[receipt.value]} by {receipt.by} · {opsClock(receipt.at_ms)} · audit {receipt.audit}
           </p>
           {switchMs !== undefined && (
             <p className="m1t2-switch-ms" data-switch-ms={switchMs}>
