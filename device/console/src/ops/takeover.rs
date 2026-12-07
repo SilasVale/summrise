@@ -109,6 +109,7 @@ async fn refusal(
 
 /// Pure apart from the audit file: everything the receipt says is either a validated parameter or
 /// a line that was actually read back from `audit.jsonl`.
+#[allow(clippy::too_many_arguments)] // the audit, the decision inputs, the correlation id and the actor
 pub(crate) async fn answer(
     audit: &crate::audit::Audit,
     now_ms: u64,
