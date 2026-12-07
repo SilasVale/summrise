@@ -79,6 +79,11 @@
 .fleet-picker .picker-machine { display: grid; gap: var(--sp-1); min-width: 0; }
 .fleet-picker .picker-machine strong { min-width: 0; overflow-wrap: anywhere; }
 .fleet-picker .picker-details { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
+.fleet-picker .picker-services { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
+/* Secondary text: a service chip is a way to reach the machine, quieter than its name. */
+.fleet-picker .picker-services .chip { min-height: 0; padding: 0 var(--sp-2); color: var(--ink-muted); font-weight: var(--fw-medium); }
+.fleet-picker .picker-services .chip:hover { color: var(--ink); border-color: var(--ink); }
+.fleet-picker .picker-services .picker-service-more { color: var(--ink-muted); }
 @media (max-width: 1000px) {
   .overview-page .device-overview-grid { grid-template-columns: minmax(0, 1fr); }
   .overview-page .overview-quick-work .overview-doors { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }

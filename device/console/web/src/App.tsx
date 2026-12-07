@@ -498,12 +498,6 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [code, setCode] = useState<{ code: string; expires_at_ms: number } | null>(null);
   const [grantGeneration, setGrantGeneration] = useState(0);
-  // Selection and authority reach every workspace in the same render. Fleet polls keep the
-  // same grant object; only a machine change or an explicit Reconnect renews its identity.
-  const grant = useMemo<Grant | null>(
-    () => selected === null ? null : { deviceId: selected, envelope: null },
-    [selected, grantGeneration]
-  );
   /** True when the console refused a call on the session in force, so the recovery panel is offered above the live tabs. */
   const [grantStale, setGrantStale] = useState(false);
   const [consoleVersion, setConsoleVersion] = useState<string | null>(null);
@@ -538,7 +532,23 @@ export function App() {
   const [consoleStartedAt, setConsoleStartedAt] = useState<number | null>(null);
   const [accessNote, setAccessNote] = useState<string | null>(null);
   const phone = useMediaQuery("(max-width: 639px)");
-  const chosen = devices.find((device) => device.id === selected) ?? null;
+  /**
+   * The selection is a device argument: a machine id, or a service name the picker offered.
+   *
+   * A service name resolves only when ONE machine in the fleet offers it. Two holders are the
+   * console's `AmbiguousService` refusal, so the page keeps no chosen machine rather than guessing
+   * one; the picker states the refusal and the Activity notice names it. A name no machine offers
+   * falls through to the stale-selection fallback below.
+   */
+  const chosenById = devices.find((device) => device.id === selected) ?? null;
+  const serviceHolders =
+    selected === null ? [] : devices.filter((device) => device.services?.includes(selected));
+  const chosen = chosenById ?? (serviceHolders.length === 1 ? serviceHolders[0] : null);
+  // The grant keys on this id, not on `chosen`: /fleet answers with new objects each poll, and the
+  // grant must keep its identity across them (only a machine change or Reconnect renews it).
+  const chosenId = chosen?.id ?? null;
+  const selectionAmbiguous =
+    selected !== null && chosenById === null && serviceHolders.length > 1;
   /**
    * A selected id the fleet answered without is not a machine: it is a stale bookmark, or one the
    * fleet row's Remove ended. Home and Device already fall back (the fleet page, the picker) by
@@ -547,14 +557,30 @@ export function App() {
    * because that is the page whose filter used to stand for a machine.
    *
    * It waits for a successful `/fleet`: while that read is pending or failed the list in hand is
-   * not proof the id is gone, and the wrong fallback would be worse than the stale filter.
+   * not proof the id is gone, and the wrong fallback would be worse than the stale filter. A
+   * service name is not gone while a machine still registers it (ambiguity is its own state).
    */
   const selectedGone =
     selected !== null &&
     fleetRead.state === "ready" &&
-    !devices.some((device) => device.id === selected);
-  // The selection Activity may act on. A gone id is no selection, so its window is the fleet's.
-  const activeDevice = selectedGone ? null : selected;
+    chosenById === null &&
+    serviceHolders.length === 0;
+  // The selection Activity may act on: a machine id, never a service name (a service resolves to
+  // its one holder, and an ambiguous name is no selection). A gone id is no selection either.
+  const activeDevice =
+    selectedGone || selectionAmbiguous ? null : chosenId ?? selected;
+  // Selection and authority reach every workspace in the same render. Fleet polls keep the
+  // same grant object; only a machine change or an explicit Reconnect renews its identity.
+  // A service selection reaches `/mcp` as its one holder's id: the operator route resolves machine
+  // ids only, so the page resolves the service itself rather than sending a name the route would
+  // answer as an unknown device. An ambiguous name has no grant at all.
+  const grant = useMemo<Grant | null>(
+    () =>
+      selected === null || selectionAmbiguous
+        ? null
+        : { deviceId: chosenId ?? selected, envelope: null },
+    [selected, chosenId, selectionAmbiguous, grantGeneration]
+  );
   // The scope defaults to the chosen machine and follows it while it stays implicit; the timeline
   // shows the same device the table is applying, so neither view can silently disagree. No machine
   // is "All machines", even if an earlier scope choice named one: a fallback cannot keep a control

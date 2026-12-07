@@ -3739,6 +3739,48 @@ describe("App", () => {
     view.unmount();
   });
 
+  it("resolves a stored service name to the one machine that offers it", async () => {
+    // A service name is a device argument the picker hands up, not a machine: `/fleet` carries
+    // each live channel's services, and the page resolves a unique holder so `/mcp` (which takes
+    // machine ids) is called with that machine's id, never with the service name.
+    localStorage.setItem("summrise.selected.device", "files");
+    mocks.devices.mockResolvedValue([
+      { ...workshop, services: ["files", "terminal"] },
+      { ...attic, services: ["browser"] }
+    ]);
+    const view = await boot();
+    fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+
+    await waitFor(() =>
+      expect(document.querySelector(".machine-menu-label")).toHaveTextContent("workshop")
+    );
+    // The stored argument stays the service name: the selection is what the operator made, and
+    // resolution is the fleet's answer, not a rewrite of the choice.
+    expect(localStorage.getItem("summrise.selected.device")).toBe("files");
+    view.unmount();
+  });
+
+  it("keeps no machine when a stored service name is offered by two, and never guesses", async () => {
+    // The console refuses an ambiguous service (`AmbiguousService`, 403) instead of choosing a
+    // holder; the page must not guess the first row either.
+    localStorage.setItem("summrise.selected.device", "files");
+    mocks.devices.mockResolvedValue([
+      { ...workshop, services: ["files"] },
+      { ...attic, services: ["files"] }
+    ]);
+    const view = await bootAndSignIn();
+
+    await waitFor(() =>
+      expect(document.querySelector(".machine-menu-label")).toHaveTextContent("All machines")
+    );
+    // The argument is kept as the operator left it: resolution is the fleet's answer, not a
+    // rewrite of the choice, and neither holder is silently promoted.
+    expect(localStorage.getItem("summrise.selected.device")).toBe("files");
+    view.unmount();
+  });
+
   it("says the machine list is being read instead of drawing an empty fleet", async () => {
     const answer = deferred<Array<typeof workshop>>();
     mocks.devices.mockReturnValue(answer.promise);
