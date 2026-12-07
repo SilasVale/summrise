@@ -5,13 +5,23 @@
 import type { ReactNode } from "react";
 import type { OpsArtifact } from "./opsTypes";
 
+/** O11: the kicker names the artifact in the operator's words, never the wire enum. */
+const ARTIFACT_KICKER: Readonly<Record<OpsArtifact["kind"], string>> = {
+  viewport: "Live view",
+  screenshot: "Screenshot",
+  terminal: "Terminal",
+  diff: "File change",
+  log: "Log",
+  frame: "Frame"
+};
+
 export function ArtifactBody({ artifact }: { artifact?: OpsArtifact }) {
   if (!artifact) {
     return <p className="ops-artifact-empty">No artifact selected.</p>;
   }
   return (
     <div className="ops-artifact-body" data-artifact-kind={artifact.kind} data-artifact-id={artifact.id}>
-      <p className="ops-artifact-kicker">{artifact.kind.toUpperCase()}{artifact.frame ? ` / FRAME ${artifact.frame.seq ?? artifact.frame.id}` : ""}</p>
+      <p className="ops-artifact-kicker">{ARTIFACT_KICKER[artifact.kind]}{artifact.frame ? ` / frame ${artifact.frame.seq ?? artifact.frame.id}` : ""}</p>
       <h3 className="ops-artifact-title">{artifact.title}</h3>
       {artifact.summary && <p className="ops-artifact-summary">{artifact.summary}</p>}
       {artifact.kind === "diff" && (artifact.inserted != null || artifact.deleted != null) && (

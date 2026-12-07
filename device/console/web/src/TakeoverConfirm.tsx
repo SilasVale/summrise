@@ -6,6 +6,8 @@
 import { useId, useState } from "react";
 import "./opsTakeover.css";
 import type { OpsTakeoverResponse } from "./opsApi";
+import { shortId } from "./opsMerge";
+import { leaseText } from "./opsTime";
 import type { OpsTakeoverRequest } from "./opsTypes";
 
 type Stage = "review" | "confirm" | "pending" | "audited" | "refused";
@@ -58,6 +60,32 @@ export interface TakeoverConfirmProps {
   api: (request: OpsTakeoverRequest) => Promise<OpsTakeoverResponse>;
 }
 
+/**
+ * O14: a refusal names what happened and what to do next. The raw code stays in `title`, not as
+ * the sentence the operator has to decode.
+ */
+const TAKEOVER_REFUSALS: Readonly<Record<string, { reason: string; next: string }>> = {
+  invalid_takeover: {
+    reason: "The device rejected the takeover request.",
+    next: "Check that the browser target is still available, then try again."
+  },
+  forbidden: {
+    reason: "You are not allowed to take over this browser.",
+    next: "Ask an owner for access, then try again."
+  },
+  takeover_refused: {
+    reason: "The browser did not accept the takeover.",
+    next: "Try again when it is idle."
+  }
+};
+
+export function refusalCopy(code: string): { reason: string; next: string } {
+  return TAKEOVER_REFUSALS[code] ?? {
+    reason: "The takeover did not go through.",
+    next: "Try again, or open the activity record for the reason."
+  };
+}
+
 export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) {
   const confirmId = useId();
   const [stage, setStage] = useState<Stage>("review");
@@ -65,6 +93,7 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
   const [answer, setAnswer] = useState<OpsTakeoverResponse>();
   const [error, setError] = useState<string>();
   const ack = answer ? deviceAckCopy(answer.device_ack) : undefined;
+  const refusal = stage === "refused" ? refusalCopy(error ?? "takeover_refused") : undefined;
   const request: OpsTakeoverRequest = {
     target,
     // The lease is part of the request, not just the caption: L2's `/ops/takeover` answers 403
@@ -90,9 +119,10 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
   return (
     <section className="ops-takeover-confirm" aria-label="Takeover browser"
       data-takeover-stage={stage} data-takeover-target={target}>
-      <h3 className="ops-takeover-confirm-title">Browser takeover · {target}</h3>
-      <p className="ops-takeover-confirm-scope">
-        Lease {leaseMs ?? 30_000} ms · existing operator session
+      {/* O13: short id in the heading, full id in title; the lease is a duration. */}
+      <h3 className="ops-takeover-confirm-title" title={target}>Browser takeover · {shortId(target)}</h3>
+      <p className="ops-takeover-confirm-scope" data-lease-ms={leaseMs ?? 30_000}>
+        Lease {leaseText(leaseMs ?? 30_000)} · existing operator session
       </p>
 
       {stage === "audited" && answer && ack ? (
@@ -118,9 +148,9 @@ export function TakeoverConfirm({ target, leaseMs, api }: TakeoverConfirmProps) 
               Receipt pending · no ownership confirmed
             </p>
           )}
-          {stage === "refused" && (
-            <p className="ops-takeover-confirm-error" role="alert">
-              Takeover refused · {error ?? "takeover_refused"}
+          {stage === "refused" && refusal && (
+            <p className="ops-takeover-confirm-error" role="alert" title={error ?? "takeover_refused"}>
+              Takeover refused. {refusal.reason} {refusal.next}
             </p>
           )}
           {stage === "review" ? (

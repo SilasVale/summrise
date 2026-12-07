@@ -109,9 +109,32 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     const { container } = render(<OpsWorkspace machine="m" events={[]} />);
     const unwired = container.querySelector('[data-ops-unwired="true"]') as HTMLElement;
     expect(unwired).not.toBeNull();
-    expect(unwired.textContent).toContain("Ops stream not wired (M0-T4 pending)");
+    expect(unwired.textContent).toContain("The ops stream is not connected. No event data is shown.");
     expect(container.querySelector('[data-empty-key="E7"]')).toBeNull();
     expect(container.querySelector(".ops-timeline-scroll")).toBeNull();
+  });
+
+  it("shows a loading state while the first read is in flight, never an unwired claim", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={[]} connecting />);
+    const loading = container.querySelector('[data-ops-loading="true"]') as HTMLElement;
+    expect(loading).not.toBeNull();
+    expect(loading.textContent).toContain("Connecting to the ops stream");
+    expect(container.querySelector('[data-ops-unwired="true"]')).toBeNull();
+  });
+
+  it("disables the Machines rail entry and keeps milestone codes out of visible copy", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={[]} wired />);
+    const fleet = container.querySelector('[data-ops-nav="fleet"]') as HTMLButtonElement;
+    expect(fleet).toBeDisabled();
+    expect(fleet).toHaveAttribute("title", "Fleet view is not available yet");
+    expect(container.textContent).not.toContain("M0");
+  });
+
+  it("names the no-session empty state without the pty jargon", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={[]} wired />);
+    const empty = container.querySelector('[data-empty-key="E7"]') as HTMLElement;
+    expect(empty.textContent).toContain("Open a terminal session to start.");
+    expect(empty.textContent).not.toContain("pty");
   });
 
   it("exposes gaps, source_states and next verbatim", () => {

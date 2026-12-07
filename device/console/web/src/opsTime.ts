@@ -14,3 +14,8 @@ export function opsClock(ms: number): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${opsZone(date)}`;
 }
+
+/** O13: a lease is a duration, not a timestamp. 30_000 ms reads as "30 s". */
+export function leaseText(ms: number): string {
+  return ms > 0 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`;
+}
