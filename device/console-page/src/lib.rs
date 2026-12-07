@@ -62,20 +62,31 @@ const REACT_PAGE: &str = include_str!("../../console/web/dist/index.html");
 /// an older page — measured: `monitor.add`, `memory.list` and `monitor.status` refusals in the audit, all `caller: console`, all from a
 /// bundle that had already been fixed. The page is stamped at start with this build's version, so it can compare itself with `/health`
 /// and offer a Reload rather than keep asking in an older language.
+///
+/// The same one-time stamp carries the ops rollout mode: the page cannot read the console's
+/// environment, so the flag it renders behind is injected here, and an unbuilt placeholder is
+/// replaced with the empty string (off) exactly like the version.
 fn stamped_page() -> &'static str {
     static STAMPED: OnceLock<String> = OnceLock::new();
     STAMPED.get_or_init(|| {
         let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        if version.is_empty() {
+        let page = if version.is_empty() {
             // A console built without a version (a test binary) serves the page as it was: a placeholder in a `<meta>` is not a claim.
-            return REACT_PAGE.replace("__CONSOLE_VERSION__", "");
-        }
-        REACT_PAGE.replace("__CONSOLE_VERSION__", version)
+            REACT_PAGE.replace("__CONSOLE_VERSION__", "")
+        } else {
+            REACT_PAGE.replace("__CONSOLE_VERSION__", version)
+        };
+        // No ops mode configured is `off`: the page keeps its legacy tree.
+        let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
+        page.replace("__OPS_STREAM__", ops_mode)
     })
 }
 
 /// The build this process serves; set once, when the page is constructed.
 static PAGE_VERSION: OnceLock<String> = OnceLock::new();
+
+/// The ops rollout mode this process serves; set once with the version.
+static PAGE_OPS_MODE: OnceLock<String> = OnceLock::new();
 
 /// Stamp the page with the build the console is serving.
 ///
@@ -83,6 +94,13 @@ static PAGE_VERSION: OnceLock<String> = OnceLock::new();
 /// call is a no-op rather than a second claim.
 fn stamp_version(version: &str) {
     let _ = PAGE_VERSION.set(version.to_owned());
+}
+
+/// Stamp the page with the ops rollout mode the console is running.
+///
+/// Same rule as the version: fixed before the first request, and a later call is a no-op.
+fn stamp_ops_mode(mode: &str) {
+    let _ = PAGE_OPS_MODE.set(mode.to_owned());
 }
 
 /// The static assets behind the page's own paths.
@@ -110,10 +128,11 @@ pub struct Page {
 impl Page {
     /// Build the page role from the control role's read-only view of its state.
     ///
-    /// `version` is stamped before the first request; a later call is a no-op, so the first loaded
-    /// console owns the page's claim.
-    pub fn new(source: Arc<dyn PageSource>, version: &str) -> Page {
+    /// `version` and `ops_mode` are stamped before the first request; a later call is a no-op, so
+    /// the first loaded console owns the page's claim.
+    pub fn new(source: Arc<dyn PageSource>, version: &str, ops_mode: &str) -> Page {
         stamp_version(version);
+        stamp_ops_mode(ops_mode);
         Page {
             source,
             page: stamped_page(),
@@ -411,7 +430,7 @@ mod tests {
     }
 
     fn test_page(source: TestSource) -> Arc<Page> {
-        Arc::new(Page::new(Arc::new(source), ""))
+        Arc::new(Page::new(Arc::new(source), "", ""))
     }
 
     type FrameStream = std::pin::Pin<Box<axum::body::BodyDataStream>>;

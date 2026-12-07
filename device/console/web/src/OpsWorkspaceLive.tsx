@@ -4,7 +4,10 @@
  * machine and never as a frame stream that is live.
  */
 import { useCallback, useEffect, useState } from "react";
-import { postOpsTakeover, readOpsQuery, type OpsQueryResponse } from "./opsApi";
+import {
+  postOpsTakeover, readOpsHealth, readOpsQuery,
+  type OpsHealthResponse, type OpsQueryResponse
+} from "./opsApi";
 import { OpsWorkspace } from "./OpsWorkspace";
 import type { OpsTakeoverRequest } from "./opsTypes";
 
@@ -17,6 +20,7 @@ export function OpsWorkspaceLive({
 }) {
   const [state, setState] = useState<"reading" | "ready" | "unavailable">("reading");
   const [slice, setSlice] = useState<OpsQueryResponse>({});
+  const [health, setHealth] = useState<OpsHealthResponse>({});
 
   useEffect(() => {
     let current = true;
@@ -35,6 +39,16 @@ export function OpsWorkspaceLive({
     return () => { current = false; };
   }, [deviceId]);
 
+  // The console's startup configuration is the only honest source of a frame target: the page
+  // cannot pick one, and a failed read is no target rather than a guessed one.
+  useEffect(() => {
+    let current = true;
+    readOpsHealth()
+      .then((answer) => { if (current) setHealth(answer); })
+      .catch(() => { if (current) setHealth({}); });
+    return () => { current = false; };
+  }, []);
+
   const takeover = useCallback(
     (request: OpsTakeoverRequest) => postOpsTakeover(request, true),
     []
@@ -46,6 +60,7 @@ export function OpsWorkspaceLive({
       deviceId={deviceId}
       version={version}
       wired={state === "ready"}
+      frameTarget={health.frames?.target ?? undefined}
       events={slice.events ?? []}
       counts={slice.counts}
       next={slice.next}

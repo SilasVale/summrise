@@ -296,6 +296,8 @@ impl Console {
 
         // The page is stamped with this build's version before it is ever served (the hundred-and-ninety-ninth list).
         // `Page::new` is the one stamp: the page crate fixes the claim before the first request.
+        // The ops rollout mode rides the same stamp: the page cannot read this process's environment.
+        let ops_mode = ops::OpsMode::from_env();
         let page = Arc::new(Page::new(
             Arc::new(PageReads {
                 audit: audit.clone(),
@@ -304,6 +306,7 @@ impl Console {
                 workspace: workspace.id,
             }),
             &config.version,
+            ops_mode.as_str(),
         ));
         Ok(Console {
             inner: Arc::new(Inner {
@@ -330,7 +333,7 @@ impl Console {
                 ops_policy: config.ops_policy.clone(),
                 mesh_broker: config.mesh_broker.clone(),
                 txns: TxnBook::default(),
-                ops: ops::OpsHub::new(ops::OpsMode::from_env()),
+                ops: ops::OpsHub::new(ops_mode),
                 ops_frames: ops::frames::FrameFeedSettings::new(
                     config.ops_frame_upstream.clone(),
                     match &config.ops_device_token_file {
