@@ -42,7 +42,7 @@ describe("live takeover confirmation", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/receipt pending/i);
     await waitFor(() => expect(screen.getByText(/ops-takeover-1/)).toBeTruthy());
     expect(container.querySelector('[data-controlled="true"]')).toBeNull();
-    expect(container.textContent).toContain("waiting for the device to acknowledge");
+    expect(container.textContent).toContain("waiting for the machine to acknowledge");
     expect(container.textContent).not.toContain("You control the browser");
     expect(container.textContent).not.toContain("applied");
     expect(container.querySelector("img")).toBeNull();
@@ -50,8 +50,8 @@ describe("live takeover confirmation", () => {
 
   // O2: the receipt sentence is the backend's device_ack, not a fixed "pending".
   it.each([
-    ["pending", "pending", /waiting for the device to acknowledge/i],
-    ["acknowledged", "acknowledged", /acknowledged by the device/i],
+    ["pending", "pending", /waiting for the machine to acknowledge/i],
+    ["acknowledged", "acknowledged", /acknowledged by the machine/i],
     ["refused", "refused", /did not acknowledge/i],
     ["not_a_known_value", "unknown", /acknowledgement unknown \(not_a_known_value\)/i]
   ])("renders device_ack=%s honestly", async (deviceAck, expectedState, copy) => {

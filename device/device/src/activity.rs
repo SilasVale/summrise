@@ -2610,7 +2610,7 @@ pub(crate) fn page(facts: &ActivityFacts) -> Markup {
                     }
                     span
                         class="activity-pill"
-                        title="This machine's own name, as the device reads it"
+                        title="This machine's own name, as the app reads it"
                     {
                         span class="dot" aria-hidden="true" {}
                         span class="host-name" { (facts.host) }
