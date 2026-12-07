@@ -60,6 +60,7 @@ export function OpsWorkspaceLive({
       deviceId={deviceId}
       version={version}
       wired={state === "ready"}
+      connecting={state === "reading"}
       frameTarget={health.frames?.target ?? undefined}
       events={slice.events ?? []}
       counts={slice.counts}

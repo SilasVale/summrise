@@ -299,16 +299,27 @@ impl Console {
         // `Page::new` is the one stamp: the page crate fixes the claim before the first request.
         // The ops rollout mode rides the same stamp: the page cannot read this process's environment.
         let ops_mode = ops::OpsMode::from_env();
-        let page = Arc::new(Page::new(
-            Arc::new(PageReads {
-                audit: audit.clone(),
-                running: running.clone(),
-                now: now.clone(),
-                workspace: workspace.id,
-            }),
-            &config.version,
-            ops_mode.as_str(),
-        ));
+        // The page directory is an operator override: unset means the embedded build, exactly as
+        // before. It lets a UI change deploy without rebuilding or restarting this console.
+        let page_dir = std::env::var_os("SUMMRISE_CONSOLE_PAGE_DIR")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
+        if let Some(dir) = &page_dir {
+            eprintln!("console page served from {}", dir.display());
+        }
+        let page = Arc::new(
+            Page::new(
+                Arc::new(PageReads {
+                    audit: audit.clone(),
+                    running: running.clone(),
+                    now: now.clone(),
+                    workspace: workspace.id,
+                }),
+                &config.version,
+                ops_mode.as_str(),
+            )
+            .with_page_dir(page_dir),
+        );
         Ok(Console {
             inner: Arc::new(Inner {
                 operator_token,

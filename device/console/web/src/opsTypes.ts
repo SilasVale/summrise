@@ -184,7 +184,7 @@ export const OPS_EMPTY_SPECS: Readonly<Record<OpsEmptyKey, OpsEmptySpec>> = {
   },
   E7: {
     key: "E7", trigger: "no-session",
-    message: "No live session on this machine. Open a pty or serial session to start.",
+    message: "No live session on this machine. Open a terminal session to start.",
     action: "New session", announce: "status"
   }
 };
