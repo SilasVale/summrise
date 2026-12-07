@@ -167,6 +167,14 @@ impl Page {
             .replace("__CONSOLE_VERSION__", version)
             .replace("__OPS_STREAM__", ops_mode))
     }
+
+    /// The brand mark for this request: the embedded PNG, or `icon.png` from the directory.
+    pub fn icon(&self) -> std::io::Result<Vec<u8>> {
+        let Some(dir) = &self.page_dir else {
+            return Ok(self.icon.to_vec());
+        };
+        std::fs::read(dir.join("icon.png"))
+    }
 }
 
 /// The page role's routes.
@@ -203,7 +211,11 @@ async fn root(State(page): State<Arc<Page>>, uri: Uri) -> Response {
             Ok(html) => Html(html).into_response(),
             Err(error) => {
                 eprintln!("console page unreadable: {error}");
-                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "the console page is unreadable").into_response()
+                (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "the console page is unreadable",
+                )
+                    .into_response()
             }
         }
     }
@@ -216,28 +228,50 @@ async fn react_page(State(page): State<Arc<Page>>) -> Response {
         Ok(html) => Html(html).into_response(),
         Err(error) => {
             eprintln!("console page unreadable: {error}");
-            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "the console page is unreadable").into_response()
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "the console page is unreadable",
+            )
+                .into_response()
         }
     }
 }
 
 /// `GET /favicon.ico`: the brand mark, as PNG, at the path a browser asks for on its own.
-async fn favicon(State(page): State<Arc<Page>>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        axum::body::Bytes::from_static(page.icon),
-    )
+async fn favicon(State(page): State<Arc<Page>>) -> Response {
+    match page.icon() {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "image/png")], bytes).into_response(),
+        Err(error) => {
+            eprintln!("console icon unreadable: {error}");
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "the console icon is unreadable",
+            )
+                .into_response()
+        }
+    }
 }
 
 /// `GET /assets/icon.png`: the brand mark the built page points at.
-async fn icon(State(page): State<Arc<Page>>) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        axum::body::Bytes::from_static(page.icon),
-    )
+async fn icon(State(page): State<Arc<Page>>) -> Response {
+    match page.icon() {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(error) => {
+            eprintln!("console icon unreadable: {error}");
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "the console icon is unreadable",
+            )
+                .into_response()
+        }
+    }
 }
 
 /// `GET /events`: the audit as a stream of server-sent events.
@@ -586,11 +620,26 @@ mod tests {
             "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\">FROM-DISK",
         )
         .expect("write page");
-        let page = Page::new(Arc::new(TestSource::empty()), "", "")
-            .with_page_dir(Some(dir.clone()));
+        let page =
+            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
         let html = page.page_html().expect("a readable page");
         assert!(html.contains("FROM-DISK"), "the directory's page wins");
-        assert!(!html.contains("__CONSOLE_VERSION__"), "the disk page is stamped too");
+        assert!(
+            !html.contains("__CONSOLE_VERSION__"),
+            "the disk page is stamped too"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_icon_comes_from_the_directory_when_configured() {
+        let dir = std::env::temp_dir().join(format!("console-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("index.html"), "PAGE").expect("write page");
+        std::fs::write(dir.join("icon.png"), b"PNG-FROM-DISK").expect("write icon");
+        let page =
+            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        assert_eq!(page.icon().expect("a readable icon"), b"PNG-FROM-DISK");
         std::fs::remove_dir_all(&dir).ok();
     }
 
