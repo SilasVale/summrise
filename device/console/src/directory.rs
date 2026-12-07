@@ -13,8 +13,6 @@
 //! A row exists only while it holds at least one name, so the number of device rows is bounded by
 //! the total cap as well.
 
-#![allow(dead_code)] // The channel registration that fills this lands in the next slice.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use summrise_protocol::ServiceName;
@@ -93,7 +91,43 @@ impl ServiceDirectory {
         Ok(())
     }
 
+    /// Make `names` the device's whole claim: the previous set is replaced, not extended.
+    ///
+    /// A registration is what the device says it offers now, so a reconnect that offers less must
+    /// not keep the old names alive. The swap is atomic like [`Self::register`]: a batch the caps
+    /// refuse leaves the previous set exactly as it was.
+    pub(crate) fn replace(
+        &mut self,
+        device_id: &str,
+        names: &[ServiceName],
+    ) -> Result<(), DirectoryError> {
+        let previous: Vec<ServiceName> = self.list(device_id).into_iter().cloned().collect();
+        self.remove(device_id);
+        match self.register(device_id, names) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                // The previous set was stored a moment ago, so it fits a directory that just
+                // freed it: restoring it cannot fail, and a refused batch changes nothing.
+                self.register(device_id, &previous)
+                    .expect("the previous set fit before it was removed");
+                Err(error)
+            }
+        }
+    }
+
+    /// Forget every name registered for `device_id`; returns whether a row existed.
+    pub(crate) fn remove(&mut self, device_id: &str) -> bool {
+        match self.by_device.remove(device_id) {
+            Some(held) => {
+                self.total -= held.len();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The device's copy of `name`, if it registered it.
+    #[allow(dead_code)] // A4 routing resolves through this; no caller in this slice yet.
     pub(crate) fn resolve(&self, device_id: &str, name: &ServiceName) -> Option<&ServiceName> {
         self.by_device.get(device_id)?.get(name)
     }
@@ -107,6 +141,7 @@ impl ServiceDirectory {
     }
 
     /// How many names are registered over all devices.
+    #[allow(dead_code)] // The directory's own count; the fleet read lists per device instead.
     pub(crate) fn total(&self) -> usize {
         self.total
     }
@@ -252,5 +287,75 @@ mod tests {
             directory.resolve("one-more-device", &name("terminal")),
             None
         );
+    }
+
+    #[test]
+    fn replace_is_the_whole_claim_not_an_extension() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register("dev1", &names(&["terminal", "files"]))
+            .expect("under the caps");
+
+        directory
+            .replace("dev1", &names(&["terminal"]))
+            .expect("under the caps");
+
+        assert_eq!(labelled(&directory, "dev1"), ["terminal"]);
+        assert_eq!(directory.total(), 1);
+        assert_eq!(directory.resolve("dev1", &name("files")), None);
+    }
+
+    #[test]
+    fn replace_with_nothing_removes_the_row() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register("dev1", &names(&["terminal"]))
+            .expect("under the caps");
+
+        directory
+            .replace("dev1", &[])
+            .expect("nothing to store is not an error");
+
+        assert!(labelled(&directory, "dev1").is_empty());
+        assert_eq!(directory.total(), 0);
+    }
+
+    #[test]
+    fn a_refused_replace_keeps_the_previous_set() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register("dev1", &names(&["terminal"]))
+            .expect("under the caps");
+        let too_many: Vec<ServiceName> = (0..=MAX_SERVICES_PER_DEVICE)
+            .map(|index| name(&format!("svc-{index:02}")))
+            .collect();
+
+        assert_eq!(
+            directory.replace("dev1", &too_many),
+            Err(DirectoryError::PerDeviceCap {
+                cap: MAX_SERVICES_PER_DEVICE
+            })
+        );
+        assert_eq!(labelled(&directory, "dev1"), ["terminal"]);
+        assert_eq!(directory.total(), 1);
+    }
+
+    #[test]
+    fn remove_forgets_the_row_and_its_names() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register("dev1", &names(&["terminal", "files"]))
+            .expect("under the caps");
+        directory
+            .register("dev2", &names(&["browser"]))
+            .expect("under the caps");
+
+        assert!(directory.remove("dev1"));
+        assert!(!directory.remove("dev1"), "a second remove finds nothing");
+
+        assert!(labelled(&directory, "dev1").is_empty());
+        assert_eq!(directory.resolve("dev1", &name("terminal")), None);
+        assert_eq!(directory.total(), 1, "only dev2's name is left");
+        assert_eq!(labelled(&directory, "dev2"), ["browser"]);
     }
 }
