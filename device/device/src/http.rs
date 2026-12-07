@@ -14023,6 +14023,10 @@ mod tests {
     #[tokio::test]
     async fn the_ops_frames_route_is_503_when_the_flag_is_off_and_open_when_local() {
         let _guard = OPS_ENV_LOCK.lock().await;
+        // The flag is process-wide and this test flips it repeatedly; the guard restores it on
+        // unwind too, so a failed assertion cannot leak `SUMMRISE_OPS_STREAM` into later tests.
+        // Declared after `_guard`, it drops before the lock is released.
+        let _env = OpsEnvGuard;
         let fixture = fixture("ops-frames-route", None);
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
