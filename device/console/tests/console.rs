@@ -7516,7 +7516,7 @@ async fn an_aggregate_token_validates_every_device_in_its_scope() {
 }
 
 #[tokio::test]
-async fn an_aggregate_token_lists_tools_with_a_required_device() {
+async fn an_aggregate_token_with_one_device_lists_tools_with_an_optional_device() {
     let fixture = Fixture::new("aggregate-list");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _device_token, mut device) =
@@ -7549,11 +7549,18 @@ async fn an_aggregate_token_lists_tools_with_a_required_device() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let tool = &body["result"]["tools"][0];
     assert_eq!(tool["name"], "files.read");
-    assert!(tool["inputSchema"]["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|value| value == "device"));
+    let description = tool["inputSchema"]["properties"]["device"]["description"]
+        .as_str()
+        .expect("the device argument is described");
+    assert!(description.contains("defaults"), "{description}");
+    assert!(
+        !tool["inputSchema"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "device"),
+        "one device is filled in, so the schema must not demand it: {tool}"
+    );
 }
 
 #[tokio::test]
@@ -7594,6 +7601,94 @@ async fn an_aggregate_call_reaches_the_named_device_and_audits_it() {
     assert!(
         audit.iter().any(|line| line["kind"] == json!("mcp")
             && line["device_id"] == json!(b)
+            && line["token_id"] == json!(token_id)),
+        "{audit:?}"
+    );
+}
+
+/// A token that reaches one device is a fleet token with one answer: a call that omits `device`
+/// reaches it, and the audit names it.
+#[tokio::test]
+async fn an_aggregate_call_without_a_device_reaches_the_only_one_in_scope() {
+    let fixture = Fixture::new("aggregate-default-one");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xc4)).await;
+    let session = fixture.authenticate().await;
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+
+    let http = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "C:\\x"}}
+            }),
+        ),
+    );
+    let device_side = async {
+        let frame = next_json(&mut da).await;
+        assert_eq!(frame["mcp"]["params"]["arguments"]["path"], json!("C:\\x"));
+        assert!(frame["mcp"]["params"]["arguments"].get("device").is_none());
+        answer(
+            &mut da,
+            &frame,
+            json!({"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("mcp")
+            && line["device_id"] == json!(a)
+            && line["token_id"] == json!(token_id)),
+        "{audit:?}"
+    );
+}
+
+/// Several devices are several answers: the console refuses rather than guessing, and the refusal
+/// names every candidate so the caller can pick one.
+#[tokio::test]
+async fn an_aggregate_call_without_a_device_is_refused_when_several_are_in_scope() {
+    let fixture = Fixture::new("aggregate-default-many");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, _da) = connected_device(&fixture, &server, &signing_key(0xc5)).await;
+    let (b, _tb, _db) = connected_device(&fixture, &server, &signing_key(0xc6)).await;
+    let session = fixture.authenticate().await;
+    let (token_id, token) =
+        aggregate_token_for(&fixture, &session, &[a.clone(), b.clone()], &["files.read"]).await;
+
+    let (status, body) = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "C:\\x"}}
+            }),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    let message = body["error"]["message"].as_str().expect("a reason");
+    assert!(message.contains(&a), "{message}");
+    assert!(message.contains(&b), "{message}");
+    assert!(message.contains("params.arguments.device"), "{message}");
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("denied")
+            && line["detail"] == json!("missing_device")
             && line["token_id"] == json!(token_id)),
         "{audit:?}"
     );

@@ -256,14 +256,19 @@ pub(crate) fn aggregate_initialize_result(devices: &[DeviceRef], version: &str) 
     } else {
         format!("{} Summrise device(s): {list}", devices.len())
     };
+    let device_argument = if devices.len() == 1 {
+        "Every tool takes a `device` argument: the device id, or a unique device name. With one \
+         device in scope it may be omitted and defaults to that device."
+    } else {
+        "Every tool takes a required `device` argument: the device id, or a unique device name."
+    };
     json!({
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "summrise-console", "version": version },
         "instructions": format!(
-            "This endpoint reaches {reach}. Every tool takes a required `device` argument: the device \
-             id, or a unique device name. The tools it lists are the token's tools; every call is \
-             audited."
+            "This endpoint reaches {reach}. {device_argument} The tools it lists are the token's \
+             tools; every call is audited."
         ),
     })
 }
@@ -273,11 +278,19 @@ pub(crate) fn aggregate_initialize_result(devices: &[DeviceRef], version: &str) 
 /// The device's own schema is preserved; the new property is described with the token's
 /// `id (name)` pairs and added to `required`. A tool that arrived without a schema still gets one
 /// that admits the argument, rather than being dropped from the surface.
+///
+/// With exactly one device in scope the console fills the argument in, so it is described as
+/// optional and left out of `required`; with none or several it stays required, because a call
+/// without it would be refused.
 pub(crate) fn add_device_argument(result: &mut Value, devices: &[DeviceRef]) {
-    let description = format!(
+    let mut description = format!(
         "The device to act on: an id, or a name unique in this token's scope ({}).",
         device_list(devices)
     );
+    let optional = devices.len() == 1;
+    if optional {
+        description.push_str(" Optional here: it defaults to the only device in scope.");
+    }
     let Some(tools) = result
         .get_mut("result")
         .and_then(|result| result.get_mut("tools"))
@@ -300,13 +313,15 @@ pub(crate) fn add_device_argument(result: &mut Value, devices: &[DeviceRef]) {
         if let Some(properties) = properties.as_object_mut() {
             properties.insert(
                 "device".to_owned(),
-                json!({ "type": "string", "description": description }),
+                json!({ "type": "string", "description": description.clone() }),
             );
         }
-        let required = schema.entry("required").or_insert_with(|| json!([]));
-        if let Some(required) = required.as_array_mut() {
-            if !required.iter().any(|value| value == "device") {
-                required.push(json!("device"));
+        if !optional {
+            let required = schema.entry("required").or_insert_with(|| json!([]));
+            if let Some(required) = required.as_array_mut() {
+                if !required.iter().any(|value| value == "device") {
+                    required.push(json!("device"));
+                }
             }
         }
     }
@@ -319,12 +334,41 @@ fn device_list(devices: &[DeviceRef]) -> String {
     }
     devices
         .iter()
-        .map(|device| match device.name.as_deref() {
-            Some(name) if !name.is_empty() => format!("{} ({name})", device.id),
-            _ => device.id.clone(),
-        })
+        .map(device_label)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The most devices one refusal sentence names; a token's fleet can be long and an error is not a
+/// directory.
+const MAX_REFUSAL_DEVICES: usize = 10;
+
+/// `id (name)` pairs for a refusal, capped at [`MAX_REFUSAL_DEVICES`] with the rest counted.
+///
+/// The sentence still tells the caller how many devices omitted `device` could mean, without
+/// pasting a whole fleet into one JSON-RPC error.
+pub(crate) fn device_list_bounded(devices: &[DeviceRef]) -> String {
+    let mut list = devices
+        .iter()
+        .take(MAX_REFUSAL_DEVICES)
+        .map(device_label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if devices.len() > MAX_REFUSAL_DEVICES {
+        list.push_str(&format!(
+            ", and {} more",
+            devices.len() - MAX_REFUSAL_DEVICES
+        ));
+    }
+    list
+}
+
+/// One device as instruction and error text write it: `id (name)` when named, else the id.
+fn device_label(device: &DeviceRef) -> String {
+    match device.name.as_deref() {
+        Some(name) if !name.is_empty() => format!("{} ({name})", device.id),
+        _ => device.id.clone(),
+    }
 }
 
 /// Retain the tools the grant names and the control plane, in the order the device returned them.
@@ -648,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_gets_a_required_device_argument() {
+    fn a_lone_device_is_an_optional_argument() {
         let mut result = json!({"result": {"tools": [
             {"name": "files.read", "inputSchema": {
                 "type": "object",
@@ -659,21 +703,61 @@ mod tests {
         add_device_argument(&mut result, &[device("a", Some("ALPHA"))]);
         let schema = &result["result"]["tools"][0]["inputSchema"];
         assert_eq!(schema["properties"]["device"]["type"], json!("string"));
-        assert!(schema["properties"]["device"]["description"]
+        let description = schema["properties"]["device"]["description"]
             .as_str()
-            .unwrap()
-            .contains("a (ALPHA)"));
-        assert!(schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|value| value == "device"));
+            .unwrap();
+        assert!(description.contains("a (ALPHA)"), "{description}");
+        assert!(description.contains("defaults"), "{description}");
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "device"),
+            "a lone device is filled in, so the schema must not demand it: {schema}"
+        );
         assert_eq!(schema["properties"]["path"]["type"], json!("string"));
         assert!(schema["required"]
             .as_array()
             .unwrap()
             .iter()
             .any(|value| value == "path"));
+    }
+
+    #[test]
+    fn several_devices_keep_the_argument_required() {
+        let mut result = json!({"result": {"tools": [{"name": "x"}]}});
+        add_device_argument(&mut result, &[device("a", None), device("b", None)]);
+        let schema = &result["result"]["tools"][0]["inputSchema"];
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "device"));
+    }
+
+    #[test]
+    fn no_device_keeps_the_argument_required() {
+        let mut result = json!({"result": {"tools": [{"name": "x"}]}});
+        add_device_argument(&mut result, &[]);
+        let schema = &result["result"]["tools"][0]["inputSchema"];
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "device"));
+    }
+
+    #[test]
+    fn a_refusal_names_at_most_ten_devices_and_counts_the_rest() {
+        let devices: Vec<DeviceRef> = (0..12).map(|i| device(&format!("d{i}"), None)).collect();
+        let list = device_list_bounded(&devices);
+        assert!(list.contains("d0"), "{list}");
+        assert!(list.contains("d9"), "{list}");
+        assert!(!list.contains("d10"), "{list}");
+        assert!(list.ends_with("and 2 more"), "{list}");
+        // Under the cap nothing is counted away.
+        assert_eq!(device_list_bounded(&devices[..3]), "d0, d1, d2");
     }
 
     #[test]
