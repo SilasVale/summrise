@@ -30,10 +30,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ed25519_dalek::SigningKey;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
@@ -47,6 +47,9 @@ use super::{is_ops_path, not_implemented, OpsMode, Viewer};
 pub(crate) const ENCODED_FRAME_CEILING_BYTES: usize = 2 * 1024 * 1024;
 /// One subscriber's frame queue. A full queue emits one `gap` and keeps the connection.
 pub(crate) const FRAME_SUBSCRIBER_CAPACITY: usize = 256;
+/// One pending keyframe per feed is the whole policy: a second request while one is pending is
+/// coalesced onto it, because the pending keyframe already satisfies it.
+const UPSTREAM_CONTROL_SLOTS: usize = 1;
 pub(crate) const FRAMES_PATH: &str = "/ops/frames";
 const PROTOCOL: &str = "ops.frames.v1";
 
@@ -86,12 +89,28 @@ struct FeedEntry {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// A viewer request forwarded to the device on the feed's control channel. The queue is per feed,
+/// not per viewer: one request serves every viewer of the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpstreamControl {
+    Keyframe,
+}
+
+impl UpstreamControl {
+    fn message(self) -> UpstreamMessage {
+        match self {
+            Self::Keyframe => UpstreamMessage::Text(json!({ "keyframe": true }).to_string()),
+        }
+    }
+}
+
 /// One target's frame feed: the bounded hub every viewer of that target subscribes to. The device
 /// WebSocket task that publishes into it is owned by the registry entry and aborted with it.
 pub(crate) struct Feed {
     target: String,
     hub: broadcast::Sender<Value>,
     viewers: AtomicUsize,
+    control: mpsc::Sender<UpstreamControl>,
 }
 
 impl Feed {
@@ -106,6 +125,16 @@ impl Feed {
 
     pub(crate) fn target(&self) -> &str {
         &self.target
+    }
+
+    /// Ask the device for one keyframe. `true` means queued or already pending - a coalesced
+    /// request is satisfied by the pending one, so this is not a count of requests that reached
+    /// the device. `false` means the feed is closed.
+    fn request_keyframe(&self) -> bool {
+        match self.control.try_send(UpstreamControl::Keyframe) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
     }
 }
 
@@ -203,15 +232,17 @@ impl FeedRegistry {
             None => {
                 let config = self.settings.resolve(signing)?;
                 let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+                let (control, control_rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
                 let feed = Arc::new(Feed {
                     target: target.clone(),
                     hub,
                     viewers: AtomicUsize::new(0),
+                    control,
                 });
                 // Subscribe the first viewer before the task can publish: a broadcast with no
                 // receiver would drop the device's very first frame.
                 let receiver = feed.subscribe();
-                let task = spawn_device_feed(feed.clone(), config);
+                let task = spawn_device_feed(feed.clone(), config, control_rx);
                 inner.feeds.insert(
                     target,
                     FeedEntry {
@@ -239,10 +270,16 @@ impl FeedRegistry {
 /// One target's device feed task: dial, publish, and on a dropped stream publish an explicit gap
 /// and retry, so viewers get a gap rather than silence. It ends when the last viewer's drop aborts
 /// it.
-fn spawn_device_feed(feed: Arc<Feed>, config: FeedConfig) -> tokio::task::JoinHandle<()> {
+fn spawn_device_feed(
+    feed: Arc<Feed>,
+    config: FeedConfig,
+    mut control: mpsc::Receiver<UpstreamControl>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            if let Err(error) = device_feed(&config, &feed.hub).await {
+            // The same receiver is reused across retries, so a queued keyframe survives a
+            // reconnect instead of dying with the old socket.
+            if let Err(error) = device_feed(&config, &feed.hub, &mut control).await {
                 let gap = json!({
                     "gap": { "reason": "relay_rejected", "detail": error.code() }
                 });
@@ -439,7 +476,7 @@ pub(crate) fn authorize_control(viewer: &Viewer, control: &Control) -> Result<()
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct FrameParams {
     pub(crate) target: Option<String>,
     pub(crate) mode: Option<String>,
@@ -714,6 +751,7 @@ pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
 pub(crate) async fn device_feed(
     config: &FeedConfig,
     hub: &broadcast::Sender<Value>,
+    control: &mut mpsc::Receiver<UpstreamControl>,
 ) -> Result<(), FeedError> {
     let publish = |message: Value| hub.send(message).unwrap_or(0);
     // `into_client_request` mints the Sec-WebSocket-Key/Version a bare `Request::builder` would
@@ -750,7 +788,7 @@ pub(crate) async fn device_feed(
             );
         }
     }
-    let (mut socket, _) = connect_async(request).await.map_err(|error| match error {
+    let (socket, _) = connect_async(request).await.map_err(|error| match error {
         // A 403 is the device saying "this credential is not acceptable": report it as a
         // credential failure, not as an unreachable upstream.
         tokio_tungstenite::tungstenite::Error::Http(response)
@@ -760,32 +798,47 @@ pub(crate) async fn device_feed(
         }
         _ => FeedError::Handshake,
     })?;
-    while let Some(message) = socket.next().await {
-        let text = match message {
-            Ok(UpstreamMessage::Text(text)) => text,
-            Ok(_) => continue,
-            Err(_) => break,
-        };
-        let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
-            publish(malformed_gap(&FrameRejection::Malformed("json")));
-            continue;
-        };
-        match classify(&value) {
-            // A control echo is not a frame. Dropping it here is the malformed-gap fix.
-            WireKind::Control => continue,
-            WireKind::Gap | WireKind::EmptyState => {
-                publish(value);
+    let (mut sink, mut stream) = socket.split();
+    loop {
+        tokio::select! {
+            message = stream.next() => {
+                let Some(message) = message else { break };
+                let text = match message {
+                    Ok(UpstreamMessage::Text(text)) => text,
+                    Ok(_) => continue,
+                    Err(_) => break,
+                };
+                let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
+                    publish(malformed_gap(&FrameRejection::Malformed("json")));
+                    continue;
+                };
+                match classify(&value) {
+                    // A control echo is not a frame. Dropping it here is the malformed-gap fix.
+                    WireKind::Control => continue,
+                    WireKind::Gap | WireKind::EmptyState => {
+                        publish(value);
+                    }
+                    WireKind::Frame => match normalize(&value) {
+                        Ok(frame) => {
+                            publish(frame);
+                        }
+                        Err(rejection) => {
+                            publish(malformed_gap(&rejection));
+                        }
+                    },
+                    WireKind::Malformed(key) => {
+                        publish(malformed_gap(&FrameRejection::Malformed(key)));
+                    }
+                }
+
             }
-            WireKind::Frame => match normalize(&value) {
-                Ok(frame) => {
-                    publish(frame);
+            // A queued viewer request goes out on the same socket. A failed write ends this
+            // attempt, so the retry loop publishes `upstream_unreachable` like any dropped stream.
+            request = control.recv() => {
+                let Some(request) = request else { break };
+                if sink.send(request.message()).await.is_err() {
+                    return Err(FeedError::Handshake);
                 }
-                Err(rejection) => {
-                    publish(malformed_gap(&rejection));
-                }
-            },
-            WireKind::Malformed(key) => {
-                publish(malformed_gap(&FrameRejection::Malformed(key)));
             }
         }
     }
@@ -810,6 +863,17 @@ pub(crate) async fn handle(
     }
     if capability::authorize(&viewer, FRAMES_PATH, app.ops.mode, has_bearer).is_err() {
         return Refusal::NoView.into_response();
+    }
+    // The mode is a pre-upgrade decision: only `live` is served here, and an absent mode is the
+    // default. `""` is refused, the same rule the device applies (device/device/src/http.rs).
+    if let Some(mode) = params.mode.as_deref() {
+        if mode != "live" {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "unsupported_mode", "mode": mode })),
+            )
+                .into_response();
+        }
     }
     if let Some(codec) = params.codec.as_deref() {
         if !matches!(codec, "h264" | "jpeg") {
@@ -934,13 +998,37 @@ pub(crate) async fn serve_viewer_socket(
                         }
                         continue;
                     }
-                    match control {
-                        Control::Pause(value) => paused = value,
-                        // NO hub publish here. The old publish made the relay read its own
-                        // `{"applied":true,"control":"keyframe"}` ack as a malformed device frame.
-                        Control::Keyframe | Control::Target(_) => {}
-                    }
-                    let ack = json!({ "control": control.wire(), "applied": true });
+                    // The ack reports what actually happened: a keyframe is only applied if the
+                    // feed queued it (never a hub publish - that made the relay read its own ack
+                    // as a malformed device frame), and a target moves only when the request
+                    // names the bound target - Stage B is fixed-target and switches nothing.
+                    let ack = match control {
+                        Control::Pause(value) => {
+                            paused = value;
+                            json!({ "control": "pause", "applied": true })
+                        }
+                        Control::Keyframe => json!({
+                            "control": "keyframe",
+                            "applied": subscription.feed().request_keyframe(),
+                        }),
+                        Control::Target(target) => {
+                            let current = subscription.feed().target().to_owned();
+                            if !target.is_empty() && target == current {
+                                json!({
+                                    "control": "target",
+                                    "applied": true,
+                                    "target": current,
+                                    "gen": subscription.generation(),
+                                })
+                            } else {
+                                json!({
+                                    "control": "target",
+                                    "applied": false,
+                                    "reason": "target_fixed",
+                                })
+                            }
+                        }
+                    };
                     if socket.send(Message::Text(ack.to_string())).await.is_err() {
                         break;
                     }
@@ -950,16 +1038,6 @@ pub(crate) async fn serve_viewer_socket(
                 | Some(Ok(Message::Binary(_))) => {}
                 Some(Err(_)) => break,
             },
-        }
-    }
-}
-
-impl Control {
-    fn wire(&self) -> &'static str {
-        match self {
-            Self::Keyframe => "keyframe",
-            Self::Pause(_) => "pause",
-            Self::Target(_) => "target",
         }
     }
 }
@@ -982,10 +1060,12 @@ mod tests {
     /// hub, and a per-test instance is why they no longer serialise against each other.
     fn test_feed() -> Arc<Feed> {
         let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+        let (control, _rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
         Arc::new(Feed {
             target: "t1".to_owned(),
             hub,
             viewers: AtomicUsize::new(0),
+            control,
         })
     }
 
@@ -1423,6 +1503,7 @@ mod tests {
     struct DeviceWitness {
         connections: AtomicUsize,
         closed: AtomicUsize,
+        controls: Mutex<Vec<Value>>,
     }
 
     async fn mock_device(
@@ -1449,9 +1530,16 @@ mod tests {
                                     break;
                                 }
                             }
-                            // Hold the socket until the console closes it: that close is the
-                            // evidence the feed task really stopped.
-                            while let Some(Ok(_)) = socket.recv().await {}
+                            // Record viewer control requests forwarded upstream, then hold the
+                            // socket until the console closes it: that close is the evidence the
+                            // feed task really stopped.
+                            while let Some(Ok(message)) = socket.recv().await {
+                                if let Message::Text(text) = message {
+                                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                        witness.controls.lock().unwrap().push(value);
+                                    }
+                                }
+                            }
                             witness.closed.fetch_add(1, Ordering::SeqCst);
                         })
                 }
@@ -1483,6 +1571,174 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("timed out waiting for {what}");
+    }
+
+    type ViewerClient = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    /// A real viewer WS server around `serve_viewer_socket`, so a control test drives the same
+    /// socket loop the console runs without constructing the full `AppState`.
+    async fn viewer_client(
+        registry: Arc<FeedRegistry>,
+        viewer: Viewer,
+        params: FrameParams,
+    ) -> (ViewerClient, tokio::task::JoinHandle<()>) {
+        use axum::extract::ws::WebSocketUpgrade;
+        use axum::routing::get;
+        use axum::Router;
+
+        let viewer_route = Router::new().route(
+            "/ops/frames",
+            get(move |upgrade: WebSocketUpgrade| {
+                let registry = registry.clone();
+                let viewer = viewer.clone();
+                let params = params.clone();
+                async move {
+                    upgrade.protocols([PROTOCOL]).on_upgrade(move |socket| {
+                        serve_viewer_socket(socket, viewer, params, registry, signing())
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback viewer socket");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, viewer_route).await;
+        });
+        let mut request = format!("ws://127.0.0.1:{port}/ops/frames")
+            .as_str()
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+        let (client, _) = connect_async(request).await.expect("the viewer upgrades");
+        (client, server)
+    }
+
+    async fn next_json(client: &mut ViewerClient) -> Value {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(2), client.next())
+            .await
+            .expect("a relayed message within the bound")
+            .expect("the viewer stream is open")
+            .expect("a viewer message");
+        serde_json::from_str(message.into_text().unwrap().as_str()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn keyframe_requests_coalesce_and_report_a_closed_feed() {
+        let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+        let (control, mut control_rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
+        let feed = Arc::new(Feed {
+            target: "t1".to_owned(),
+            hub,
+            viewers: AtomicUsize::new(0),
+            control,
+        });
+        // One slot: the second request is coalesced onto the pending one, not queued again.
+        assert!(feed.request_keyframe());
+        assert!(feed.request_keyframe());
+        assert_eq!(control_rx.recv().await, Some(UpstreamControl::Keyframe));
+        assert!(
+            control_rx.try_recv().is_err(),
+            "exactly one keyframe was queued"
+        );
+        drop(control_rx);
+        assert!(
+            !feed.request_keyframe(),
+            "a closed feed cannot apply a request"
+        );
+    }
+
+    #[tokio::test]
+    async fn keyframe_control_reaches_the_device_upstream() {
+        let (port, witness, device_server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let (mut client, viewer_server) =
+            viewer_client(registry, Viewer::default(), FrameParams::default()).await;
+        assert_eq!(next_json(&mut client).await["hello"]["protocol"], PROTOCOL);
+
+        client
+            .send(UpstreamMessage::Text(
+                json!({ "keyframe": true }).to_string(),
+            ))
+            .await
+            .expect("the viewer writes a control");
+        let ack = next_json(&mut client).await;
+        assert_eq!(ack["control"], "keyframe");
+        assert_eq!(ack["applied"], true);
+
+        wait_for(
+            || !witness.controls.lock().unwrap().is_empty(),
+            "the keyframe on the device upstream",
+        )
+        .await;
+        assert_eq!(
+            *witness.controls.lock().unwrap(),
+            vec![json!({ "keyframe": true })]
+        );
+        drop(client);
+        viewer_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
+    async fn target_control_ack_is_honest_in_fixed_mode() {
+        let (port, witness, device_server) = mock_device(Vec::new()).await;
+        let registry = FeedRegistry::new(FrameFeedSettings::new(
+            Some(format!("ws://127.0.0.1:{port}/ops/frames?target=cdp-1")),
+            Some("device-token".to_owned()),
+            None,
+        ));
+        let operator = Viewer {
+            id: "operator".to_owned(),
+            grants: vec![Viewer::REDACTED.to_owned(), Viewer::TAKEOVER.to_owned()],
+        };
+        let (mut client, viewer_server) =
+            viewer_client(registry.clone(), operator, FrameParams::default()).await;
+        assert_eq!(next_json(&mut client).await["hello"]["protocol"], PROTOCOL);
+
+        client
+            .send(UpstreamMessage::Text(
+                json!({ "target": "cdp-1" }).to_string(),
+            ))
+            .await
+            .expect("the viewer writes a control");
+        let same = next_json(&mut client).await;
+        assert_eq!(same["control"], "target");
+        assert_eq!(same["applied"], true);
+        assert_eq!(same["target"], "cdp-1");
+        assert!(same["gen"].as_u64().expect("a generation") > 0);
+
+        client
+            .send(UpstreamMessage::Text(
+                json!({ "target": "cdp-2" }).to_string(),
+            ))
+            .await
+            .expect("the viewer writes a control");
+        assert_eq!(
+            next_json(&mut client).await,
+            json!({ "control": "target", "applied": false, "reason": "target_fixed" })
+        );
+
+        wait_for(
+            || witness.connections.load(Ordering::SeqCst) == 1,
+            "the single device connection",
+        )
+        .await;
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 1,
+                viewers: 1
+            }
+        );
+        drop(client);
+        viewer_server.abort();
+        device_server.abort();
     }
 
     #[tokio::test]
