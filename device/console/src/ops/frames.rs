@@ -28,6 +28,7 @@ use axum::extract::ws::Message;
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -1595,7 +1596,7 @@ mod tests {
                 let params = params.clone();
                 async move {
                     upgrade.protocols([PROTOCOL]).on_upgrade(move |socket| {
-                        serve_viewer_socket(socket, viewer, params, registry)
+                        serve_viewer_socket(socket, viewer, params, registry, signing())
                     })
                 }
             }),
@@ -1690,6 +1691,7 @@ mod tests {
         let registry = FeedRegistry::new(FrameFeedSettings::new(
             Some(format!("ws://127.0.0.1:{port}/ops/frames?target=cdp-1")),
             Some("device-token".to_owned()),
+            None,
         ));
         let operator = Viewer {
             id: "operator".to_owned(),
