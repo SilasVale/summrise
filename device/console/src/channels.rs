@@ -553,12 +553,14 @@ impl ChannelRegistry {
     /// socket that has already been replaced cannot register for the replacement. A registration
     /// the directory's ceilings refuse is logged and changes nothing.
     fn register_services(&self, device_id: &str, generation: u64, names: &[ServiceName]) {
-        {
-            let live = lock(&self.live);
-            match live.get(device_id) {
-                Some(channel) if channel.generation == generation => {}
-                _ => return,
-            }
+        // The live lock is held across the directory write so a replacement cannot slip between
+        // "this generation is live" and "store its names": [`Self::open`] takes the same lock to
+        // replace the channel and clear the row, so either this registration lands first (and the
+        // open clears it) or the open lands first (and this returns).
+        let live = lock(&self.live);
+        match live.get(device_id) {
+            Some(channel) if channel.generation == generation => {}
+            _ => return,
         }
         if let Err(error) = lock(&self.directory).replace(device_id, names) {
             eprintln!("summrise-console: refused {device_id}'s service registration: {error:?}");
