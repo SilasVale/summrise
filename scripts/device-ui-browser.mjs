@@ -63,7 +63,7 @@ const ACTIVITY_SPINE_HEADING = Object.freeze({
   role: 'heading', name: 'Inspect the isolated workspace and report observed results', level: 2, count: 1, hidden: false,
 });
 const ACTIVITY_DEVICE_SESSIONS_HEADING = Object.freeze({
-  role: 'heading', name: 'Device sessions', level: 2, count: 1, hidden: false,
+  role: 'heading', name: 'Machine sessions', level: 2, count: 1, hidden: false,
 });
 const ACTIVITY_DEVICE_SESSIONS_CASES = new Set([
   'activity-orphan', 'activity-no-session-empty', 'activity-no-session-recorded', 'activity-unreadable',
@@ -71,7 +71,7 @@ const ACTIVITY_DEVICE_SESSIONS_CASES = new Set([
   // named) and the device-session list below them; there is no separate spine heading to assert.
   'activity-multi-long',
   // An unknown explicit `?session` selects no session, so there is no ledger and no spine heading:
-  // the page's second heading is the rail's "Device sessions".
+  // the page's second heading is the rail's "Machine sessions".
   'activity-missing-session',
 ]);
 const machineSelectedFact = Object.freeze({ role: 'option', name: 'Unattributed work', selected: true, hidden: false });

@@ -5840,7 +5840,7 @@ try {
   // console has no update-check tool, the page names the panel's own control instead of offering one.
   const machineChannel = (await page.locator('.system-channel').innerText()).trim();
   const attemptSentence =
-    "The device's last console attempt: retried after 1 failed attempt — " +
+    "The machine's last console attempt: retried after 1 failed attempt — " +
     'the console accepted the channel and then dropped it.';
   if (machineChannel !== attemptSentence) {
     throw new Error(`the Machine tab's console-link line read "${machineChannel}"`);
@@ -7390,7 +7390,7 @@ try {
   // send the operator to a loopback panel the console cannot open and did not address. It now links
   // the console's own Device → Machine view and names the machine's panel as local text, not a link.
   const advice = page.locator('.notice');
-  const machineDoor = advice.getByRole('link', { name: 'Device → Machine' });
+  const machineDoor = advice.getByRole('link', { name: 'Machine' });
   if ((await machineDoor.count()) !== 1) {
     throw new Error('the offline hub offers no Device → Machine link');
   }
