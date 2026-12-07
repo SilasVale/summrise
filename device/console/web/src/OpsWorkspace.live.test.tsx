@@ -117,11 +117,12 @@ describe("flag-gated live ops workspace", () => {
     expect(FakeSocket.instances.every((socket) => !socket.url.includes("session-7f3a"))).toBe(true);
   });
 
-  it("picker lists targets and choosing one opens the WS with it", () => {
+  it("picker lists targets and choosing one switches in band on the same socket", () => {
     setOpsStream("local");
     vi.stubGlobal("WebSocket", FakeSocket);
     const { container } = render(<OpsWorkspace machine="m" deviceId="dev-a" wired frameTarget="cdp-1" />);
     const socket = FakeSocket.instances[0];
+    act(() => socket.onopen?.());
     act(() => socket.emit({
       targets: {
         available: [{ id: "cdp-1", title: "One" }, { id: "cdp-2", title: "Two" }],
@@ -135,9 +136,11 @@ describe("flag-gated live ops workspace", () => {
     expect(Array.from(select.options).map((option) => option.value)).toEqual(["cdp-1", "cdp-2"]);
 
     fireEvent.change(select, { target: { value: "cdp-2" } });
-    expect(FakeSocket.instances).toHaveLength(2);
-    expect(FakeSocket.instances[1].url).toContain("target=cdp-2");
-    expect(FakeSocket.instances[0].closed).toBe(true);
+    // One socket: the switch rides the open connection instead of reopening with a new target,
+    // so the server's takeover gate and 1/s switch limit still apply.
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(socket.closed).toBe(false);
+    expect(socket.sent.map((raw) => JSON.parse(raw))).toContainEqual({ target: "cdp-2" });
   });
 
   it("no target and no picker -> honest not-wired", () => {
