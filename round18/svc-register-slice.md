@@ -3,7 +3,7 @@
 ## Identity
 - Branch `feat/r31-service-register`, worktree `.superpowers/worktrees/r31-service-register`, single writer.
 - Base `origin/main` = `9b9e6f56` ("fix(console-web): raise the segmented label to AA on the recessed track (#186)"), which carries the first slice `6b641bd0` (`ServiceName` + `ServiceDirectory`).
-- Code commit `035fe05ba8bef04004f38d213f265e68a611d043`; PR `PENDING`; merge sha `PENDING`.
+- Code commit `035fe05ba8bef04004f38d213f265e68a611d043`; PR #189 (<https://github.com/SilasVale/summrise/pull/189>); merge sha `PENDING` (CI run `47923903613` queued on the first head).
 
 ## Wire shape (device -> console)
 The device's status frame - the unsolicited frame it already sends on connect and every 60 s - gains one
