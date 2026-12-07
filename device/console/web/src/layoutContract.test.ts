@@ -22,6 +22,9 @@ const readRepo = (name: string) => readFileSync(path.join(repo, name), "utf8");
 const readSource = (name: string) => readFileSync(path.join(here, name), "utf8");
 const css = () => readSource("app.css");
 const tokens = () => readSource("tokens.css");
+const overlay = () => readSource("s5-tokens.css");
+/** The palette a page actually computes: the generated sheet, then the S5 overlay in source order. */
+const effectiveTokens = () => `${tokens()}\n${overlay()}`;
 
 type Contract = {
   version: "A3-light";
@@ -224,9 +227,11 @@ function valueFor(source: string, selector: string, property: string, conditions
   return value;
 }
 function declared(source: string, name: string): string {
-  const match = new RegExp(`--${name}\\s*:\\s*([^;]+);`).exec(stripCssComments(source));
-  if (!match) throw new Error(`Missing --${name}`);
-  return match[1].trim();
+  // The cascade's last declaration wins, so a merged sheet (tokens.css then the S5 overlay)
+  // resolves exactly as the browser would.
+  const matches = [...stripCssComments(source).matchAll(new RegExp(`--${name}\\s*:\\s*([^;]+);`, "g"))];
+  if (matches.length === 0) throw new Error(`Missing --${name}`);
+  return matches[matches.length - 1][1].trim();
 }
 function resolveRole(source: string, name: string, seen = new Set<string>()): string {
   if (seen.has(name)) throw new Error(`Cyclic role --${name}`);
@@ -253,11 +258,20 @@ function rgbValue(source: string, value: string, seen = new Set<string>()): numb
     if (hex.length === 3) hex = [...hex].map((c) => c + c).join("");
     return [0, 2, 4].map((at) => parseInt(hex!.slice(at, at + 2), 16));
   }
-  const mix = /^color-mix\(in srgb, var\(--([\w-]+)\) ([\d.]+)%, var\(--([\w-]+)\)\)$/.exec(value);
+  const mix = /^color-mix\(in srgb, (.+) ([\d.]+)%, (.+)\)$/.exec(value);
   if (!mix) throw new Error(`Unsupported measurable color: ${value}`);
   const weight = Number(mix[2]) / 100;
   if (weight < 0 || weight > 1) throw new Error("Invalid color weight");
-  const a = rgbRole(source, mix[1], new Set(seen)), b = rgbRole(source, mix[3], new Set(seen));
+  // Either side of a mix may be a role or a literal; the S5 overlay mixes ink into white.
+  const part = (text: string) => {
+    const alias = /^var\(--([\w-]+)\)$/.exec(text);
+    if (alias) return rgbRole(source, alias[1], new Set(seen));
+    const literal = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)?.[1];
+    if (!literal) throw new Error(`Unsupported measurable color: ${text}`);
+    const full = literal.length === 3 ? [...literal].map((c) => c + c).join("") : literal;
+    return [0, 2, 4].map((at) => parseInt(full.slice(at, at + 2), 16));
+  };
+  const a = part(mix[1]), b = part(mix[3]);
   return a.map((channel, at) => channel * weight + b[at] * (1 - weight));
 }
 function rgbRole(source: string, role: string, seen = new Set<string>()): number[] {
@@ -272,6 +286,18 @@ function contrast(a: number[], b: number[]): number {
   }).reduce((sum, value, at) => sum + value * [0.2126, 0.7152, 0.0722][at], 0);
   const first = luminance(a), second = luminance(b);
   return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+/** Text pairs measured on both the generated sheet and the S5 overlay that follows it. */
+function textPairs(): [string, string][] {
+  const pairs: [string, string][] = [["ink", "bg"], ["muted", "bg"], ["faint", "bg"], ["faint", "surface-chip"],
+    ["accent-fg", "accent-solid"], ["accent-on-soft", "accent-soft"], ["ok", "ok-soft"], ["warn", "warn-soft"], ["danger", "danger-soft"],
+    ["warn", "surface-recessed"], ["danger", "surface-recessed"], ["sidebar-ink", "sidebar"], ["sidebar-muted", "sidebar"], ["accent-on-soft", "sidebar-selected"]];
+  for (const role of ["black", "white", "red", "green", "yellow", "blue", "magenta", "cyan"]) pairs.push([`term-${role}`, "term-canvas"]);
+  return pairs;
+}
+/** Non-text pairs that still need the 3:1 control floor. */
+function controlPairs(): [string, string][] {
+  return [["focus-ring", "panel"], ["focus-ring", "bg"], ["line-strong", "panel"], ["line-strong", "bg"], ["sidebar-focus", "sidebar-selected"]];
 }
 function rustConstant(source: string, name: string): string {
   const match = new RegExp(`const ${name}: &str = r(#+)"([\\s\\S]*?)"\\1;`).exec(source);
@@ -413,15 +439,24 @@ describe("A3 light layout contract", () => {
   });
 
   it("checks static text, ANSI, focus and meaningful-border contrast pairs", () => {
-    const pairs = [["ink", "bg"], ["muted", "bg"], ["faint", "bg"], ["faint", "surface-chip"],
-      ["accent-fg", "accent-solid"], ["accent-on-soft", "accent-soft"], ["ok", "ok-soft"], ["warn", "warn-soft"], ["danger", "danger-soft"],
-      ["warn", "surface-recessed"], ["danger", "surface-recessed"], ["sidebar-ink", "sidebar"], ["sidebar-muted", "sidebar"], ["accent-on-soft", "sidebar-selected"]];
-    for (const role of ["black", "white", "red", "green", "yellow", "blue", "magenta", "cyan"]) pairs.push([`term-${role}`, "term-canvas"]);
-    for (const [ink, surface] of pairs) expect(contrast(rgbRole(tokens(), ink), rgbRole(tokens(), surface)), `${ink} on ${surface}`).toBeGreaterThanOrEqual(contract.accessibility.textContrast);
-    for (const [ink, surface] of [["focus-ring", "panel"], ["focus-ring", "bg"], ["line-strong", "panel"], ["line-strong", "bg"], ["sidebar-focus", "sidebar-selected"]])
+    for (const [ink, surface] of textPairs()) expect(contrast(rgbRole(tokens(), ink), rgbRole(tokens(), surface)), `${ink} on ${surface}`).toBeGreaterThanOrEqual(contract.accessibility.textContrast);
+    for (const [ink, surface] of controlPairs())
       expect(contrast(rgbRole(tokens(), ink), rgbRole(tokens(), surface)), `${ink} on ${surface}`).toBeGreaterThanOrEqual(contract.accessibility.controlContrast);
     expect(() => rgbRole(':root { --bad: oklch(0.5 0.2 20); }', "bad")).toThrow("Unsupported measurable color");
     expect(() => resolveRole(':root { --a: var(--b); --b: var(--a); }', "a")).toThrow("Cyclic role");
+  });
+
+  // D9: the S5 overlay re-declares the public palette after tokens.css, so the guard above
+  // measured a palette the page does not paint. The merged read applies the overlay last.
+  it("checks the S5 overlay palette with the same contrast pairs", () => {
+    const source = effectiveTokens();
+    // The merge really follows the overlay, not the generated sheet it overrides.
+    expect(declared(source, "radius")).toBe(declared(overlay(), "radius"));
+    expect(rgbRole(source, "ink")).toEqual(rgbRole(overlay(), "ink"));
+    for (const [ink, surface] of textPairs())
+      expect(contrast(rgbRole(source, ink), rgbRole(source, surface)), `S5 ${ink} on ${surface}`).toBeGreaterThanOrEqual(contract.accessibility.textContrast);
+    for (const [ink, surface] of controlPairs())
+      expect(contrast(rgbRole(source, ink), rgbRole(source, surface)), `S5 ${ink} on ${surface}`).toBeGreaterThanOrEqual(contract.accessibility.controlContrast);
   });
 
   it("preserves readable metadata when a record is selected", () => {
