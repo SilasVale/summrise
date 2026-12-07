@@ -163,7 +163,7 @@ describe("A3 Access presentation", () => {
   it("uses section headings beneath the Access page heading", async () => {
     draw({ presentation: "page" });
     expect(screen.getByRole("heading", { name: "MCP endpoint", level: 2 })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(await screen.findByRole("heading", { name: "Existing tokens", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Create a token", level: 2 })).toBeInTheDocument();
   });
@@ -176,8 +176,8 @@ describe("A3 Access presentation", () => {
     const endpoint = screen.getByRole("tab", { name: "Endpoint" });
     endpoint.focus();
     fireEvent.keyDown(endpoint, { key: "ArrowRight" });
-    expect(screen.getByRole("tab", { name: "Clients" })).toHaveFocus();
-    expect(screen.getByRole("tab", { name: "Clients" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Clients and tokens" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Clients and tokens" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText(/deepseek-ai\/dsh-mcp-client/)).toBeInTheDocument();
   });
 
@@ -234,7 +234,7 @@ describe("ConnectSheet keyboard tabs", () => {
   it("keeps only the selected section in the tab order and labels its panel", () => {
     draw();
     const tabs = within(screen.getByRole("tablist", { name: "Connect sections" })).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1]);
     const panel = screen.getByRole("tabpanel", { name: "Endpoint" });
     expect(tabs[0].id).not.toBe("");
     expect(panel).toHaveAttribute("aria-labelledby", tabs[0].id);
@@ -242,10 +242,10 @@ describe("ConnectSheet keyboard tabs", () => {
   });
 
   it.each([
-    ["Endpoint", "ArrowRight", "Clients"],
-    ["Endpoint", "ArrowLeft", "Tokens"],
-    ["Clients", "Home", "Endpoint"],
-    ["Endpoint", "End", "Tokens"]
+    ["Endpoint", "ArrowRight", "Clients and tokens"],
+    ["Endpoint", "ArrowLeft", "Clients and tokens"],
+    ["Clients and tokens", "Home", "Endpoint"],
+    ["Endpoint", "End", "Clients and tokens"]
   ])("moves from %s with %s to %s", async (from, key, to) => {
     draw();
     const tabs = screen.getByRole("tablist", { name: "Connect sections" });
@@ -259,7 +259,7 @@ describe("ConnectSheet keyboard tabs", () => {
     expect(selected.tabIndex).toBe(0);
     expect(start.tabIndex).toBe(-1);
     expect(screen.getByRole("tabpanel", { name: to })).toBeInTheDocument();
-    if (to === "Tokens") await screen.findByText(/none has been minted yet/);
+    if (to === "Clients and tokens") await screen.findByText(/none has been minted yet/);
   });
 
   it("moves through client tabs with arrows, Home and End and labels the configuration", () => {
@@ -333,13 +333,13 @@ describe("ConnectSheet", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/A bearer token is the credential/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Clients" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     const config = screen.getByText(/deepseek-ai\/dsh-mcp-client/);
     expect(config).toHaveTextContent("Bearer <token>");
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
     expect(screen.getByText(/claude mcp add --transport http summrise/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     // **THE LIST IS FIRST (backlog item 3).** With a registry the sheet opens on the credentials,
     // and the mint form is one press behind `New token`.
     expect(screen.getByRole("heading", { name: "Existing tokens" })).toBeInTheDocument();
@@ -362,7 +362,7 @@ describe("ConnectSheet", () => {
 
   it.each(["sheet", "page"] as const)("creates a token once and forgets it after leaving the %s presentation", async (presentation) => {
     const first = draw({ presentation });
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     // The approved default (architecture of record §4.7): opening the form is consent to
     // destructive tools, and the sentence below the toggle says so.
     expect(
@@ -596,7 +596,7 @@ describe("ConnectSheet", () => {
   it("keeps the fleet endpoint available when no machine is chosen", () => {
     draw({ device: null });
     expect(screen.getByText("http://localhost:3000/mcp/all")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(screen.getByText(/spans the fleet/)).toBeInTheDocument();
     // The registry in this fixture has a credential, so the list draws first and the form is one
     // press behind `New token` (backlog item 3).
@@ -621,7 +621,7 @@ describe("ConnectSheet", () => {
     expect(endpointCopy).not.toHaveTextContent("http://localhost:3000/mcp/dev-workshop");
     expect(endpointCopy).not.toHaveTextContent("http://localhost:3000/mcp/all");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Clients" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(
       screen.getByText(/takes a device token minted for workshop/)
     ).toBeInTheDocument();
@@ -639,7 +639,7 @@ describe("ConnectSheet", () => {
     expect(screen.getAllByText("http://localhost:3000/mcp/all")).toHaveLength(1);
     expect(endpointCopy).not.toHaveTextContent("http://localhost:3000/mcp/all");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Clients" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(screen.getByText(/takes a fleet token/)).toBeInTheDocument();
   });
 
@@ -836,7 +836,7 @@ describe("ConnectSheet", () => {
     const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
     draw();
-    fireEvent.click(screen.getByRole("tab", { name: "Clients" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     fireEvent.click(screen.getByRole("button", { name: "Copy configuration" }));
     expect(await screen.findByText("Copied. It is not shown again.")).toBeInTheDocument();
     expect(screen.queryByText(/deepseek-ai\/dsh-mcp-client/)).not.toBeInTheDocument();

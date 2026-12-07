@@ -601,6 +601,26 @@ function dayWord(label: string): string {
   return label;
 }
 
+/**
+ * The door's wire key in words a person reads (A5). `panel`, `mesh`, `loopback` and `console` are
+ * the machine's own names for how a call reached it; printed bare they are jargon, so the chip says
+ * who opened the way. An unrecognized door keeps its key, under the same sentence.
+ */
+function doorWords(door: string): string {
+  switch (door) {
+    case "console":
+      return "the console";
+    case "panel":
+      return "the machine's panel";
+    case "mesh":
+      return "a paired machine";
+    case "loopback":
+      return "the machine's endpoint";
+    default:
+      return `the ${door}`;
+  }
+}
+
 /** A chronological record selector; the evidence lives in the separate inspector. */
 function Row(props: {
   line: AuditLine;
@@ -652,7 +672,7 @@ function Row(props: {
                   : `This call did not go through the console; it arrived through the ${line.door}.`
               }
             >
-              {line.door}
+              arrived through {doorWords(line.door)}
             </span>
           ) : null}
           {/* **THE ONE MARK A ROW CAN WEAR (the ledger's third item).** The console's line and the

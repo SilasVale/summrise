@@ -14,13 +14,20 @@ import { mergeTokenRows, scopeLabel, tokenScope, type TokenScope } from "./token
 
 export type ConnectSection = "endpoint" | "clients" | "tokens";
 
-const SECTION_LABEL: Record<ConnectSection, string> = {
+/**
+ * The sheet's tab bar has two tabs (C1): the endpoint, and the credentials a client needs. The
+ * credential tab is one name for the client configuration and the token list, so the area is
+ * `Access`, the sheet is `Connect a client`, and this tab is `Clients and tokens`; `section` still
+ * remembers which half an entry point asked for.
+ */
+type ConnectTab = "endpoint" | "credentials";
+
+const TAB_LABEL: Record<ConnectTab, string> = {
   endpoint: "Endpoint",
-  clients: "Clients",
-  tokens: "Tokens"
+  credentials: "Clients and tokens"
 };
 
-const SECTIONS: readonly ConnectSection[] = ["endpoint", "clients", "tokens"];
+const TABS: readonly ConnectTab[] = ["endpoint", "credentials"];
 
 const TOKEN_EXPIRIES = [
   { seconds: 0, label: "Never" },
@@ -148,6 +155,8 @@ export function ConnectSheet({
   const Heading = presentation === "page" ? "h2" : "h3";
   const tabsId = useId();
   const [section, setSection] = useState<ConnectSection>(initialSection);
+  const tab: ConnectTab = section === "endpoint" ? "endpoint" : "credentials";
+  const tokensBlock = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [copiedClient, setCopiedClient] = useState<ClientId | null>(null);
   const [client, setClient] = useState<ClientId>("dsh");
@@ -166,6 +175,14 @@ export function ConnectSheet({
       "URL, whose path is /mcp/<device id>.";
   const title = "Connect a client";
   const offline = device?.online === false;
+
+  // An entry point that asked for the tokens (`initialSection` or a record's token) lands on the
+  // token half of the one credential tab, not at the top of the client configuration.
+  useEffect(() => {
+    if (initialSection === "tokens" || focusTokenId !== null) {
+      tokensBlock.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [initialSection, focusTokenId]);
 
   const copy = async (what: string, text: string) => {
     if (await copyText(text)) {
@@ -191,16 +208,16 @@ export function ConnectSheet({
         <SegmentedTabs
           label="Connect sections"
           className="connect-tabs"
-          value={section}
+          value={tab}
           onChange={(next) => {
-            setSection(next);
+            setSection(next === "endpoint" ? "endpoint" : "clients");
             setCopied(null);
             setCopiedClient(null);
             setNotice(null);
           }}
-          segments={SECTIONS.map((entry) => ({
+          segments={TABS.map((entry) => ({
             value: entry,
-            label: SECTION_LABEL[entry],
+            label: TAB_LABEL[entry],
             id: `${tabsId}-section-${entry}`,
             controls: `${tabsId}-panel-${entry}`
           }))}
@@ -212,7 +229,7 @@ export function ConnectSheet({
           <div className="connect" role="tabpanel" id={`${tabsId}-panel-endpoint`} aria-labelledby={`${tabsId}-section-endpoint`}>
             <Heading>MCP endpoint</Heading>
             <p className="lede">
-              Point an MCP client at this URL with a bearer token created in Tokens.
+              Point an MCP client at this URL with a bearer token created in Clients and tokens.
             </p>
             <p className="summary connect-door">{doorSentence}</p>
             <div className="endpoint-row">
@@ -248,8 +265,8 @@ export function ConnectSheet({
           </div>
         )}
 
-        {section === "clients" && (
-          <div role="tabpanel" id={`${tabsId}-panel-clients`} aria-labelledby={`${tabsId}-section-clients`}>
+        {tab === "credentials" && (
+          <div role="tabpanel" id={`${tabsId}-panel-credentials`} aria-labelledby={`${tabsId}-section-credentials`}>
             <SegmentedTabs
               label="Client"
               className="connect-tabs"
@@ -285,16 +302,12 @@ export function ConnectSheet({
                 >
                   {copiedClient === client ? "Copied" : "Copy configuration"}
                 </button>
-                <button type="button" onClick={() => setSection("tokens")}>
+                <button type="button" onClick={() => tokensBlock.current?.scrollIntoView?.({ block: "start" })}>
                   Create a token
                 </button>
               </div>
             </div>
-          </div>
-        )}
-
-        {section === "tokens" && (
-          <div role="tabpanel" id={`${tabsId}-panel-tokens`} aria-labelledby={`${tabsId}-section-tokens`}>
+            <div id={`${tabsId}-tokens`} ref={tokensBlock}>
             <TokensSection
               device={device}
               devices={devices}
@@ -310,6 +323,7 @@ export function ConnectSheet({
               headingLevel={presentation === "page" ? 2 : 3}
               focusTokenId={focusTokenId}
             />
+            </div>
           </div>
         )}
       </div>

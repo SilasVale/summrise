@@ -198,7 +198,7 @@ try {
     if (!id || await tab.getAttribute("aria-selected") !== "true") throw new Error(`${label}: no selected owned connection panel`);
     const selector = `[role="tabpanel"][id=${JSON.stringify(id)}]`;
     await scope.locator(selector).waitFor({ state: "visible", timeout: 10000 });
-    if (label === "Clients") {
+    if (label === "Clients and tokens") {
       const client = scope.locator(selector).getByRole("tablist", { name: "Client", exact: true }).getByRole("tab", { selected: true });
       const clientId = await client.getAttribute("aria-controls");
       if (!clientId) throw new Error("Selected client has no owned panel");
@@ -294,9 +294,9 @@ try {
   await evidence.getByRole("button", { name: "Close evidence", exact: true }).click();
   if (!await record.evaluate((node) => node === document.activeElement)) throw new Error("Closing evidence lost its record trigger");
   await go("#access");
-  for (const label of ["Endpoint", "Clients", "Tokens"]) {
+  for (const [label, slug] of [["Endpoint", "endpoint"], ["Clients and tokens", "clients-and-tokens"]]) {
     const selectedPanel = await selectSection(page.locator(".access-page"), label);
-    await measure(`access-${label.toLowerCase()}`, `.access-page ${selectedPanel}`, "access");
+    await measure(`access-${slug}`, `.access-page ${selectedPanel}`, "access");
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await go("#home");

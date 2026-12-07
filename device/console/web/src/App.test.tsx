@@ -559,7 +559,7 @@ describe("A3 global navigation", () => {
     selectDevice("workshop");
     const global = screen.getByRole("navigation", { name: "Destinations" });
     fireEvent.click(within(global).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "access-laptop" } });
     fireEvent.change(screen.getByLabelText("Expires"), { target: { value: String(90 * 86400) } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Allow destructive tools" }));
@@ -569,7 +569,7 @@ describe("A3 global navigation", () => {
     fireEvent.click(within(global).getByRole("button", { name: "Machines" }));
     expect(screen.queryByText("srm_access_shown_once")).not.toBeInTheDocument();
     fireEvent.click(within(global).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     expect(screen.queryByText("srm_access_shown_once")).not.toBeInTheDocument();
     expect(mocks.createToken).toHaveBeenCalledTimes(1);
   });
@@ -605,7 +605,7 @@ describe("A3 global navigation", () => {
     await openWorkspace();
     selectDevice("workshop");
     fireEvent.click(within(screen.getByRole("navigation", { name: "Destinations" })).getByRole("button", { name: "Access" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Clients and tokens" }));
     const page = screen.getByRole("main");
     const pageRecordDoor = await within(page).findByRole("button", { name: /laptop-dsh/ });
     fireEvent.click(pageRecordDoor);
@@ -637,7 +637,7 @@ describe("A3 global navigation", () => {
     expect(pageName).toHaveValue("page draft");
     expect(pageExpiry).toHaveValue(String(30 * 86400));
     fireEvent.keyDown(sheetName, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "Tokens" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Connect a client" })).not.toBeInTheDocument();
     expect(pageName).toHaveValue("page draft");
     expect(pageExpiry).toHaveValue(String(30 * 86400));
   });
@@ -2093,7 +2093,7 @@ describe("App", () => {
     await screen.findByRole("heading", { name: "Activity", level: 1 });
     // The Timeline is Activity's default view, and the call is drawn with its door.
     expect(await screen.findByText("screen.capture ran on workshop")).toBeInTheDocument();
-    expect(await screen.findByText("panel")).toBeInTheDocument();
+    expect(await screen.findByText("arrived through the machine's panel")).toBeInTheDocument();
     expect(document.querySelector(".timeline-machine-read")).toHaveTextContent(
       "1 of these calls is on the machine's record, not this console's."
     );
