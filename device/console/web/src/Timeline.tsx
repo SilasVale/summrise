@@ -9,6 +9,20 @@ import { TypedCard } from "./TypedCard";
 import { virtualizeOpsRowsByHeights, type OpsRow, type OpsRowHeights } from "./opsMerge";
 import type { OpsDecision, OpsEventView, OpsGroupCounts, OpsTakeoverRequest } from "./opsTypes";
 
+/**
+ * O9: the Unassigned group printed the server cap as if it were its own event count. The server
+ * gives no count for that group, so count the step rows actually grouped under it.
+ */
+function unassignedSteps(rows: readonly OpsRow[]): number {
+  let inside = false;
+  let count = 0;
+  for (const row of rows) {
+    if (row.kind === "session") { inside = row.label === "Unassigned"; continue; }
+    if (inside && row.kind === "step") count += 1;
+  }
+  return count;
+}
+
 export function Timeline({
   rows,
   counts,
@@ -25,7 +39,8 @@ export function Timeline({
   onTakeover,
   takeoverWired = false,
   m1Mounted = false,
-  availableFrameIds
+  availableFrameIds,
+  capReached = false
 }: {
   rows: readonly OpsRow[];
   counts?: OpsGroupCounts;
@@ -44,6 +59,8 @@ export function Timeline({
   /** M1 flag-only mount; default false preserves the legacy timeline DOM. */
   m1Mounted?: boolean;
   availableFrameIds?: readonly string[] | ReadonlySet<string>;
+  /** True only when the server says the retained cap was hit; the tail then names it (O8). */
+  capReached?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const heights = useRef<OpsRowHeights>({});
@@ -95,6 +112,7 @@ export function Timeline({
 
   const measuredViewport = scroller.current?.clientHeight || height || 800;
   const visibleWindow = virtualizeOpsRowsByHeights(visibleRows, scrollTop, measuredViewport, heights.current);
+  const unassignedCount = unassignedSteps(rows);
 
   const toggleGroup = (key: string) => setCollapsed((previous) => {
     const next = new Set(previous);
@@ -140,12 +158,13 @@ export function Timeline({
           {visibleWindow.rows.map((row) => {
             if (row.kind !== "step") {
               const isCollapsed = collapsed.has(row.key);
-              const label = row.kind === "session" && row.label === "Unassigned" && counts?.cap
-                ? `Unassigned · machine scope (${counts.cap})`
+              const label = row.kind === "session" && row.label === "Unassigned"
+                ? `Unassigned · machine scope · ${unassignedCount} event${unassignedCount === 1 ? "" : "s"}`
                 : row.label;
               return (
                 <li className="ops-group" data-group={row.kind} data-level={row.level} data-row-key={row.key} key={row.key}>
                   <button type="button" className="ops-group-toggle" aria-expanded={!isCollapsed}
+                    title={row.detail}
                     onClick={() => toggleGroup(row.key)}>
                     <span aria-hidden="true">{isCollapsed ? "▸" : "▾"}</span> {label}
                   </button>
@@ -166,8 +185,10 @@ export function Timeline({
           })}
         </ol>
         <div style={{ height: visibleWindow.bottomPx ?? 0 }} aria-hidden="true" />
-        <p className="ops-tail" data-next={next ?? ""}>
-          Showing newest {counts?.cap ?? 200} steps · older not retained
+        <p className="ops-tail" data-next={next ?? ""} data-cap={counts?.cap ?? ""}
+          data-cap-reached={capReached ? "true" : "false"}>
+          {counts?.steps != null ? `Showing newest ${counts.steps} steps` : "Showing the newest steps"}
+          {capReached && counts?.cap != null ? ` · the ${counts.cap}-step cap dropped older steps` : ""}
           {more ? ` · more available from ${next ?? "an unknown cursor"}` : ""}
         </p>
       </div>

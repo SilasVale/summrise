@@ -32,6 +32,15 @@ describe("EmptyStateKit — closed 7-key set (no eighth key)", () => {
     expect(e1.querySelector('[data-empty-key="E1"]')).toHaveAttribute("role", "status");
   });
 
+  it("prints the server's real cap in E4 instead of a hardcoded 200 (O10)", () => {
+    const { container } = render(<EmptyStateKit emptyKey="E4" cap={500} />);
+    const kit = container.querySelector('[data-empty-key="E4"]') as HTMLElement;
+    expect(kit.textContent).toContain("Showing newest 500 steps · older not retained");
+    // One noun for one quantity: the timeline says "steps", never "records".
+    expect(kit.textContent).not.toContain("records");
+    expect(kit.textContent).not.toContain("200");
+  });
+
   it("keeps runtime banners distinct from empty states", () => {
     expect(OPS_BANNER_KEYS).toEqual([
       "connecting", "relay-lost", "frame-overrun", "frame-stale", "replay", "ended", "unassigned"

@@ -37,6 +37,26 @@ describe("ops view helpers", () => {
     expect(rows[0].label).toBe("Unassigned");
   });
 
+  it("labels groups with short ids and names the missing ones (O12)", () => {
+    const session = "session-0123456789abcdef0123456789abcdef";
+    const txn = "txn-0123456789abcdef0123456789abcdef";
+    const call = "call-0123456789abcdef0123456789abcdef";
+    const rows = groupOpsEvents([
+      makeOpsEvent("terminal", { id: "a", session, txn, call }),
+      makeOpsEvent("file_op", { id: "b", session, txn: undefined, call: undefined })
+    ]);
+    const group = (kind: string) => rows.find((row) => row.kind === kind)!;
+    expect(group("session").label).toBe("Session session-…");
+    expect(group("session").detail).toBe(session);
+    expect(group("txn").label).toBe("Transaction txn-0123…");
+    expect(group("call").label).toBe("Call call-012…");
+    // A missing id is named, never printed as a raw placeholder.
+    expect(rows.some((row) => row.label === "No transaction")).toBe(true);
+    expect(rows.some((row) => row.label === "No call")).toBe(true);
+    expect(rows.some((row) => row.label.includes("(no txn)"))).toBe(false);
+    expect(rows.some((row) => row.label.includes("(no call)"))).toBe(false);
+  });
+
   it("windows rows with overscan", () => {
     const rows = groupOpsEvents(Array.from({ length: 100 }, (_, i) =>
       makeOpsEvent("terminal", { id: `e${i}`, seq: i, call: `c${i}` })));

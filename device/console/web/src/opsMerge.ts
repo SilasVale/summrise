@@ -10,6 +10,8 @@ export interface OpsRow {
   level: 0 | 1 | 2 | 3;
   kind: "session" | "txn" | "call" | "step";
   label: string;
+  /** The full wire id behind a shortened label, for the row's title. */
+  detail?: string;
   event?: OpsEventView;
 }
 
@@ -38,14 +40,20 @@ export function mergeOpsEvents(events: readonly OpsEventView[]): OpsEventView[] 
 
 const UNASSIGNED = "Unassigned";
 
+/** O12: a wire id is not a label. The full id stays in `detail`; the label shows a short form. */
+export function shortId(id: string): string {
+  return id.length <= 12 ? id : `${id.slice(0, 8)}…`;
+}
+
 /** session → txn → call → step. Events with no session fold into one collapsed `Unassigned` group. */
 export function groupOpsEvents(events: readonly OpsEventView[]): OpsRow[] {
   const rows: OpsRow[] = [];
   const sessions = new Map<string, Map<string, Map<string, OpsEventView[]>>>();
   for (const event of mergeOpsEvents(events)) {
     const session = event.session || UNASSIGNED;
-    const txn = event.txn || "(no txn)";
-    const call = event.call || "(no call)";
+    // Empty string means "not recorded"; it is never printed as a raw placeholder.
+    const txn = event.txn || "";
+    const call = event.call || "";
     if (!sessions.has(session)) sessions.set(session, new Map());
     const txns = sessions.get(session)!;
     if (!txns.has(txn)) txns.set(txn, new Map());
@@ -54,11 +62,23 @@ export function groupOpsEvents(events: readonly OpsEventView[]): OpsRow[] {
     calls.get(call)!.push(event);
   }
   for (const [session, txns] of sessions) {
-    rows.push({ key: `s:${session}`, level: 0, kind: "session", label: session });
+    rows.push({
+      key: `s:${session}`, level: 0, kind: "session",
+      label: session === UNASSIGNED ? UNASSIGNED : `Session ${shortId(session)}`,
+      detail: session === UNASSIGNED ? undefined : session
+    });
     for (const [txn, calls] of txns) {
-      rows.push({ key: `t:${session}:${txn}`, level: 1, kind: "txn", label: txn });
+      rows.push({
+        key: `t:${session}:${txn}`, level: 1, kind: "txn",
+        label: txn ? `Transaction ${shortId(txn)}` : "No transaction",
+        detail: txn || undefined
+      });
       for (const [call, steps] of calls) {
-        rows.push({ key: `c:${session}:${txn}:${call}`, level: 2, kind: "call", label: call });
+        rows.push({
+          key: `c:${session}:${txn}:${call}`, level: 2, kind: "call",
+          label: call ? `Call ${shortId(call)}` : "No call",
+          detail: call || undefined
+        });
         for (const event of steps) {
           rows.push({ key: `e:${event.id}`, level: 3, kind: "step", label: event.ui_card, event });
         }

@@ -6,13 +6,13 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { FrameAnchor } from "./FrameAnchor";
-import { clockTimeSeconds } from "./format";
 import { InteractiveCard, type InteractiveRequest } from "./InteractiveCard";
+import { opsClock } from "./opsTime";
 import { TakeoverActions } from "./TakeoverActions";
 import type { OpsDecision, OpsEventView, OpsTakeoverRequest } from "./opsTypes";
 
 function clock(event: OpsEventView): string {
-  return event.time ?? clockTimeSeconds(event.at_ms);
+  return event.time ?? opsClock(event.at_ms);
 }
 
 export function opsDuration(event: OpsEventView): string {

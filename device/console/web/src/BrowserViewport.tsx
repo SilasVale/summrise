@@ -9,7 +9,7 @@
  * without touching the renderer.
  */
 import { EmptyStateKit } from "./EmptyStateKit";
-import { clockTimeSeconds } from "./format";
+import { opsClock } from "./opsTime";
 import { StallHint } from "./StallHint";
 import type { OpsFrame } from "./opsTypes";
 
@@ -139,7 +139,7 @@ export function BrowserViewport({
             <span>{stats.bytesPerSecond === undefined
               ? "bandwidth: — (not measured)"
               : `${(stats.bytesPerSecond / 1_048_576).toFixed(1)} MiB/s (measured)`}</span>
-            {stats.fps !== undefined && frame && <span>last frame {clockTimeSeconds(frame.ts)}</span>}
+            {stats.fps !== undefined && frame && <span>last frame {opsClock(frame.ts)}</span>}
           </p>
           {degraded && <p className="m1t2-degraded" data-degraded-reason={degraded}>degraded: {degraded}</p>}
           {(state === "stalled" || state === "polling") && (

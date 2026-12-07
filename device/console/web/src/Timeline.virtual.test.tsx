@@ -33,6 +33,33 @@ afterEach(() => {
 });
 
 describe("Timeline — measured variable-height windows", () => {
+  it("prints the real step count and names the cap only when it was hit (O8)", () => {
+    const { container, unmount } = render(
+      <Timeline rows={rows} expandedIds={new Set()} counts={{ sessions: 1, txns: 1, calls: 20, steps: 20 }} />);
+    const tail = container.querySelector(".ops-tail") as HTMLElement;
+    expect(tail.textContent).toContain("Showing newest 20 steps");
+    expect(tail.textContent).not.toContain("older not retained");
+    expect(tail).toHaveAttribute("data-cap-reached", "false");
+    unmount();
+    const { container: capped } = render(
+      <Timeline rows={rows} expandedIds={new Set()} capReached
+        counts={{ sessions: 1, txns: 1, calls: 20, steps: 20, cap: 50 }} />);
+    expect(capped.querySelector(".ops-tail")?.textContent)
+      .toContain("the 50-step cap dropped older steps");
+  });
+
+  it("counts the Unassigned group's own events instead of printing the cap (O9)", () => {
+    const unassigned = groupOpsEvents([
+      makeOpsEvent("terminal", { id: "u1", session: undefined }),
+      makeOpsEvent("file_op", { id: "u2", session: undefined })
+    ]);
+    const { container } = render(<Timeline rows={unassigned} expandedIds={new Set()}
+      counts={{ sessions: 1, txns: 1, calls: 2, steps: 2, cap: 200 }} />);
+    const group = container.querySelector('[data-group="session"]') as HTMLElement;
+    expect(group.textContent).toContain("Unassigned · machine scope · 2 events");
+    expect(group.textContent).not.toContain("200");
+  });
+
   it("derives the visible window from real row heights, including an expanded card", () => {
     const { container } = render(<Timeline rows={rows} expandedIds={new Set(["e3"])} />);
     const scroller = container.querySelector(".ops-timeline-scroll") as HTMLElement;

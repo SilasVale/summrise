@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { BrowserViewport, adaptFrameMessage, toArtifactFrame } from "./BrowserViewport";
-import { clockTimeSeconds } from "./format";
 import type { ViewportStats } from "./BrowserViewport";
 
 const WIRE_FRAME = {
@@ -55,8 +54,12 @@ describe("BrowserViewport — documented frame adapter and honest states", () =>
     const onRefresh = vi.fn();
     const at = Date.UTC(2025, 0, 1, 14, 1, 58);
     render(<BrowserViewport state="stalled" lastFrameAtMs={at} onRefreshFrame={onRefresh} />);
-    // The console's own clock, not the UTC slice the wire timestamp is written in (audit X3).
-    expect(screen.getByText(`Frame stale · last ${clockTimeSeconds(at)} · waiting…`)).toBeInTheDocument();
+    // X3: the operator's clock plus its zone, never a bare UTC HH:MM:SS slice.
+    const date = new Date(at);
+    const local = [date.getHours(), date.getMinutes(), date.getSeconds()]
+      .map((part) => String(part).padStart(2, "0")).join(":");
+    const zone = date.getTimezoneOffset() === 0 ? "UTC" : "local";
+    expect(screen.getByText(new RegExp(`Frame stale · last ${local} ${zone} · waiting…`))).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh frame" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });

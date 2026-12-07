@@ -5,15 +5,16 @@ import { makeOpsEvent, TEN_CARDS } from "./opsFixture";
 import type { OpsReceipt } from "./opsTypes";
 
 describe("OpsWorkspace — one workspace, one source of truth", () => {
-  it("renders typed cards with exactly one aria-current in the document", () => {
+  it("renders typed cards with no aria-current and the active filter pressed", () => {
     const { container } = render(<OpsWorkspace machine="DESKTOP-9VH92BJ" session="7f3a" run="4c1e" events={TEN_CARDS} wired />);
     // The timeline windows rows by measured height; the exhaustive 10-variant switch is
     // covered by TypedCard.test.tsx. Here we assert the real workspace mounts typed cards.
     expect(container.querySelectorAll("article[data-ui-card]").length).toBeGreaterThan(4);
     expect(container.querySelector('article[data-ui-card="browser"]')).not.toBeNull();
-    const current = document.querySelectorAll('[aria-current="page"]');
-    expect(current).toHaveLength(1);
-    expect(current[0]).toHaveAttribute("data-ops-nav", "ops");
+    // O17: a filter button carries aria-pressed, never a hardcoded aria-current="page".
+    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    expect(container.querySelector('[data-ops-nav="ops"]')).toHaveAttribute("aria-pressed", "true");
+    expect(container.querySelector('[data-ops-nav="steps"]')).toHaveAttribute("aria-pressed", "false");
   });
 
   it("names device, session and run once each in the status bar", () => {
@@ -165,14 +166,13 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(onTakeover).toHaveBeenCalledWith({ target: "frame31", lease_ms: 30_000 });
   });
 
-  it("uses the specified Ops/Activity/Terminal/Machine app bar and one drawer", () => {
+  it("uses the specified Ops/Steps/Terminal/Machine app bar and one drawer", () => {
     const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
     const labels = [...container.querySelectorAll(".ops-appbar button")].map((button) => button.textContent);
-    expect(labels).toEqual(["Ops", "Activity", "Terminal", "Machine"]);
+    expect(labels).toEqual(["Ops", "Steps", "Terminal", "Machine"]);
     fireEvent.click(container.querySelector('[data-appbar="machine-details"]') as HTMLElement);
     expect(document.querySelectorAll("#ops-machine-details")).toHaveLength(1);
-    const current = document.querySelectorAll('[aria-current="page"]');
-    expect(current).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
   });
 
   it("escapes the sheet after opening a card frame", () => {
@@ -184,5 +184,72 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     fireEvent.click(container.querySelector('[data-mode="replay"]') as HTMLElement);
     expect(container.querySelector('[data-mode="replay"]')).toHaveAttribute("aria-pressed", "true");
     expect(document.querySelectorAll("[aria-live]")).toHaveLength(1);
+  });
+
+  it("humanizes filter buttons while keeping the raw wire key as the value (O3)", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
+    const label = (key: string) => container.querySelector(`[data-filter-value="${key}"]`)?.textContent;
+    expect(label("all")).toBe("All");
+    expect(label("agent_step")).toBe("Steps");
+    expect(label("screenshot")).toBe("Screenshots");
+    expect(label("file_diff")).toBe("File changes");
+    expect(label("screen_op")).toBe("Screen actions");
+    expect(label("file_op")).toBe("File actions");
+    expect(label("release_ci")).toBe("Release/CI");
+    expect(label("approval")).toBe("Approvals");
+    expect(label("decision")).toBe("Decisions");
+    // The raw key stays the machine-readable value; it is never the visible label.
+    expect(screen.queryByRole("button", { name: "agent_step" })).toBeNull();
+  });
+
+  it("names the device source, not the relay, when it stops sending (O7)", () => {
+    const at = Date.UTC(2026, 11, 7, 0, 59, 19);
+    const { container } = render(<OpsWorkspace machine="m" events={[]} wired
+      sourceStates={{ device: "down", relay: "down" }} lastSeenMs={at} />);
+    const banner = container.querySelector('[data-banner-key="relay-lost"]') as HTMLElement;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain("The device stopped sending. Last known view from");
+    expect(banner.textContent).not.toContain("Live relay lost");
+    // X3: the time carries its zone, so it cannot be read as the other clock.
+    expect(banner.textContent).toMatch(/\d{2}:\d{2}:\d{2} (UTC|local)/);
+  });
+
+  it("shows the real count and never claims the cap was hit when it was not (O8/O9)", () => {
+    const events = [
+      makeOpsEvent("terminal", { id: "a", session: undefined }),
+      makeOpsEvent("file_op", { id: "b", session: undefined })
+    ];
+    const counts = { sessions: 1, txns: 1, calls: 2, steps: 2, cap: 200 };
+    const { container } = render(<OpsWorkspace machine="m" events={events} wired counts={counts} />);
+    const group = container.querySelector('[data-group="session"]') as HTMLElement;
+    expect(group.textContent).toContain("Unassigned · machine scope · 2 events");
+    expect(group.textContent).not.toContain("200");
+    const tail = container.querySelector(".ops-tail") as HTMLElement;
+    expect(tail.textContent).toContain("Showing newest 2 steps");
+    expect(tail.textContent).not.toContain("older not retained");
+  });
+
+  it("clears filters from the toolbar and closes the drawer like a disclosure (O16/O18)", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
+    // O16: clearing is not a rail destination any more.
+    expect(container.querySelector('[data-ops-nav="clear"]')).toBeNull();
+    const clear = container.querySelector(".ops-filter-clear") as HTMLButtonElement;
+    expect(clear).not.toBeNull();
+    expect(clear.disabled).toBe(true); // nothing to clear while "All" is active
+    fireEvent.click(container.querySelector('[data-filter-value="terminal"]') as HTMLElement);
+    expect(container.querySelector(".ops-workspace")).toHaveAttribute("data-filter", "terminal");
+    expect(clear.disabled).toBe(false);
+    fireEvent.click(clear);
+    expect(container.querySelector(".ops-workspace")).toHaveAttribute("data-filter", "all");
+
+    // O18: a real Close button, focus moved into the drawer, Escape closes it and returns focus.
+    const trigger = container.querySelector('[data-ops-nav="machine-details"]') as HTMLElement;
+    fireEvent.click(trigger);
+    const close = document.querySelector(".ops-machine-drawer-close") as HTMLElement;
+    expect(close).not.toBeNull();
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector("#ops-machine-details")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

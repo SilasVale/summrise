@@ -167,7 +167,9 @@ export const OPS_EMPTY_SPECS: Readonly<Record<OpsEmptyKey, OpsEmptySpec>> = {
   },
   E4: {
     key: "E4", trigger: "cap-reached",
-    message: "Showing newest 200 records · older not retained",
+    // O10: the cap is a server number (counts.cap) and the timeline says "steps"; a hardcoded 200
+    // "records" was a third name for the same quantity.
+    message: "Showing the newest steps · older not retained",
     action: "Open full audit", announce: "status"
   },
   E5: {

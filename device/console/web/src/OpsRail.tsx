@@ -1,54 +1,82 @@
 /**
- * Ops rail. Activity is a filter preset of Ops, not a hidden route; Machine is a single details
- * drawer opened from the rail, never a second page. The active Ops entry is the document's only
- * `aria-current="page"`; frame selection elsewhere uses `aria-selected`.
+ * Ops rail. Steps is a filter preset of Ops, not a hidden route; Machine is a single details
+ * drawer opened from the rail, never a second page. The rail entries change the card filter, so
+ * they carry `aria-pressed` bound to the active filter, never a hardcoded `aria-current="page"`
+ * (O17). Clearing filters is a toolbar action, not a rail destination (O16).
  */
 /**
  * The drawer is controlled by OpsWorkspace so the rail and the 390 app bar open the same one
  * Machine destination — never two drawers, never a second page (audit 1.2).
  */
+import { useEffect, useRef } from "react";
+
 export function OpsRail({
   version,
   machine,
   detailsOpen = false,
-  onToggleDetails,
-  onActivity,
+  active,
+  onOps,
+  onSteps,
   onFleet,
-  onClearFilters
+  onToggleDetails
 }: {
   version?: string;
   machine?: string;
   detailsOpen?: boolean;
-  onToggleDetails?: () => void;
-  onActivity?: () => void;
+  /** Which rail filter is active; undefined means a card-type filter is selected. */
+  active?: "ops" | "steps";
+  onOps?: () => void;
+  onSteps?: () => void;
   onFleet?: () => void;
-  onClearFilters?: () => void;
+  onToggleDetails?: () => void;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  // The latest toggle without re-running the focus effect on every parent render.
+  const toggle = useRef(onToggleDetails);
+  toggle.current = onToggleDetails;
+
+  // O18: the drawer is a disclosure, not a dead dialog. Opening moves focus into it; Escape and
+  // Close both close it and return focus to the trigger that opened it.
+  useEffect(() => {
+    if (!detailsOpen) return;
+    close.current?.focus();
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      toggle.current?.();
+      trigger.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailsOpen]);
+
   return (
     <nav className="ops-rail" aria-label="Ops sections">
       <div className="ops-rail-items">
-        <button type="button" className="ops-rail-btn" aria-current="page" data-ops-nav="ops">
+        <button type="button" className="ops-rail-btn" data-ops-nav="ops"
+          aria-pressed={active === "ops"} onClick={() => onOps?.()}>
           <span aria-hidden="true">◫</span><span>Ops</span>
         </button>
-        <button type="button" className="ops-rail-btn" data-ops-nav="activity" onClick={() => onActivity?.()}>
-          <span aria-hidden="true">⌁</span><span>Activity</span>
+        <button type="button" className="ops-rail-btn" data-ops-nav="steps"
+          aria-pressed={active === "steps"} onClick={() => onSteps?.()}>
+          <span aria-hidden="true">⌁</span><span>Steps</span>
         </button>
         <button type="button" className="ops-rail-btn" data-ops-nav="fleet" onClick={() => onFleet?.()}>
           <span aria-hidden="true">▦</span><span>Fleet</span>
         </button>
-        <button type="button" className="ops-rail-btn" data-ops-nav="clear" onClick={() => onClearFilters?.()}>
-          <span aria-hidden="true">×</span><span>Clear filters</span>
-        </button>
       </div>
       <div className="ops-rail-context">
         <p className="ops-rail-label">Machine</p>
-        <button type="button" className="ops-rail-btn" data-ops-nav="machine-details"
+        <button type="button" className="ops-rail-btn" ref={trigger} data-ops-nav="machine-details"
           aria-expanded={detailsOpen} aria-controls="ops-machine-details"
           onClick={() => onToggleDetails?.()}>
           <span aria-hidden="true">▤</span><span>Machine details</span>
         </button>
         {detailsOpen && (
           <div className="ops-machine-drawer" id="ops-machine-details" role="dialog" aria-label="Machine details">
+            <button type="button" className="ops-machine-drawer-close" ref={close}
+              aria-label="Close machine details"
+              onClick={() => { onToggleDetails?.(); trigger.current?.focus(); }}>Close</button>
             <p>{machine ?? "This machine"}</p>
             {version && <p className="ops-machine-version">Version {version}</p>}
           </div>
