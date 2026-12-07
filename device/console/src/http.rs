@@ -5174,6 +5174,25 @@ async fn proxy_reply(
         }
     };
     let is_tools_list = request.get("method").and_then(Value::as_str) == Some("tools/list");
+    // The optional capability filter on a `tools/list` is an extension this console answers
+    // itself, so it is read and removed here rather than forwarded to a device that does not
+    // know it. A malformed filter is the client's error and is answered before the exchange.
+    let requested_groups = if is_tools_list {
+        match crate::mcp::take_tool_groups(&mut request) {
+            Ok(groups) => groups,
+            Err(message) => {
+                return Err(Box::new(jsonrpc_error(
+                    invalid_params_status,
+                    request_id,
+                    -32602,
+                    &message,
+                    None,
+                )))
+            }
+        }
+    } else {
+        None
+    };
     // The session this call acts on, read before the frame is tagged and sent. The close's own
     // commit needs it after the request has moved into the exchange.
     let call_session = tool
@@ -5401,6 +5420,18 @@ async fn proxy_reply(
             })
             .await;
             return Ok(reply);
+        }
+        if let (Some(groups), Reply::Result(result)) = (requested_groups.as_deref(), &mut reply) {
+            if let Err(message) = crate::mcp::filter_tools_by_groups(result, groups) {
+                // A group no tool names is answered in the protocol's own error shape, as the
+                // device would answer it, rather than as an empty list the client cannot tell
+                // from "this family has no tools".
+                reply = Reply::Error(crate::mcp::jsonrpc_error_body(
+                    request_id.clone(),
+                    -32602,
+                    &message,
+                ));
+            }
         }
         if let (Some(allowed), true) = (filter, is_tools_list) {
             if let Reply::Result(result) = &mut reply {

@@ -536,6 +536,105 @@ pub(crate) fn filter_tools_for(
     tools.retain(|tool| !tool_bound_elsewhere(tool, workspace));
 }
 
+/// The capability group a tool name belongs to: the segment before its first dot.
+///
+/// For every tool the registry declares this is the capability's own name (`memory.append` is
+/// `memory`); a plugin's tools group under the namespace it registered (`kiln.compile` is `kiln`).
+pub(crate) fn tool_group(name: &str) -> &str {
+    name.split('.').next().unwrap_or(name)
+}
+
+/// The capability filter a `tools/list` request asks for, taken out of its params.
+///
+/// `capability` names one group and `capabilities` names several; together they are a union,
+/// first-seen order, duplicates dropped. They are an extension this console answers itself, so
+/// they are removed before the request is forwarded to a device that does not know them.
+///
+/// `None` is "no filter": the whole surface, exactly as an unfiltered request always got. A
+/// malformed value is an error rather than a silent full list, because a client that asked for
+/// one family should not be handed fifty tools it did not ask for.
+pub(crate) fn take_tool_groups(request: &mut Value) -> Result<Option<Vec<String>>, String> {
+    if request.get("method").and_then(Value::as_str) != Some("tools/list") {
+        return Ok(None);
+    }
+    let Some(params) = request.get_mut("params").and_then(Value::as_object_mut) else {
+        return Ok(None);
+    };
+    let mut groups: Vec<String> = Vec::new();
+    if let Some(value) = params.remove("capability") {
+        let name = value
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "invalid params: `capability` must be a non-empty string".to_owned())?;
+        groups.push(name.to_owned());
+    }
+    if let Some(value) = params.remove("capabilities") {
+        let list = value.as_array().ok_or_else(|| {
+            "invalid params: `capabilities` must be an array of capability names".to_owned()
+        })?;
+        for value in list {
+            let name = value
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| {
+                    "invalid params: `capabilities` must be an array of non-empty strings"
+                        .to_owned()
+                })?;
+            groups.push(name.to_owned());
+        }
+    }
+    let mut seen: Vec<String> = Vec::new();
+    groups.retain(|group| {
+        let fresh = !seen.contains(group);
+        if fresh {
+            seen.push(group.clone());
+        }
+        fresh
+    });
+    Ok((!groups.is_empty()).then_some(groups))
+}
+
+/// Keep only the tools whose capability group was asked for, or say which groups exist.
+///
+/// The device's answer is the authority on what it advertises: a group is known when some tool in
+/// this answer names it. An unknown group is an error naming the groups that do exist, so a
+/// client trimming its surface can plan the next request without a second full list. A response
+/// that is not a `result.tools` array is left alone.
+pub(crate) fn filter_tools_by_groups(
+    response: &mut Value,
+    groups: &[String],
+) -> Result<(), String> {
+    let Some(tools) = response
+        .get_mut("result")
+        .and_then(|result| result.get_mut("tools"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    let mut present: Vec<String> = Vec::new();
+    for tool in tools.iter() {
+        let Some(name) = tool.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let group = tool_group(name);
+        if !present.iter().any(|known| known == group) {
+            present.push(group.to_owned());
+        }
+    }
+    if let Some(unknown) = groups.iter().find(|group| !present.contains(group)) {
+        return Err(format!(
+            "invalid params: unknown capability `{unknown}`; this endpoint advertises: {}",
+            present.join(", ")
+        ));
+    }
+    tools.retain(|tool| {
+        tool.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| groups.iter().any(|group| group == tool_group(name)))
+    });
+    Ok(())
+}
+
 /// A JSON-RPC 2.0 result envelope.
 pub(crate) fn jsonrpc_result(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -1143,5 +1242,148 @@ mod tests {
             resolve_tool_alias(&mut list, &["runs.exec".to_owned()]),
             None
         );
+    }
+
+    #[test]
+    fn the_capability_filter_is_read_from_a_tools_list_only() {
+        let mut request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": { "capability": "memory", "capabilities": ["terminal", "memory"] },
+        });
+        assert_eq!(
+            take_tool_groups(&mut request),
+            Ok(Some(vec!["memory".to_owned(), "terminal".to_owned()])),
+            "one name and several names are one union, first-seen and deduplicated"
+        );
+        assert_eq!(
+            request["params"],
+            json!({}),
+            "the extension is consumed, never forwarded to a device that does not know it"
+        );
+
+        // No params, an empty list, and every other method: no filter at all.
+        let mut bare = json!({ "method": "tools/list" });
+        assert_eq!(take_tool_groups(&mut bare), Ok(None));
+        let mut empty = json!({ "method": "tools/list", "params": { "capabilities": [] } });
+        assert_eq!(take_tool_groups(&mut empty), Ok(None));
+        let mut call = json!({
+            "method": "tools/call",
+            "params": { "name": "runs.exec", "capability": "memory" },
+        });
+        assert_eq!(take_tool_groups(&mut call), Ok(None));
+        assert_eq!(
+            call["params"]["capability"],
+            json!("memory"),
+            "a call's arguments are not the console's to take"
+        );
+    }
+
+    #[test]
+    fn a_malformed_capability_filter_is_a_clear_error() {
+        for (params, expected) in [
+            (
+                json!({ "capability": 7 }),
+                "`capability` must be a non-empty string",
+            ),
+            (
+                json!({ "capability": "" }),
+                "`capability` must be a non-empty string",
+            ),
+            (
+                json!({ "capabilities": "memory" }),
+                "`capabilities` must be an array of capability names",
+            ),
+            (
+                json!({ "capabilities": ["memory", 7] }),
+                "`capabilities` must be an array of non-empty strings",
+            ),
+            (
+                json!({ "capabilities": [""] }),
+                "`capabilities` must be an array of non-empty strings",
+            ),
+        ] {
+            let mut request = json!({ "method": "tools/list", "params": params });
+            let error = take_tool_groups(&mut request).expect_err("malformed is refused");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_filtered_tools_list_returns_only_the_requested_groups() {
+        let mut response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "tools": [
+                { "name": "files.read" },
+                { "name": "memory.append" },
+                { "name": "memory.list" },
+                { "name": "terminal.create" },
+                { "name": "txn.begin" },
+            ]},
+        });
+        assert_eq!(
+            filter_tools_by_groups(&mut response, &["memory".to_owned()]),
+            Ok(())
+        );
+        let names: Vec<&str> = response["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("a name"))
+            .collect();
+        assert_eq!(names, ["memory.append", "memory.list"]);
+
+        // Two groups are their union; the control plane is a group like any other, so a client
+        // that needs to group work asks for it rather than having it silently added.
+        let mut response = json!({
+            "result": { "tools": [
+                { "name": "memory.append" },
+                { "name": "terminal.create" },
+                { "name": "txn.begin" },
+            ]},
+        });
+        assert_eq!(
+            filter_tools_by_groups(&mut response, &["memory".to_owned(), "txn".to_owned()]),
+            Ok(())
+        );
+        let names: Vec<&str> = response["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("a name"))
+            .collect();
+        assert_eq!(names, ["memory.append", "txn.begin"]);
+    }
+
+    #[test]
+    fn an_unknown_capability_is_an_error_naming_what_is_advertised() {
+        let mut response = json!({
+            "result": { "tools": [
+                { "name": "memory.append" },
+                { "name": "terminal.create" },
+            ]},
+        });
+        let error = filter_tools_by_groups(&mut response, &["browser".to_owned()])
+            .expect_err("a group no tool names is unknown");
+        assert!(error.contains("unknown capability `browser`"), "{error}");
+        assert!(
+            error.contains("this endpoint advertises: memory, terminal"),
+            "the error is the next request's plan: {error}"
+        );
+
+        // A non-list answer is left alone: the device's error envelope is not a tool list.
+        let mut error_envelope = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": { "code": -32601, "message": "method not found" },
+        });
+        let before = error_envelope.clone();
+        assert_eq!(
+            filter_tools_by_groups(&mut error_envelope, &["memory".to_owned()]),
+            Ok(())
+        );
+        assert_eq!(error_envelope, before);
     }
 }
