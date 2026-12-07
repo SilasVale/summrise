@@ -8,7 +8,8 @@ export function ArtifactSheet({
   open,
   onClose,
   viewport,
-  anchor
+  anchor,
+  picker
 }: {
   artifact?: OpsArtifact;
   open?: boolean;
@@ -16,6 +17,8 @@ export function ArtifactSheet({
   /** M1 flag-only slots; absent keeps the legacy sheet tree unchanged. */
   viewport?: ReactNode;
   anchor?: ReactNode;
+  /** Stage B target picker slot; absent keeps the legacy tree unchanged. */
+  picker?: ReactNode;
 }) {
   return (
     <div className="ops-artifact-sheet" data-open={open ? "true" : "false"} hidden={!open}>
@@ -23,6 +26,7 @@ export function ArtifactSheet({
         <div className="ops-sheet-grip" aria-hidden="true" />
         <button type="button" className="ops-sheet-close" onClick={() => onClose?.()}>Close</button>
         {viewport}
+        {picker}
         <ArtifactBody artifact={artifact} />
         {anchor}
       </div>

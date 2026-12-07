@@ -25,17 +25,20 @@ export function ArtifactBody({ artifact }: { artifact?: OpsArtifact }) {
 }
 
 export function ArtifactPane({
-  artifact, viewport, anchor
+  artifact, viewport, anchor, picker
 }: {
   artifact?: OpsArtifact;
   /** M1 flag-only slots. Absent means the legacy pane tree is rendered byte-for-byte. */
   viewport?: ReactNode;
   anchor?: ReactNode;
+  /** Stage B target picker slot; absent keeps the legacy tree unchanged. */
+  picker?: ReactNode;
 }) {
   return (
     <aside className="ops-artifacts ops-artifact-pane" aria-label="Artifacts">
       <h2 className="ops-artifacts-heading">Artifacts</h2>
       {viewport}
+      {picker}
       <ArtifactBody artifact={artifact} />
       {anchor}
     </aside>

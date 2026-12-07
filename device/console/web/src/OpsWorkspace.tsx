@@ -10,6 +10,7 @@ import { ArtifactSheet } from "./ArtifactSheet";
 import { BrowserViewport } from "./BrowserViewport";
 import { EmptyStateKit, OpsBanner } from "./EmptyStateKit";
 import { FrameAnchorTarget } from "./FrameAnchor";
+import { FrameTargetPicker } from "./FrameTargetPicker";
 import { opsStreamEnabled } from "./opsFlag";
 import { groupOpsEvents, selectOpsEmptyKey } from "./opsMerge";
 import { OpsRail } from "./OpsRail";
@@ -123,6 +124,9 @@ export function OpsWorkspace({
   const [mode, setMode] = useState<OpsMode>(initialMode);
   const [liveMessage, setLiveMessage] = useState("");
   const [sentDecisions, setSentDecisions] = useState<ReadonlySet<string>>(new Set());
+  // The operator's picker choice. It is a CDP target id, never a session id: a session names a
+  // log stream, the frame target names the page the device is casting.
+  const [chosenTarget, setChosenTarget] = useState<string | undefined>(undefined);
 
   // Only a caller that owns the backend can supply real receipts. Never synthesise one here.
   const allReceipts: Readonly<Record<string, OpsReceipt>> = receipts ?? {};
@@ -156,10 +160,10 @@ export function OpsWorkspace({
   // M1 mount gate. Only an explicit on (or a host/test override) mounts the new components; the
   // legacy off tree above is untouched. A real target exists only when a wired caller owns it.
   const streamMounted = opsStreamEnabled();
-  // A session names a log stream, the frame target names the page the device is casting. The
-  // configured upstream target is the fallback only when no selected event names a session, and
-  // only a wired caller gets a stream at all.
-  const streamTarget = wired ? (session ?? selected?.session ?? frameTarget) : undefined;
+  // A session names a log stream, the frame target names the page the device is casting. They are
+  // different nouns: a session id must never become the frame target. The picker's choice wins,
+  // then the configured upstream target, and only a wired caller gets a stream at all.
+  const streamTarget = wired ? (chosenTarget ?? frameTarget) : undefined;
   const stream = useFrameStream(streamTarget, streamMounted && wired && Boolean(streamTarget));
   const viewportNode = streamMounted ? (
     <BrowserViewport
@@ -167,9 +171,22 @@ export function OpsWorkspace({
       frame={stream.frame}
       stats={stream.stats}
       lastFrameAtMs={stream.lastFrameAtMs}
+      stateReason={stream.error?.code}
       onRefreshFrame={stream.state === "stalled"
         ? () => setLiveMessage("Frame refresh requested · no confirmation yet") : undefined}
       onHowToInstall={(key) => { setLiveMessage(`${key} · install guidance requested`); onAction?.(key); }} />
+  ) : undefined;
+  const pickerNode = streamMounted && wired && streamTarget ? (
+    <FrameTargetPicker
+      targets={stream.targets}
+      current={stream.currentTarget ?? streamTarget}
+      deviceId={deviceId}
+      error={stream.error}
+      onSelect={(next) => {
+        setChosenTarget(next);
+        setLiveMessage(`Frame target: ${next}`);
+      }}
+      onRefresh={stream.requestTargets} />
   ) : undefined;
   const anchorNode = streamMounted && artifact?.frame ? (
     <FrameAnchorTarget
@@ -290,7 +307,8 @@ export function OpsWorkspace({
           )}
         </main>
 
-        <ArtifactPane artifact={artifact} viewport={viewportNode} anchor={anchorNode} />
+        <ArtifactPane artifact={artifact} viewport={viewportNode} anchor={anchorNode}
+          picker={pickerNode} />
       </div>
 
       <nav className="ops-appbar" aria-label="Ops quick navigation">
@@ -303,7 +321,7 @@ export function OpsWorkspace({
 
       <div id="ops-artifact-sheet">
         <ArtifactSheet artifact={artifact} open={sheetOpen} onClose={() => setSheetOpen(false)}
-          viewport={viewportNode} anchor={anchorNode} />
+          viewport={viewportNode} anchor={anchorNode} picker={pickerNode} />
       </div>
     </div>
   );

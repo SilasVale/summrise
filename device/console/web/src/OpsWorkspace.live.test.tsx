@@ -2,6 +2,7 @@
 // until a real stream delivers one.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { TEN_CARDS } from "./opsFixture";
 import { clearOpsStream, setOpsStream } from "./opsFlag";
 import { OpsWorkspace } from "./OpsWorkspace";
 import type { OpsTakeoverRequest } from "./opsTypes";
@@ -10,16 +11,19 @@ class FakeSocket {
   static instances: FakeSocket[] = [];
   url: string;
   protocols: string | string[];
+  onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   onclose: (() => void) | null = null;
   closed = false;
+  sent: string[] = [];
 
   constructor(url: string, protocols?: string | string[]) {
     this.url = url;
     this.protocols = protocols as string | string[];
     FakeSocket.instances.push(this);
   }
+  send(data: string): void { this.sent.push(data); }
   close(): void { this.closed = true; }
   emit(value: unknown): void { this.onmessage?.({ data: JSON.stringify(value) }); }
 }
@@ -81,7 +85,7 @@ describe("flag-gated live ops workspace", () => {
     const { container } = render(<OpsWorkspace machine="m" wired frameTarget="cdp-1" />);
 
     expect(FakeSocket.instances).toHaveLength(1);
-    expect(FakeSocket.instances[0].url).toContain("target=cdp-1&mode=live&codec=h264");
+    expect(FakeSocket.instances[0].url).toContain("target=cdp-1&mode=live&codec=jpeg");
     const viewport = container.querySelector("[data-viewport-state]") as HTMLElement;
     expect(viewport.getAttribute("data-viewport-state")).toBe("connecting");
     expect(container.querySelector("img")).toBeNull();
@@ -97,6 +101,53 @@ describe("flag-gated live ops workspace", () => {
     const painted = container.querySelector("img") as HTMLImageElement;
     expect(viewport.getAttribute("data-viewport-state")).toBe("live");
     expect(painted.getAttribute("src")).toBe("blob:real-jpeg");
+  });
+
+  it("a selected session never becomes the frame target", () => {
+    setOpsStream("local");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const { container } = render(<OpsWorkspace machine="m" wired frameTarget="cdp-1" events={TEN_CARDS} />);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(FakeSocket.instances[0].url).toContain("target=cdp-1");
+    expect(FakeSocket.instances[0].url).not.toContain("session-7f3a");
+
+    fireEvent.click(container.querySelector('[data-ui-card="browser"] .ops-card-toggle') as HTMLElement);
+    // Selecting an event names a log stream; it must not retarget the frame stream.
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(FakeSocket.instances.every((socket) => !socket.url.includes("session-7f3a"))).toBe(true);
+  });
+
+  it("picker lists targets and choosing one opens the WS with it", () => {
+    setOpsStream("local");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const { container } = render(<OpsWorkspace machine="m" deviceId="dev-a" wired frameTarget="cdp-1" />);
+    const socket = FakeSocket.instances[0];
+    act(() => socket.emit({
+      targets: {
+        available: [{ id: "cdp-1", title: "One" }, { id: "cdp-2", title: "Two" }],
+        current: "cdp-1"
+      }
+    }));
+    const picker = container.querySelector("[data-target-picker]") as HTMLElement;
+    expect(picker).not.toBeNull();
+    expect(picker.getAttribute("data-device-id")).toBe("dev-a");
+    const select = picker.querySelector("select") as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(["cdp-1", "cdp-2"]);
+
+    fireEvent.change(select, { target: { value: "cdp-2" } });
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(FakeSocket.instances[1].url).toContain("target=cdp-2");
+    expect(FakeSocket.instances[0].closed).toBe(true);
+  });
+
+  it("no target and no picker -> honest not-wired", () => {
+    setOpsStream("local");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const { container } = render(<OpsWorkspace machine="m" wired />);
+    expect(FakeSocket.instances).toHaveLength(0);
+    expect(container.querySelector("[data-viewport-state]")?.getAttribute("data-viewport-state"))
+      .toBe("not-wired");
+    expect(container.querySelector("[data-target-picker]")).toBeNull();
   });
 
   it("shows only a real receipt from the injected API after two deliberate steps", async () => {
