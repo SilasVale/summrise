@@ -366,7 +366,8 @@ export function ActivityRail({
             dropped line is never invented.
           </p>
           <p className="hint">
-            A group shows the calls this window still holds; a receipt's totals are the device's own,
+            
+            A group shows the calls this window still holds; a receipt's totals are the machine's own,
             and this page never adds to them.
           </p>
         </details>

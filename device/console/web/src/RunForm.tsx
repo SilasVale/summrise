@@ -260,7 +260,8 @@ export function RunForm({
 
       {running && (
         <p className="hint" role="status">
-          Running on the device… runs.exec does not return until the command finishes or the timeout
+          
+          Running on the machine… runs.exec does not return until the command finishes or the timeout
           kills it, and the form stays disabled until it does.
         </p>
       )}
@@ -331,14 +332,16 @@ export function RunForm({
           </dl>
           {result.truncated && (
             <p className="hint">
-              The device kept the head of each stream (1 MiB) and drained the rest, so the output
+              
+              The machine kept the head of each stream (1 MiB) and drained the rest, so the output
               below is cut, not complete.
             </p>
           )}
           {!result.history_recorded && (
             <p className="hint">
+              
               The command ran and its output is below, but its history row could not be written; the
-              device's events log carries the failure.
+              machine's events log carries the failure.
             </p>
           )}
           <div className="runs-streams">
@@ -454,12 +457,12 @@ function runFailure(cause: unknown, completed = false): string {
   if (cause instanceof ToolError && !cause.fromDevice && cause.delivery === "outcome_unknown") {
     if (cause.status === 502) {
       return (
-        "The device disconnected before the console heard the result: the command may have run. " +
+        "The machine disconnected before the console heard the result: the command may have run. " +
         "Check the history before running it again."
       );
     }
     return (
-      "The console could not confirm the command's outcome: it may still be running on the device. " +
+      "The console could not confirm the command's outcome: it may still be running on the machine. " +
       "Check the history before running it again."
     );
   }

@@ -153,7 +153,7 @@ export function ScreenPage({
         </div>
         <p className="hint screen-view-note">
           {view === "browser"
-            ? "The device's browser, drawn here as screenshots. This is a remote view, not a local window."
+            ? "The machine's browser, drawn here as screenshots. This is a remote view, not a local window."
             : /* **THE LEAD SENTENCE SAYS WHAT THIS IS, AND THE REASON BELOW SAYS WHY IT CANNOT**
                 (the thirtieth list, item 1). Measured at 1440 with the helper unregistered, the page
                 told the same refusal three times in three vocabularies — `…sessions refuse.`,
@@ -191,7 +191,7 @@ export function ScreenPage({
                 <p className="hint">No capture yet — Capture screen takes one when you ask.</p>
               )}
               {busy && <p className="hint" role="status">Waiting for the machine's capture…</p>}
-              {shot && <img className="screen-shot" src={shot.dataUrl} alt="the device's screen" />}
+              {shot && <img className="screen-shot" src={shot.dataUrl} alt="the machine's screen" />}
             </div>
             </div>
             <aside className="media-controls screen-controls" aria-label="Screen controls">
@@ -206,7 +206,7 @@ export function ScreenPage({
                 offline
                   ? "The machine is offline; its screen can be captured when it reconnects"
                   : helperMissing
-                    ? "The fleet says this device's per-user helper has not registered; a capture needs it running in the signed-in user's desktop session"
+                    ? "The fleet says this machine's per-user helper has not registered; a capture needs it running in the signed-in user's desktop session"
                     : blockedHelper
                       ? helperTitle(blockedHelper)
                       : undefined
@@ -333,7 +333,7 @@ function refusalHint(error: string, helperSession?: number | null): string | nul
     )
   ) {
     const where = helperSession != null ? ` in session ${helperSession}` : "";
-    return `The device refused the picture: the helper${where} could not see a displayed desktop. Unlock the machine or connect that session (sign in at the machine or reconnect its remote session), then capture again.`;
+    return `The machine refused the picture: the helper${where} could not see a displayed desktop. Unlock the machine or connect that session (sign in at the machine or reconnect its remote session), then capture again.`;
   }
   return null;
 }

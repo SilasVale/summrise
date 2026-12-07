@@ -8,6 +8,22 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { clearOpsStream, setOpsStream } from "./opsFlag";
 import { OpsWorkspaceLive } from "./OpsWorkspaceLive";
 
+class FakeSocket {
+  static instances: FakeSocket[] = [];
+  url: string;
+  protocols: string | string[];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+
+  constructor(url: string, protocols?: string | string[]) {
+    this.url = url;
+    this.protocols = protocols as string | string[];
+    FakeSocket.instances.push(this);
+  }
+  close(): void { /* the stream's own close */ }
+}
+
 const query = {
   events: [], frames: [], next: null, more: false, counts: {},
   source_states: { device: "up", relay: "down" }, gaps: [],
@@ -24,12 +40,19 @@ const answer = {
 afterEach(() => {
   clearOpsStream();
   vi.unstubAllGlobals();
+  FakeSocket.instances = [];
 });
 
-function stubFetch() {
+function stubFetch(framesTarget: string | null = null) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("/ops/query")) return new Response(JSON.stringify(query), { status: 200 });
+    if (url === "/ops/health") {
+      return new Response(JSON.stringify({
+        mode: "local", state: "ready",
+        frames: { configured: framesTarget !== null, target: framesTarget }
+      }), { status: 200 });
+    }
     if (url === "/ops/takeover") return new Response(JSON.stringify(answer), { status: 200 });
     return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
   });
@@ -38,6 +61,16 @@ function stubFetch() {
 }
 
 describe("live ops workspace takeover path", () => {
+  it("wires the frame target the console reports into the viewport stream", async () => {
+    setOpsStream("local");
+    stubFetch("cdp-1");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    render(<OpsWorkspaceLive machine="m" deviceId="dev-a" />);
+
+    await waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+    expect(FakeSocket.instances[0].url).toContain("target=cdp-1&mode=live&codec=h264");
+  });
+
   it("sends the lease_ms and the confirmation the backend requires", async () => {
     setOpsStream("local");
     const fetchMock = stubFetch();

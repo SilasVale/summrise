@@ -350,6 +350,19 @@ impl FrameFeedSettings {
         self.upstream.as_deref().filter(|url| !url.is_empty())
     }
 
+    /// The CDP target named by the configured upstream's `target` query, if it names one.
+    ///
+    /// The console dials exactly one fixed URL, so this is the only target it can honestly show a
+    /// viewport: what that URL names, never a target a viewer asked for. Parsing the configured
+    /// value with the same URI type the handshake uses keeps the answer about the real destination.
+    pub(crate) fn target(&self) -> Option<String> {
+        let uri: axum::http::Uri = self.configured_upstream()?.parse().ok()?;
+        uri.query()?.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == "target" && !value.is_empty()).then(|| value.to_owned())
+        })
+    }
+
     /// Whether `candidate` is the one upstream this console may dial.
     ///
     /// The allowlist is exactly the configured value, matched exactly: a different scheme, port,
@@ -844,6 +857,28 @@ mod tests {
     }
 
     #[test]
+    fn ops_target_is_read_from_the_configured_upstream_only() {
+        let settings = FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames?target=cdp-1&mode=live".to_owned()),
+            Some("server-token".to_owned()),
+        );
+        assert_eq!(settings.target().as_deref(), Some("cdp-1"));
+        // No query is no target; an empty value is not a target either.
+        assert_eq!(configured_feed().target(), None);
+        assert_eq!(
+            FrameFeedSettings::new(
+                Some("ws://127.0.0.1:7738/ops/frames?target=".to_owned()),
+                Some("server-token".to_owned()),
+            )
+            .target(),
+            None
+        );
+        // Reading the target never widens the allowlist: the URL with its query is the one URL.
+        assert!(settings.allows("ws://127.0.0.1:7738/ops/frames?target=cdp-1&mode=live"));
+        assert!(!settings.allows("ws://127.0.0.1:7738/ops/frames"));
+    }
+
+    #[test]
     fn ops_client_supplied_upstream_is_refused_and_never_dialed() {
         let settings = configured_feed();
         // Both a foreign URL and a repeat of the configured one are refused: the client is never
@@ -1020,7 +1055,14 @@ mod tests {
             "/ops/frames",
             get(|upgrade: WebSocketUpgrade| async move {
                 upgrade.protocols([PROTOCOL]).on_upgrade(|socket| {
-                    serve_viewer_socket(socket, Viewer::default(), FrameParams::default())
+                    serve_viewer_socket(
+                        socket,
+                        Viewer::default(),
+                        FrameParams {
+                            target: Some("t1".to_owned()),
+                            ..FrameParams::default()
+                        },
+                    )
                 })
             }),
         );
@@ -1048,6 +1090,8 @@ mod tests {
             .unwrap();
         let hello: Value = serde_json::from_str(hello.into_text().unwrap().as_str()).unwrap();
         assert_eq!(hello["hello"]["protocol"], PROTOCOL);
+        // The viewer's target is echoed honestly in hello; the feed itself is the configured one.
+        assert_eq!(hello["hello"]["target"], "t1");
 
         let feed = FeedConfig {
             url: format!("ws://127.0.0.1:{device_port}/ops/frames"),

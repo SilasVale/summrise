@@ -505,6 +505,9 @@ const state = {
   c6HealthUptimeS: null,
   /** O1: ops reads/actions actually made by the page, and the last wire facts they carried. */
   opsQueryRequests: 0,
+  opsHealthRequests: 0,
+  /** The target `/ops/health` reports; null keeps the honest not-wired viewport. */
+  opsFrameTarget: null,
   opsTakeoverRequests: 0,
   opsTakeoverRefuse: false,
   opsLastCapability: null,
@@ -1092,6 +1095,18 @@ function apiReply(request, url) {
       counts: { sessions: 0, calls: 0 },
       source_states: { device: 'up', relay: 'up' },
       gaps: [], rejected_cursor: false, redacted: [], viewer: 'operator@gate.test'
+    });
+  }
+  // The diagnostic shape answers at every mode and carries the console's frame configuration.
+  // `opsFrameTarget` is null unless a leg is deliberately exercising a live target.
+  if (method === 'GET' && pathname === '/ops/health') {
+    state.opsHealthRequests += 1;
+    return json({
+      mode: state.opsFrameTarget === null ? 'off' : 'local',
+      state: 'ready',
+      frames: { configured: state.opsFrameTarget !== null, target: state.opsFrameTarget },
+      sources: { device: 'recorded', host: 'reported', relay: 'down' },
+      legacy: { events: 'sse', poll_ms: 1500 }
     });
   }
   if (method === 'POST' && pathname === '/ops/takeover') {
@@ -5840,7 +5855,7 @@ try {
   // console has no update-check tool, the page names the panel's own control instead of offering one.
   const machineChannel = (await page.locator('.system-channel').innerText()).trim();
   const attemptSentence =
-    "The device's last console attempt: retried after 1 failed attempt — " +
+    "The machine's last console attempt: retried after 1 failed attempt — " +
     'the console accepted the channel and then dropped it.';
   if (machineChannel !== attemptSentence) {
     throw new Error(`the Machine tab's console-link line read "${machineChannel}"`);
@@ -7390,7 +7405,7 @@ try {
   // send the operator to a loopback panel the console cannot open and did not address. It now links
   // the console's own Device → Machine view and names the machine's panel as local text, not a link.
   const advice = page.locator('.notice');
-  const machineDoor = advice.getByRole('link', { name: 'Device → Machine' });
+  const machineDoor = advice.getByRole('link', { name: 'Machine' });
   if ((await machineDoor.count()) !== 1) {
     throw new Error('the offline hub offers no Device → Machine link');
   }
@@ -8752,6 +8767,66 @@ try {
       }
       step(`o1_local_viewport_live: ${stateValue} viewport, no <img>, honest no-frame copy, four app-bar destinations at 390`);
     } finally {
+      await o1SetFlag(null);
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
+  }
+
+  // (b2) LIVE FRAME: the console reports a target and a mocked console WS delivers real jpeg bytes.
+  // `routeWebSocket` is Playwright's own (no new dependency); the page still opens the documented
+  // URL, so this proves the reported target reaches the stream and a frame paints.
+  {
+    let wsUrl = null;
+    let sent = 0;
+    try {
+      state.opsFrameTarget = 'gate-target';
+      await page.routeWebSocket(/\/ops\/frames/, async (ws) => {
+        wsUrl = ws.url();
+        ws.onMessage(() => undefined);
+        // Wait one tick so the page's onmessage handler is installed before the first message.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        ws.send(JSON.stringify({ hello: { route: '/ops/frames', viewer: 'gate', redacted: false, queued: 256, target: 'gate-target', protocol: 'ops.frames.v1' } }));
+        for (let seq = 1; seq <= 3; seq += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          // The gate pins Date.now at NOON. The page measures fps from arrival times, so advance
+          // the pinned clock (timers keep running) or every frame would arrive at one instant.
+          await page.clock.setFixedTime(NOW + seq * 250);
+          ws.send(JSON.stringify({
+            frame: { frame_id: `gate:1:${seq}`, ts: 1_700_000_000_000 + seq * 250, seq, keyframe: true, gen: 1, w: 390, h: 844, codec: 'jpeg', bytes: 3, data: 'YWJj' },
+            transport: 'ws-jpeg', label: 'live · WS JPEG'
+          }));
+          sent += 1;
+        }
+        ws.send(JSON.stringify({ gap: { count: 1, reason: 'relay_lag' } }));
+      });
+      await o1LocalReady();
+      const viewport = page.locator('.ops-artifact-pane .m1t2-viewport[data-viewport-state]');
+      await viewport.waitFor({ state: 'visible', timeout: 10_000 });
+      await viewport.locator('img[src^="blob:"]').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.waitForTimeout(1_000);
+      const stats = await page.evaluate(() => {
+        const node = document.querySelector('.ops-artifact-pane .m1t2-stats');
+        const frameBox = document.querySelector('.ops-artifact-pane .m1t2-viewport-frame');
+        return node === null ? null : {
+          fps: node.getAttribute('data-fps'),
+          bandwidth: node.getAttribute('data-bandwidth-bps'),
+          text: node.textContent,
+          lastFrameId: frameBox?.getAttribute('data-frame-id') ?? null
+        };
+      });
+      const viewportState = await viewport.getAttribute('data-viewport-state');
+      if (stats === null || stats.fps === '') {
+        throw new Error(`o1 live frame: no measured fps (sent=${sent}, ws=${wsUrl}, state=${viewportState}, stats=${JSON.stringify(stats)})`);
+      }
+      if (viewportState !== 'live') throw new Error('o1 live frame: viewport did not reach live');
+      if (wsUrl === null || !wsUrl.includes('target=gate-target')) throw new Error(`o1 live frame: the stream did not carry the reported target (${wsUrl})`);
+      if (state.opsHealthRequests === 0) throw new Error('o1 live frame: /ops/health was never read');
+      await page.setViewportSize({ width: 390, height: 844 });
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) throw new Error('o1 live frame @390: horizontal overflow');
+      step('o1_live_frame_paints: reported target on the WS URL, hello + 2 jpeg frames + gap; img[src^=blob:], measured fps, no overflow at 390');
+    } finally {
+      state.opsFrameTarget = null;
+      await page.clock.setFixedTime(NOW);
       await o1SetFlag(null);
       await page.setViewportSize({ width: 1280, height: 900 });
     }

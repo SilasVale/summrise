@@ -301,6 +301,31 @@ Read these against a real machine, in the order a first visit takes them:
 - **The five destinations are the only rail items.** There is no status strip and no second machine
   picker inside Device.
 
+## The ops live viewport (O1 frame relay)
+
+Off by default: with no flag the console serves the legacy shell byte for byte. The live viewport
+needs both halves configured, and the page flag is injected by the console itself (the same
+one-time stamp that writes the build version into the page), so there is no separate page setting
+to edit or rebuild.
+
+- **Device:** `SUMMRISE_OPS_STREAM=local` (or `on`), the managed Chrome pack, and a live browser
+  (CDP) target. The device refuses a frame request with an empty `target`.
+- **Console:** `SUMMRISE_OPS_STREAM=local` plus
+  `--ops-frame-upstream "ws://127.0.0.1:<device-port>/ops/frames?target=<CDP target>&mode=live"`
+  and `--ops-device-token-file <0600 file holding this boot's device panel token>`.
+
+Notes that have bitten before:
+
+- The console accepts only `local`/`relay`; `on` parses as off there. Use `local` on both sides.
+- The upstream URL must carry `?target=`; without it the device answers E6/empty and the viewport
+  has nothing honest to show. The target is a CDP target id, not a session id.
+- The device panel token is minted per device boot and served only in the device's loopback page;
+  a stale token file means the relay cannot attach. A configured upstream without its token (or the
+  reverse) is a startup error, not a runtime surprise.
+- `GET /ops/health` reports `frames.configured` and `frames.target` (the target the configured
+  upstream names); it answers at every mode and needs no capability header. A viewport that says
+  "not wired" is stating that no target reached it, not that the machine has no browser.
+
 ## Rollback
 
 The previous binary is beside the live one. Rollback is the same three steps with the backup:

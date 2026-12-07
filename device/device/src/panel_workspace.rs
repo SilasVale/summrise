@@ -1616,7 +1616,7 @@ mod tests {
             "the bounded note explains the disagreement: {inconsistent}"
         );
         assert!(
-            !inconsistent.contains("No call has been recorded on this device."),
+            !inconsistent.contains("No call has been recorded on this machine."),
             "{inconsistent}"
         );
     }
