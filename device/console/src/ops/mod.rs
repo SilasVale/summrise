@@ -619,6 +619,21 @@ pub(crate) struct Resume {
     pub(crate) rejected_cursor: bool,
 }
 
+/// The authenticated principal behind an ops request, as the audit attributes it.
+///
+/// It is the server-derived [`crate::http::Operator::label`] vocabulary (`session`,
+/// `access:<email>`, `proxy:<login>`), already bounded to 128 characters by that method. It is
+/// carried apart from [`Viewer`] because a viewer's `id` may be asserted by a trusted proxy's
+/// header (a migration path), while an audit actor must never be client free text.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Actor(pub(crate) Option<String>);
+
+impl Actor {
+    pub(crate) fn as_deref(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
 /// A viewer's grants. The default is deliberately the *narrowest* view: an anonymous caller gets
 /// the redacted read only, and an authenticated operator gets what [`OpsPolicy`] allows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -640,7 +655,6 @@ impl Viewer {
     pub(crate) const VIEW: &'static str = "ops:view";
     pub(crate) const REDACTED: &'static str = "ops:view:redacted";
     pub(crate) const TAKEOVER: &'static str = "ops:takeover";
-    pub(crate) const AUDIT: &'static str = "ops:audit:read";
     pub(crate) const HEARTBEAT: &'static str = "agent:heartbeat";
 
     /// The viewer an authenticated operator gets: a function of the principal and the server
@@ -686,7 +700,6 @@ impl Viewer {
                 "view" | "ops:view" => Some(Self::VIEW),
                 "view:redacted" | "ops:view:redacted" => Some(Self::REDACTED),
                 "takeover" | "ops:takeover" => Some(Self::TAKEOVER),
-                "audit:read" | "ops:audit:read" => Some(Self::AUDIT),
                 "agent:heartbeat" => Some(Self::HEARTBEAT),
                 _ => None,
             };
