@@ -39,8 +39,8 @@ const OFFLINE = "The machine is offline; its browser cannot be listed or opened 
  * error, the grant — keeps its own answer: "did not come up" would state a cause the answer does not
  * prove, and its fix is not this pane's Stop/Refresh pair.
  */
-const BROWSER_DOWN = "The device's browser did not come up.";
-const PAGE_ENDPOINT_SILENT = "The device's browser page endpoint did not answer.";
+const BROWSER_DOWN = "The machine's browser did not come up.";
+const PAGE_ENDPOINT_SILENT = "The machine's browser page endpoint did not answer.";
 const START_AGAIN = "Stop the browser, then choose Refresh pages to start it again.";
 
 function browserStartSentence(raw: string): string | null {
@@ -562,7 +562,7 @@ export function BrowserPane({
                   <img
                     className="browser-shot"
                     src={shot}
-                    alt="the device's browser page"
+                    alt="the machine's browser page"
                     onLoad={(event) =>
                       setSize({
                         width: event.currentTarget.naturalWidth,
@@ -673,7 +673,7 @@ export function BrowserPane({
           <>
             <p className="hint">{START_AGAIN}</p>
             <details className="browser-answer">
-              <summary>The device's answer</summary>
+              <summary>The machine's answer</summary>
               <p className="mono">{rawAnswer}</p>
             </details>
           </>

@@ -35,7 +35,8 @@ export class ErrorBoundary extends Component<Props, State> {
           <section className="panel login" role="alert">
             <h2>This page could not be drawn</h2>
             <p className="hint">
-              This page stopped while drawing. The device is still running; reload the console to
+              
+              This page stopped while drawing. The app is still running; reload the console to
               come back to it.
             </p>
             <details>

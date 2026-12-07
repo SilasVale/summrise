@@ -965,7 +965,7 @@ export function AuditTable({
                             }
                             title={
                               deviceError
-                                ? "HTTP 200: the device answered with a JSON-RPC error, shown in the record"
+                                ? "HTTP 200: the machine answered with a JSON-RPC error, shown in the record"
                                 : undefined
                             }
                           >

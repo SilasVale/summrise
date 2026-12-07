@@ -50,7 +50,7 @@ export function RunsPage({
 }) {
   const offline = deviceOnline === false;
   const [history, setHistory] = useState<RunRecord[]>([]);
-  const [historyNote, setHistoryNote] = useState("Reading the device's run history…");
+  const [historyNote, setHistoryNote] = useState("Reading the machine's run history…");
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
@@ -119,7 +119,7 @@ export function RunsPage({
       }
     } catch (cause) {
       if (historyGate.stale(ticket)) return;
-      if (!listed.current) setHistoryNote("The device's run history could not be read.");
+      if (!listed.current) setHistoryNote("The machine's run history could not be read.");
       setHistoryError("Could not read the run history: " + message(cause));
     } finally {
       if (!historyGate.stale(ticket)) setLoadingHistory(false);
@@ -137,7 +137,7 @@ export function RunsPage({
     listed.current = false;
     focused.current = null;
     setHistory([]);
-    setHistoryNote("Reading the device's run history…");
+    setHistoryNote("Reading the machine's run history…");
     setHistoryError(null);
     setDetail(null);
     setDetailId(null);
@@ -534,7 +534,8 @@ export function RunsPage({
             <div className="runs-retention">
               <h3>No retained output</h3>
               <p className="hint">
-                This is the record the history kept. The device stores each stream's size, not its
+                
+                This is the record the history kept. The machine stores each stream's size, not its
                 bytes, so a past run has no stdout or stderr to fetch: output is shown only for a run
                 that has just finished under Tools → Run a command, and every earlier run's output is
                 gone.

@@ -174,7 +174,7 @@ export function DevicePageShell({
         <div className="device-layout">
           <div className="device-tabs-wrap">
             <div className="device-tab-strip">
-              {edges.left && <button type="button" className="device-tabs-nudge left" aria-label="Show earlier device views" title="Earlier tabs" onClick={() => nudge(-1)}><span aria-hidden="true">‹</span></button>}
+              {edges.left && <button type="button" className="device-tabs-nudge left" aria-label="Show earlier machine views" title="Earlier tabs" onClick={() => nudge(-1)}><span aria-hidden="true">‹</span></button>}
               <nav className="device-tabs device-nav" aria-label="Machine sections" ref={tabStrip}>
                 {DEVICE_TABS.map((entry) => (
                   <button key={entry} type="button" className="device-tab" aria-current={entry === tab ? "page" : undefined}
@@ -183,7 +183,7 @@ export function DevicePageShell({
                   </button>
                 ))}
               </nav>
-              {edges.right && <button type="button" className="device-tabs-nudge right" aria-label="Show later device views" title="Later tabs" onClick={() => nudge(1)}><span aria-hidden="true">›</span></button>}
+              {edges.right && <button type="button" className="device-tabs-nudge right" aria-label="Show later machine views" title="Later tabs" onClick={() => nudge(1)}><span aria-hidden="true">›</span></button>}
             </div>
             <section className="device-events" aria-labelledby="device-events-title">
               <details>

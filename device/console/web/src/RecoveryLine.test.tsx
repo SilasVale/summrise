@@ -36,7 +36,7 @@ describe("RecoveryLine", () => {
     expect(line).toHaveAttribute("data-recovery-source", "console");
   });
 
-  it("attributes a journal gap to the device, and says it is not a frame the console saw", () => {
+  it("attributes a journal gap to the machine, and says it is not a frame the console saw", () => {
     const backBoot = new Date(2026, 10, 8, 8, 51, 43).getTime();
     const previousBoot = backBoot - (14 * 3_600_000 + 57 * 60_000 + 59_000);
     render(
@@ -56,7 +56,7 @@ describe("RecoveryLine", () => {
       />
     );
 
-    const line = screen.getByText(/^back after 14h 57m \(the device's journal recorded its boot at /);
+    const line = screen.getByText(/^back after 14h 57m \(the machine's journal recorded its boot at /);
     expect(line).toHaveAttribute("data-recovery-source", "journal");
     expect(line).toHaveAttribute("title", exactMoment(backBoot));
   });

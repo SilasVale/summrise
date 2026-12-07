@@ -443,11 +443,11 @@ function connectArguments(draft: ConnectDraft): { args: Record<string, unknown> 
       };
     }
     const path = draft.key_path.trim();
-    if (!path) return { error: "Enter the absolute path to the private key on the device, or choose a password." };
+    if (!path) return { error: "Enter the absolute path to the private key on the machine, or choose a password." };
     if (!isAbsolutePath(path)) {
       return {
         error:
-          "The device needs an absolute key path, e.g. /home/operator/.ssh/id_ed25519 or C:\\Users\\operator\\.ssh\\id_ed25519."
+          "The machine needs an absolute key path, e.g. /home/operator/.ssh/id_ed25519 or C:\Users\operator\.ssh\id_ed25519."
       };
     }
     return { args: { kind: "ssh", host, port, user, auth: { kind: "key", path } } };
@@ -1072,8 +1072,8 @@ export function TerminalWorkspace({
           setFault(tab.key, {
             kind: "closed",
             sentence: reason
-              ? `The device closed this session: ${reason}.${note}`
-              : `The device closed this session: it no longer lists ${tab.session}. The device closes a session after 30 minutes with no reads, writes or resizes.${note}`
+              ? `The machine closed this session: ${reason}.${note}`
+              : `The machine closed this session: it no longer lists ${tab.session}. The machine closes a session after 30 minutes with no reads, writes or resizes.${note}`
           });
           return;
         }
@@ -1090,7 +1090,7 @@ export function TerminalWorkspace({
                 kind: "read",
                 sentence:
                   earliest !== null
-                    ? `Reading this session failed: ${message(cause)}. The tab continues from the earliest output the device retains.`
+                    ? `Reading this session failed: ${message(cause)}. The tab continues from the earliest output the machine retains.`
                     : `Reading this session failed: ${message(cause)}. The tab keeps its place and tries again.`
               }
         );
@@ -1494,7 +1494,7 @@ export function TerminalWorkspace({
           sentence:
             `Reading this session failed: ${sentence}. ` +
             (dropped > 0
-              ? `${dropped} bytes were dropped: the device no longer retains them. `
+              ? `${dropped} bytes were dropped: the machine no longer retains them. `
               : "") +
             "The tab continues from the newest retained output."
         });
@@ -1526,7 +1526,7 @@ export function TerminalWorkspace({
         }
         moves += 1;
         showRead(
-          `Reading this session failed: ${sentence}. The tab continues from the earliest output the device retains.`
+          `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
         );
         if (retry !== null) window.clearTimeout(retry);
         recovering = true;
@@ -1548,7 +1548,7 @@ export function TerminalWorkspace({
        */
       const pageCatchUp = async (sentence: string, earliest: number) => {
         showRead(
-          `Reading this session failed: ${sentence}. The tab continues from the earliest output the device retains.`
+          `Reading this session failed: ${sentence}. The tab continues from the earliest output the machine retains.`
         );
         const deadline = Date.now() + RETAINED_CATCHUP_MS;
         let cursor = earliest;
@@ -1674,7 +1674,7 @@ export function TerminalWorkspace({
           }
           if (stopped) return;
           if (end === null) {
-            throw new ToolError("the device did not name where the session ends", 200, null, true);
+            throw new ToolError("the machine did not name where the session ends", 200, null, true);
           }
           const tailFrom = Math.max(0, end - RETAINED_READ_TAIL);
           const from = Math.max(0, Math.min(end, Math.max(reached, tailFrom)));
@@ -2271,7 +2271,7 @@ export function TerminalWorkspace({
       const exported = Math.max(0, transcript.to - transcript.from);
       setStatus(
         transcript.dropped > 0
-          ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the device.`
+          ? `Exported ${exported} bytes; ${transcript.dropped} bytes are no longer retained by the machine.`
           : `Exported ${exported} bytes.`
       );
     } catch (cause) {
@@ -2438,7 +2438,7 @@ export function TerminalWorkspace({
                 ))}
               </ul>
             ) : listing ? (
-              <p className="hint">Reading this device's sessions…</p>
+              <p className="hint">Reading this machine's sessions…</p>
             ) : offline ? (
               // The sentence above the work already says the machine is down; this one must not
               // promise an action the page has just disabled.
@@ -2760,9 +2760,9 @@ export function TerminalWorkspace({
             value={connect.draft.kind}
             onChange={(event) => patchConnect({ kind: event.target.value as ConnectKind })}
           >
-            <option value="pty">pty — a shell on the device</option>
+            <option value="pty">pty — a shell on the machine</option>
             <option value="ssh">ssh — a remote host</option>
-            <option value="serial">serial — a port on the device</option>
+            <option value="serial">serial — a port on the machine</option>
           </select>
 
           {connect.draft.kind === "ssh" && (
@@ -2840,7 +2840,8 @@ export function TerminalWorkspace({
                     placeholder="/home/operator/.ssh/id_ed25519"
                   />
                   <p className="hint">
-                    An absolute path on the device. The key is read there and is never sent to this page
+                    
+                    An absolute path on the machine. The key is read there and is never sent to this page
                     or saved in a preset.
                   </p>
                 </>
@@ -2906,14 +2907,15 @@ export function TerminalWorkspace({
                 </div>
               </div>
               <p className="hint">
-                115200 8N1 unless changed. The device opens exactly this framing; a rate or mode the
+                
+                115200 8N1 unless changed. The machine opens exactly this framing; a rate or mode the
                 port rejects is an error, never a fallback.
               </p>
             </>
           )}
 
           {connect.draft.kind === "pty" && (
-            <p className="hint">A shell runs on the device as its own user. Nothing else is needed.</p>
+            <p className="hint">A shell runs on the machine as its own user. Nothing else is needed.</p>
           )}
 
           {connect.error && <p className="error" role="alert">{connect.error}</p>}
@@ -2939,7 +2941,8 @@ export function TerminalWorkspace({
             }}
           />
           <p className="hint">
-            The name stays in this console. Leave it empty to keep the generated label; the device
+            
+            The name stays in this console. Leave it empty to keep the generated label; the machine
             session keeps its own id.
           </p>
           <div className="modal-actions">
@@ -2965,9 +2968,9 @@ export function TerminalWorkspace({
             value={preset.kind}
             onChange={(event) => setPreset({ ...preset, kind: event.target.value as ConnectKind })}
           >
-            <option value="pty">pty — a shell on the device</option>
+            <option value="pty">pty — a shell on the machine</option>
             <option value="ssh">ssh — a remote host</option>
-            <option value="serial">serial — a port on the device</option>
+            <option value="serial">serial — a port on the machine</option>
           </select>
           {preset.kind === "ssh" && (
             <>
@@ -3066,7 +3069,8 @@ export function TerminalWorkspace({
       {visible && sessionsOpen && (
         <Modal title="Sessions on this machine" onClose={() => setSessionsOpen(false)}>
           <p className="hint">
-            The device keeps a session after this page detaches from it. Attaching shows it in a
+            
+            The machine keeps a session after this page detaches from it. Attaching shows it in a
             tab; the shell is not restarted.
           </p>
           {available.length === 0 ? (

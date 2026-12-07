@@ -176,7 +176,7 @@ describe("SystemPage", () => {
     });
 
     expect(blockedWhilePending).toBe(true);
-    if (status === null) expect(screen.getByText(/The device is restarting through its launcher/)).toBeInTheDocument();
+    if (status === null) expect(screen.getByText(/The app is restarting through its launcher/)).toBeInTheDocument();
     else expect(screen.getByText(/It may be restarting; reload the page/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart app" })).toBeDisabled();
     view.rerender(<SystemPage grant={GRANT} deviceOnline={false} />);
@@ -195,7 +195,7 @@ describe("SystemPage", () => {
     await screen.findByText("The machine reports no running processes.");
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Restart app" }));
-    await screen.findByText(/The device is restarting through its launcher/);
+    await screen.findByText(/The app is restarting through its launcher/);
     view.rerender(<SystemPage grant={GRANT} deviceOnline={false} />);
     view.rerender(<SystemPage grant={GRANT} deviceOnline />);
     const restart = screen.getByRole("button", { name: "Restart app" });
@@ -215,14 +215,14 @@ describe("SystemPage", () => {
     view.rerender(<SystemPage grant={GRANT} deviceOnline={false} />);
     view.rerender(<SystemPage grant={GRANT} deviceOnline />);
     await act(async () => { pending.reject(new ToolError("launcher refused this restart", 200, null, true)); });
-    expect(screen.getByText("The device did not restart: launcher refused this restart")).toBeInTheDocument();
+    expect(screen.getByText("The app did not restart: launcher refused this restart")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart app" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Restart app" }));
     await waitFor(() => expect(called("host.restart")).toHaveLength(2));
   });
 
-  it("does not let a previous device's pending restart lock the new device", async () => {
+  it("does not let a previous machine's pending restart lock the new machine", async () => {
     const pending = deferredResult();
     mocked.mockImplementation(async (_grant, name) => name === "host.restart" ? pending.promise : machineRead(name));
     const view = render(<SystemPage grant={GRANT} deviceOnline />);
@@ -233,7 +233,7 @@ describe("SystemPage", () => {
     view.rerender(<SystemPage grant={next} deviceOnline />);
     await act(async () => { pending.resolve(JSON.stringify({ restarting: true })); });
     expect(screen.getByRole("button", { name: "Restart app" })).toBeEnabled();
-    expect(screen.queryByText(/The device is restarting through its launcher/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/The app is restarting through its launcher/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Restart app" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Restart app" }));
     await waitFor(() => expect(called("host.restart")).toHaveLength(2));
@@ -351,7 +351,7 @@ describe("SystemPage", () => {
     expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
   });
 
-  it("dates the console's missing machine facts instead of claiming the device never sent any", async () => {
+  it("dates the console's missing machine facts instead of claiming the machine never sent any", async () => {
     // The measured offline Overview pointed at Machine "for the machine's last facts"; the card
     // said the console had none "yet" — a claim about the device that was true only of a console
     // process restarted at ~20:40Z. The absence is dated by when this console started, so a
@@ -373,7 +373,7 @@ describe("SystemPage", () => {
 
     expect(
       await screen.findByText(
-        /The console has no machine facts from this device since this console started at 2026-11-07 20:40/
+        /The console has no machine facts from this machine since this console started at 2026-11-07 20:40/
       )
     ).toBeInTheDocument();
     expect(screen.getByText(/repeats every few seconds/)).toBeInTheDocument();
@@ -395,7 +395,7 @@ describe("SystemPage", () => {
     );
 
     expect(
-      await screen.findByText(/The console has no machine facts from this device since this console started\./)
+      await screen.findByText(/The console has no machine facts from this machine since this console started\./)
     ).toBeInTheDocument();
     expect(screen.queryByText(/from this device yet/)).toBeNull();
   });
@@ -696,7 +696,7 @@ describe("SystemPage", () => {
     );
   });
 
-  it("states the device's own update facts, including the last check", async () => {
+  it("states the machine's own update facts, including the last check", async () => {
     // The measured Machine tab left the operator with `Running · v0.3.284` and a sentence whose
     // last clause was the answer. The card states the facts as rows: the running version and the
     // last target are different versions here, so each one has its own row.
@@ -870,7 +870,7 @@ describe("SystemPage", () => {
     expect(screen.queryByText(/updated/)).not.toBeInTheDocument();
   });
 
-  it("puts the recovery line beside the start, from the device's own boot journal", async () => {
+  it("puts the recovery line beside the start, from the machine's own boot journal", async () => {
     // **THE MEASURED CPH SHAPE (audit-44 F12).** The console never wrote the pair for that 15 h
     // silence, so the device's own journal is the record: the host's uptime names the boot it
     // returned on, and the boot before it closes the gap. The line says whose record it is.
@@ -909,7 +909,7 @@ describe("SystemPage", () => {
     const section = container.querySelector('section[aria-labelledby="system-device-app"]');
     if (!(section instanceof HTMLElement)) throw new Error("the Device app section is not on the page");
     const line = within(section).getByText(
-      /^back after 14h 57m \(the device's journal recorded its boot at /
+      /^back after 14h 57m \(the machine's journal recorded its boot at /
     );
     expect(line).toHaveAttribute("data-recovery-source", "journal");
     expect(line).toHaveAttribute("title", exactMoment(backBoot));
@@ -1024,7 +1024,7 @@ describe("SystemPage", () => {
     );
   });
 
-  it("names the restart's channel, the device's verdict and its console retries", async () => {
+  it("names the restart's channel, the machine's verdict and its console retries", async () => {
     // The measured 84T: `host.update.current` was null, so the line said "channel not reported"
     // while the restart journal said canary and the verdict said `started 0.3.280`. The device's own
     // console attempt (14 failures) reached the console as `last_attempt`; the Machine tab is where
@@ -1068,7 +1068,7 @@ describe("SystemPage", () => {
 
     const channel = container.querySelector(".system-channel");
     expect(channel).toHaveTextContent(
-      "The device's last console attempt: retried after 14 failed attempts — " +
+      "The machine's last console attempt: retried after 14 failed attempts — " +
         "the console accepted the channel and then dropped it."
     );
   });
@@ -1210,7 +1210,7 @@ describe("SystemPage", () => {
     );
   });
 
-  it("lists the device's processes and sends the filter the box asked for", async () => {
+  it("lists the machine's processes and sends the filter the box asked for", async () => {
     device((name, args) => {
       if (name !== "system.process_list") {
         throw new Error(`the test did not expect a ${name} call`);
@@ -1303,7 +1303,7 @@ describe("SystemPage", () => {
     expect(screen.queryByLabelText("Actions for PID 4 (System)")).toBeNull();
   });
 
-  it("kills the pid the device reported, only after the confirmation, then re-reads", async () => {
+  it("kills the pid the machine reported, only after the confirmation, then re-reads", async () => {
     let killed = false;
     device((name) => {
       if (name === "system.process_list") {
@@ -1338,7 +1338,7 @@ describe("SystemPage", () => {
       expect(mocked).toHaveBeenCalledWith(GRANT, "system.process_kill", { pid: 4242 })
     );
     expect(called("system.process_kill")).toHaveLength(1);
-    expect(await screen.findByText("The device ended PID 4242 (nginx).")).toBeInTheDocument();
+    expect(await screen.findByText("The machine ended PID 4242 (nginx).")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     // The list is read again after the attempt, with the filter the table was read with.
@@ -1352,7 +1352,7 @@ describe("SystemPage", () => {
       if (name === "system.process_list") return JSON.stringify([NGINX]);
       if (name === "system.process_kill") {
         throw new ToolError(
-          "the device refused: system.process_kill is not in this grant",
+          "the machine refused: system.process_kill is not in this grant",
           200,
           null,
           true
@@ -1371,7 +1371,7 @@ describe("SystemPage", () => {
     // The device's own sentence sits beside the process it refused to end.
     expect(
       await within(dialog).findByText(
-        "The device did not end PID 4242 (nginx): the device refused: " +
+        "The machine did not end PID 4242 (nginx): the machine refused: " +
           "system.process_kill is not in this grant"
       )
     ).toBeInTheDocument();
@@ -1449,7 +1449,7 @@ describe("SystemPage", () => {
       "Every open terminal, browser tab and run on this machine ends"
     );
     expect(dialog).toHaveTextContent("The launcher allows three consecutive restarts");
-    expect(dialog).toHaveTextContent("three quick restarts can leave the device down");
+    expect(dialog).toHaveTextContent("three quick restarts can leave the app down");
     // Cancel is the first focus, and it is the way out without a call.
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveFocus();
@@ -1477,7 +1477,7 @@ describe("SystemPage", () => {
     expect(mocked).toHaveBeenCalledWith(GRANT, "host.restart", {});
     expect(
       await screen.findByText(
-        "The device is restarting through its launcher. It will reconnect in a few seconds; " +
+        "The app is restarting through its launcher. It will reconnect in a few seconds; " +
           "terminals, browser tabs and runs on this machine ended."
       )
     ).toBeInTheDocument();
@@ -1487,9 +1487,9 @@ describe("SystemPage", () => {
     expect(called("host.restart")).toHaveLength(1);
   });
 
-  it("shows the device's refusal in its own words and leaves the restart available", async () => {
+  it("shows the machine's refusal in its own words and leaves the restart available", async () => {
     const refusal =
-      "this device was not started by the launcher; restarting it here would not bring it back";
+      "this machine was not started by the launcher; restarting it here would not bring it back";
     device((name) => {
       if (name === "system.process_list") return JSON.stringify([]);
       if (name === "host.restart") throw new ToolError(refusal, 200, null, true);
@@ -1504,7 +1504,7 @@ describe("SystemPage", () => {
 
     // The refusal is the device's, shown verbatim: a standalone app has no launcher to bring it back.
     expect(
-      await screen.findByText("The device did not restart: " + refusal)
+      await screen.findByText("The app did not restart: " + refusal)
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     // A refused restart did not restart anything, so the operator may try after fixing the grant.
@@ -1512,11 +1512,11 @@ describe("SystemPage", () => {
     expect(called("host.restart")).toHaveLength(1);
   });
 
-  it("shows the tool's error when the call failed before the device answered", async () => {
+  it("shows the tool's error when the call failed before the machine answered", async () => {
     device((name) => {
       if (name === "system.process_list") return JSON.stringify([]);
       if (name === "host.restart") {
-        throw new ToolError("the console never reached the device: fetch failed", 503);
+        throw new ToolError("the console never reached the machine: fetch failed", 503);
       }
       throw new Error(`the test did not expect a ${name} call`);
     });
@@ -1529,7 +1529,7 @@ describe("SystemPage", () => {
 
     expect(
       await screen.findByText(
-        "The connection ended before the device confirmed the restart. It may be restarting; " +
+        "The connection ended before the machine confirmed the restart. It may be restarting; " +
           "reload the page once it reconnects instead of asking again."
       )
     ).toBeInTheDocument();
@@ -1564,7 +1564,7 @@ describe("SystemPage", () => {
       if (name === "system.net_test") {
         if (refused) {
           throw new ToolError(
-            "the device refused: the name did not resolve",
+            "the machine refused: the name did not resolve",
             200,
             null,
             true
@@ -1595,7 +1595,7 @@ describe("SystemPage", () => {
 
     expect(
       await screen.findByText(
-        "Could not test missing.invalid:443: the device refused: the name did not resolve"
+        "Could not test missing.invalid:443: the machine refused: the name did not resolve"
       )
     ).toBeInTheDocument();
     expect(
