@@ -9571,6 +9571,49 @@ mod ops_http_tests {
             .is_none_or(|e| e.as_str() != Some("capability_refused")));
     }
 
+    /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
+    /// and the only supported value falls through to the stub's 501 (this request upgrades
+    /// nothing).
+    #[tokio::test]
+    async fn frames_mode_query_is_validated_before_the_upgrade() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .header("x-summrise-ops-capability", "ops:view:redacted")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        for mode in ["poll", ""] {
+            let response = router
+                .clone()
+                .oneshot(get(&format!("/ops/frames?mode={mode}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let value = body(response).await;
+            assert_eq!(value["error"], "unsupported_mode");
+            assert_eq!(value["mode"], mode);
+        }
+        let live = router.oneshot(get("/ops/frames?mode=live")).await.unwrap();
+        assert_eq!(live.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
     /// Flag off: an ops request is refused *after* authentication, and no legacy byte or route
     /// changes. An anonymous request gets 401, not the flag's 503 — auth precedes the flag.
     #[tokio::test]
