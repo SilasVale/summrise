@@ -1886,8 +1886,8 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     const roles = [
       ['canvas', document.body, 'backgroundColor', 'rgb(255, 255, 255)'],
       ['ink', document.body, 'color', 'rgb(29, 29, 31)'],
-      ['secondary', secondary, 'color', selectedRunAge ? 'rgb(110, 110, 115)' : 'rgb(110, 110, 115)'],
-      ['helper', root.querySelector('.session-card-age, .plugin-path, .token-id code, .audit-age, .fleet-empty'), 'color', 'rgb(110, 110, 115)'],
+      ['secondary', secondary, 'color', selectedRunAge ? 'rgb(105, 105, 110)' : 'rgb(105, 105, 110)'],
+      ['helper', root.querySelector('.session-card-age, .plugin-path, .token-id code, .audit-age, .fleet-empty'), 'color', 'rgb(105, 105, 110)'],
       ...surfaceRoles,
       ['accent', root.querySelector('button.primary:not(:disabled)'), 'backgroundColor', 'rgb(29, 29, 31)'],
       ['error', root.querySelector('.error'), 'color', 'rgb(165, 42, 34)'],
