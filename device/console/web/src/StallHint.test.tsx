@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { clockTimeSeconds } from "./format";
 import { StallHint } from "./StallHint";
 
 describe("StallHint — non-silent stalls and labelled polling fallback", () => {
@@ -12,8 +13,10 @@ describe("StallHint — non-silent stalls and labelled polling fallback", () => 
 
   it("names the last frame when a live viewport stalls", () => {
     const onAction = vi.fn();
-    render(<StallHint state="stalled" lastFrameAtMs={Date.UTC(2025, 0, 1, 14, 1, 58)} onAction={onAction} />);
-    expect(screen.getByText(/Frame stale · last 14:01:58 · waiting…/)).toBeInTheDocument();
+    const at = Date.UTC(2025, 0, 1, 14, 1, 58);
+    render(<StallHint state="stalled" lastFrameAtMs={at} onAction={onAction} />);
+    // The console's own clock, not the UTC slice the wire timestamp is written in (audit X3).
+    expect(screen.getByText(`Frame stale · last ${clockTimeSeconds(at)} · waiting…`)).toBeInTheDocument();
     expect(screen.getByText("polled, not live")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh frame" }));
     expect(onAction).toHaveBeenCalledWith("stalled");

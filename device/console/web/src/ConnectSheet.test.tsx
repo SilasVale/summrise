@@ -170,7 +170,7 @@ describe("A3 Access presentation", () => {
   it("embeds the same keyboard-operated sections without a dialog or body lock", () => {
     const previousOverflow = document.body.style.overflow;
     draw({ presentation: "page" });
-    expect(screen.getByRole("region", { name: "Connection setup" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Access" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.body.style.overflow).toBe(previousOverflow);
     const endpoint = screen.getByRole("tab", { name: "Endpoint" });
@@ -319,7 +319,7 @@ describe("ConnectSheet confirmations", () => {
     expect(mocks.revokeToken).toHaveBeenCalledTimes(1);
     await act(async () => finish());
     expect(screen.queryByRole("dialog", { name: 'Revoke "laptop"?' })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Tokens" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Connect a client" })).toBeInTheDocument();
   });
 });
 
@@ -352,9 +352,9 @@ describe("ConnectSheet", () => {
     expect(document.querySelector("details.fleet-token-disclosure")).toBeNull();
   });
 
-  it("opens on Tokens when the account menu asked for it, with Tokens as the title", () => {
+  it("opens on Tokens when the account menu asked for it, under the sheet's one name", () => {
     draw({ initialSection: "tokens" });
-    expect(screen.getByRole("dialog", { name: "Tokens" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Connect a client" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Existing tokens" })).toBeInTheDocument();
     tokenForm();
     expect(screen.getByRole("heading", { name: "Create a token" })).toBeInTheDocument();

@@ -1800,7 +1800,7 @@ describe("ActivityTimeline's read-back of a proxied call", () => {
     });
     expect(
       await screen.findByText(
-        "The machine's own row 814: call.finished at 2026-11-13T08:00:00.000Z, files.read ok, arrived by console, payload 41 B."
+        "The machine's own row 814: call.finished at 2026-11-13T08:00:00.000Z, files.read ok, arrived through console, payload 41 B."
       )
     ).toBeInTheDocument();
     expect(apiMocks.journalRead).toHaveBeenCalledWith(alpha, { before: 815, limit: 1 });

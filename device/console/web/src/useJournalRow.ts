@@ -174,7 +174,7 @@ export function journalRowSentence(state: JournalRowState, seq: number): string 
       row.ok === true ? "ok" : row.ok === false ? `refused${row.reason ? `: ${row.reason}` : ""}` : null;
     facts.push(outcome === null ? row.tool : `${row.tool} ${outcome}`);
   }
-  if (typeof row.door === "string" && row.door !== "") facts.push(`arrived by ${row.door}`);
+  if (typeof row.door === "string" && row.door !== "") facts.push(`arrived through ${row.door}`);
   if (typeof row.payload_bytes === "number") facts.push(`payload ${row.payload_bytes} B`);
   return `The machine's own row ${seq}: ${facts.join(", ")}.`;
 }
