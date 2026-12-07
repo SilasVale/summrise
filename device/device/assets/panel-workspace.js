@@ -15,7 +15,7 @@
   const FILES_LIST_MAX_ENTRIES = 1_000;
   const FILES_REFUSALS = Object.freeze({
     unauthorized: "panel authorization was not accepted",
-    loopback_only: "this panel is available only on this device",
+    loopback_only: "this panel is available only on this machine",
     bad_query: "the request was malformed",
     bad_path: "the path must stay inside the workspace",
     invalid_name: "a name in the directory cannot be listed",
@@ -27,7 +27,7 @@
   // refusal detail, which may carry a host path or a byte dump.
   const FILES_PREVIEW_REFUSALS = Object.freeze({
     unauthorized: "panel authorization was not accepted",
-    loopback_only: "this panel is available only on this device",
+    loopback_only: "this panel is available only on this machine",
     bad_query: "the request was malformed",
     bad_path: "the path must stay inside the workspace",
     outside_workspace: "the path resolves outside the workspace",
@@ -1300,7 +1300,7 @@
   // which may carry a host path or a raw byte dump. Each typed refusal has its own honest sentence.
   const FILES_DIFF_REFUSALS = Object.freeze({
     unauthorized: "panel authorization was not accepted",
-    loopback_only: "this panel is available only on this device",
+    loopback_only: "this panel is available only on this machine",
     bad_query: "the request was malformed",
     bad_path: "the path must stay inside the workspace",
     outside_workspace: "the path resolves outside the workspace",
