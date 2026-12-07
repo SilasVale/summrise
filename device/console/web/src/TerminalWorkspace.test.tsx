@@ -425,6 +425,28 @@ describe("TerminalWorkspace tab names", () => {
     expect(screen.getByRole("button", { name: "New session" })).toBeEnabled();
   });
 
+  it("names the workspace after the machine, not a remote", () => {
+    render(<TerminalWorkspace grant={GRANT} />);
+    expect(screen.getByRole("heading", { name: /Terminal/ })).toBeInTheDocument();
+    expect(screen.getByText("Machine workspace")).toBeInTheDocument();
+    expect(screen.queryByText("Remote workspace")).not.toBeInTheDocument();
+  });
+
+  it("maps a failed list read to the next step and calls the machine a machine", async () => {
+    callToolMock.mockImplementation(async (_grant, name) => {
+      if (name === "terminal.list") throw new ToolError("grant_expired", 403);
+      throw new Error(`the test did not expect a ${name} call`);
+    });
+    render(<TerminalWorkspace grant={GRANT} />);
+
+    const alert = await screen.findByRole("alert");
+    // The refusal keeps the sentence the tab's fault path uses; only the prefix names this page.
+    expect(alert).toHaveTextContent(
+      "Could not read this machine's sessions. The console session expired before the call reached the machine. Reload and sign in again."
+    );
+    expect(alert).not.toHaveTextContent("this device's sessions");
+  });
+
   it("attaches the device's only live session without an Attach click", async () => {
     callToolMock.mockImplementation(async (_grant, name) => {
       if (name === "terminal.list") return JSON.stringify([{ id: "live-1", kind: "pty" }]);
@@ -983,7 +1005,7 @@ describe("TerminalWorkspace stream recovery", () => {
       source.emit("fault", { sentence: tooOld(0, 4096), status: 200 });
     });
     // The tab explains the drop while it reconnects, rather than going dark with an empty pane.
-    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the device retains/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the machine retains/);
 
     const reopened = await nextLiveSource(source);
     expect(reopened.from()).toBe(4096);
@@ -1248,7 +1270,7 @@ describe("TerminalWorkspace stream recovery", () => {
     act(() => {
       source.emit("fault", { sentence: tooOld(6, 4096), status: 200 });
     });
-    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the device retains/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/earliest output the machine retains/);
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 

@@ -38,10 +38,10 @@ export function toolFailure(cause: unknown): string {
   const sentence = cause instanceof Error ? cause.message : String(cause);
   if (cause instanceof ToolError && !cause.fromDevice) {
     if (cause.delivery === "not_sent") {
-      return "the console did not send this call to the device: " + sentence;
+      return "the console did not send this call to the machine: " + sentence;
     }
     if (cause.delivery === "outcome_unknown") {
-      return "the call's outcome is unknown; the device may still be working. Check the record before trying again. " + sentence;
+      return "the call's outcome is unknown; the machine may still be working. Check the record before trying again. " + sentence;
     }
   }
   return sentence;
@@ -55,9 +55,9 @@ function consoleFailure(code: string): string {
     case "device not connected": return "this machine is not connected; connect it, then try again";
     case "device reconnecting": return "this machine is reconnecting; try again in a moment";
     case "device busy": return "this machine is busy; try again in a moment";
-    case "device disconnected": return "the device disconnected before the console heard the result";
-    case "device timeout": return "the console stopped waiting for the device";
-    case "device did not answer": return "the device accepted the request but did not answer before the console stopped waiting";
+    case "device disconnected": return "the machine disconnected before the console heard the result";
+    case "device timeout": return "the console stopped waiting for the machine";
+    case "device did not answer": return "the machine accepted the request but did not answer before the console stopped waiting";
     default: return code;
   }
 }
@@ -134,7 +134,7 @@ export async function callTool(
   const content = body?.result?.content;
   const first = typeof content?.[0]?.text === "string" ? content[0].text : undefined;
   if (body?.result?.isError) {
-    throw new ToolError(first ?? "the device refused", response.status, null, true, "answered", body.result.structuredContent);
+    throw new ToolError(first ?? "the machine refused", response.status, null, true, "answered", body.result.structuredContent);
   }
   if (body?.error) {
     // String errors are the Console's stable codes. Delivery needs an explicit pre-send fact as

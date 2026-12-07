@@ -4,6 +4,7 @@
  * `cancel` (status `cancelled` plus an audit line). Secrets and raw host prompt text are never echoed.
  */
 import { useState } from "react";
+import { clockTimeSeconds } from "./format";
 import type { OpsDecision, OpsReceipt } from "./opsTypes";
 
 export interface InteractiveRequest {
@@ -21,10 +22,6 @@ export interface InteractiveRequest {
 const DECISION_LABEL: Record<OpsDecision, string> = {
   allow: "Allowed", deny: "Denied", cancel: "Cancelled"
 };
-
-function receiptClock(ms: number): string {
-  return new Date(ms).toISOString().slice(11, 19);
-}
 
 export function InteractiveCard({
   request,
@@ -53,7 +50,7 @@ export function InteractiveCard({
       {receipt ? (
         <p className="ops-interactive-receipt" data-decision={receipt.value} data-audit={receipt.audit}>
           <span aria-hidden="true">{receipt.value === "allow" ? "✓" : "⊗"}</span>{" "}
-          {DECISION_LABEL[receipt.value]} by {receipt.by} · {receiptClock(receipt.at_ms)} · audit {receipt.audit}
+          {DECISION_LABEL[receipt.value]} by {receipt.by} · {clockTimeSeconds(receipt.at_ms)} · audit {receipt.audit}
         </p>
       ) : pending ? (
         <p className="ops-receipt-pending" data-receipt-pending="true" role="status">

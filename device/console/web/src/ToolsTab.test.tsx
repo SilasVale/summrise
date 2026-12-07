@@ -403,7 +403,7 @@ describe("the run form under Tools", () => {
     mocked.mockImplementation(async () => {
       runs += 1;
       if (runs === 1) return JSON.stringify(RESULT);
-      throw new ToolError("the device refused to run it", 200, null, true);
+      throw new ToolError("the machine refused to run it", 200, null, true);
     });
 
     renderTools();
@@ -416,7 +416,7 @@ describe("the run form under Tools", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     expect(
-      await screen.findByText("Could not run the command: the device refused to run it")
+      await screen.findByText("Could not run the command: the machine refused to run it")
     ).toBeInTheDocument();
     // The failed attempt did not replace the run that did finish; the form says so in its own words.
     const result = screen.getByText("Result").closest("section") as HTMLElement;
@@ -454,7 +454,7 @@ describe("the run form under Tools", () => {
 
     expect(
       await screen.findByText(
-        "The device disconnected before the console heard the result: the command may have run. " +
+        "The machine disconnected before the console heard the result: the command may have run. " +
           "Check the history before running it again."
       )
     ).toBeInTheDocument();

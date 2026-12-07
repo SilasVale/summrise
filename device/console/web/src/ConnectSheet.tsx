@@ -122,8 +122,8 @@ function coverageMachine(device: Device): string {
 /**
  * Connect: hand the AI a door and a credential. Three sections in one sheet — the endpoint, the
  * client configuration for DSH/Claude/Codex/Cursor, and the token list plus its create form. The
- * title follows the entry point (`Connect a client` from Home/Device/account, `Tokens` from the
- * account menu); the token value is shown once and closing the sheet forgets it.
+ * sheet is one thing under one name (`Connect a client`) whichever section it opens on; the token
+ * value is shown once and closing the sheet forgets it.
  */
 export function ConnectSheet({
   device,
@@ -164,7 +164,7 @@ export function ConnectSheet({
       "A fleet token is accepted only at /mcp/all."
     : "This endpoint takes a fleet token. A device token is accepted only at its own machine's " +
       "URL, whose path is /mcp/<device id>.";
-  const title = initialSection === "tokens" ? "Tokens" : "Connect a client";
+  const title = "Connect a client";
   const offline = device?.online === false;
 
   const copy = async (what: string, text: string) => {
@@ -315,7 +315,7 @@ export function ConnectSheet({
       </div>
   );
   return presentation === "page"
-    ? <section className="access-workspace" aria-label="Connection setup">{body}</section>
+    ? <section className="access-workspace" aria-label="Access">{body}</section>
     : <Sheet title={title} onClose={onClose}>{body}</Sheet>;
 }
 

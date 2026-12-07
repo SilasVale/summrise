@@ -155,7 +155,7 @@ beforeEach(() => {
   ]);
 });
 
-describe("Device overview — the machine's live page", () => {
+describe("Machine overview — the machine's live page", () => {
   it("states the machine in one status line, with its counts and one day line", async () => {
     draw();
 
@@ -637,7 +637,7 @@ describe("Device overview — the machine's live page", () => {
     expect(notice).toHaveTextContent("Last seen 7m ago.");
     expect(notice).toHaveTextContent("The console keeps trying; Retry works from here.");
     expect(notice).toHaveTextContent(
-      "If it stays offline, open Device → Machine in the console for the machine's last facts."
+      "If it stays offline, open Machine in the console for the machine's last facts."
     );
     expect(notice).toHaveTextContent(
       "The machine's local panel is http://127.0.0.1:18090/ — it opens only at the machine."
@@ -671,7 +671,7 @@ describe("Device overview — the machine's live page", () => {
     expect(screen.queryByText(/no calls in the last minute/)).toBeNull();
   });
 
-  it("links the console's Device → Machine view from the offline sentence", () => {
+  it("links the console's Machine view from the offline sentence", () => {
     live.value = {
       tools: [],
       stale: false,
@@ -684,7 +684,7 @@ describe("Device overview — the machine's live page", () => {
 
     // The console's own view of the machine is the door that works from here; its fragment is the
     // address the app already parses, so the link survives a reload like every other surface link.
-    const link = screen.getByRole("link", { name: "Device → Machine" });
+    const link = screen.getByRole("link", { name: "Machine" });
     expect(link).toHaveAttribute("href", "#device/machine");
     expect(link.closest('[role="status"]')).not.toBeNull();
   });
@@ -732,7 +732,7 @@ describe("Device overview — the machine's live page", () => {
     expect(sentence).toHaveTextContent("timed out waiting for the channel hello");
     expect(screen.getByTitle("timed out waiting for the channel hello")).toBeInTheDocument();
     // The advice follows the reason rather than replacing it: both doors are still named.
-    expect(screen.getByRole("link", { name: "Device → Machine" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Machine" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("http://127.0.0.1:18090/");
   });
 

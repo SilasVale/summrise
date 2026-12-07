@@ -747,8 +747,8 @@ function FleetHome(props: HomePageProps) {
     { label: "Machines", value: facts.total, note: "Enrolled in this workspace" }
   ];
   const setup = (
-    <section className="card home-setup" aria-label="Connection setup">
-      <div className="section-heading"><h2>Connection setup</h2></div>
+    <section className="card home-setup" aria-label="Access">
+      <div className="section-heading"><h2>Access</h2></div>
       <p className="hint">Connect an AI client or bring another machine into the workspace.</p>
       <a className="btn" href="#access">Open access settings <span aria-hidden="true">→</span></a>
       {installerRead.state === "read" ? (

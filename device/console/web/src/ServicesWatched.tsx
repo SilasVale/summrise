@@ -266,10 +266,10 @@ export function ServicesWatched(props: { grant: Grant; online?: boolean }) {
                   <span className="service-confirm">
                     Stop watching {target.id}? Its series is discarded.{" "}
                     <button type="button" className="link" onClick={() => setConfirming(null)}>
-                      Keep
+                      Keep watching
                     </button>{" "}
                     <button type="button" className="link danger" disabled={writing || props.online === false} onClick={() => void stop(target.id)}>
-                      Stop
+                      Stop watching
                     </button>
                   </span>
                 ) : (

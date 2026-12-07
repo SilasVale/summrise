@@ -174,7 +174,7 @@ describe("FilesPage listing", () => {
     expect(lists).toEqual(["", "docs"]);
   });
 
-  it("shows the device's refusal sentence when the root cannot be listed", async () => {
+  it("shows the machine's refusal sentence when the root cannot be listed", async () => {
     const sentence = "the files root is not readable by this grant";
     mocked.mockImplementation(async (_grant, name) => {
       if (name === "files.list") throw new ToolError(sentence, 200, null, true);
@@ -183,7 +183,7 @@ describe("FilesPage listing", () => {
 
     render(<FilesPage grant={GRANT} />);
 
-    expect(await screen.findByText("The device's files could not be read.")).toBeInTheDocument();
+    expect(await screen.findByText("The machine's files could not be read.")).toBeInTheDocument();
     expect(
       screen.getByText("Could not list the files root: " + sentence)
     ).toBeInTheDocument();
@@ -456,7 +456,7 @@ describe("FilesPage closing a dirty editor", () => {
     // The question is named, and the body names the file and what is lost.
     const dialog = screen.getByRole("dialog", { name: "Discard unsaved changes?" });
     expect(dialog).toHaveTextContent("unsaved changes to /notes.txt.");
-    expect(dialog).toHaveTextContent("the file on the device keeps the bytes last saved");
+    expect(dialog).toHaveTextContent("the file on the machine keeps the bytes last saved");
     // The viewer and the draft stay while the question is open, and the path is on both the
     // viewer's header and the question.
     expect(screen.getByLabelText("Text editor")).toHaveValue("hello again\n");
@@ -686,13 +686,13 @@ describe("FilesPage binary files", () => {
     // The refusal is the device's sentence and a fact about the file, not an empty editor.
     expect(await screen.findByText(refusal)).toBeInTheDocument();
     expect(screen.queryByLabelText("Text editor")).not.toBeInTheDocument();
-    expect(screen.getByText(/The device refused a UTF-8 read\./)).toBeInTheDocument();
+    expect(screen.getByText(/The machine refused a UTF-8 read\./)).toBeInTheDocument();
     // The first read asked for text, with no encoding; only the retry names base64.
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", { path: "blob.bin" });
 
     fireEvent.click(screen.getByRole("button", { name: "Open as base64" }));
 
-    expect(await screen.findByText(/The device returned 4 B as base64\./)).toBeInTheDocument();
+    expect(await screen.findByText(/The machine returned 4 B as base64\./)).toBeInTheDocument();
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.read", {
       path: "blob.bin",
       encoding: "base64"

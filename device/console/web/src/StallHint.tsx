@@ -3,11 +3,9 @@
  * A stalled live view or a fallback to 1.5 s screenshot polling is NEVER described as live:
  * both carry "polled, not live". One polite live region per hint; no per-card announcements.
  */
-export type StallState = "live" | "stalled" | "polling";
+import { clockTimeSeconds } from "./format";
 
-function clock(ms: number): string {
-  return new Date(ms).toISOString().slice(11, 19);
-}
+export type StallState = "live" | "stalled" | "polling";
 
 export function StallHint({
   state,
@@ -28,7 +26,7 @@ export function StallHint({
   const seconds = (pollIntervalMs / 1000).toFixed(1).replace(/\.0$/, "");
   const message = polling
     ? `Polling frames every ${seconds} s · live stream unavailable`
-    : `Frame stale · last ${lastFrameAtMs != null ? clock(lastFrameAtMs) : "an unknown time"} · waiting…`;
+    : `Frame stale · last ${lastFrameAtMs != null ? clockTimeSeconds(lastFrameAtMs) : "an unknown time"} · waiting…`;
   return (
     <div className="ops-banner m1t2-stall" data-stall-state={state} data-announce="status"
       role="status" aria-live="polite">

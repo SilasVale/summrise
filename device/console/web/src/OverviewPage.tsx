@@ -211,7 +211,7 @@ function OfflineAdvice() {
   return (
     <>
       The console keeps trying; Retry works from here. If it stays offline, open{" "}
-      <a href={surfaceHash({ page: "device", tab: "machine" })}>Device → Machine</a> in the console
+      <a href={surfaceHash({ page: "device", tab: "machine" })}>Machine</a> in the console
       for the machine's last facts. The machine's local panel is{" "}
       <code className="mono">http://127.0.0.1:18090/</code> — it opens only at the machine.
     </>

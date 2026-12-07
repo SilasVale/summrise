@@ -5855,7 +5855,7 @@ try {
   // console has no update-check tool, the page names the panel's own control instead of offering one.
   const machineChannel = (await page.locator('.system-channel').innerText()).trim();
   const attemptSentence =
-    "The device's last console attempt: retried after 1 failed attempt — " +
+    "The machine's last console attempt: retried after 1 failed attempt — " +
     'the console accepted the channel and then dropped it.';
   if (machineChannel !== attemptSentence) {
     throw new Error(`the Machine tab's console-link line read "${machineChannel}"`);
@@ -6760,7 +6760,7 @@ try {
   // control must open the console's one credential sheet on its Tokens section, and the sheet must
   // state the fixed scope before a mint — measured at the phone width the operator's colleague used.
   await page.getByRole('button', { name: 'Tokens', exact: true }).click();
-  const tokensDoor = page.getByRole('dialog', { name: 'Tokens' });
+  const tokensDoor = page.getByRole('dialog', { name: 'Connect a client' });
   await tokensDoor.waitFor({ timeout: 10_000 });
   const tokensDoorTab = tokensDoor.getByRole('tab', { name: 'Tokens', exact: true });
   if ((await tokensDoorTab.getAttribute('aria-selected')) !== 'true') {
@@ -7405,7 +7405,7 @@ try {
   // send the operator to a loopback panel the console cannot open and did not address. It now links
   // the console's own Device → Machine view and names the machine's panel as local text, not a link.
   const advice = page.locator('.notice');
-  const machineDoor = advice.getByRole('link', { name: 'Device → Machine' });
+  const machineDoor = advice.getByRole('link', { name: 'Machine' });
   if ((await machineDoor.count()) !== 1) {
     throw new Error('the offline hub offers no Device → Machine link');
   }
@@ -7659,7 +7659,7 @@ try {
   // the measured bug hid the note behind Choose tools… and printed 46 as the machine's.
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
-  const offlineTokens = page.getByRole('dialog', { name: 'Tokens' });
+  const offlineTokens = page.getByRole('dialog', { name: 'Connect a client' });
   await offlineTokens.waitFor({ timeout: 10_000 });
   // The credential list is the section's answer; the mint form is one press behind `New token`
   // (backlog item 3).
@@ -7801,7 +7801,7 @@ try {
   // The Connect sheet at 390: the same measured promise for the token row.
   await page.locator('.account > summary').click();
   await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Tokens' }).waitFor({ timeout: 10_000 });
+  await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
   const tokenRow390 = page.locator('.token-table tbody tr').first();
   await tokenRow390.waitFor({ timeout: 10_000 });
   await page.waitForTimeout(400);
@@ -7931,7 +7931,7 @@ try {
       const activityInspector = page.locator('.activity-inspector:not(.is-empty)');
       await activityInspector.getByRole('button', { name: 'Manage', exact: true }).click();
       const managedToken = '.token-table .token-row.is-managed';
-      const tokenSheet = page.getByRole('dialog', { name: 'Tokens', exact: true });
+      const tokenSheet = page.getByRole('dialog', { name: 'Connect a client', exact: true });
       await tokenSheet.locator(managedToken).getByRole('button', { name: /gate-laptop/ }).waitFor({ state: 'visible' });
       await collectRenderedAcceptance(`managed-token-facts-${width}`, 'activity', 'workspace', {
         overlay: true, requiredText: { selector: `${managedToken} .token-facts`, count: 1, background: selectedWash }
@@ -8242,7 +8242,7 @@ try {
     await page.locator('.service-row').getByRole('button', { name: 'Stop watching', exact: true }).click();
     await page.locator('.service-confirm').waitFor({ state: 'visible' });
     await collectRenderedAcceptance('service-stop-confirm-1280', 'machine', 'overview');
-    await page.locator('.service-confirm').getByRole('button', { name: 'Keep', exact: true }).click();
+    await page.locator('.service-confirm').getByRole('button', { name: 'Keep watching', exact: true }).click();
     await page.getByRole('button', { name: 'Restart app', exact: true }).click();
     await page.getByRole('dialog', { name: 'Restart the device app?' }).waitFor({ state: 'visible' });
     await collectRenderedAcceptance('machine-restart-1280', 'machine', 'overview', { overlay: true });
@@ -8326,7 +8326,7 @@ try {
     await access.getByLabel('Expires', { exact: true }).selectOption(String(30 * 86400));
     await page.locator('.account > summary').click();
     await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
-    const quickTokens = page.getByRole('dialog', { name: 'Tokens', exact: true });
+    const quickTokens = page.getByRole('dialog', { name: 'Connect a client', exact: true });
     await quickTokens.getByRole('button', { name: 'New token', exact: true }).click();
     const association = await page.evaluate(() => {
       const ids = new Map();

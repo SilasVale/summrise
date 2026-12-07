@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { clockTimeSeconds } from "./format";
 import { TakeoverActions } from "./TakeoverActions";
 import type { OpsReceipt, OpsTakeoverRequest } from "./opsTypes";
 
@@ -38,6 +39,8 @@ describe("TakeoverActions — real receipts only, no re-auth", () => {
     );
     expect(screen.getByText("You control the browser")).toBeInTheDocument();
     expect(screen.getByText(/Allowed by operator/)).toBeInTheDocument();
+    // The receipt's time is the console's clock, not a UTC slice shown as local (audit X3).
+    expect(screen.getByText(/Allowed by operator/).textContent).toContain(clockTimeSeconds(receipt.at_ms));
     expect(container.querySelector('[data-audit="#812"]')).not.toBeNull();
     expect(container.querySelector("[data-switch-ms]")).toHaveAttribute("data-switch-ms", "142");
     expect(screen.getByText(/switched within 300 ms/)).toBeInTheDocument();

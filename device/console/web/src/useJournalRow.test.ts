@@ -205,7 +205,7 @@ describe("useJournalRow", () => {
 describe("journalRowSentence", () => {
   it("states the machine's own facts for the row it found", () => {
     expect(journalRowSentence(state(), 814)).toBe(
-      "The machine's own row 814: call.finished at 2026-11-13T08:00:00.000Z, files.read ok, arrived by console, payload 41 B."
+      "The machine's own row 814: call.finished at 2026-11-13T08:00:00.000Z, files.read ok, arrived through console, payload 41 B."
     );
     expect(
       journalRowSentence(

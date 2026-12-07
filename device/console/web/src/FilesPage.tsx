@@ -73,7 +73,7 @@ export function FilesPage({
   const [entries, setEntries] = useState<Entry[]>([]);
   /** The client-side filter over the listing; a folder with 900 names is not read by scrolling. */
   const [filter, setFilter] = useState("");
-  const [note, setNote] = useState("Reading the device's files root…");
+  const [note, setNote] = useState("Reading the machine's files root…");
   const [loadingDir, setLoadingDir] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   // The root's first listing failed: there is no folder here that a write could target. Only the
@@ -145,7 +145,7 @@ export function FilesPage({
         // The previous listing stays, and its breadcrumb still says where it is. Only a first read
         // has no note to keep, and only a first read leaves no folder a write could target.
         if (!listed.current) {
-          setNote("The device's files could not be read.");
+          setNote("The machine's files could not be read.");
           setRootUnreadable(true);
         }
         setListError("Could not list " + displayPath(wanted) + ": " + message(cause));
@@ -172,7 +172,7 @@ export function FilesPage({
     setClosing(false);
     setListError(null);
     setRootUnreadable(false);
-    setNote("Reading the device's files root…");
+    setNote("Reading the machine's files root…");
   };
 
   // Only a grant/root change replaces the tree and its draft. Reachability is a read boundary,
@@ -184,7 +184,7 @@ export function FilesPage({
     setDir("");
     setEntries([]);
     setFilter("");
-    setNote("Reading the device's files root…");
+    setNote("Reading the machine's files root…");
     setListError(null);
     setRootUnreadable(false);
     setOpen(null);
@@ -209,7 +209,7 @@ export function FilesPage({
       setLoadingDir(false);
       return;
     }
-    if (!listed.current) setNote("Reading the device's files root…");
+    if (!listed.current) setNote("Reading the machine's files root…");
     void read(dirRef.current);
   }, [read, listGate, fileGate, mutationGate, offline]);
 
@@ -392,7 +392,7 @@ export function FilesPage({
       // The device would refuse this too; saying it here saves the round trip and names the limit.
       setActionNote(null);
       setActionError(
-        `${name} is ${bytes(file.size)}; an upload is capped at 1 MiB (1,048,576 bytes), so it was not sent to the device.`
+        `${name} is ${bytes(file.size)}; an upload is capped at 1 MiB (1,048,576 bytes), so it was not sent to the machine.`
       );
       return;
     }
@@ -719,7 +719,8 @@ export function FilesPage({
                     }}
                   />
                   <p className="hint">
-                    Saving calls files.write and replaces the whole file with this text — the device
+                    
+                    Saving calls files.write and replaces the whole file with this text — the machine
                     has no partial write. The file is capped at 1 MiB.
                   </p>
                 </>
@@ -729,7 +730,8 @@ export function FilesPage({
                 <>
                   <p className="hint">{open.sentence}</p>
                   <p className="hint">
-                    The device refused a UTF-8 read. That is a fact about the file, not a failure of
+                    
+                    The machine refused a UTF-8 read. That is a fact about the file, not a failure of
                     this page: opening it as base64 reads its bytes and offers them as a download
                     instead of a textarea.
                   </p>
@@ -752,8 +754,8 @@ export function FilesPage({
                     <strong>Too large to read.</strong>{" "}
                     {open.sentence ??
                       (open.len === null
-                        ? "The device's read cap is 1 MiB, and this file is larger than that."
-                        : `The file is ${bytes(open.len)}; the device's read cap is 1 MiB (1,048,576 bytes).`)}
+                        ? "The machine's read cap is 1 MiB, and this file is larger than that."
+                        : `The file is ${bytes(open.len)}; the machine's read cap is 1 MiB (1,048,576 bytes).`)}
                   </p>
                   <p className="hint">
                     The cap applies to files.read in both UTF-8 and base64, so the page cannot open or
@@ -765,7 +767,8 @@ export function FilesPage({
               {open.mode === "base64" && (
                 <>
                   <p className="hint">
-                    The device returned {bytes(base64Bytes(open.data))} as base64. This page does not
+                    
+                    The machine returned {bytes(base64Bytes(open.data))} as base64. This page does not
                     edit binary files; the download saves the exact bytes under the file's name.
                   </p>
                   <div className="files-actions">
@@ -807,7 +810,7 @@ export function FilesPage({
         <Modal title="Discard unsaved changes?" onClose={cancelDiscard}>
           <p>
             There are unsaved changes to <span className="mono">{displayFile(open.path)}</span>.
-            Leaving this draft discards them, and the file on the device keeps the bytes last
+            Leaving this draft discards them, and the file on the machine keeps the bytes last
             saved.
           </p>
           <p className="hint">
@@ -827,11 +830,12 @@ export function FilesPage({
       <details className="limits">
         <summary>Limits</summary>
         <p className="hint">
-          Paths are relative to the device's files root. A folder with more than 1000 entries is
-          refused with the device's sentence, and a UTF-8 read that refuses because the file is not
+          
+          Paths are relative to the machine's files root. A folder with more than 1000 entries is
+          refused with the machine's sentence, and a UTF-8 read that refuses because the file is not
           text can be opened as base64. The 1 MiB read cap applies to base64 too, so an over-cap file
           cannot be opened or downloaded. Saving replaces the whole file; an upload replaces a file
-          of the same name. Both are capped at 1 MiB. The device has no delete or rename tool, so
+          of the same name. Both are capped at 1 MiB. The machine has no delete or rename tool, so
           this page offers neither.
         </p>
       </details>

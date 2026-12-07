@@ -95,7 +95,7 @@ describe("a real MCP response reaches the run form", () => {
     expect(screen.queryByText("untrusted partial output")).not.toBeInTheDocument();
   });
 
-  it("drops a failed response after the same device's authority was renewed", async () => {
+  it("drops a failed response after the same machine's authority was renewed", async () => {
     let finish!: (answer: Response) => void;
     wire.mockReturnValue(new Promise<Response>((resolve) => { finish = resolve; }));
     const view = render(<RunForm grant={GRANT} />);
@@ -254,7 +254,7 @@ describe("Check status after an uncertain answer", () => {
 
     submit();
     fireEvent.click(await screen.findByRole("button", { name: "Check status" }));
-    expect(await screen.findByText("The device accepted this run; the result is not recorded yet"))
+    expect(await screen.findByText("The machine accepted this run; the result is not recorded yet"))
       .toBeInTheDocument();
     // The fixed caveat honestly says "not exit-durable"/"no exit code"; what is forbidden is an
     // observed exit box or a result panel, not the denial of an exit.

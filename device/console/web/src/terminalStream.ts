@@ -101,7 +101,7 @@ export function openTerminalStream(
     const frame = parse(event.data) ?? {};
     close();
     handlers.fault(
-      typeof frame.sentence === "string" ? frame.sentence : "the device refused the read",
+      typeof frame.sentence === "string" ? frame.sentence : "the machine refused the read",
       typeof frame.status === "number" ? frame.status : null
     );
   };

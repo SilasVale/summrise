@@ -213,7 +213,7 @@ describe("deviceJournal", () => {
 });
 
 describe("DevicePageShell's Connect door", () => {
-  it("names the Device's Connect door for the sheet it opens and calls it", () => {
+  it("names the Machine's Connect door for the sheet it opens and calls it", () => {
     const onConnect = vi.fn();
     renderShell("machine", MACHINE, onConnect);
 
@@ -352,7 +352,7 @@ describe("DevicePageShell without a machine", () => {
 });
 
 describe("DevicePageShell's one Connect door", () => {
-  it("draws the same named door on every Device tab, Overview included", () => {
+  it("draws the same named door on every Machine tab, Overview included", () => {
     // **ONE LABEL, ONE HOME.** The six tabs used to say `Connect` in the shell header while
     // Overview said `Connect a client` in its content; the shell's head is the one place on every
     // tab now, and its visible label is the sheet's own name.
@@ -473,16 +473,16 @@ describe("DevicePageShell's tab strip affordance at 390", () => {
       expect(strip.scrollLeft).toBe(87);
       stripOverflow(strip, 358, 447);
 
-      const earlier = screen.getByRole("button", { name: "Show earlier device views" });
-      expect(screen.queryByRole("button", { name: "Show later device views" })).toBeNull();
+      const earlier = screen.getByRole("button", { name: "Show earlier machine views" });
+      expect(screen.queryByRole("button", { name: "Show later machine views" })).toBeNull();
 
       fireEvent.click(earlier);
 
       // One page of tabs back: the strip starts at `Overview`, which is now the first visible tab.
       expect(strip.scrollLeft).toBe(0);
-      expect(screen.queryByRole("button", { name: "Show earlier device views" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show earlier machine views" })).toBeNull();
       expect(
-        screen.getByRole("button", { name: "Show later device views" })
+        screen.getByRole("button", { name: "Show later machine views" })
       ).toBeInTheDocument();
     } finally {
       geometry.restore();
@@ -500,14 +500,14 @@ describe("DevicePageShell's tab strip affordance at 390", () => {
 
       // The phone's strip: at scrollLeft 0 the last tabs are the hidden ones.
       stripOverflow(strip, 358, 447);
-      const later = screen.getByRole("button", { name: "Show later device views" });
-      expect(screen.queryByRole("button", { name: "Show earlier device views" })).toBeNull();
+      const later = screen.getByRole("button", { name: "Show later machine views" });
+      expect(screen.queryByRole("button", { name: "Show earlier machine views" })).toBeNull();
 
       fireEvent.click(later);
       // The whole remaining travel: 447 px of tabs in a 358 px band.
       expect(strip.scrollLeft).toBe(89);
       expect(
-        screen.getByRole("button", { name: "Show earlier device views" })
+        screen.getByRole("button", { name: "Show earlier machine views" })
       ).toBeInTheDocument();
     } finally {
       geometry.restore();

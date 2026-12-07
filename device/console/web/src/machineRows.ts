@@ -299,5 +299,5 @@ export function machineRecordSentence(row: AuditLine): string | null {
   if (typeof row.machine_seq !== "number" || row.door === undefined) return null;
   const base = "This call is only in the machine's own journal; the console never proxied it.";
   if (typeof row.door !== "string" || row.door === "") return base;
-  return `${base} It arrived by the ${row.door}.`;
+  return `${base} It arrived through the ${row.door}.`;
 }
