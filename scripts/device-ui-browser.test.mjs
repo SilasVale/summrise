@@ -514,11 +514,17 @@ test('workspace polling times out a stalled body, retains rows, reschedules, and
     assert.deepEqual(await cdp.evaluate('window.__workspaceErrors'), [], 'workspace script has no runtime errors');
     assert.equal(await cdp.evaluate('window.__polls > 0'), true, 'workspace poll started');
     await cdp.until('window.__stalled === true', 'workspace body did not stall');
-    await cdp.until("document.querySelector('#workspace-status')?.textContent === 'Live updates disconnected'", 'stalled workspace body did not time out', 7000);
+    // The panel labels a timed-out poll with its bounded retry count ("… · retry 1/3") and stops
+    // after three failures, so one exact string is not a stable expectation. The observation
+    // deadline stays generous: the page's own 5 s abort can be scheduled late on a loaded runner.
+    await cdp.until("(document.querySelector('#workspace-status')?.textContent || '').startsWith('Live updates disconnected')", 'stalled workspace body did not time out', 15000);
+    assert.match(await cdp.evaluate("document.querySelector('#workspace-status')?.textContent || ''"), /^Live updates disconnected · retry \d+\/3$/, 'the timeout is labelled with the bounded retry');
     assert.equal(await cdp.evaluate("document.querySelectorAll('#workspace-events [data-event-id]').length"), 1, 'timeout retained the last row');
     const pausedPolls = await cdp.evaluate('window.__polls');
     await cdp.evaluate("window.__mode='live';window.__events[0].txn='txn-a'");
-    await cdp.until("document.querySelector('#workspace-status')?.textContent === 'Live'", 'workspace recovery did not restore Live', 4000);
+    // A stalled retry already in flight can hold recovery for one more 5 s abort, then the
+    // scheduled poll succeeds; wait past that worst case instead of one poll interval.
+    await cdp.until("document.querySelector('#workspace-status')?.textContent === 'Live'", 'workspace recovery did not restore Live', 12000);
     assert.ok(await cdp.evaluate('window.__polls') > pausedPolls, 'finally scheduled another poll');
     assert.equal(await cdp.evaluate("[...document.querySelectorAll('[data-event-id=\"1\"] dt')].find(node => node.textContent === 'Transaction').hidden"), false, 'SSR row Transaction dt became visible');
     assert.equal(await cdp.evaluate("document.querySelector('[data-event-id=\"1\"] [data-evidence=\"transaction\"]').hidden"), false, 'SSR row Transaction dd became visible');
