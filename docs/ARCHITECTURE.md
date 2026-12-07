@@ -38,6 +38,30 @@ The console has four global destinations and a workspace for the selected machin
 from Overview, Device and the account menu. The account menu holds the console version, the console
 URL, the docs link, Tokens and sign out.
 
+## The MCP interface
+
+The console carries one MCP endpoint per device (`/mcp/<device-id>`) and one aggregate endpoint
+(`/mcp/all`) for a token spanning several; `docs/mcp-endpoint.md` covers the public door and
+`docs/CONNECT-MCP.md` is the client's long form. Both routes speak MCP `2025-06-18` over
+streamable HTTP, answer JSON, and forward each call to the device's own MCP server. Around that
+forwarding the console shapes the interface:
+
+- The aggregate route injects the `device` argument into every tool schema and marks it optional
+  only when the token reaches exactly one registered machine; an omitted value defaults to that
+  machine, and zero or several refuse with `-32602` naming the candidates.
+- `tools/list` on either route may be trimmed with `params.capability` / `params.capabilities`
+  (a tool's group is its name before the first dot). The console answers the filter before the
+  grant allow-list, and an unknown group is a `-32602` naming the advertised groups.
+- The aggregate list advertises a stable flattened alias beside each dotted tool name
+  (`runs_exec` beside `runs.exec`). A call naming the alias is rewritten only when the credential
+  does not permit the name exactly and exactly one permitted tool flattens to it; the device
+  accepts the alias too, and the audit keeps the real name.
+- A client's bare `runs.exec` (no `session`, no `txn`) rides a one-shot session-bound transaction
+  the console opens and ends under the caller's grant; the answer carries `txn`, `session` and
+  `auto: true`.
+- A `txn_ended` refusal carries `next` (`error.data.next`, or `structuredContent.next` for a
+  tool-level error) naming `txn.begin` as the next call.
+
 ## Repository layout
 
 ```

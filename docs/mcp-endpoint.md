@@ -68,6 +68,36 @@ GET  https://console.saisi.online/           -> 200   (unchanged)
 `401` is the console's own JSON: it proves the path reaches the console and that a credential is
 required.
 
+## What a client sees behind the door
+
+The door is transport only; the interface is `docs/CONNECT-MCP.md`. Three behaviors are worth knowing
+from here, all answered by the console around the device's own MCP server:
+
+- On `/mcp/all`, `device` may be omitted when the token reaches exactly one machine; zero or several
+  refuse with HTTP 400 / `-32602` naming the candidates.
+- `tools/list` accepts `params.capability` or `params.capabilities` to trim the list by capability
+  group; an unknown group is a `-32602` naming the groups the endpoint advertises.
+- A bare `runs.exec` (no `session`, no `txn`) rides a one-shot transaction and its answer carries
+  `txn`, `session` and `auto: true`; a `txn_ended` refusal carries `next` naming `txn.begin`.
+
+For example, a token that reaches one machine needs no `device` argument at all:
+
+```bash
+curl -sS -X POST "https://mcp.saisi.online/mcp/all" \
+  -H "authorization: Bearer srm_…" \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"host.facts","arguments":{}}}'
+```
+
+and a trimmed list is one extra param:
+
+```bash
+curl -sS -X POST "https://mcp.saisi.online/mcp/all" \
+  -H "authorization: Bearer srm_…" \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"capability":"memory"}}'
+```
+
 ## Renewal and residual risk
 
 - The origin certificate is **self-signed** (`~/.config/dsh-tls-mcp`, expires 2029-02-06) and is only
