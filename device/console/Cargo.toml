@@ -32,6 +32,10 @@ summrise-record = { path = "../record" }
 # The mesh: the readiness probe asks the broker whether a device is registered, and the console's
 # data path will speak the mesh's envelope (docs/superpowers/specs/2026-10-25-console-mesh-surface-design.md).
 summrise-mesh = { path = "../mesh" }
+# The target list is the device's loopback panel read: the console proxies it and never exposes
+# the panel token to the browser. It is plain HTTP to the configured upstream's own origin, so no
+# TLS stack is added here; a `wss` upstream simply fails that loopback-only read closed.
+reqwest = { version = "0.12", default-features = false }
 # The terminal stream is one `Stream` of SSE events; `unfold` is what makes it a stream rather than
 # a hand-written `Stream` impl, and axum already builds on this crate. `sink` is `SinkExt::split`:
 # the device feed reads and writes its upstream socket as separate halves.

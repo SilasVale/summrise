@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{close_code, CloseFrame, Message};
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
@@ -58,6 +59,13 @@ pub(crate) const MAX_FEEDS: usize = 4;
 pub(crate) const MAX_VIEWERS_PER_FEED: usize = 8;
 /// At most this many viewer sockets hold a subscription.
 pub(crate) const MAX_VIEWERS_TOTAL: usize = 16;
+/// How long a device target list is reused. The list is live state, so it is short; it is also the
+/// rate limit for device calls, because every viewer asks through this one cache.
+pub(crate) const TARGET_LIST_TTL: Duration = Duration::from_secs(2);
+/// One device target-list read is bounded: a hung panel route must not hold a viewer socket.
+const TARGET_LIST_TIMEOUT: Duration = Duration::from_secs(2);
+/// Bound the message a target list can become.
+pub(crate) const MAX_TARGETS_LISTED: usize = 64;
 /// Retry backoff for a dropped device stream: 1, 2, 4, 8, 16, 30 s, then 30 s.
 const RETRY_DELAYS_MS: [u64; 6] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 // Raising a limit must not silently raise the worst-case memory (4 feeds x 8 slots x 2 MiB).
@@ -91,6 +99,7 @@ pub(crate) fn e6_message() -> Value {
 pub(crate) struct FeedRegistry {
     settings: FrameFeedSettings,
     inner: Mutex<RegistryInner>,
+    target_cache: tokio::sync::Mutex<TargetCache>,
 }
 
 #[derive(Default)]
@@ -161,6 +170,74 @@ pub(crate) struct FeedCounts {
     pub(crate) viewers: usize,
 }
 
+/// One machine-scope browser target as the device's panel route reports it. The id is the only
+/// field a redacted viewer ever sees; title and url are live page state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TargetView {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) url: String,
+}
+
+impl TargetView {
+    /// The JSON one viewer may see. Redaction is applied here, at send time, not at the source.
+    fn to_json(&self, redacted: bool) -> Value {
+        if redacted {
+            json!({ "id": self.id })
+        } else {
+            json!({ "id": self.id, "title": self.title, "url": self.url })
+        }
+    }
+}
+
+/// Why the device target list could not be read. Every case is a closed answer: a decision that
+/// needs the list refuses rather than guessing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetError {
+    /// No configured upstream, or one that is not a WebSocket URL.
+    Unavailable,
+    /// The console has no panel token, or the device refused the one it has.
+    Unauthorized,
+    /// The device answered, but not with a usable target list.
+    Device,
+}
+
+impl TargetError {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Unavailable => "device_unreachable",
+            Self::Unauthorized => "device_unauthorized",
+            Self::Device => "device_error",
+        }
+    }
+}
+
+/// Why a viewer could not bind a target it named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BindRefusal {
+    /// The target is not on the device's machine-scope list.
+    NotAllowed,
+    /// The list itself could not be read, so membership cannot be decided.
+    List(TargetError),
+}
+
+impl BindRefusal {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::NotAllowed => "target_not_allowed",
+            Self::List(error) => error.code(),
+        }
+    }
+}
+
+/// The last good device target list and when it was read. Errors are never cached: a device that
+/// comes back must be seen at once.
+#[derive(Default)]
+struct TargetCache {
+    fetched: Option<Instant>,
+    targets: Vec<TargetView>,
+}
+
 /// One viewer's hold on a feed. Dropping it is the whole unsubscribe path: the counts fall, and the
 /// last viewer removes the feed and aborts its device task.
 pub(crate) struct FeedSubscription {
@@ -203,6 +280,7 @@ impl FeedRegistry {
         Arc::new(Self {
             settings,
             inner: Mutex::new(RegistryInner::default()),
+            target_cache: tokio::sync::Mutex::new(TargetCache::default()),
         })
     }
 
@@ -240,6 +318,86 @@ impl FeedRegistry {
         FeedCounts {
             feeds: inner.feeds.len(),
             viewers: inner.viewers,
+        }
+    }
+
+    /// The device's machine-scope browser targets, cached for [`TARGET_LIST_TTL`]. Only the
+    /// configured upstream is ever asked: the base URL is derived from it and the panel token
+    /// comes from configuration, never from a request.
+    pub(crate) async fn list_targets(&self) -> Result<Vec<TargetView>, TargetError> {
+        let mut cache = self.target_cache.lock().await;
+        if let Some(fetched) = cache.fetched {
+            if fetched.elapsed() < TARGET_LIST_TTL {
+                return Ok(cache.targets.clone());
+            }
+        }
+        let upstream = self
+            .settings
+            .configured_upstream()
+            .ok_or(TargetError::Unavailable)?;
+        let base = http_base(upstream).ok_or(TargetError::Unavailable)?;
+        let token = self
+            .settings
+            .panel_token()
+            .ok_or(TargetError::Unauthorized)?;
+        let client = reqwest::Client::builder()
+            .timeout(TARGET_LIST_TIMEOUT)
+            // The device's answer is final: a redirect would move the request off the configured
+            // origin, so none is followed.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| TargetError::Device)?;
+        let response = client
+            .get(base.to_string())
+            .header("x-summrise-panel", token)
+            .send()
+            .await
+            .map_err(|_| TargetError::Unavailable)?;
+        match response.status().as_u16() {
+            403 => return Err(TargetError::Unauthorized),
+            status if !(200..300).contains(&status) => return Err(TargetError::Device),
+            _ => {}
+        }
+        let text = response.text().await.map_err(|_| TargetError::Device)?;
+        let body: Value = serde_json::from_str(&text).map_err(|_| TargetError::Device)?;
+        let targets: Vec<TargetView> = body
+            .get("targets")
+            .and_then(Value::as_array)
+            .ok_or(TargetError::Device)?
+            .iter()
+            .filter_map(|target| {
+                Some(TargetView {
+                    id: target.get("id")?.as_str()?.to_owned(),
+                    title: target
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    url: target
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+            })
+            .take(MAX_TARGETS_LISTED)
+            .collect();
+        cache.fetched = Some(Instant::now());
+        cache.targets = targets.clone();
+        Ok(targets)
+    }
+
+    /// Whether a viewer-chosen target may be dialed: it must be on the device's machine-scope
+    /// list. A fixed upstream is exempt - that target is configuration, not a viewer's choice.
+    pub(crate) async fn bind_allowed(&self, target: &str) -> Result<(), BindRefusal> {
+        if self.settings.target().is_some() {
+            return Ok(());
+        }
+        let targets = self.list_targets().await.map_err(BindRefusal::List)?;
+        if targets.iter().any(|available| available.id == target) {
+            Ok(())
+        } else {
+            Err(BindRefusal::NotAllowed)
         }
     }
 
@@ -403,6 +561,26 @@ pub(crate) fn target_url(base: &str, target: &str) -> Result<String, TargetRefus
         .build()
         .map(|uri| uri.to_string())
         .map_err(|_| TargetRefusal::Invalid)
+}
+
+/// The device HTTP origin for the target list: the configured upstream's scheme (`ws` -> `http`,
+/// `wss` -> `https`) and authority, with the panel route's fixed path. Nothing from a request
+/// contributes to it, and the upstream's own path and query are dropped: the list is not the
+/// frames route.
+pub(crate) fn http_base(upstream: &str) -> Option<axum::http::Uri> {
+    let uri: axum::http::Uri = upstream.parse().ok()?;
+    let scheme = match uri.scheme_str()? {
+        "ws" => "http",
+        "wss" => "https",
+        _ => return None,
+    };
+    let authority = uri.authority()?.clone();
+    axum::http::Uri::builder()
+        .scheme(scheme)
+        .authority(authority)
+        .path_and_query("/api/panel/browser")
+        .build()
+        .ok()
 }
 
 /// How one device-feed attempt ended.
@@ -618,6 +796,7 @@ pub(crate) fn is_live_label(label: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Keyframe,
+    ListTargets,
     Pause(bool),
     Target(String),
 }
@@ -625,6 +804,9 @@ pub(crate) enum Control {
 pub(crate) fn parse_control(message: &Value) -> Option<Control> {
     if message.get("keyframe") == Some(&json!(true)) {
         return Some(Control::Keyframe);
+    }
+    if message.get("list_targets") == Some(&json!(true)) {
+        return Some(Control::ListTargets);
     }
     if let Some(pause) = message.get("pause").and_then(Value::as_bool) {
         return Some(Control::Pause(pause));
@@ -840,6 +1022,12 @@ impl FrameFeedSettings {
             let (key, value) = pair.split_once('=')?;
             (key == "target" && !value.is_empty()).then(|| value.to_owned())
         })
+    }
+
+    /// This boot's panel token, when the console was started with one. The device target list is a
+    /// loopback panel read, so a grant-only console has no credential for it.
+    fn panel_token(&self) -> Option<&str> {
+        self.token.as_deref().filter(|token| !token.is_empty())
     }
 
     /// Whether `candidate` is the one upstream this console may dial.
@@ -1130,31 +1318,44 @@ pub(crate) async fn serve_viewer_socket(
     };
     let mut subscription = match requested {
         None => None,
-        Some(target) => match registry.subscribe(&target, &signing) {
-            Ok(subscription) => Some(subscription),
-            Err(error) => {
-                if matches!(
-                    error,
-                    SubscribeError::FeedLimit | SubscribeError::ViewerLimit
-                ) {
-                    // A limit is a policy close, not a retryable upstream failure.
-                    let _ = socket
-                        .send(Message::Text(json!({ "error": error.code() }).to_string()))
-                        .await;
-                    let frame = CloseFrame {
-                        code: close_code::POLICY,
-                        reason: error.code().into(),
-                    };
-                    let _ = socket.send(Message::Close(Some(frame))).await;
-                } else {
-                    let gap = json!({
-                        "gap": { "reason": "relay_rejected", "detail": error.code() }
-                    });
-                    let _ = socket.send(Message::Text(gap.to_string())).await;
-                }
+        Some(target) => {
+            // A viewer-chosen target must be on the device's machine-scope list before any feed
+            // dials it: the console is the enforcement point, because the device's cast route
+            // checks no ownership. A fixed upstream is exempt (configuration, not a choice).
+            if let Err(refusal) = registry.bind_allowed(&target).await {
+                let _ = socket
+                    .send(Message::Text(
+                        json!({ "error": refusal.code() }).to_string(),
+                    ))
+                    .await;
                 return;
             }
-        },
+            match registry.subscribe(&target, &signing) {
+                Ok(subscription) => Some(subscription),
+                Err(error) => {
+                    if matches!(
+                        error,
+                        SubscribeError::FeedLimit | SubscribeError::ViewerLimit
+                    ) {
+                        // A limit is a policy close, not a retryable upstream failure.
+                        let _ = socket
+                            .send(Message::Text(json!({ "error": error.code() }).to_string()))
+                            .await;
+                        let frame = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: error.code().into(),
+                        };
+                        let _ = socket.send(Message::Close(Some(frame))).await;
+                    } else {
+                        let gap = json!({
+                            "gap": { "reason": "relay_rejected", "detail": error.code() }
+                        });
+                        let _ = socket.send(Message::Text(gap.to_string())).await;
+                    }
+                    return;
+                }
+            }
+        }
     };
     let viewer_id = viewer.id.clone();
     let bound_target = subscription.as_ref().map(|s| s.feed().target().to_owned());
@@ -1240,6 +1441,21 @@ pub(crate) async fn serve_viewer_socket(
                             paused = value;
                             json!({ "control": "pause", "applied": true })
                         }
+                        Control::ListTargets => match registry.list_targets().await {
+                            Ok(targets) => {
+                                let available: Vec<Value> = targets
+                                    .iter()
+                                    .map(|target| target.to_json(viewer.redacted()))
+                                    .collect();
+                                json!({
+                                    "targets": {
+                                        "available": available,
+                                        "current": bound_target,
+                                    }
+                                })
+                            }
+                            Err(error) => json!({ "targets": { "error": error.code() } }),
+                        },
                         Control::Keyframe => match &feed {
                             Some(feed) => json!({
                                 "control": "keyframe",
@@ -1766,10 +1982,19 @@ mod tests {
         closed: AtomicUsize,
         controls: Mutex<Vec<Value>>,
         by_target: Mutex<HashMap<String, usize>>,
+        list_requests: AtomicUsize,
+        list_tokens: Mutex<Vec<String>>,
     }
 
     async fn mock_device(
         frames: Vec<Value>,
+    ) -> (u16, Arc<DeviceWitness>, tokio::task::JoinHandle<()>) {
+        mock_device_with_targets(frames, vec!["t1".to_owned()]).await
+    }
+
+    async fn mock_device_with_targets(
+        frames: Vec<Value>,
+        targets: Vec<String>,
     ) -> (u16, Arc<DeviceWitness>, tokio::task::JoinHandle<()>) {
         use axum::extract::ws::WebSocketUpgrade;
         use axum::routing::get;
@@ -1777,46 +2002,78 @@ mod tests {
 
         let witness = Arc::new(DeviceWitness::default());
         let route_witness = witness.clone();
-        let device = Router::new().route(
-            "/ops/frames",
-            get(move |upgrade: WebSocketUpgrade, uri: axum::http::Uri| {
-                let witness = route_witness.clone();
-                let frames = frames.clone();
-                async move {
-                    let target = uri
-                        .query()
-                        .unwrap_or_default()
-                        .split('&')
-                        .find_map(|pair| {
-                            let (key, value) = pair.split_once('=')?;
-                            (key == "target").then(|| value.to_owned())
-                        })
-                        .unwrap_or_default();
-                    upgrade
-                        .protocols([PROTOCOL])
-                        .on_upgrade(move |mut socket| async move {
-                            witness.connections.fetch_add(1, Ordering::SeqCst);
-                            *witness.by_target.lock().unwrap().entry(target).or_default() += 1;
-                            for frame in frames {
-                                if socket.send(Message::Text(frame.to_string())).await.is_err() {
-                                    break;
-                                }
-                            }
-                            // Record viewer control requests forwarded upstream, then hold the
-                            // socket until the console closes it: that close is the evidence the
-                            // feed task really stopped.
-                            while let Some(Ok(message)) = socket.recv().await {
-                                if let Message::Text(text) = message {
-                                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                                        witness.controls.lock().unwrap().push(value);
+        let list_witness = witness.clone();
+        let device = Router::new()
+            .route(
+                "/ops/frames",
+                get(move |upgrade: WebSocketUpgrade, uri: axum::http::Uri| {
+                    let witness = route_witness.clone();
+                    let frames = frames.clone();
+                    async move {
+                        let target = uri
+                            .query()
+                            .unwrap_or_default()
+                            .split('&')
+                            .find_map(|pair| {
+                                let (key, value) = pair.split_once('=')?;
+                                (key == "target").then(|| value.to_owned())
+                            })
+                            .unwrap_or_default();
+                        upgrade
+                            .protocols([PROTOCOL])
+                            .on_upgrade(move |mut socket| async move {
+                                witness.connections.fetch_add(1, Ordering::SeqCst);
+                                *witness.by_target.lock().unwrap().entry(target).or_default() += 1;
+                                for frame in frames {
+                                    if socket.send(Message::Text(frame.to_string())).await.is_err()
+                                    {
+                                        break;
                                     }
                                 }
-                            }
-                            witness.closed.fetch_add(1, Ordering::SeqCst);
-                        })
-                }
-            }),
-        );
+                                // Record viewer control requests forwarded upstream, then hold the
+                                // socket until the console closes it: that close is the evidence the
+                                // feed task really stopped.
+                                while let Some(Ok(message)) = socket.recv().await {
+                                    if let Message::Text(text) = message {
+                                        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                            witness.controls.lock().unwrap().push(value);
+                                        }
+                                    }
+                                }
+                                witness.closed.fetch_add(1, Ordering::SeqCst);
+                            })
+                    }
+                }),
+            )
+            // The panel read the console proxies: the same loopback listener, a plain JSON list.
+            .route(
+                "/api/panel/browser",
+                get(move |headers: axum::http::HeaderMap| {
+                    let witness = list_witness.clone();
+                    let targets = targets.clone();
+                    async move {
+                        witness.list_requests.fetch_add(1, Ordering::SeqCst);
+                        if let Some(token) = headers
+                            .get("x-summrise-panel")
+                            .and_then(|value| value.to_str().ok())
+                        {
+                            witness.list_tokens.lock().unwrap().push(token.to_owned());
+                        }
+                        let available: Vec<Value> = targets
+                            .iter()
+                            .map(|id| {
+                                json!({
+                                    "id": id,
+                                    "title": format!("Title {id}"),
+                                    "url": format!("https://{id}.test/"),
+                                    "type": "page",
+                                })
+                            })
+                            .collect();
+                        axum::Json(json!({ "targets": available }))
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback mock device");
@@ -2161,31 +2418,37 @@ mod tests {
 
         let tag = format!("e2e-{}", std::process::id());
         let device_tag = tag.clone();
-        let device = Router::new().route(
-            "/ops/frames",
-            get(move |upgrade: WebSocketUpgrade| {
-                let tag = device_tag.clone();
-                async move {
-                    upgrade
-                        .protocols([PROTOCOL])
-                        .on_upgrade(move |mut socket| async move {
-                            let _ = socket
-                                .send(Message::Text(device_frame(0, &tag).to_string()))
-                                .await;
-                            // The exact ack that used to become `relay_rejected/frame_malformed`.
-                            let _ = socket
-                                .send(Message::Text(
-                                    json!({"applied": true, "control": "keyframe"}).to_string(),
-                                ))
-                                .await;
-                            let _ = socket
-                                .send(Message::Text(device_frame(1, &tag).to_string()))
-                                .await;
-                            let _ = socket.send(Message::Close(None)).await;
-                        })
-                }
-            }),
-        );
+        let device = Router::new()
+            .route(
+                "/ops/frames",
+                get(move |upgrade: WebSocketUpgrade| {
+                    let tag = device_tag.clone();
+                    async move {
+                        upgrade
+                            .protocols([PROTOCOL])
+                            .on_upgrade(move |mut socket| async move {
+                                let _ = socket
+                                    .send(Message::Text(device_frame(0, &tag).to_string()))
+                                    .await;
+                                // The exact ack that used to become `relay_rejected/frame_malformed`.
+                                let _ = socket
+                                    .send(Message::Text(
+                                        json!({"applied": true, "control": "keyframe"}).to_string(),
+                                    ))
+                                    .await;
+                                let _ = socket
+                                    .send(Message::Text(device_frame(1, &tag).to_string()))
+                                    .await;
+                                let _ = socket.send(Message::Close(None)).await;
+                            })
+                    }
+                }),
+            )
+            // The target list membership is checked against before the feed dials.
+            .route(
+                "/api/panel/browser",
+                get(|| async { axum::Json(json!({ "targets": [{ "id": "t1" }] })) }),
+            );
         let device_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback device stream");
@@ -2524,5 +2787,114 @@ mod tests {
         drop(held);
         assert_eq!(registry.counts(), FeedCounts::default());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn target_list_is_fetched_cached_and_bounded() {
+        let targets: Vec<String> = (0..100).map(|index| format!("t{index}")).collect();
+        let (port, witness, server) = mock_device_with_targets(Vec::new(), targets).await;
+        let registry = registry_for(port);
+        let first = registry.list_targets().await.expect("the device list");
+        assert_eq!(first.len(), MAX_TARGETS_LISTED, "the message is bounded");
+        assert_eq!(first[0].id, "t0");
+        // Inside the TTL the answer is the cache: a picker poll is not a device call.
+        let second = registry.list_targets().await.expect("the cached list");
+        assert_eq!(first, second);
+        assert_eq!(witness.list_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *witness.list_tokens.lock().unwrap(),
+            vec!["device-token".to_owned()],
+            "the panel token is a header from configuration"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn target_list_message_is_redacted_per_viewer() {
+        let (port, _witness, device_server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let full = Viewer {
+            id: "full".to_owned(),
+            grants: vec![Viewer::VIEW.to_owned()],
+        };
+        let (mut client, viewer_server) =
+            viewer_client(registry.clone(), full, FrameParams::default()).await;
+        assert_eq!(next_json(&mut client).await["hello"]["target"], Value::Null);
+        client
+            .send(UpstreamMessage::Text(
+                json!({ "list_targets": true }).to_string(),
+            ))
+            .await
+            .expect("the viewer asks for the list");
+        let listed = next_json(&mut client).await;
+        assert_eq!(listed["targets"]["available"][0]["id"], "t1");
+        assert_eq!(listed["targets"]["available"][0]["title"], "Title t1");
+        assert_eq!(listed["targets"]["current"], Value::Null);
+
+        // A redacted viewer gets the ids alone: titles and urls are live page state.
+        let (mut redacted, redacted_server) =
+            viewer_client(registry, Viewer::default(), FrameParams::default()).await;
+        assert!(next_json(&mut redacted).await["hello"]["redacted"]
+            .as_bool()
+            .unwrap());
+        redacted
+            .send(UpstreamMessage::Text(
+                json!({ "list_targets": true }).to_string(),
+            ))
+            .await
+            .expect("the redacted viewer asks for the list");
+        let listed = next_json(&mut redacted).await;
+        assert_eq!(listed["targets"]["available"][0]["id"], "t1");
+        assert!(listed["targets"]["available"][0].get("title").is_none());
+        assert!(listed["targets"]["available"][0].get("url").is_none());
+        drop(client);
+        drop(redacted);
+        viewer_server.abort();
+        redacted_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
+    async fn target_not_in_the_device_list_is_refused_and_never_dialed() {
+        // The mock device lists only t1.
+        let (port, witness, device_server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let (mut client, viewer_server) = viewer_client(
+            registry.clone(),
+            Viewer::default(),
+            FrameParams {
+                target: Some("t2".to_owned()),
+                ..FrameParams::default()
+            },
+        )
+        .await;
+        // No hello: the refusal comes before a subscription exists.
+        assert_eq!(
+            next_json(&mut client).await,
+            json!({ "error": "target_not_allowed" })
+        );
+        assert_eq!(witness.connections.load(Ordering::SeqCst), 0);
+        assert_eq!(registry.counts(), FeedCounts::default());
+        drop(client);
+        viewer_server.abort();
+        device_server.abort();
+    }
+
+    #[test]
+    fn http_base_is_derived_from_the_configured_upstream_only() {
+        assert_eq!(
+            http_base("ws://127.0.0.1:7738/ops/frames?target=cdp-1")
+                .unwrap()
+                .to_string(),
+            "http://127.0.0.1:7738/api/panel/browser"
+        );
+        assert_eq!(
+            http_base("wss://device.test/ops/frames")
+                .unwrap()
+                .to_string(),
+            "https://device.test/api/panel/browser"
+        );
+        assert_eq!(http_base("http://127.0.0.1:1/ops/frames"), None);
+        assert_eq!(http_base("not a url"), None);
     }
 }
