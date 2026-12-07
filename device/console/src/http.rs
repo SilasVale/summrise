@@ -5683,18 +5683,74 @@ fn resolve_aggregate_device(
     }
 }
 
-/// Remove `params.arguments.device` from a `tools/call`, returning it when it is a non-empty string.
-fn take_aggregate_device(request: &mut Value) -> Result<String, ()> {
+/// What an aggregate `tools/call` carried as `params.arguments.device`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AggregateDeviceArgument {
+    /// A non-empty string, used exactly as sent.
+    Named(String),
+    /// No device argument at all: the call may default to the only device in scope.
+    Absent,
+    /// Present but not a non-empty string: refused as it always was.
+    Invalid,
+}
+
+/// Remove `params.arguments.device` from a `tools/call`, saying what was there.
+fn take_aggregate_device(request: &mut Value) -> AggregateDeviceArgument {
     let Some(arguments) = request
         .get_mut("params")
         .and_then(|params| params.get_mut("arguments"))
-        .and_then(Value::as_object_mut)
     else {
-        return Err(());
+        return AggregateDeviceArgument::Absent;
+    };
+    if arguments.is_null() {
+        return AggregateDeviceArgument::Absent;
+    }
+    let Some(arguments) = arguments.as_object_mut() else {
+        return AggregateDeviceArgument::Invalid;
     };
     match arguments.remove("device") {
-        Some(Value::String(device)) if !device.is_empty() => Ok(device),
-        _ => Err(()),
+        None => AggregateDeviceArgument::Absent,
+        Some(Value::String(device)) if !device.is_empty() => AggregateDeviceArgument::Named(device),
+        _ => AggregateDeviceArgument::Invalid,
+    }
+}
+
+/// Decide the device for a `tools/call` that omitted `params.arguments.device`.
+///
+/// One device in scope is the default; none or several refuse with a sentence naming the
+/// candidates (bounded), because the caller has to pick and the console will not guess.
+fn default_aggregate_device(devices: &[DeviceRef]) -> Result<String, String> {
+    match devices {
+        [only] => Ok(only.id.clone()),
+        [] => Err(
+            "invalid params: tools/call omitted params.arguments.device, and no device is \
+             registered in this token's scope; connect or register a device, or pass \
+             params.arguments.device"
+                .to_owned(),
+        ),
+        several => Err(format!(
+            "invalid params: tools/call omitted params.arguments.device, and this token reaches \
+             {} devices: {}; pass the device id or a unique device name",
+            several.len(),
+            crate::mcp::device_list_bounded(several),
+        )),
+    }
+}
+
+/// The device a `tools/call` acts on: the argument when given, else the only device in scope.
+///
+/// An explicit value is returned untouched, so its later resolution and refusals are exactly what
+/// they were; only an omitted one can be filled in.
+fn aggregate_call_device(
+    taken: AggregateDeviceArgument,
+    devices: &[DeviceRef],
+) -> Result<String, String> {
+    match taken {
+        AggregateDeviceArgument::Named(device) => Ok(device),
+        AggregateDeviceArgument::Absent => default_aggregate_device(devices),
+        AggregateDeviceArgument::Invalid => {
+            Err("invalid params: tools/call requires params.arguments.device".to_owned())
+        }
     }
 }
 
@@ -5888,9 +5944,11 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
             }
         }
         "tools/call" => {
-            let requested = match take_aggregate_device(&mut request) {
+            let taken = take_aggregate_device(&mut request);
+            let devices = aggregate_devices(&app, &allowed);
+            let requested = match aggregate_call_device(taken, &devices) {
                 Ok(device) => device,
-                Err(()) => {
+                Err(message) => {
                     app.record_facts(AuditFacts {
                         kind: "denied",
                         device_id: None,
@@ -5904,16 +5962,9 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                         machine_seq: None,
                     })
                     .await;
-                    return jsonrpc_error(
-                        StatusCode::BAD_REQUEST,
-                        id,
-                        -32602,
-                        "invalid params: tools/call requires params.arguments.device",
-                        None,
-                    );
+                    return jsonrpc_error(StatusCode::BAD_REQUEST, id, -32602, &message, None);
                 }
             };
-            let devices = aggregate_devices(&app, &allowed);
             let fleet = fleet_devices(&app);
             let resolution = resolve_aggregate_device(&allowed, &devices, &fleet, &requested);
             match &resolution {
@@ -8757,18 +8808,71 @@ mod tests {
     fn the_aggregate_strips_the_device_before_forwarding() {
         let mut request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "files.read", "arguments": {"path": "C:\\x", "device": "a"}}});
-        assert_eq!(take_aggregate_device(&mut request), Ok("a".to_owned()));
+        assert_eq!(
+            take_aggregate_device(&mut request),
+            AggregateDeviceArgument::Named("a".to_owned())
+        );
         assert!(request["params"]["arguments"].get("device").is_none());
         assert_eq!(request["params"]["arguments"]["path"], json!("C:\\x"));
     }
 
     #[test]
-    fn a_missing_or_empty_device_is_refused_before_forwarding() {
-        for arguments in [json!({}), json!({"device": ""}), json!({"device": 7})] {
+    fn a_malformed_device_is_refused_and_an_absent_one_is_told_apart() {
+        let mut request = json!({"method": "tools/call", "params": {"name": "x"}});
+        assert_eq!(
+            take_aggregate_device(&mut request),
+            AggregateDeviceArgument::Absent
+        );
+        let mut request = json!({"method": "tools/call", "params": {"name": "x", "arguments": {}}});
+        assert_eq!(
+            take_aggregate_device(&mut request),
+            AggregateDeviceArgument::Absent
+        );
+        for arguments in [json!({"device": ""}), json!({"device": 7})] {
             let mut request =
                 json!({"method": "tools/call", "params": {"name": "x", "arguments": arguments}});
-            assert_eq!(take_aggregate_device(&mut request), Err(()));
+            assert_eq!(
+                take_aggregate_device(&mut request),
+                AggregateDeviceArgument::Invalid
+            );
         }
+    }
+
+    #[test]
+    fn an_omitted_device_defaults_only_when_one_is_in_scope() {
+        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
+        assert_eq!(
+            aggregate_call_device(AggregateDeviceArgument::Absent, &fleet[..1]),
+            Ok("a".to_owned())
+        );
+        let none = aggregate_call_device(AggregateDeviceArgument::Absent, &[])
+            .expect_err("no device is not a default");
+        assert!(none.contains("no device"), "{none}");
+        assert!(none.contains("params.arguments.device"), "{none}");
+        let several = aggregate_call_device(AggregateDeviceArgument::Absent, &fleet)
+            .expect_err("several devices are not a default");
+        assert!(several.contains("a (ALPHA)"), "{several}");
+        assert!(several.contains("b (BETA)"), "{several}");
+        assert!(several.contains("2 devices"), "{several}");
+        // An explicit value is used exactly as sent, known or not: the existing resolution owns
+        // the rest of the story.
+        assert_eq!(
+            aggregate_call_device(AggregateDeviceArgument::Named("b".to_owned()), &fleet),
+            Ok("b".to_owned())
+        );
+        assert_eq!(
+            aggregate_call_device(AggregateDeviceArgument::Named("nope".to_owned()), &fleet),
+            Ok("nope".to_owned())
+        );
+        assert_eq!(
+            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "nope"),
+            DeviceResolution::Unknown
+        );
+        // A malformed argument is still the old refusal even when a default exists.
+        assert_eq!(
+            aggregate_call_device(AggregateDeviceArgument::Invalid, &fleet[..1]),
+            Err("invalid params: tools/call requires params.arguments.device".to_owned())
+        );
     }
 
     #[test]
