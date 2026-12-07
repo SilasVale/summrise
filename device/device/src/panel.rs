@@ -49,6 +49,8 @@ pub(crate) const COMPONENTS: &str = r##"  body.app { flex-direction: column; }
   dt { color: var(--muted); font-size: var(--fs-base); }
   dd { margin: 0; overflow-wrap: anywhere; font-size: var(--fs-base); }
   .mono, code { font-family: var(--font-mono); font-size: var(--fs-base); }
+  /* Text for assistive tech only: a 1 px clipped box that takes no layout. */
+  .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap; border:0; }
   /* One button system: every control shares the same box, and its tone comes from a single
      modifier — primary (one per view), secondary (neutral), danger (destructive) or toggle. */
   .button, header button, #copy-local, #term-pty, #term-serial, #term-close,
@@ -732,6 +734,10 @@ pub(crate) const FINAL_P1: &str = r##"
 }
 .final-btn:hover { box-shadow:0 4px 14px rgba(17,17,26,.12); }
 .final-btn.secondary:hover { background:var(--accent-soft); }
+/* P8: the update check is a real request; the busy state is visible and the control cannot
+   start a second one. Keep the disabled paint explicit (not opacity) so the text keeps its
+   measured contrast. */
+#update-now[disabled] { background:var(--disabled-bg); color:var(--disabled-fg); border-color:var(--line); cursor:progress; }
 /* A disabled control's reason is for assistive tech only: no layout, no second visual cue. */
 .p2-reason { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 /* One New terminal action at a time: the empty canvas owns it until a session attaches. */
@@ -1679,6 +1685,7 @@ fn terminal_panel(facts: &PanelFacts) -> Markup {
                                     data-session=(session.id)
                                 {
                                     span class="dot" aria-hidden="true" {}
+                                    span class="sr-only" { (if session.alive { "live" } else { "ended" }) ", " }
                                     (session.kind) " " (session.id) " · " (session.holder)
                                 }
                             }
@@ -1864,6 +1871,7 @@ fn machine_details(facts: &PanelFacts, outcome: Option<&EnrollOutcome>) -> Marku
                             input type="hidden" name="panel_token" value=(facts.panel_token);
                             button id="update-now" type="submit" { "Check for updates now" }
                         }
+                        p id="update-status" class="hint" role="status" hidden {}
                         p class="hint" {
                             "The device checks its configured update source on its own. A release is applied only after the signature, digest, channel and revocation checks pass."
                         }
@@ -2459,6 +2467,33 @@ mod tests {
         assert!(opening_tag(&html, "terminal-pane").contains("data-session=\"session-1\""));
     }
 
+    /// P7: the rail's dot is colour only; the live/ended state it encodes is also text, so the
+    /// state is not conveyed by colour alone (WCAG 1.4.1).
+    #[test]
+    fn workspace_session_rail_states_live_or_ended_in_text() {
+        let live = page(&facts(), None, "test-boot").into_string();
+        let link = live
+            .split("term-session-link rail-item")
+            .nth(1)
+            .expect("the live session rail link");
+        assert!(
+            link.contains(r#"<span class="sr-only">live, </span>"#),
+            "a live session states its state: {link}"
+        );
+
+        let mut facts = facts();
+        facts.sessions[0].alive = false;
+        let ended = page(&facts, None, "test-boot").into_string();
+        let link = ended
+            .split("term-session-link rail-item")
+            .nth(1)
+            .expect("the ended session rail link");
+        assert!(
+            link.contains(r#"<span class="sr-only">ended, </span>"#),
+            "an ended session states its state: {link}"
+        );
+    }
+
     #[test]
     fn workspace_render_unknown_explicit_selection_is_not_replaced() {
         let html = page(&facts(), Some("session-missing"), "test-boot").into_string();
@@ -2474,6 +2509,7 @@ mod tests {
             "action=\"/panel/enroll\"",
             "action=\"/api/panel/update\"",
             "id=\"update-now\"",
+            "id=\"update-status\"",
             "id=\"local-config\"",
             "id=\"copy-local\"",
             ">Diagnostics<",
@@ -2488,6 +2524,42 @@ mod tests {
         assert!(serial.contains("id=\"term-port\""));
         assert!(serial.contains("id=\"term-baud\""));
         assert!(serial.contains("id=\"term-serial\""));
+    }
+
+    /// P8: the update check is a real request; it disables its control while in flight and says
+    /// what is happening, so a double submit cannot start two checks.
+    #[test]
+    fn the_update_check_has_a_busy_state_and_cannot_double_submit() {
+        let js = include_str!("../assets/panel-workspace.js");
+        for snippet in [
+            "form[action='/api/panel/update']",
+            "updateButton.disabled = true",
+            "updateButton.setAttribute(\"aria-busy\", \"true\")",
+            "updateButton.textContent = \"Checking for updates…\"",
+            "window.addEventListener(\"pageshow\"",
+        ] {
+            assert!(js.contains(snippet), "the update busy state needs {snippet}");
+        }
+    }
+
+    /// J5-A3: a failing poll retries a bounded number of times, then says the feed is stale
+    /// instead of rescheduling itself forever (a rotated token would poll a 403 every second).
+    #[test]
+    fn the_workspace_poll_retry_is_bounded_and_says_when_it_is_stale() {
+        let js = include_str!("../assets/panel-workspace.js");
+        assert!(
+            js.contains("const WORKSPACE_RETRY_LIMIT = 3"),
+            "the retry is bounded: {js}"
+        );
+        assert!(js.contains("workspaceFailures += 1"), "failures are counted");
+        assert!(
+            js.contains("workspaceFailures < WORKSPACE_RETRY_LIMIT"),
+            "the loop stops rescheduling at the limit"
+        );
+        assert!(
+            js.contains("Live updates stale. Reload to retry."),
+            "the stopped loop says how to retry"
+        );
     }
 
     #[test]
