@@ -193,12 +193,12 @@ configurations that cannot.
 ## One endpoint for several devices
 
 `POST https://<console>/mcp/all` is the aggregate transport: one MCP server whose tools take a
-required `device` argument. Its bearer is an **aggregate token** (`srm_…`) whose scope is a list of
+`device` argument. Its bearer is an **aggregate token** (`srm_…`) whose scope is a list of
 devices. `initialize` answers from the token's device list; `tools/list` is answered by the first
-allowed device that is online and every tool's schema gains the required `device` property; a
-`tools/call` resolves `device` — an id, or a name unique among the token's devices — strips it, and
-signs an ordinary sixty-second grant for that device. The device sees exactly the grant `/mcp/<id>`
-sends; the token never reaches it.
+allowed device that is online and every tool's schema gains the `device` property (optional when
+the token reaches exactly one machine); a `tools/call` resolves `device` — an id, or a name unique
+among the token's devices — strips it, and signs an ordinary sixty-second grant for that device.
+The device sees exactly the grant `/mcp/<id>` sends; the token never reaches it.
 
 Create one with the operator session from the previous section:
 
@@ -226,6 +226,120 @@ refused on `/mcp/all`; an aggregate token is refused on `/mcp/<device-id>`. In *
 enrolled now; choose **this machine** for a one-device token. The account menu's **Tokens** opens
 the same controls. The API operations are `POST /tokens` with `device_ids`, `GET /tokens` and
 `DELETE /tokens/<id>`. Grants remain limited to one device.
+
+### Omitting the device argument
+
+When the token reaches exactly one registered machine, `device` is optional: the `tools/list`
+schema leaves it out of `required` (its description says it defaults to the only device in scope),
+and the `initialize` instructions say the same. A `tools/call` that omits it is sent to that
+machine, and the argument is never forwarded to the device:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call",
+ "params":{"name":"host.facts","arguments":{}}}
+```
+
+With no registered machine in scope the call is refused, HTTP 400 and JSON-RPC `-32602`:
+
+```
+invalid params: tools/call omitted params.arguments.device, and no device is registered in
+this token's scope; connect or register a device, or pass params.arguments.device
+```
+
+With several it is refused the same way, naming the candidates as `id (name)`, capped at ten with
+`and N more`:
+
+```
+invalid params: tools/call omitted params.arguments.device, and this token reaches 2 devices:
+<id> (ALPHA), <id> (BETA); pass the device id or a unique device name
+```
+
+An explicit `device` is unchanged: a known id or unique name resolves; an unknown one is 404
+`-32602`; one outside the token or an ambiguous name is 403 `-32001`; `""` or a non-string is 400
+`-32602` `invalid params: tools/call requires params.arguments.device`.
+
+### Stable tool aliases
+
+On `/mcp/all`, `tools/list` advertises a flattened alias beside every dotted tool name whose alias
+does not collide with a real name: `runs.exec` stays, and `runs_exec` is added with the description
+``Stable alias of `runs.exec`: the same tool and arguments.`` followed by the original text. A
+harness registers the alias verbatim, so the model can call the name an error sentence uses.
+
+A `tools/call` naming the alias works too: the console rewrites `runs_exec` to `runs.exec` only
+when the credential does not permit the presented name itself and exactly one permitted tool
+flattens to it. An exact (or wildcard) permission always wins, so a real tool that happens to look
+flattened is never redirected; an alias that matches two permitted tools is left alone and refused
+by the ordinary permission check. The device also accepts the flattened alias on every door,
+resolving it only when exactly one registry tool matches; the audit and journal keep the real tool
+name. The per-device `/mcp/<device-id>` list is unchanged: no aliases are added there.
+
+### Trimming the tool list
+
+`tools/list` accepts an optional capability filter in its params:
+
+- `capability` — one group name (non-empty string)
+- `capabilities` — several group names (array of non-empty strings)
+
+They are one union, in first-seen order, duplicates dropped. A tool's group is the segment before
+its first dot: `memory.append` is `memory`, a plugin's `kiln.compile` is `kiln`. The filter is
+removed before the request is forwarded, and it trims the device's answer before the grant
+allow-list filter, so "unknown group" means the device does not advertise it, not that the token
+cannot see it. No filter (or an empty `capabilities` array) is the whole surface, exactly as
+before:
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"capability":"memory"}}
+```
+```json
+{"jsonrpc":"2.0","id":6,"method":"tools/list","params":{"capabilities":["memory","txn"]}}
+```
+
+A group no tool names is a `-32602` error that lists the advertised groups, so a client can plan
+its next request without a second full list:
+
+```
+invalid params: unknown capability `browser`; this endpoint advertises: file, host, memory, ...
+```
+
+A malformed filter is refused rather than silently returning everything: ``invalid params:
+`capability` must be a non-empty string``, ``invalid params: `capabilities` must be an array of
+capability names``, or ``invalid params: `capabilities` must be an array of non-empty strings``.
+The filter is read only from a `tools/list`; a `tools/call` argument of the same name is the
+tool's own and is untouched.
+
+## Runs and transactions from a client
+
+### A bare runs.exec
+
+A client credential cannot begin a device-scope transaction, and a session-less machine call
+without one is refused `session_required`. For a `runs.exec` with neither `session` nor `txn` (an
+empty `txn` counts as absent), when the credential permits `terminal.create`, the console opens a
+PTY session and a session-bound transaction under the caller's own grant, tags the call with the
+transaction, and ends it after the answer: commit on success; abort and close the session when the
+run failed or the exchange timed out. The run's answer keeps its facts and gains the ids beside
+them, in both the text JSON and `structuredContent`:
+
+```
+"txn": "<txn id>", "session": "<session id>", "auto": true
+```
+
+An explicit `txn` or `session` is forwarded exactly as before, with no session created. A grant
+that cannot reach `terminal.create` is unchanged too: the call is forwarded untagged and the
+device's own gate answers. If the caller already holds a working transaction, `txn.begin` is
+refused `txn_already_open`: the console returns that refusal as HTTP 502
+`transaction_unavailable`, closes the session it opened, and does not abort the caller's record.
+
+### When a transaction has ended
+
+A refusal saying `txn_ended` carries a machine-readable next step beside its sentence, on every
+forwarded path. A JSON-RPC error gets it under `error.data.next`; a tool-level `isError` answer
+under `result.structuredContent.next`. Existing fields are kept, an existing `next` is not
+overwritten, and any other answer is byte-identical:
+
+```json
+{"action":"begin_txn","tool":"txn.begin","reason":"txn_ended",
+ "hint":"the transaction this call rode has ended; begin a new one with txn.begin, then retry the call"}
+```
 
 ## Older devices
 
@@ -312,7 +426,8 @@ A loopback or tunnel deployment without Access needs no dashboard step.
 - A per-device endpoint reaches one device; `/mcp/all` reaches the aggregate token's device list.
 - No SSE: a `GET` on the path is `405`, and the official client tolerates that.
 - `tools/list` is answered by the device, so an offline device cannot list its tools. A plugin's
-  tools are in that list only while it is `running`.
+  tools are in that list only while it is `running`. The optional capability filter and the stable
+  aliases are answered by the console around that answer.
 - A plugin call is one at a time per plugin and times out after 120 s with `PLUGIN_TIMEOUT`; the
   device stays healthy and the plugin is not killed for a slow call.
 - The body cap is 8 MiB (the device's own `/mcp` cap); files are base64 and capped at 1 MiB.
