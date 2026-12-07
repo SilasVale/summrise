@@ -11,11 +11,14 @@
 #
 #   --worktree PATH  the branch's worktree (default: the current directory)
 #   --push           push the refreshed branch with --force-with-lease after the gate passes
-#   --dry-run        print the plan and change nothing (no fetch, no merge, no build)
+#   --dry-run        print the plan and change nothing (no fetch, no merge, no build; a dirty
+#                    worktree is reported, not refused)
 #
-# It refuses a dirty worktree, a detached HEAD, the main branch, or any merge conflict beyond
-# dist/index.html (that merge is aborted and the worktree restored). The page is never
-# hand-edited: a dist conflict is resolved by rebuilding it from the merged sources.
+# It refuses a dirty worktree (real runs only), a detached HEAD, the main branch, or any merge
+# conflict beyond dist/index.html (that merge is aborted and the worktree restored). The page is
+# never hand-edited: a dist conflict is resolved by rebuilding it from the merged sources. One
+# build is enough: the post-merge rebuild is skipped after that, and the final --check build is
+# skipped when the committed page already equals the build output (compared by blob hash).
 set -euo pipefail
 
 DIST="device/console/web/dist/index.html"
@@ -30,7 +33,8 @@ Usage: scripts/refresh-console-dist.sh [--worktree PATH] [--push] [--dry-run]
 
   --worktree PATH  the branch's worktree (default: the current directory)
   --push           push the refreshed branch with --force-with-lease after the gate passes
-  --dry-run        print the plan and change nothing (no fetch, no merge, no build)
+  --dry-run        print the plan and change nothing (no fetch, no merge, no build; a dirty
+                   worktree is reported, not refused)
 EOF
 }
 
@@ -49,6 +53,13 @@ done
 say() { echo "refresh-console-dist: $*"; }
 die() { echo "refresh-console-dist: $*" >&2; exit 2; }
 
+# One build per run: BUILT remembers that the page was already rebuilt from the merged tree.
+BUILT=0
+build_page() {
+    "$WT/scripts/build-web.sh"
+    BUILT=1
+}
+
 # The target must be the root of a worktree, not a subdirectory of one.
 [ -d "$WT" ] || die "not a directory: $WT"
 WT="$(cd "$WT" && pwd -P)"
@@ -61,8 +72,12 @@ case "$BRANCH" in
     main|master) die "refusing to refresh $BRANCH: this tool is for PR branches" ;;
 esac
 
+# A dry run only reads: it reports a dirty worktree instead of refusing it.
 dirty="$(git status --porcelain)"
-[ -z "$dirty" ] || { printf '%s\n' "$dirty" >&2; die "dirty worktree: commit or stash first"; }
+if [ -n "$dirty" ] && [ "$DRY_RUN" = 0 ]; then
+    printf '%s\n' "$dirty" >&2
+    die "dirty worktree: commit or stash first"
+fi
 
 # On this network the direct GitHub route sometimes stalls; the local relay is the fallback.
 # Retry through it on a TLS error, a timeout, or a connection failure.
@@ -119,16 +134,22 @@ if [ "$DRY_RUN" = 1 ]; then
     say "DRY RUN - nothing is changed"
     printf '  worktree:    %s\n' "$WT"
     printf '  branch:      %s\n' "$BRANCH"
+    if [ -n "$dirty" ]; then
+        printf '  dirty:       yes - a real run would refuse; the dry run only reports it:\n'
+        printf '%s\n' "$dirty" | sed 's/^/               /'
+    else
+        printf '  dirty:       no\n'
+    fi
     printf '  main:        %s (not fetched in a dry run)\n' "$(main_state)"
     printf '  node_modules: %s\n' "$NODE_PLAN"
     printf '  plan:\n'
     printf '    git fetch origin main\n'
     printf '    git merge --no-edit origin/main\n'
     printf '    # a dist-only conflict: rebuild %s and commit the merge\n' "$DIST"
-    printf '    %s/scripts/build-web.sh\n' "$WT"
-    printf '    git add %s && git commit -m "chore(console-web): rebuild dist on main"\n' "$DIST"
-    printf '    %s/scripts/build-web.sh --check\n' "$WT"
+    printf '    # (no second rebuild after the merge; no dist conflict: one rebuild + commit if changed)\n'
+    printf '    %s/scripts/build-web.sh --check   # skipped if the committed page equals the build output\n' "$WT"
     if [ "$PUSH" = 1 ]; then
+        printf '    git fetch origin %s   # the lease is compared with the real remote tip\n' "$BRANCH"
         printf '    git push --force-with-lease origin HEAD:%s\n' "$BRANCH"
     else
         printf '    (no push: pass --push to update origin/%s)\n' "$BRANCH"
@@ -163,7 +184,7 @@ if ! git merge --no-edit origin/main; then
         exit 3
     fi
     say "dist-only conflict: resolving by rebuilding the page"
-    if ! "$WT/scripts/build-web.sh"; then
+    if ! build_page; then
         say "rebuild failed; trying to abort the merge" >&2
         git merge --abort 2>/dev/null || say "merge left in progress: resolve or run git merge --abort" >&2
         exit 4
@@ -172,17 +193,34 @@ if ! git merge --no-edit origin/main; then
     git commit --no-edit
 fi
 
-say "rebuilding $DIST"
-"$WT/scripts/build-web.sh"
-git add "$DIST"
-if ! git diff --cached --quiet; then
-    git commit -m "chore(console-web): rebuild dist on main"
+if [ "$BUILT" = 1 ]; then
+    say "skipping the post-merge rebuild: the dist-only conflict was already rebuilt from the merged sources"
+else
+    say "rebuilding $DIST"
+    build_page
+    git add "$DIST"
+    if ! git diff --cached --quiet; then
+        git commit -m "chore(console-web): rebuild dist on main"
+    fi
 fi
 
 say "verifying the committed page is fresh"
-"$WT/scripts/build-web.sh" --check
+built_hash="$(git hash-object "$DIST")"
+head_hash="$(git rev-parse "HEAD:$DIST")"
+if [ "$built_hash" = "$head_hash" ]; then
+    say "committed page is the build output (blob $(git rev-parse --short "$head_hash")); skipping the redundant --check build"
+else
+    "$WT/scripts/build-web.sh" --check
+fi
 
 if [ "$PUSH" = 1 ]; then
+    # --force-with-lease compares against the remote-tracking ref; fetching only main leaves
+    # origin/<branch> stale, so the lease can refuse a push that would have been safe. Fetch the
+    # branch itself so the lease is compared with the real remote tip.
+    say "fetching origin/$BRANCH for an accurate --force-with-lease"
+    if ! net_git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
+        say "warning: could not fetch origin/$BRANCH (new branch or network); the lease will use the existing tracking ref" >&2
+    fi
     say "pushing $BRANCH (--force-with-lease)"
     net_git push --force-with-lease origin "HEAD:$BRANCH" || die "push failed"
 fi

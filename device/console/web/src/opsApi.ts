@@ -54,6 +54,21 @@ export interface OpsTakeoverResponse {
   device_ack: string;
 }
 
+/** The frame facts `/ops/health` reports from the console's startup configuration. */
+export interface OpsHealthFrames {
+  /** Whether a frame upstream is configured at all. */
+  configured?: boolean;
+  /** The CDP target the configured upstream names; null when it names none. */
+  target?: string | null;
+}
+
+export interface OpsHealthResponse {
+  mode?: string;
+  state?: string;
+  frames?: OpsHealthFrames;
+  [key: string]: unknown;
+}
+
 async function call<T>(path: string, capability: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("x-summrise-ops-capability", capability);
@@ -83,6 +98,26 @@ export function readOpsQuery(params: OpsQueryParams = {}): Promise<OpsQueryRespo
   }
   const suffix = query.toString();
   return call<OpsQueryResponse>(`/ops/query${suffix ? `?${suffix}` : ""}`, READ_CAPABILITY);
+}
+
+/**
+ * `GET /ops/health` — the diagnostic shape. It answers at every mode and needs no capability
+ * header. It is read-only: nothing here can set the target or the mode.
+ */
+export async function readOpsHealth(): Promise<OpsHealthResponse> {
+  const response = await fetch("/ops/health");
+  const text = await response.text();
+  let body: OpsHealthResponse | null = null;
+  try {
+    body = text ? JSON.parse(text) as OpsHealthResponse : null;
+  } catch {
+    throw new OpsHttpError(response.status, "no_answer");
+  }
+  if (!response.ok) {
+    throw new OpsHttpError(response.status,
+      (body as { error?: string } | null)?.error ?? response.statusText);
+  }
+  return body ?? {};
 }
 
 /**

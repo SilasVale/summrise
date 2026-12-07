@@ -1,10 +1,28 @@
 // O1-L3 RED: the live surface mounts on `local`, stays absent on the off class, and shows no frame
 // until a real stream delivers one.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { clearOpsStream, setOpsStream } from "./opsFlag";
 import { OpsWorkspace } from "./OpsWorkspace";
 import type { OpsTakeoverRequest } from "./opsTypes";
+
+class FakeSocket {
+  static instances: FakeSocket[] = [];
+  url: string;
+  protocols: string | string[];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  closed = false;
+
+  constructor(url: string, protocols?: string | string[]) {
+    this.url = url;
+    this.protocols = protocols as string | string[];
+    FakeSocket.instances.push(this);
+  }
+  close(): void { this.closed = true; }
+  emit(value: unknown): void { this.onmessage?.({ data: JSON.stringify(value) }); }
+}
 
 const answer = {
   receipt: {
@@ -15,7 +33,11 @@ const answer = {
   viewer: "op", lease_ms: 30_000, ownership: "requested", device_ack: "pending"
 };
 
-afterEach(() => clearOpsStream());
+afterEach(() => {
+  clearOpsStream();
+  vi.unstubAllGlobals();
+  FakeSocket.instances = [];
+});
 
 describe("flag-gated live ops workspace", () => {
   it("mounts the viewport and the confirm takeover on local", () => {
@@ -46,6 +68,35 @@ describe("flag-gated live ops workspace", () => {
     expect(viewport.getAttribute("data-viewport-state")).not.toBe("live");
     expect(container.querySelector("img")).toBeNull();
     expect(viewport.textContent).toContain("not wired");
+  });
+
+  it("opens the configured frame target and paints only a real jpeg frame", () => {
+    setOpsStream("local");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: vi.fn(() => "blob:real-jpeg"),
+      revokeObjectURL: vi.fn()
+    });
+    const { container } = render(<OpsWorkspace machine="m" wired frameTarget="cdp-1" />);
+
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(FakeSocket.instances[0].url).toContain("target=cdp-1&mode=live&codec=h264");
+    const viewport = container.querySelector("[data-viewport-state]") as HTMLElement;
+    expect(viewport.getAttribute("data-viewport-state")).toBe("connecting");
+    expect(container.querySelector("img")).toBeNull();
+
+    act(() => FakeSocket.instances[0].emit({
+      frame: {
+        frame_id: "dev:1:9", ts: 1_700_000_000_000, seq: 9, gen: 9,
+        w: 640, h: 360, codec: "jpeg", bytes: 3, data: "YWJj"
+      },
+      transport: "ws-jpeg"
+    }));
+
+    const painted = container.querySelector("img") as HTMLImageElement;
+    expect(viewport.getAttribute("data-viewport-state")).toBe("live");
+    expect(painted.getAttribute("src")).toBe("blob:real-jpeg");
   });
 
   it("shows only a real receipt from the injected API after two deliberate steps", async () => {
