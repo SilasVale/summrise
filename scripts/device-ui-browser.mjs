@@ -1935,7 +1935,7 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
 
       // Hold only this new document's actual initial list, while New creates its own view.
       const bootstrapOwned = []; const bootstrapDisposers = [];
-      let heldBootstrap = null; let bootstrapRequestId = null; let bootstrapNetworkId = null;
+      let heldBootstrap = null; let bootstrapRequestId = null; let bootstrapNetworkId = null; let bootstrapError = null;
       let bootstrapFinished = false; let bootstrapReleased = false; let attachA = null; let attachB = null;
       let bReceived = ''; let bCursor = null; let bMarkerWrite = false; let aWrite = false; let aReadAfterRelease = false;
       const bReadCursors = [];
@@ -1974,16 +1974,18 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
       };
       try {
         attachA = await newPty(cdp, network); bootstrapOwned.push(attachA);
-        bootstrapDisposers.push(cdp.on('Network.requestWillBeSent', event => {
-          if (!bootstrapNetworkId && event.request.method === 'GET' && new URL(event.request.url).pathname === '/api/terminal') bootstrapNetworkId = event.requestId;
-        }));
         bootstrapDisposers.push(cdp.on('Network.loadingFinished', event => {
           if (event.requestId === bootstrapNetworkId) bootstrapFinished = true;
         }));
         network.handler = async event => {
           const url = new URL(event.request.url);
-          if (!bootstrapRequestId && event.request.method === 'GET' && url.pathname === '/api/terminal') {
+          // Claim only a list request born in the document this interaction just navigated to.
+          // A poll already in flight from the previous document would otherwise be held and
+          // answered with a list that cannot contain this interaction's owned terminal.
+          const birth = network.births.get(event.networkId);
+          if (!bootstrapRequestId && event.request.method === 'GET' && url.pathname === '/api/terminal' && (!birth || birth.epoch === cdp.pageEpoch)) {
             bootstrapRequestId = event.requestId;
+            bootstrapNetworkId = event.networkId || event.requestId;
             await cdp.send('Fetch.continueRequest', { requestId: event.requestId, interceptResponse: true }, 'bootstrap-list-request');
             return true;
           }
@@ -1998,13 +2000,22 @@ async function liveInteractions({ cdp, baseUrl, manifest, record, network, runDi
         };
         network.responseHandler = async event => {
           if (event.requestId !== bootstrapRequestId) return false;
-          requireThat(event.responseStatusCode === 200, 'actual initial terminal list was refused');
+          // An assertion thrown inside a CDP event handler cannot name itself: it surfaces as an
+          // opaque Fetch.requestPaused event error and the interaction only reports its 10 s
+          // timeout. Record the reason and let the wait below report it.
+          if (event.responseStatusCode !== 200) { bootstrapError = 'actual initial terminal list was refused (' + event.responseStatusCode + ')'; return false; }
           const answer = await responseJson(cdp, event);
-          requireThat(Array.isArray(answer.sessions) && answer.sessions[0]?.id === attachA, 'initial real list did not select the exact owned terminal');
+          if (!(Array.isArray(answer.sessions) && answer.sessions[0]?.id === attachA)) {
+            bootstrapError = 'initial real list did not select the exact owned terminal (first=' + answer.sessions?.[0]?.id + ' owned=' + attachA + ')';
+            return false;
+          }
           heldBootstrap = event; return true;
         };
         await navigate(cdp, baseUrl + '/panel?view=live');
-        await waitForFact(() => !!heldBootstrap && !!bootstrapNetworkId, 'owned initial real terminal list response was not held');
+        await waitForFact(() => {
+          if (bootstrapError) throw new Error(bootstrapError);
+          return !!heldBootstrap;
+        }, 'owned initial real terminal list response was not held');
         attachB = await newPty(cdp, network); bootstrapOwned.push(attachB);
         requireThat(attachB !== attachA && !bootstrapReleased && !!heldBootstrap, 'New did not become live before the initial list was released');
         network.responseObservers.add(observeB);
