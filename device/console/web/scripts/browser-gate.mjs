@@ -2563,7 +2563,10 @@ try {
   if (skeleton === null) {
     throw new Error(`a read held ${HELD_MS} ms drew no skeleton — the loading state is not rendered`);
   }
-  const LOADING = { rows: 3, rowRadius: 10, rowPad: 12, gap: 8, barRadius: 6 };
+  // The atoms follow the S5 tokens the skeleton renders through: the row is `--radius-sm`
+  // (`--s5-r-nav` = 12px) and the shimmer bar is `--radius-xs` (`--s5-r-control` = 10px). The old
+  // 10/6 pair was the A3 palette's; the S5 promotion (773d07af) changed the rendered values.
+  const LOADING = { rows: 3, rowRadius: 12, rowPad: 12, gap: 8, barRadius: 10 };
   for (const [key, want] of Object.entries(LOADING)) {
     if (skeleton[key] !== want) {
       throw new Error(`the rendered skeleton's ${key} is ${skeleton[key]}, the atom says ${want}`);
