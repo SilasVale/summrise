@@ -13,6 +13,10 @@ use serde_json::Value;
 
 pub use summrise_core::grant::GrantEnvelope;
 
+pub mod service;
+
+pub use service::{ServiceName, ServiceNameError, MAX_SERVICE_NAME_LEN};
+
 /// The frame a remote transport carries from a console to a device.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {
