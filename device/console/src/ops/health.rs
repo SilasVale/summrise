@@ -10,15 +10,19 @@ use super::super::AppState;
 use super::frames::FeedRegistry;
 use super::{OpsBuffer, OpsMode, OPS_SUBSCRIBER_CAPACITY};
 
-/// The `frames` object: whether a frame upstream is configured and the target it names.
+/// The `frames` object: whether a frame upstream is configured, the target it names, and how many
+/// feeds/viewers are live. Never a live target id beyond the configured one.
 ///
 /// It is read from startup configuration only; a request can neither set nor read it back through
 /// any other route. `target` is `null` when the upstream names none, which is the configuration
 /// trap the device refuses rather than a target this console could invent.
 pub(crate) fn frames_report(frames: &FeedRegistry) -> serde_json::Value {
+    let counts = frames.counts();
     json!({
         "configured": frames.settings().configured_upstream().is_some(),
         "target": frames.settings().target(),
+        "feeds": counts.feeds,
+        "viewers": counts.viewers,
     })
 }
 
@@ -114,12 +118,12 @@ mod tests {
         }
         assert_eq!(
             frames_report(&frames),
-            json!({ "configured": true, "target": "cdp-1" })
+            json!({ "configured": true, "target": "cdp-1", "feeds": 0, "viewers": 0 })
         );
         // No upstream: configured is false and target is honestly null, never a guess.
         assert_eq!(
             frames_report(&FeedRegistry::new(FrameFeedSettings::default())),
-            json!({ "configured": false, "target": null })
+            json!({ "configured": false, "target": null, "feeds": 0, "viewers": 0 })
         );
         // An upstream without `?target=`: configured, but no target to show a viewport.
         assert_eq!(
@@ -128,7 +132,7 @@ mod tests {
                 Some("server-token".to_owned()),
                 None,
             ))),
-            json!({ "configured": true, "target": null })
+            json!({ "configured": true, "target": null, "feeds": 0, "viewers": 0 })
         );
     }
 }

@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::extract::ws::Message;
+use axum::extract::ws::{close_code, CloseFrame, Message};
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -45,8 +45,24 @@ use super::{is_ops_path, not_implemented, OpsMode, Viewer};
 /// Mirror of the device's encoded-frame ceiling. Both sides enforce it; the relay never trusts a
 /// sender to have applied its own bound.
 pub(crate) const ENCODED_FRAME_CEILING_BYTES: usize = 2 * 1024 * 1024;
-/// One subscriber's frame queue. A full queue emits one `gap` and keeps the connection.
-pub(crate) const FRAME_SUBSCRIBER_CAPACITY: usize = 256;
+/// One feed's frame queue budget. A slow viewer lags only its own receiver; the feed keeps
+/// publishing to the others.
+pub(crate) const FEED_BYTE_BUDGET: usize = 16 * 1024 * 1024;
+/// One feed's queue, sized by bytes rather than messages: the worst case is bounded at compile
+/// time, and a full ring drops the oldest message for a slow receiver (`relay_lag`), never for the
+/// feed.
+pub(crate) const FEED_QUEUE_SLOTS: usize = FEED_BYTE_BUDGET / ENCODED_FRAME_CEILING_BYTES;
+/// At most this many device screencasts (one feed each) are relayed at once.
+pub(crate) const MAX_FEEDS: usize = 4;
+/// At most this many viewers share one feed.
+pub(crate) const MAX_VIEWERS_PER_FEED: usize = 8;
+/// At most this many viewer sockets hold a subscription.
+pub(crate) const MAX_VIEWERS_TOTAL: usize = 16;
+/// Retry backoff for a dropped device stream: 1, 2, 4, 8, 16, 30 s, then 30 s.
+const RETRY_DELAYS_MS: [u64; 6] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+// Raising a limit must not silently raise the worst-case memory (4 feeds x 8 slots x 2 MiB).
+const _: () =
+    assert!(MAX_FEEDS * FEED_QUEUE_SLOTS * ENCODED_FRAME_CEILING_BYTES <= 64 * 1024 * 1024);
 /// One pending keyframe per feed is the whole policy: a second request while one is pending is
 /// coalesced onto it, because the pending keyframe already satisfies it.
 const UPSTREAM_CONTROL_SLOTS: usize = 1;
@@ -194,10 +210,26 @@ impl FeedRegistry {
         &self.settings
     }
 
-    /// The one target the fixed upstream names. `""` stands for "unnamed": Stage A dials exactly
-    /// one configured URL, target or not, so an unnamed upstream is still one feed.
-    fn fixed_target(&self) -> String {
-        self.settings.target().unwrap_or_default()
+    /// What a viewer request may bind. A fixed upstream (its URL names a target) accepts only that
+    /// target; an upstream that names none is multi-target, and no target at all is an unbound
+    /// list-only socket. `""` is invalid, never absent.
+    pub(crate) fn validate_request(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<Option<String>, TargetRefusal> {
+        if let Some(target) = requested {
+            if !valid_target(target) {
+                return Err(TargetRefusal::Invalid);
+            }
+        }
+        match self.settings.target() {
+            Some(fixed) => match requested {
+                None => Ok(Some(fixed)),
+                Some(target) if target == fixed => Ok(Some(fixed)),
+                Some(_) => Err(TargetRefusal::Fixed),
+            },
+            None => Ok(requested.map(str::to_owned)),
+        }
     }
 
     pub(crate) fn counts(&self) -> FeedCounts {
@@ -211,52 +243,83 @@ impl FeedRegistry {
         }
     }
 
-    /// Get-or-create the fixed target's feed and take a subscription on it. The lock is held for
-    /// the whole decision, so two simultaneous viewers cannot dial the device twice; nothing in
-    /// the guarded section awaits.
+    /// Get-or-create `target`'s feed and take a subscription on it. The lock is held for the whole
+    /// decision, so two simultaneous viewers cannot dial the device twice; nothing in the guarded
+    /// section awaits.
     pub(crate) fn subscribe(
         self: &Arc<Self>,
+        target: &str,
         signing: &GrantSigning,
-    ) -> Result<FeedSubscription, FeedError> {
-        let target = self.fixed_target();
+    ) -> Result<FeedSubscription, SubscribeError> {
+        if !valid_target(target) {
+            return Err(SubscribeError::Target(TargetRefusal::Invalid));
+        }
+        if let Some(fixed) = self.settings.target() {
+            if target != fixed {
+                return Err(SubscribeError::Target(TargetRefusal::Fixed));
+            }
+        }
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let existing = inner
-            .feeds
-            .get(&target)
-            .map(|entry| (entry.feed.clone(), entry.feed.subscribe()));
-        let (feed, receiver) = match existing {
-            Some(pair) => pair,
-            None => {
-                let config = self.settings.resolve(signing)?;
-                let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
-                let (control, control_rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
-                let feed = Arc::new(Feed {
-                    target: target.clone(),
-                    hub,
-                    viewers: AtomicUsize::new(0),
-                    control,
-                });
-                // Subscribe the first viewer before the task can publish: a broadcast with no
-                // receiver would drop the device's very first frame.
-                let receiver = feed.subscribe();
-                let task = spawn_device_feed(feed.clone(), config, control_rx);
-                inner.feeds.insert(
-                    target,
-                    FeedEntry {
-                        feed: feed.clone(),
-                        task,
-                    },
-                );
-                (feed, receiver)
+        if let Some(feed) = inner.feeds.get(target).map(|entry| entry.feed.clone()) {
+            if feed.viewers.load(Ordering::SeqCst) >= MAX_VIEWERS_PER_FEED
+                || inner.viewers >= MAX_VIEWERS_TOTAL
+            {
+                return Err(SubscribeError::ViewerLimit);
             }
+            let receiver = feed.subscribe();
+            feed.viewers.fetch_add(1, Ordering::SeqCst);
+            inner.viewers += 1;
+            inner.next_gen += 1;
+            let generation = inner.next_gen;
+            drop(inner);
+            return Ok(FeedSubscription {
+                registry: self.clone(),
+                feed,
+                receiver,
+                generation,
+            });
+        }
+        if inner.feeds.len() >= MAX_FEEDS {
+            return Err(SubscribeError::FeedLimit);
+        }
+        if inner.viewers >= MAX_VIEWERS_TOTAL {
+            return Err(SubscribeError::ViewerLimit);
+        }
+        let config = self
+            .settings
+            .resolve(signing)
+            .map_err(SubscribeError::Config)?;
+        let url = target_url(&config.url, target).map_err(SubscribeError::Target)?;
+        let config = FeedConfig {
+            url,
+            credential: config.credential,
         };
+        let (hub, _) = broadcast::channel(FEED_QUEUE_SLOTS);
+        let (control, control_rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
+        let feed = Arc::new(Feed {
+            target: target.to_owned(),
+            hub,
+            viewers: AtomicUsize::new(0),
+            control,
+        });
+        // Subscribe the first viewer before the task can publish: a broadcast with no receiver
+        // would drop the device's very first frame.
+        let receiver = feed.subscribe();
+        let task = spawn_device_feed(feed.clone(), config, control_rx);
         feed.viewers.fetch_add(1, Ordering::SeqCst);
         inner.viewers += 1;
         inner.next_gen += 1;
         let generation = inner.next_gen;
+        inner.feeds.insert(
+            target.to_owned(),
+            FeedEntry {
+                feed: feed.clone(),
+                task,
+            },
+        );
         drop(inner);
         Ok(FeedSubscription {
             registry: self.clone(),
@@ -267,25 +330,132 @@ impl FeedRegistry {
     }
 }
 
-/// One target's device feed task: dial, publish, and on a dropped stream publish an explicit gap
-/// and retry, so viewers get a gap rather than silence. It ends when the last viewer's drop aborts
-/// it.
+/// Why a requested target was refused before any device work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetRefusal {
+    /// Not `^[A-Za-z0-9._-]{1,128}$`.
+    Invalid,
+    /// The configured upstream names one target and this is a different one.
+    Fixed,
+}
+
+/// Why a viewer could not take a subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubscribeError {
+    Target(TargetRefusal),
+    Config(FeedError),
+    FeedLimit,
+    ViewerLimit,
+}
+
+impl SubscribeError {
+    /// The WS error code this refusal is sent as.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Target(TargetRefusal::Invalid) => "target_invalid",
+            Self::Target(TargetRefusal::Fixed) => "target_fixed",
+            Self::Config(error) => error.code(),
+            Self::FeedLimit => "feed_limit",
+            Self::ViewerLimit => "viewer_limit",
+        }
+    }
+}
+
+/// The target alphabet: it excludes every URI delimiter (`/ ? # & = @ :` and space), so a target
+/// can only ever be one query value appended to the configured base.
+pub(crate) fn valid_target(target: &str) -> bool {
+    !target.is_empty()
+        && target.len() <= 128
+        && target
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// The device URL for one target: the configured base is kept verbatim (scheme, authority, path and
+/// every other query pair); only a `target` pair is replaced. A target never contributes a host or
+/// a path.
+pub(crate) fn target_url(base: &str, target: &str) -> Result<String, TargetRefusal> {
+    if !valid_target(target) {
+        return Err(TargetRefusal::Invalid);
+    }
+    let uri: axum::http::Uri = base.parse().map_err(|_| TargetRefusal::Invalid)?;
+    let (scheme, authority) = match (uri.scheme(), uri.authority()) {
+        (Some(scheme), Some(authority)) => (scheme.clone(), authority.clone()),
+        _ => return Err(TargetRefusal::Invalid),
+    };
+    let mut query: Vec<String> = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| pair.split('=').next() != Some("target"))
+        .map(str::to_owned)
+        .collect();
+    query.push(format!("target={target}"));
+    let path_and_query: axum::http::uri::PathAndQuery =
+        format!("{}?{}", uri.path(), query.join("&"))
+            .parse()
+            .map_err(|_| TargetRefusal::Invalid)?;
+    axum::http::Uri::builder()
+        .scheme(scheme)
+        .authority(authority)
+        .path_and_query(path_and_query)
+        .build()
+        .map(|uri| uri.to_string())
+        .map_err(|_| TargetRefusal::Invalid)
+}
+
+/// How one device-feed attempt ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeedSignal {
+    /// The stream ended. `connected` says the handshake succeeded during this attempt, which is
+    /// what resets the backoff and starts a new outage.
+    Closed { connected: bool },
+    /// E6: the device has no managed pack. Forwarded once, never retried.
+    Terminal,
+}
+
+/// Retry backoff after a dropped device stream: 1, 2, 4, 8, 16, 30 s and then 30 s.
+fn retry_delay(attempt: u32) -> std::time::Duration {
+    let index = (attempt as usize).min(RETRY_DELAYS_MS.len() - 1);
+    std::time::Duration::from_millis(RETRY_DELAYS_MS[index])
+}
+
+/// One target's device feed task: dial, publish, and on a dropped stream publish one explicit gap
+/// per outage and retry with a capped backoff, so viewers get a gap rather than silence. E6 is
+/// terminal. It ends when the last viewer's drop aborts it.
 fn spawn_device_feed(
     feed: Arc<Feed>,
     config: FeedConfig,
     mut control: mpsc::Receiver<UpstreamControl>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut attempt = 0u32;
+        let mut reported = false;
         loop {
             // The same receiver is reused across retries, so a queued keyframe survives a
             // reconnect instead of dying with the old socket.
-            if let Err(error) = device_feed(&config, &feed.hub, &mut control).await {
-                let gap = json!({
-                    "gap": { "reason": "relay_rejected", "detail": error.code() }
-                });
-                feed.publish(gap);
+            let detail = match device_feed(&config, &feed.hub, &mut control).await {
+                Ok(FeedSignal::Terminal) => return,
+                Ok(FeedSignal::Closed { connected }) => {
+                    if connected {
+                        attempt = 0;
+                        reported = false;
+                    }
+                    "upstream_unreachable"
+                }
+                Err(error) => error.code(),
+            };
+            // One gap per outage: the first failure, or the first after a live connection. A
+            // retry inside the same outage stays silent.
+            if !reported {
+                feed.publish(json!({
+                    "gap": { "reason": "relay_rejected", "detail": detail }
+                }));
+                reported = true;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(retry_delay(attempt)).await;
+            attempt = attempt.saturating_add(1);
         }
     })
 }
@@ -747,12 +917,12 @@ pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
 }
 
 /// Dial the device frame stream and publish every valid v1 message to `hub`. Bounded by the hub's
-/// 256-slot channel; a slow viewer gets `relay_lag` rather than stalling this loop (backend §6).
+/// byte-sized channel; a slow viewer gets `relay_lag` rather than stalling this loop (backend §6).
 pub(crate) async fn device_feed(
     config: &FeedConfig,
     hub: &broadcast::Sender<Value>,
     control: &mut mpsc::Receiver<UpstreamControl>,
-) -> Result<(), FeedError> {
+) -> Result<FeedSignal, FeedError> {
     let publish = |message: Value| hub.send(message).unwrap_or(0);
     // `into_client_request` mints the Sec-WebSocket-Key/Version a bare `Request::builder` would
     // omit; the device's axum upgrade rejects a client that leaves them out.
@@ -815,8 +985,14 @@ pub(crate) async fn device_feed(
                 match classify(&value) {
                     // A control echo is not a frame. Dropping it here is the malformed-gap fix.
                     WireKind::Control => continue,
-                    WireKind::Gap | WireKind::EmptyState => {
+                    WireKind::Gap => {
                         publish(value);
+                    }
+                    WireKind::EmptyState => {
+                        // E6 is terminal: forward it once and let the viewers close. Retrying
+                        // would loop on a condition no retry can change.
+                        publish(value);
+                        return Ok(FeedSignal::Terminal);
                     }
                     WireKind::Frame => match normalize(&value) {
                         Ok(frame) => {
@@ -842,7 +1018,7 @@ pub(crate) async fn device_feed(
             }
         }
     }
-    Ok(())
+    Ok(FeedSignal::Closed { connected: true })
 }
 
 /// The registered GET route. A plain GET keeps the M0 `not_implemented` answer (the frame channel is
@@ -885,6 +1061,27 @@ pub(crate) async fn handle(
         }
     }
 
+    // The requested target is a pre-upgrade decision too: the alphabet is checked here, and a
+    // fixed upstream refuses a different target with 409 before any viewer socket opens.
+    let registry = app.ops_frames.clone();
+    match registry.validate_request(params.target.as_deref()) {
+        Ok(_) => {}
+        Err(TargetRefusal::Invalid) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "target_invalid" })),
+            )
+                .into_response()
+        }
+        Err(TargetRefusal::Fixed) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "target_fixed" })),
+            )
+                .into_response()
+        }
+    }
+
     // A plain GET keeps M0's explicit `not_implemented` answer even when the upgrade is absent;
     // only a WebSocket subscriber needs an upstream feed and its device credential.
     let Some(upgrade) = upgrade else {
@@ -900,9 +1097,8 @@ pub(crate) async fn handle(
         return feed_refusal(error);
     }
 
-    // One device screencast for every viewer of the fixed target: the registry fans one upstream
-    // feed out to N subscribers and owns the feed's lifecycle.
-    let registry = app.ops_frames.clone();
+    // One device screencast per target: the registry fans each upstream feed out to its viewers
+    // and owns every feed's lifecycle.
     upgrade
         .protocols([PROTOCOL])
         .on_upgrade(move |socket| serve_viewer_socket(socket, viewer, params, registry, signing))
@@ -917,24 +1113,61 @@ pub(crate) async fn serve_viewer_socket(
     registry: Arc<FeedRegistry>,
     signing: GrantSigning,
 ) {
-    let mut subscription = match registry.subscribe(&signing) {
-        Ok(subscription) => subscription,
-        Err(error) => {
-            // Unreachable from the handler, which resolved the feed before the upgrade; a direct
-            // caller still gets an explicit refusal instead of a silent close.
-            let gap = json!({ "gap": { "reason": "relay_rejected", "detail": error.code() } });
-            let _ = socket.send(Message::Text(gap.to_string())).await;
+    // Revalidate: the handler already refused an invalid target before the upgrade, but a direct
+    // caller gets the same explicit refusal instead of a silent close.
+    let requested = match registry.validate_request(params.target.as_deref()) {
+        Ok(target) => target,
+        Err(refusal) => {
+            let code = match refusal {
+                TargetRefusal::Invalid => "target_invalid",
+                TargetRefusal::Fixed => "target_fixed",
+            };
+            let _ = socket
+                .send(Message::Text(json!({ "error": code }).to_string()))
+                .await;
             return;
         }
     };
+    let mut subscription = match requested {
+        None => None,
+        Some(target) => match registry.subscribe(&target, &signing) {
+            Ok(subscription) => Some(subscription),
+            Err(error) => {
+                if matches!(
+                    error,
+                    SubscribeError::FeedLimit | SubscribeError::ViewerLimit
+                ) {
+                    // A limit is a policy close, not a retryable upstream failure.
+                    let _ = socket
+                        .send(Message::Text(json!({ "error": error.code() }).to_string()))
+                        .await;
+                    let frame = CloseFrame {
+                        code: close_code::POLICY,
+                        reason: error.code().into(),
+                    };
+                    let _ = socket.send(Message::Close(Some(frame))).await;
+                } else {
+                    let gap = json!({
+                        "gap": { "reason": "relay_rejected", "detail": error.code() }
+                    });
+                    let _ = socket.send(Message::Text(gap.to_string())).await;
+                }
+                return;
+            }
+        },
+    };
     let viewer_id = viewer.id.clone();
+    let bound_target = subscription.as_ref().map(|s| s.feed().target().to_owned());
+    let generation = subscription.as_ref().map(FeedSubscription::generation);
+    let feed = subscription.as_ref().map(|s| s.feed().clone());
     let hello = json!({
         "hello": {
             "route": FRAMES_PATH,
             "viewer": viewer_id,
             "redacted": viewer.redacted(),
-            "queued": FRAME_SUBSCRIBER_CAPACITY,
-            "target": params.target,
+            "queued": FEED_QUEUE_SLOTS,
+            "target": bound_target,
+            "gen": generation,
             "protocol": PROTOCOL,
         }
     });
@@ -944,7 +1177,7 @@ pub(crate) async fn serve_viewer_socket(
     let mut paused = false;
     loop {
         tokio::select! {
-            next = subscription.receiver.recv() => match next {
+            next = recv_next(&mut subscription) => match next {
                 Ok(value) => {
                     if value.get("empty_state").is_some() {
                         if socket.send(Message::Text(value.to_string())).await.is_err() {
@@ -1001,33 +1234,50 @@ pub(crate) async fn serve_viewer_socket(
                     // The ack reports what actually happened: a keyframe is only applied if the
                     // feed queued it (never a hub publish - that made the relay read its own ack
                     // as a malformed device frame), and a target moves only when the request
-                    // names the bound target - Stage B is fixed-target and switches nothing.
+                    // names the bound target - in-band switching is Stage B6.
                     let ack = match control {
                         Control::Pause(value) => {
                             paused = value;
                             json!({ "control": "pause", "applied": true })
                         }
-                        Control::Keyframe => json!({
-                            "control": "keyframe",
-                            "applied": subscription.feed().request_keyframe(),
-                        }),
-                        Control::Target(target) => {
-                            let current = subscription.feed().target().to_owned();
-                            if !target.is_empty() && target == current {
+                        Control::Keyframe => match &feed {
+                            Some(feed) => json!({
+                                "control": "keyframe",
+                                "applied": feed.request_keyframe(),
+                            }),
+                            None => json!({
+                                "control": "keyframe",
+                                "applied": false,
+                                "reason": "unbound",
+                            }),
+                        },
+                        Control::Target(target) => match (&feed, &bound_target) {
+                            (Some(feed), Some(bound)) if !target.is_empty() && target == *bound => {
                                 json!({
                                     "control": "target",
                                     "applied": true,
-                                    "target": current,
-                                    "gen": subscription.generation(),
+                                    "target": feed.target(),
+                                    "gen": generation,
                                 })
-                            } else {
+                            }
+                            (Some(_), Some(_)) if registry.settings().target().is_some() => {
                                 json!({
                                     "control": "target",
                                     "applied": false,
                                     "reason": "target_fixed",
                                 })
                             }
-                        }
+                            (Some(_), Some(_)) => json!({
+                                "control": "target",
+                                "applied": false,
+                                "reason": "switch_not_available",
+                            }),
+                            _ => json!({
+                                "control": "target",
+                                "applied": false,
+                                "reason": "unbound",
+                            }),
+                        },
                     };
                     if socket.send(Message::Text(ack.to_string())).await.is_err() {
                         break;
@@ -1039,6 +1289,17 @@ pub(crate) async fn serve_viewer_socket(
                 Some(Err(_)) => break,
             },
         }
+    }
+}
+
+/// The next frame for a bound viewer. An unbound (list-only) socket has no feed, so this never
+/// resolves and the select stays on the client arm.
+async fn recv_next(
+    subscription: &mut Option<FeedSubscription>,
+) -> Result<Value, broadcast::error::RecvError> {
+    match subscription {
+        Some(subscription) => subscription.receiver.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1059,7 +1320,7 @@ mod tests {
     /// An isolated feed hub with no device task: the bounded-queue and E6 shape tests need only the
     /// hub, and a per-test instance is why they no longer serialise against each other.
     fn test_feed() -> Arc<Feed> {
-        let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+        let (hub, _) = broadcast::channel(FEED_QUEUE_SLOTS);
         let (control, _rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
         Arc::new(Feed {
             target: "t1".to_owned(),
@@ -1464,7 +1725,7 @@ mod tests {
     fn a_slow_subscriber_gets_a_bounded_lag_gap() {
         let feed = test_feed();
         let mut receiver = feed.subscribe();
-        for seq in 0..(FRAME_SUBSCRIBER_CAPACITY + 8) {
+        for seq in 0..(FEED_QUEUE_SLOTS + 8) {
             let mut value = message();
             value["frame"]["seq"] = json!(seq);
             value["frame"]["frame_id"] = json!(format!("backpressure:{seq}"));
@@ -1482,7 +1743,7 @@ mod tests {
         }
         assert!(
             saw_lag,
-            "the 256-slot queue must report lag, not grow unbounded"
+            "the byte-bounded queue must report lag, not grow unbounded"
         );
     }
 
@@ -1504,6 +1765,7 @@ mod tests {
         connections: AtomicUsize,
         closed: AtomicUsize,
         controls: Mutex<Vec<Value>>,
+        by_target: Mutex<HashMap<String, usize>>,
     }
 
     async fn mock_device(
@@ -1517,14 +1779,24 @@ mod tests {
         let route_witness = witness.clone();
         let device = Router::new().route(
             "/ops/frames",
-            get(move |upgrade: WebSocketUpgrade| {
+            get(move |upgrade: WebSocketUpgrade, uri: axum::http::Uri| {
                 let witness = route_witness.clone();
                 let frames = frames.clone();
                 async move {
+                    let target = uri
+                        .query()
+                        .unwrap_or_default()
+                        .split('&')
+                        .find_map(|pair| {
+                            let (key, value) = pair.split_once('=')?;
+                            (key == "target").then(|| value.to_owned())
+                        })
+                        .unwrap_or_default();
                     upgrade
                         .protocols([PROTOCOL])
                         .on_upgrade(move |mut socket| async move {
                             witness.connections.fetch_add(1, Ordering::SeqCst);
+                            *witness.by_target.lock().unwrap().entry(target).or_default() += 1;
                             for frame in frames {
                                 if socket.send(Message::Text(frame.to_string())).await.is_err() {
                                     break;
@@ -1630,7 +1902,7 @@ mod tests {
 
     #[tokio::test]
     async fn keyframe_requests_coalesce_and_report_a_closed_feed() {
-        let (hub, _) = broadcast::channel(FRAME_SUBSCRIBER_CAPACITY);
+        let (hub, _) = broadcast::channel(FEED_QUEUE_SLOTS);
         let (control, mut control_rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
         let feed = Arc::new(Feed {
             target: "t1".to_owned(),
@@ -1657,9 +1929,20 @@ mod tests {
     async fn keyframe_control_reaches_the_device_upstream() {
         let (port, witness, device_server) = mock_device(Vec::new()).await;
         let registry = registry_for(port);
-        let (mut client, viewer_server) =
-            viewer_client(registry, Viewer::default(), FrameParams::default()).await;
-        assert_eq!(next_json(&mut client).await["hello"]["protocol"], PROTOCOL);
+        let (mut client, viewer_server) = viewer_client(
+            registry,
+            Viewer::default(),
+            FrameParams {
+                target: Some("t1".to_owned()),
+                ..FrameParams::default()
+            },
+        )
+        .await;
+        let hello = next_json(&mut client).await;
+        assert_eq!(hello["hello"]["protocol"], PROTOCOL);
+        assert_eq!(hello["hello"]["target"], "t1");
+        assert!(hello["hello"]["gen"].as_u64().expect("a generation") > 0);
+        assert_eq!(hello["hello"]["queued"], FEED_QUEUE_SLOTS);
 
         client
             .send(UpstreamMessage::Text(
@@ -1745,8 +2028,12 @@ mod tests {
     async fn two_viewers_share_one_feed_and_one_device_connection() {
         let (port, witness, server) = mock_device(Vec::new()).await;
         let registry = registry_for(port);
-        let mut first = registry.subscribe(&signing()).expect("a configured feed");
-        let mut second = registry.subscribe(&signing()).expect("a configured feed");
+        let mut first = registry
+            .subscribe("cdp-1", &signing())
+            .expect("a configured feed");
+        let mut second = registry
+            .subscribe("cdp-1", &signing())
+            .expect("a configured feed");
         assert_eq!(
             registry.counts(),
             FeedCounts {
@@ -1780,7 +2067,9 @@ mod tests {
     async fn last_viewer_leaving_removes_the_feed_and_stops_the_device_task() {
         let (port, witness, server) = mock_device(Vec::new()).await;
         let registry = registry_for(port);
-        let subscription = registry.subscribe(&signing()).expect("a configured feed");
+        let subscription = registry
+            .subscribe("cdp-1", &signing())
+            .expect("a configured feed");
         wait_for(
             || witness.connections.load(Ordering::SeqCst) == 1,
             "the first device connection",
@@ -1803,7 +2092,9 @@ mod tests {
         .await;
 
         // A later viewer redials instead of reusing the removed feed.
-        let again = registry.subscribe(&signing()).expect("a configured feed");
+        let again = registry
+            .subscribe("cdp-1", &signing())
+            .expect("a configured feed");
         wait_for(
             || witness.connections.load(Ordering::SeqCst) == 2,
             "the second device connection",
@@ -1828,8 +2119,12 @@ mod tests {
             Some("device-token".to_owned()),
             None,
         ));
-        let first = registry.subscribe(&signing()).expect("a configured feed");
-        let second = registry.subscribe(&signing()).expect("a configured feed");
+        let first = registry
+            .subscribe("cdp-1", &signing())
+            .expect("a configured feed");
+        let second = registry
+            .subscribe("cdp-1", &signing())
+            .expect("a configured feed");
         assert_eq!(first.feed().target(), "cdp-1");
         assert!(Arc::ptr_eq(first.feed(), second.feed()));
         assert_eq!(
@@ -1848,8 +2143,8 @@ mod tests {
     fn subscribe_without_a_configured_upstream_is_refused() {
         let registry = FeedRegistry::new(FrameFeedSettings::default());
         assert_eq!(
-            registry.subscribe(&signing()).err(),
-            Some(FeedError::UpstreamRequired)
+            registry.subscribe("cdp-1", &signing()).err(),
+            Some(SubscribeError::Config(FeedError::UpstreamRequired))
         );
         assert_eq!(registry.counts(), FeedCounts::default());
     }
@@ -1998,5 +2293,236 @@ mod tests {
         );
         device_server.abort();
         viewer_server.abort();
+    }
+
+    #[test]
+    fn target_url_is_built_from_the_configured_base_only() {
+        let base = "ws://127.0.0.1:7738/ops/frames?mode=live&target=old&x=1";
+        assert_eq!(
+            target_url(base, "cdp-1").expect("a valid target"),
+            "ws://127.0.0.1:7738/ops/frames?mode=live&x=1&target=cdp-1"
+        );
+        // No query on the base: the path is kept and exactly one pair is added.
+        assert_eq!(
+            target_url("ws://127.0.0.1:7738/ops/frames", "cdp-1").unwrap(),
+            "ws://127.0.0.1:7738/ops/frames?target=cdp-1"
+        );
+        // The target is a query value only: it can never move the host or the path.
+        assert_eq!(
+            target_url("ws://127.0.0.1:7738/ops/frames", "evil.example").unwrap(),
+            "ws://127.0.0.1:7738/ops/frames?target=evil.example"
+        );
+        // A base that is not an absolute URI is refused, never guessed.
+        assert_eq!(
+            target_url("/ops/frames", "cdp-1"),
+            Err(TargetRefusal::Invalid)
+        );
+    }
+
+    #[test]
+    fn invalid_targets_are_refused() {
+        for bad in ["", "a/b", "a?b", "a#b", "a@b", "ws://x", "a b"] {
+            assert!(!valid_target(bad), "{bad:?}");
+            assert_eq!(
+                target_url("ws://127.0.0.1:7738/ops/frames", bad),
+                Err(TargetRefusal::Invalid),
+                "{bad:?}"
+            );
+        }
+        let long = "a".repeat(129);
+        assert!(!valid_target(&long));
+        assert_eq!(
+            target_url("ws://127.0.0.1:7738/ops/frames", &long),
+            Err(TargetRefusal::Invalid)
+        );
+        for good in ["cdp-1", "A_z.9"] {
+            assert!(valid_target(good), "{good:?}");
+        }
+        assert!(valid_target(&"a".repeat(128)));
+    }
+
+    #[test]
+    fn fixed_target_mode_refuses_a_different_target() {
+        let fixed = FeedRegistry::new(FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames?target=cdp-1".to_owned()),
+            Some("server-token".to_owned()),
+            None,
+        ));
+        assert_eq!(fixed.validate_request(None), Ok(Some("cdp-1".to_owned())));
+        assert_eq!(
+            fixed.validate_request(Some("cdp-1")),
+            Ok(Some("cdp-1".to_owned()))
+        );
+        assert_eq!(
+            fixed.validate_request(Some("cdp-2")),
+            Err(TargetRefusal::Fixed)
+        );
+        assert_eq!(
+            fixed.validate_request(Some("")),
+            Err(TargetRefusal::Invalid)
+        );
+        let multi = FeedRegistry::new(FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
+            Some("server-token".to_owned()),
+            None,
+        ));
+        assert_eq!(multi.validate_request(None), Ok(None));
+        assert_eq!(
+            multi.validate_request(Some("cdp-2")),
+            Ok(Some("cdp-2".to_owned()))
+        );
+        assert_eq!(
+            multi.validate_request(Some("a/b")),
+            Err(TargetRefusal::Invalid)
+        );
+    }
+
+    #[test]
+    fn retry_delay_grows_and_caps() {
+        let seconds: Vec<u64> = (0..8)
+            .map(|attempt| retry_delay(attempt).as_secs())
+            .collect();
+        assert_eq!(seconds, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[tokio::test]
+    async fn two_viewers_with_different_targets_receive_only_their_target() {
+        let (port, witness, server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let mut first = registry.subscribe("t1", &signing()).expect("a t1 feed");
+        let mut second = registry.subscribe("t2", &signing()).expect("a t2 feed");
+        wait_for(
+            || {
+                let by_target = witness.by_target.lock().unwrap();
+                by_target.get("t1") == Some(&1) && by_target.get("t2") == Some(&1)
+            },
+            "one device connection per target",
+        )
+        .await;
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: 2,
+                viewers: 2
+            }
+        );
+        first.feed().publish(device_frame(0, "only-t1"));
+        second.feed().publish(device_frame(0, "only-t2"));
+        assert_eq!(
+            first.receiver.try_recv().expect("the t1 frame")["frame"]["frame_id"],
+            "only-t1:0"
+        );
+        assert_eq!(
+            second.receiver.try_recv().expect("the t2 frame")["frame"]["frame_id"],
+            "only-t2:0"
+        );
+        assert!(
+            first.receiver.try_recv().is_err(),
+            "t1's viewer never receives t2's frame"
+        );
+        assert!(second.receiver.try_recv().is_err());
+        assert_eq!(
+            witness.connections.load(Ordering::SeqCst),
+            2,
+            "two targets are two device connections, never one shared"
+        );
+        drop(first);
+        drop(second);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unbound_socket_gets_a_null_target_and_starts_no_feed() {
+        let (port, witness, device_server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let (mut client, viewer_server) =
+            viewer_client(registry.clone(), Viewer::default(), FrameParams::default()).await;
+        let hello = next_json(&mut client).await;
+        assert_eq!(hello["hello"]["target"], Value::Null);
+        assert_eq!(hello["hello"]["gen"], Value::Null);
+        assert_eq!(hello["hello"]["queued"], FEED_QUEUE_SLOTS);
+        assert_eq!(registry.counts(), FeedCounts::default());
+        assert_eq!(witness.connections.load(Ordering::SeqCst), 0);
+        drop(client);
+        viewer_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
+    async fn e6_is_terminal_for_the_feed_and_closes_viewers() {
+        let (port, witness, device_server) = mock_device(vec![e6_message()]).await;
+        let registry = registry_for(port);
+        let (mut client, viewer_server) = viewer_client(
+            registry.clone(),
+            Viewer::default(),
+            FrameParams {
+                target: Some("t1".to_owned()),
+                ..FrameParams::default()
+            },
+        )
+        .await;
+        assert_eq!(next_json(&mut client).await["hello"]["target"], "t1");
+        assert_eq!(next_json(&mut client).await["empty_state"]["key"], "E6");
+        // The relay closes the viewer after E6, and the subscription goes with it.
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(2), client.next()).await;
+        assert!(closed.is_ok(), "the viewer socket closes after E6");
+        wait_for(
+            || registry.counts() == FeedCounts::default(),
+            "the feed to be removed",
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+        assert_eq!(
+            witness.connections.load(Ordering::SeqCst),
+            1,
+            "E6 is terminal and never retried"
+        );
+        viewer_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
+    async fn feed_and_viewer_limits_are_enforced() {
+        let (port, _witness, server) = mock_device(Vec::new()).await;
+        let registry = registry_for(port);
+        let mut held = Vec::new();
+        for index in 0..MAX_FEEDS {
+            held.push(
+                registry
+                    .subscribe(&format!("t{index}"), &signing())
+                    .expect("a feed"),
+            );
+        }
+        assert_eq!(
+            registry.counts(),
+            FeedCounts {
+                feeds: MAX_FEEDS,
+                viewers: MAX_FEEDS
+            }
+        );
+        assert_eq!(
+            registry.subscribe("t-overflow", &signing()).err(),
+            Some(SubscribeError::FeedLimit)
+        );
+        // One feed admits MAX_VIEWERS_PER_FEED viewers, no more.
+        for _ in 1..MAX_VIEWERS_PER_FEED {
+            held.push(registry.subscribe("t0", &signing()).expect("a viewer"));
+        }
+        assert_eq!(
+            registry.subscribe("t0", &signing()).err(),
+            Some(SubscribeError::ViewerLimit)
+        );
+        // The total cap refuses even a feed with room of its own.
+        while registry.counts().viewers < MAX_VIEWERS_TOTAL {
+            held.push(registry.subscribe("t2", &signing()).expect("a viewer"));
+        }
+        assert_eq!(
+            registry.subscribe("t3", &signing()).err(),
+            Some(SubscribeError::ViewerLimit)
+        );
+        assert_eq!(registry.counts().feeds, MAX_FEEDS);
+        drop(held);
+        assert_eq!(registry.counts(), FeedCounts::default());
+        server.abort();
     }
 }

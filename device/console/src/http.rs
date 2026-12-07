@@ -9360,6 +9360,12 @@ mod ops_http_tests {
 
     /// A real console loaded from a throwaway data dir — no network, no edge, no env flag.
     fn real_console() -> Console {
+        real_console_with_frames(None)
+    }
+
+    /// The same console, with a frame upstream (and a grant-mode credential) configured, so the
+    /// pre-upgrade frame checks are reachable.
+    fn real_console_with_frames(upstream: Option<&str>) -> Console {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -9382,9 +9388,9 @@ mod ops_http_tests {
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
-            ops_frame_upstream: None,
+            ops_frame_upstream: upstream.map(str::to_owned),
             ops_device_token_file: None,
-            ops_frame_device: None,
+            ops_frame_device: upstream.map(|_| "ab".repeat(32)),
             version: "m0-t4-test".to_owned(),
         };
         Console::load_with_clock(&config, || 1_000).unwrap()
@@ -9612,6 +9618,60 @@ mod ops_http_tests {
         }
         let live = router.oneshot(get("/ops/frames?mode=live")).await.unwrap();
         assert_eq!(live.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    /// The target query is validated before the upgrade: the alphabet is a 400, a target other
+    /// than the fixed one is a 409, and the fixed/absent ones fall through to the stub's 501.
+    #[tokio::test]
+    async fn frames_target_query_is_validated_before_the_upgrade() {
+        let mut console =
+            real_console_with_frames(Some("ws://127.0.0.1:7738/ops/frames?target=cdp-1"));
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .header("x-summrise-ops-capability", "ops:view:redacted")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        let invalid = router
+            .clone()
+            .oneshot(get("/ops/frames?target=a/b"))
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body(invalid).await["error"], "target_invalid");
+
+        let fixed = router
+            .clone()
+            .oneshot(get("/ops/frames?target=cdp-2"))
+            .await
+            .unwrap();
+        assert_eq!(fixed.status(), StatusCode::CONFLICT);
+        assert_eq!(body(fixed).await["error"], "target_fixed");
+
+        for uri in ["/ops/frames?target=cdp-1", "/ops/frames"] {
+            let allowed = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(
+                allowed.status(),
+                StatusCode::NOT_IMPLEMENTED,
+                "{uri} passes the target checks"
+            );
+        }
     }
 
     /// Flag off: an ops request is refused *after* authentication, and no legacy byte or route
