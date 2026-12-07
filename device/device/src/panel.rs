@@ -674,10 +674,12 @@ pub(crate) const FINAL_S5: &str = r##"
 /// reading the names it already reads - no layout, component structure or business logic changes.
 /// The values are the shipped console overlay (`device/console/web/src/s5-tokens.css`), which is
 /// the S5 contract's console-side implementation; scoping them to the workspace body leaves the
-/// dark block above and any non-workspace surface byte-identical. Light only: the product's
-/// single-light contract forbids a second authored scheme here, so there is no
-/// `prefers-color-scheme` in this layer.
+/// dark block above and any non-workspace surface byte-identical. Light only: the block is scoped
+/// to `prefers-color-scheme: light`, so it never re-declares a token in the dark scheme (whose
+/// terminal canvas needs its own ink); the single-light contract still forbids authoring a
+/// second scheme here.
 pub(crate) const S5_DEVICE: &str = r##"
+@media (prefers-color-scheme: light) {
 body.local-workspace {
   /* Surfaces: pure white ground, white cards, no grey panels. */
   --bg:#ffffff; --surface-solid:#ffffff; --panel:#ffffff;
@@ -702,6 +704,7 @@ body.local-workspace {
   --radius:20px;
   --term-canvas:#ffffff; --term-selection:rgba(29,29,31,.14);
   --scrim:color-mix(in srgb, #1d1d1f 36%, transparent);
+}
 }
 "##;
 
@@ -4610,8 +4613,9 @@ mod final_view_tests {
 
     /// The S5 light layer completes the A3 sheet on the device pages: every public name the
     /// shipped console overlay re-declares is re-declared here with the same value, after every
-    /// A3 layer, and scoped to the workspace body. Light only - the single-light contract means
-    /// no `prefers-color-scheme` and no theme attribute may appear in this layer.
+    /// A3 layer, and scoped to the workspace body. Light only - the block is scoped to
+    /// `prefers-color-scheme: light`, so it never overrides the dark scheme, and no theme
+    /// attribute may appear in this layer.
     #[test]
     fn s5_device_layer_completes_the_palette_after_a3() {
         let css = style_sheet();
@@ -4636,7 +4640,10 @@ mod final_view_tests {
             layer < css.find(FINAL_PHONE_APP_BAR).expect("the phone layer"),
             "the phone fix stays last"
         );
-        assert!(!S5_DEVICE.contains("prefers-color-scheme"));
+        // Light only: the legacy dark block keeps its own ink on the dark terminal canvas, so
+        // the ANSI black/white roles stay readable there.
+        assert!(S5_DEVICE.contains("@media (prefers-color-scheme: light)"));
+        assert!(!S5_DEVICE.contains("prefers-color-scheme: dark"));
         assert!(!S5_DEVICE.contains("data-theme"));
         let scope = S5_DEVICE
             .split("body.local-workspace {")
