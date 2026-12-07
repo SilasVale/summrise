@@ -60,6 +60,8 @@ export interface OpsWorkspaceProps {
   /** Real device id used as the takeover target; absent falls back to the display name. */
   deviceId?: string;
   session?: string;
+  /** The one CDP target the console's configured upstream dials; never a viewer-chosen value. */
+  frameTarget?: string;
   run?: string;
   version?: string;
   mode?: OpsMode;
@@ -89,7 +91,7 @@ export interface OpsWorkspaceProps {
 }
 
 export function OpsWorkspace({
-  machine, deviceId, session, run, version, mode: initialMode = "live",
+  machine, deviceId, session, frameTarget, run, version, mode: initialMode = "live",
   events = [], counts, readable = true, reportedOnly = false,
   capReached = false, managedChrome = true, retainedFrameIds, banners = [], receipts,
   wired = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
@@ -136,7 +138,10 @@ export function OpsWorkspace({
   // M1 mount gate. Only an explicit on (or a host/test override) mounts the new components; the
   // legacy off tree above is untouched. A real target exists only when a wired caller owns it.
   const streamMounted = opsStreamEnabled();
-  const streamTarget = wired ? (session ?? selected?.session) : undefined;
+  // A session names a log stream, the frame target names the page the device is casting. The
+  // configured upstream target is the fallback only when no selected event names a session, and
+  // only a wired caller gets a stream at all.
+  const streamTarget = wired ? (session ?? selected?.session ?? frameTarget) : undefined;
   const stream = useFrameStream(streamTarget, streamMounted && wired && Boolean(streamTarget));
   const viewportNode = streamMounted ? (
     <BrowserViewport

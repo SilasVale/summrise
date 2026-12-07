@@ -7,13 +7,27 @@ use axum::Json;
 use serde_json::json;
 
 use super::super::AppState;
+use super::frames::FrameFeedSettings;
 use super::{OpsBuffer, OpsMode, OPS_SUBSCRIBER_CAPACITY};
+
+/// The `frames` object: whether a frame upstream is configured and the target it names.
+///
+/// It is read from startup configuration only; a request can neither set nor read it back through
+/// any other route. `target` is `null` when the upstream names none, which is the configuration
+/// trap the device refuses rather than a target this console could invent.
+pub(crate) fn frames_report(frames: &FrameFeedSettings) -> serde_json::Value {
+    json!({
+        "configured": frames.configured_upstream().is_some(),
+        "target": frames.target(),
+    })
+}
 
 pub(crate) fn answer(
     mode: OpsMode,
     buffer: &OpsBuffer,
     now_ms: u64,
     uptime_s: u64,
+    frames: &FrameFeedSettings,
 ) -> axum::response::Response {
     let last_event_at_ms = buffer.last_at_ms();
     (
@@ -34,6 +48,7 @@ pub(crate) fn answer(
                 "host": "reported",
                 "relay": if mode == OpsMode::Relay { "up" } else { "down" }
             },
+            "frames": frames_report(frames),
             "legacy": { "events": "sse", "poll_ms": 1500 },
         })),
     )
@@ -47,6 +62,7 @@ pub(crate) async fn handle(State(app): State<AppState>) -> axum::response::Respo
         &buffer,
         (app.now)(),
         app.started.elapsed().as_secs(),
+        &app.ops_frames,
     )
 }
 
@@ -56,7 +72,13 @@ mod tests {
 
     #[test]
     fn health_names_the_mode_and_the_legacy_fallback() {
-        let response = answer(OpsMode::Off, &OpsBuffer::new(), 1_000, 5);
+        let response = answer(
+            OpsMode::Off,
+            &OpsBuffer::new(),
+            1_000,
+            5,
+            &FrameFeedSettings::default(),
+        );
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         // The body is checked through the pure fields below; the status is the contract at `off`.
         assert!(!OpsMode::Off.streams_enabled());
@@ -66,9 +88,44 @@ mod tests {
     fn health_reports_retained_events_and_dropped_count() {
         let mut buffer = OpsBuffer::new();
         buffer.push(&json!({"source":"device_journal","seq":7}));
-        let response = answer(OpsMode::Relay, &buffer, 1_000, 5);
+        let response = answer(
+            OpsMode::Relay,
+            &buffer,
+            1_000,
+            5,
+            &FrameFeedSettings::default(),
+        );
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         assert_eq!(buffer.len(), 1);
         assert_eq!(buffer.dropped(), 0);
+    }
+
+    #[test]
+    fn health_reports_the_configured_frame_target_at_off_and_local() {
+        let frames = FrameFeedSettings::new(
+            Some("ws://127.0.0.1:7738/ops/frames?target=cdp-1&mode=live".to_owned()),
+            Some("server-token".to_owned()),
+        );
+        for mode in [OpsMode::Off, OpsMode::Local] {
+            let response = answer(mode, &OpsBuffer::new(), 1_000, 5, &frames);
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+        }
+        assert_eq!(
+            frames_report(&frames),
+            json!({ "configured": true, "target": "cdp-1" })
+        );
+        // No upstream: configured is false and target is honestly null, never a guess.
+        assert_eq!(
+            frames_report(&FrameFeedSettings::default()),
+            json!({ "configured": false, "target": null })
+        );
+        // An upstream without `?target=`: configured, but no target to show a viewport.
+        assert_eq!(
+            frames_report(&FrameFeedSettings::new(
+                Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
+                Some("server-token".to_owned()),
+            )),
+            json!({ "configured": true, "target": null })
+        );
     }
 }
