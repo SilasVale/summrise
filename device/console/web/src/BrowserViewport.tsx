@@ -9,6 +9,7 @@
  * without touching the renderer.
  */
 import { EmptyStateKit } from "./EmptyStateKit";
+import { clockTimeSeconds } from "./format";
 import { StallHint } from "./StallHint";
 import type { OpsFrame } from "./opsTypes";
 
@@ -68,10 +69,6 @@ export function toArtifactFrame(frame: ViewportFrame): OpsFrame {
 /** A frame from an old generation must not paint over the current target (backend §3 `gen`). */
 export function isCurrentGeneration(frame: ViewportFrame, expectedGen?: number | string): boolean {
   return expectedGen === undefined || frame.gen === undefined || frame.gen === expectedGen;
-}
-
-function clock(ms: number): string {
-  return new Date(ms).toISOString().slice(11, 19);
 }
 
 const VIEWPORT_CSS = `
@@ -142,7 +139,7 @@ export function BrowserViewport({
             <span>{stats.bytesPerSecond === undefined
               ? "bandwidth: — (not measured)"
               : `${(stats.bytesPerSecond / 1_048_576).toFixed(1)} MiB/s (measured)`}</span>
-            {stats.fps !== undefined && frame && <span>last frame {clock(frame.ts)}</span>}
+            {stats.fps !== undefined && frame && <span>last frame {clockTimeSeconds(frame.ts)}</span>}
           </p>
           {degraded && <p className="m1t2-degraded" data-degraded-reason={degraded}>degraded: {degraded}</p>}
           {(state === "stalled" || state === "polling") && (

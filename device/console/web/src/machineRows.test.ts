@@ -295,7 +295,7 @@ describe("machineRecordSentence", () => {
   it("names the fact an audit row cannot", () => {
     const row = line({ machine_seq: 44, door: "panel" });
     expect(machineRecordSentence(row)).toBe(
-      "This call is only in the machine's own journal; the console never proxied it. It arrived by the panel."
+      "This call is only in the machine's own journal; the console never proxied it. It arrived through the panel."
     );
   });
 
