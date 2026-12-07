@@ -208,4 +208,37 @@ describe("target list, refusals and target ack on the frames socket", () => {
     FakeSocket.instances[0].onopen?.();
     expect(FakeSocket.instances[0].sent.map((raw) => JSON.parse(raw))).toEqual([{ list_targets: true }]);
   });
+
+  it("rebinds the switched target on reconnect instead of reverting to the first", () => {
+    vi.useFakeTimers();
+    const stream = open({
+      onFrame: () => undefined, onState: () => undefined, onEmptyState: () => undefined
+    });
+    const socket = FakeSocket.instances[0];
+    expect(socket.url).toContain("target=cdp-1");
+    socket.emit({ control: "target", applied: true, target: "cdp-2", gen: 43 });
+    socket.drop();
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(FakeSocket.instances[1].url).toContain("target=cdp-2");
+    stream.close();
+  });
+
+  it("does not reset the retry backoff on an error message", () => {
+    vi.useFakeTimers();
+    const stream = open({
+      onFrame: () => undefined, onState: () => undefined, onEmptyState: () => undefined
+    });
+    FakeSocket.instances[0].drop(); // first retry: 500 ms
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.instances).toHaveLength(2);
+    const retried = FakeSocket.instances[1];
+    retried.emit({ error: "device_unreachable" }); // an error is not proof the link works
+    retried.drop();
+    vi.advanceTimersByTime(999);
+    expect(FakeSocket.instances).toHaveLength(2); // second retry is 1000 ms, not 500
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(3);
+    stream.close();
+  });
 });

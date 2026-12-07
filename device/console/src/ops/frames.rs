@@ -21,8 +21,8 @@
 #![allow(dead_code)] // The upstream device feed is attached by the M1 wiring, not by this module.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{close_code, CloseFrame, Message};
@@ -76,6 +76,12 @@ pub(crate) const TARGET_LIST_TTL: Duration = Duration::from_secs(2);
 const TARGET_LIST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Bound the message a target list can become.
 pub(crate) const MAX_TARGETS_LISTED: usize = 64;
+/// Bound on one target-list response body. The device's list is a handful of entries, so a body
+/// past this is not a list worth parsing: the read is cut instead of buffered without limit.
+pub(crate) const MAX_TARGET_LIST_BYTES: usize = 256 * 1024;
+/// Bound on one cached target title or url. They are live page state shown as a label, not a
+/// channel for an arbitrary string, so the cache holds a bounded prefix.
+pub(crate) const MAX_TARGET_FIELD_CHARS: usize = 512;
 /// A target switch can start a new cast on the device, so one viewer connection may switch at
 /// most this often. A refused switch changes nothing: the binding and its stream stay as they
 /// were.
@@ -114,6 +120,9 @@ pub(crate) struct FeedRegistry {
     settings: FrameFeedSettings,
     inner: Mutex<RegistryInner>,
     target_cache: tokio::sync::Mutex<TargetCache>,
+    /// Serialises target-list fetches without holding the cache: a second caller waits for the
+    /// first fetch and then reads its cache, instead of adding a device read of its own.
+    target_fetch: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -150,6 +159,9 @@ pub(crate) struct Feed {
     hub: broadcast::Sender<Value>,
     viewers: AtomicUsize,
     control: mpsc::Sender<UpstreamControl>,
+    /// Set before E6 is published. A viewer that subscribes concurrently either receives E6 on
+    /// its own receiver or is rebound to a fresh feed; it can never join a task-less feed.
+    terminal: AtomicBool,
 }
 
 impl Feed {
@@ -202,6 +214,14 @@ impl TargetView {
             json!({ "id": self.id, "title": self.title, "url": self.url })
         }
     }
+}
+
+/// One target label field, bounded by characters (not bytes) so the cut lands on a char boundary.
+fn bounded_field(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| text.chars().take(MAX_TARGET_FIELD_CHARS).collect())
+        .unwrap_or_default()
 }
 
 /// Why the device target list could not be read. Every case is a closed answer: a decision that
@@ -282,7 +302,17 @@ impl Drop for FeedSubscription {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.viewers = inner.viewers.saturating_sub(1);
         if self.feed.viewers.fetch_sub(1, Ordering::SeqCst) == 1 {
-            if let Some(entry) = inner.feeds.remove(self.feed.target()) {
+            // Only this feed's own entry is removed: a terminal feed is retired while its viewers
+            // still hold it, and a later viewer may already own a fresh entry for the same target.
+            let ours = inner
+                .feeds
+                .get(self.feed.target())
+                .is_some_and(|entry| Arc::ptr_eq(&entry.feed, &self.feed));
+            if ours {
+                let entry = inner
+                    .feeds
+                    .remove(self.feed.target())
+                    .expect("the entry was just checked");
                 entry.task.abort();
             }
         }
@@ -295,6 +325,7 @@ impl FeedRegistry {
             settings,
             inner: Mutex::new(RegistryInner::default()),
             target_cache: tokio::sync::Mutex::new(TargetCache::default()),
+            target_fetch: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -335,16 +366,53 @@ impl FeedRegistry {
         }
     }
 
+    /// Remove a feed whose device task ended on E6. Its viewers keep their subscriptions until
+    /// they close (the E6 was already published to them); the entry itself must not outlive the
+    /// task, or a viewer binding in that window would join a feed nothing can ever publish to.
+    fn retire(&self, feed: &Arc<Feed>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ours = inner
+            .feeds
+            .get(feed.target())
+            .is_some_and(|entry| Arc::ptr_eq(&entry.feed, feed));
+        if ours {
+            inner.feeds.remove(feed.target());
+        }
+    }
+
     /// The device's machine-scope browser targets, cached for [`TARGET_LIST_TTL`]. Only the
     /// configured upstream is ever asked: the base URL is derived from it and the panel token
     /// comes from configuration, never from a request.
     pub(crate) async fn list_targets(&self) -> Result<Vec<TargetView>, TargetError> {
-        let mut cache = self.target_cache.lock().await;
-        if let Some(fetched) = cache.fetched {
-            if fetched.elapsed() < TARGET_LIST_TTL {
-                return Ok(cache.targets.clone());
-            }
+        if let Some(cached) = self.cached_targets().await {
+            return Ok(cached);
         }
+        // The cache mutex is never held across the device read: concurrent viewers wait here
+        // instead, and the second one finds the first one's answer in the cache.
+        let _fetch = self.target_fetch.lock().await;
+        if let Some(cached) = self.cached_targets().await {
+            return Ok(cached);
+        }
+        let targets = self.fetch_targets().await?;
+        let mut cache = self.target_cache.lock().await;
+        cache.fetched = Some(Instant::now());
+        cache.targets = targets.clone();
+        Ok(targets)
+    }
+
+    /// The cached list while it is still fresh. The lock is taken, read and released here.
+    async fn cached_targets(&self) -> Option<Vec<TargetView>> {
+        let cache = self.target_cache.lock().await;
+        let fetched = cache.fetched?;
+        (fetched.elapsed() < TARGET_LIST_TTL).then(|| cache.targets.clone())
+    }
+
+    /// Read the device's target list once. The body is bounded while it streams in, and every
+    /// cached string is bounded too: only the count was capped before.
+    async fn fetch_targets(&self) -> Result<Vec<TargetView>, TargetError> {
         let upstream = self
             .settings
             .configured_upstream()
@@ -361,7 +429,7 @@ impl FeedRegistry {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| TargetError::Device)?;
-        let response = client
+        let mut response = client
             .get(base.to_string())
             .header("x-summrise-panel", token)
             .send()
@@ -372,32 +440,34 @@ impl FeedRegistry {
             status if !(200..300).contains(&status) => return Err(TargetError::Device),
             _ => {}
         }
-        let text = response.text().await.map_err(|_| TargetError::Device)?;
-        let body: Value = serde_json::from_str(&text).map_err(|_| TargetError::Device)?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| TargetError::Device)? {
+            if bytes.len() + chunk.len() > MAX_TARGET_LIST_BYTES {
+                return Err(TargetError::Device);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| TargetError::Device)?;
         let targets: Vec<TargetView> = body
             .get("targets")
             .and_then(Value::as_array)
             .ok_or(TargetError::Device)?
             .iter()
             .filter_map(|target| {
+                let id = target.get("id")?.as_str()?;
+                // An id that cannot be a target is not one: it could never be bound, and keeping
+                // it would only widen what this cache holds.
+                if !valid_target(id) {
+                    return None;
+                }
                 Some(TargetView {
-                    id: target.get("id")?.as_str()?.to_owned(),
-                    title: target
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    url: target
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    id: id.to_owned(),
+                    title: bounded_field(target.get("title")),
+                    url: bounded_field(target.get("url")),
                 })
             })
             .take(MAX_TARGETS_LISTED)
             .collect();
-        cache.fetched = Some(Instant::now());
-        cache.targets = targets.clone();
         Ok(targets)
     }
 
@@ -435,7 +505,8 @@ impl FeedRegistry {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(feed) = inner.feeds.get(target).map(|entry| entry.feed.clone()) {
+        let existing = inner.feeds.get(target).map(|entry| entry.feed.clone());
+        if let Some(feed) = existing.filter(|feed| !feed.terminal.load(Ordering::SeqCst)) {
             if feed.viewers.load(Ordering::SeqCst) >= MAX_VIEWERS_PER_FEED
                 || inner.viewers >= MAX_VIEWERS_TOTAL
             {
@@ -453,6 +524,16 @@ impl FeedRegistry {
                 receiver,
                 generation,
             });
+        }
+        // A terminal feed's task is gone: its viewer saw E6 and nothing else will ever arrive.
+        // Retire it and dial a fresh feed, so a new binding gets the device's terminal answer
+        // (or an honest gap) instead of joining a feed that will never speak again.
+        if inner
+            .feeds
+            .get(target)
+            .is_some_and(|entry| entry.feed.terminal.load(Ordering::SeqCst))
+        {
+            inner.feeds.remove(target);
         }
         if inner.feeds.len() >= MAX_FEEDS {
             return Err(SubscribeError::FeedLimit);
@@ -476,11 +557,12 @@ impl FeedRegistry {
             hub,
             viewers: AtomicUsize::new(0),
             control,
+            terminal: AtomicBool::new(false),
         });
         // Subscribe the first viewer before the task can publish: a broadcast with no receiver
         // would drop the device's very first frame.
         let receiver = feed.subscribe();
-        let task = spawn_device_feed(feed.clone(), config, control_rx);
+        let task = spawn_device_feed(feed.clone(), config, control_rx, Arc::downgrade(self));
         feed.viewers.fetch_add(1, Ordering::SeqCst);
         inner.viewers += 1;
         inner.next_gen += 1;
@@ -620,6 +702,7 @@ fn spawn_device_feed(
     feed: Arc<Feed>,
     config: FeedConfig,
     mut control: mpsc::Receiver<UpstreamControl>,
+    registry: Weak<FeedRegistry>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut attempt = 0u32;
@@ -627,8 +710,15 @@ fn spawn_device_feed(
         loop {
             // The same receiver is reused across retries, so a queued keyframe survives a
             // reconnect instead of dying with the old socket.
-            let detail = match device_feed(&config, &feed.hub, &mut control).await {
-                Ok(FeedSignal::Terminal) => return,
+            let detail = match device_feed(&config, &feed, &mut control).await {
+                Ok(FeedSignal::Terminal) => {
+                    // The E6 was published before this return, and the entry must not outlive the
+                    // task: retire it now, while old viewers finish closing on their own.
+                    if let Some(registry) = registry.upgrade() {
+                        registry.retire(&feed);
+                    }
+                    return;
+                }
                 Ok(FeedSignal::Closed { connected }) => {
                     if connected {
                         attempt = 0;
@@ -1134,10 +1224,10 @@ fn bounded_upstream(text: &str) -> Result<Value, FrameRejection> {
 /// byte-sized channel; a slow viewer gets `relay_lag` rather than stalling this loop (backend §6).
 pub(crate) async fn device_feed(
     config: &FeedConfig,
-    hub: &broadcast::Sender<Value>,
+    feed: &Feed,
     control: &mut mpsc::Receiver<UpstreamControl>,
 ) -> Result<FeedSignal, FeedError> {
-    let publish = |message: Value| hub.send(message).unwrap_or(0);
+    let publish = |message: Value| feed.publish(message);
     // `into_client_request` mints the Sec-WebSocket-Key/Version a bare `Request::builder` would
     // omit; the device's axum upgrade rejects a client that leaves them out.
     let mut request = config
@@ -1206,8 +1296,10 @@ pub(crate) async fn device_feed(
                         publish(value);
                     }
                     WireKind::EmptyState => {
-                        // E6 is terminal: forward it once and let the viewers close. Retrying
-                        // would loop on a condition no retry can change.
+                        // E6 is terminal: mark it BEFORE publishing, so a viewer that subscribes
+                        // concurrently either receives this E6 or is rebound to a fresh feed -
+                        // never joins this one after the only message it will ever send.
+                        feed.terminal.store(true, Ordering::SeqCst);
                         publish(value);
                         return Ok(FeedSignal::Terminal);
                     }
@@ -1615,6 +1707,7 @@ mod tests {
             hub,
             viewers: AtomicUsize::new(0),
             control,
+            terminal: AtomicBool::new(false),
         })
     }
 
@@ -2088,11 +2181,32 @@ mod tests {
         mock_device_with_targets(frames, vec!["t1".to_owned()]).await
     }
 
+    /// How the mock device's panel target-list route answers one request.
+    #[derive(Clone)]
+    enum ListBehavior {
+        /// The normal answer: one row per target id.
+        Targets(Vec<String>),
+        /// The same answer after a delay, so a test can observe the in-flight state.
+        SlowTargets(Vec<String>, std::time::Duration),
+        /// A non-2xx answer.
+        Status(u16),
+        /// A raw 200 body.
+        Body(String),
+    }
+
     async fn mock_device_with_targets(
         frames: Vec<Value>,
         targets: Vec<String>,
     ) -> (u16, Arc<DeviceWitness>, tokio::task::JoinHandle<()>) {
+        mock_device_full(frames, ListBehavior::Targets(targets)).await
+    }
+
+    async fn mock_device_full(
+        frames: Vec<Value>,
+        list_behavior: ListBehavior,
+    ) -> (u16, Arc<DeviceWitness>, tokio::task::JoinHandle<()>) {
         use axum::extract::ws::WebSocketUpgrade;
+        use axum::response::IntoResponse;
         use axum::routing::get;
         use axum::Router;
 
@@ -2146,7 +2260,7 @@ mod tests {
                 "/api/panel/browser",
                 get(move |headers: axum::http::HeaderMap| {
                     let witness = list_witness.clone();
-                    let targets = targets.clone();
+                    let behavior = list_behavior.clone();
                     async move {
                         witness.list_requests.fetch_add(1, Ordering::SeqCst);
                         if let Some(token) = headers
@@ -2155,6 +2269,11 @@ mod tests {
                         {
                             witness.list_tokens.lock().unwrap().push(token.to_owned());
                         }
+                        let targets = match &behavior {
+                            ListBehavior::Targets(targets)
+                            | ListBehavior::SlowTargets(targets, _) => targets.clone(),
+                            _ => Vec::new(),
+                        };
                         let available: Vec<Value> = targets
                             .iter()
                             .map(|id| {
@@ -2166,7 +2285,23 @@ mod tests {
                                 })
                             })
                             .collect();
-                        axum::Json(json!({ "targets": available }))
+                        match behavior {
+                            ListBehavior::Targets(_) => {
+                                axum::Json(json!({ "targets": available })).into_response()
+                            }
+                            ListBehavior::SlowTargets(_, delay) => {
+                                tokio::time::sleep(delay).await;
+                                axum::Json(json!({ "targets": available })).into_response()
+                            }
+                            ListBehavior::Status(status) => (
+                                axum::http::StatusCode::from_u16(status).expect("a test status"),
+                                "",
+                            )
+                                .into_response(),
+                            ListBehavior::Body(body) => {
+                                (axum::http::StatusCode::OK, body).into_response()
+                            }
+                        }
                     }
                 }),
             );
@@ -2273,6 +2408,7 @@ mod tests {
             hub,
             viewers: AtomicUsize::new(0),
             control,
+            terminal: AtomicBool::new(false),
         });
         // One slot: the second request is coalesced onto the pending one, not queued again.
         assert!(feed.request_keyframe());
@@ -3157,6 +3293,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_terminal_feed_is_retired_and_a_new_binding_gets_e6_again() {
+        let (port, witness, device_server) = mock_device(vec![e6_message()]).await;
+        let registry = registry_for(port);
+        let bind = || {
+            viewer_client(
+                registry.clone(),
+                Viewer::default(),
+                FrameParams {
+                    target: Some("t1".to_owned()),
+                    ..FrameParams::default()
+                },
+            )
+        };
+        let (mut first, first_server) = bind().await;
+        assert_eq!(next_json(&mut first).await["hello"]["target"], "t1");
+        assert_eq!(next_json(&mut first).await["empty_state"]["key"], "E6");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), first.next()).await;
+        // The entry is gone as soon as the task ends: it does not wait for the last viewer.
+        wait_for(
+            || registry.counts().feeds == 0,
+            "the terminal feed to be retired",
+        )
+        .await;
+
+        // A viewer binding after E6 must get the honest terminal state itself, never join the
+        // task-less feed and wait in "connecting" forever.
+        let (mut second, second_server) = bind().await;
+        assert_eq!(next_json(&mut second).await["hello"]["target"], "t1");
+        assert_eq!(
+            next_json(&mut second).await["empty_state"]["key"],
+            "E6",
+            "a new binding re-asks the device instead of joining a dead feed"
+        );
+        assert_eq!(
+            witness.connections.load(Ordering::SeqCst),
+            2,
+            "the terminal answer came from a fresh device connection"
+        );
+        first_server.abort();
+        second_server.abort();
+        device_server.abort();
+    }
+
+    #[tokio::test]
     async fn target_list_is_fetched_cached_and_bounded() {
         let targets: Vec<String> = (0..100).map(|index| format!("t{index}")).collect();
         let (port, witness, server) = mock_device_with_targets(Vec::new(), targets).await;
@@ -3173,6 +3353,78 @@ mod tests {
             vec!["device-token".to_owned()],
             "the panel token is a header from configuration"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn target_list_is_byte_bounded_and_a_failure_is_not_cached() {
+        // A failed read is not cached: the device coming back must be seen at once.
+        let (port, witness, server) = mock_device_full(Vec::new(), ListBehavior::Status(503)).await;
+        let registry = registry_for(port);
+        assert_eq!(registry.list_targets().await, Err(TargetError::Device));
+        assert_eq!(registry.list_targets().await, Err(TargetError::Device));
+        assert_eq!(
+            witness.list_requests.load(Ordering::SeqCst),
+            2,
+            "a failure is never cached"
+        );
+        server.abort();
+
+        // An oversized body is cut while it streams in, not buffered to completion.
+        let huge = format!(
+            "{{\"targets\":[{}]}}",
+            " ".repeat(MAX_TARGET_LIST_BYTES + 1)
+        );
+        let (port, _witness, server) = mock_device_full(Vec::new(), ListBehavior::Body(huge)).await;
+        let registry = registry_for(port);
+        assert_eq!(registry.list_targets().await, Err(TargetError::Device));
+        server.abort();
+
+        // Every cached string is bounded, not only the number of targets.
+        let body = json!({ "targets": [{
+            "id": "t1",
+            "title": "x".repeat(MAX_TARGET_FIELD_CHARS + 100),
+            "url": "https://example.test/".repeat(1_000),
+        }] })
+        .to_string();
+        let (port, _witness, server) = mock_device_full(Vec::new(), ListBehavior::Body(body)).await;
+        let registry = registry_for(port);
+        let listed = registry.list_targets().await.expect("the device list");
+        assert_eq!(listed[0].title.chars().count(), MAX_TARGET_FIELD_CHARS);
+        assert_eq!(listed[0].url.chars().count(), MAX_TARGET_FIELD_CHARS);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_target_cache_is_not_locked_across_the_device_read() {
+        let (port, witness, server) = mock_device_full(
+            Vec::new(),
+            ListBehavior::SlowTargets(vec!["t1".to_owned()], std::time::Duration::from_millis(500)),
+        )
+        .await;
+        let registry = registry_for(port);
+        // Two viewers ask at once: one device read serves both, and neither blocks the cache.
+        let first = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.list_targets().await }
+        });
+        let second = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.list_targets().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            registry.target_cache.try_lock().is_ok(),
+            "the cache mutex is free while the 2 s device read is in flight"
+        );
+        assert_eq!(
+            witness.list_requests.load(Ordering::SeqCst),
+            1,
+            "the second caller waits for the first fetch instead of adding one"
+        );
+        assert_eq!(first.await.unwrap().expect("the list")[0].id, "t1");
+        assert_eq!(second.await.unwrap().expect("the cached list")[0].id, "t1");
+        assert_eq!(witness.list_requests.load(Ordering::SeqCst), 1);
         server.abort();
     }
 

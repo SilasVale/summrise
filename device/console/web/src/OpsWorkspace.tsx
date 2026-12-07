@@ -127,10 +127,6 @@ export function OpsWorkspace({
   const [mode, setMode] = useState<OpsMode>(initialMode);
   const [liveMessage, setLiveMessage] = useState("");
   const [sentDecisions, setSentDecisions] = useState<ReadonlySet<string>>(new Set());
-  // The operator's picker choice. It is a CDP target id, never a session id: a session names a
-  // log stream, the frame target names the page the device is casting.
-  const [chosenTarget, setChosenTarget] = useState<string | undefined>(undefined);
-
   // Only a caller that owns the backend can supply real receipts. Never synthesise one here.
   const allReceipts: Readonly<Record<string, OpsReceipt>> = receipts ?? {};
   const visibleEvents = useMemo(
@@ -164,9 +160,9 @@ export function OpsWorkspace({
   // legacy off tree above is untouched. A real target exists only when a wired caller owns it.
   const streamMounted = opsStreamEnabled();
   // A session names a log stream, the frame target names the page the device is casting. They are
-  // different nouns: a session id must never become the frame target. The picker's choice wins,
-  // then the configured upstream target, and only a wired caller gets a stream at all.
-  const streamTarget = wired ? (chosenTarget ?? frameTarget) : undefined;
+  // different nouns: a session id must never become the frame target. Only a wired caller gets a
+  // stream at all.
+  const streamTarget = wired ? frameTarget : undefined;
   const stream = useFrameStream(streamTarget, streamMounted && wired && Boolean(streamTarget));
   const viewportNode = streamMounted ? (
     <BrowserViewport
@@ -186,7 +182,9 @@ export function OpsWorkspace({
       deviceId={deviceId}
       error={stream.error}
       onSelect={(next) => {
-        setChosenTarget(next);
+        // In band, on the same socket: the server owns the takeover gate and the switch limit.
+        // Reopening with a new target would bypass both.
+        stream.switchTarget(next);
         setLiveMessage(`Frame target: ${next}`);
       }}
       onRefresh={stream.requestTargets} />

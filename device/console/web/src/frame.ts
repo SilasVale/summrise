@@ -235,7 +235,9 @@ export function openFrameStream(
   }
   const random = options.random ?? Math.random;
   const mayReconnect = options.reconnect !== false;
-  const url = `${base.replace(/^http/, "ws")}${frameSuffix(target)}`;
+  // The target this connection is bound to. An in-band switch moves it, so a reconnect
+  // rebinds the target the viewer actually chose instead of silently reverting to the first.
+  let boundTarget = target;
 
   let socket: WebSocket | undefined;
   let closed = false;
@@ -277,7 +279,10 @@ export function openFrameStream(
 
   function open(): void {
     if (closed || terminal) return;
-    const ws = new WebSocket(url, "ops.frames.v1");
+    const ws = new WebSocket(
+      `${base.replace(/^http/, "ws")}${frameSuffix(boundTarget)}`,
+      "ops.frames.v1"
+    );
     socket = ws;
     connected = false;
     // A reconnect (or any new socket) is a new subscription: an old device generation must not
@@ -301,7 +306,6 @@ export function openFrameStream(
         return; // malformed wire data is ignored, never rendered
       }
       if (!envelope) return;
-      attempts = 0; // real traffic proves the connection works
 
       if (envelope.targets !== undefined) {
         const targets = parseTargetsMessage(envelope.targets);
@@ -317,12 +321,19 @@ export function openFrameStream(
           return;
         }
         callbacks.onState("stalled");
+      } else {
+        // Only a non-error message proves the connection works. An error followed by a
+        // close is still a failing server: resetting here retried it at 500 ms forever.
+        attempts = 0;
       }
       const control = parseControlEnvelope(envelope);
       if (control) {
         // A target ack starts a new subscription generation. Reset the guard rather than compare
         // the console's `gen` with the device frame's `gen`: they are different namespaces.
-        if (control.applied) currentGen = undefined;
+        if (control.applied) {
+          currentGen = undefined;
+          if (control.target) boundTarget = control.target;
+        }
         callbacks.onControl?.(control);
       }
       if (envelope.empty_state) {
