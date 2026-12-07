@@ -166,7 +166,30 @@ pub fn frame_with_channel_gap(data: &std::path::Path, channel_gap_ms: Option<u64
     if let Some(gap_ms) = channel_gap_ms.filter(|gap| *gap > 0) {
         frame["channel_gap_ms"] = serde_json::json!(gap_ms);
     }
+    // The services this device offers, as one additive section. An old console ignores a member it
+    // does not know, and an old device sends none, so the frame stays readable both ways. It repeats
+    // with every report on purpose: a registration is a claim about the channel that is live now,
+    // and repeating it is what lets a console that missed one still converge.
+    frame["services"] =
+        serde_json::to_value(summrise_protocol::ServiceRegistration::new(service_names()))
+            .expect("a registration of valid names serializes");
     frame.to_string()
+}
+
+/// The service names this device offers: one per capability the registry declares.
+///
+/// The registry is the device's own declaration of what it serves, so the directory's names are
+/// read from it rather than kept as a second list that could drift. Every capability name is a
+/// valid [`summrise_protocol::ServiceName`] (a test asserts it), so an invalid one is a programming
+/// error, not a runtime state.
+fn service_names() -> Vec<summrise_protocol::ServiceName> {
+    summrise_core::registry::CAPABILITIES
+        .iter()
+        .map(|capability| {
+            summrise_protocol::ServiceName::parse(capability.name)
+                .expect("every capability name is a service name")
+        })
+        .collect()
 }
 
 /// Convert the device's monotonic channel-loss duration into the wire's millisecond `u64`.
@@ -1501,6 +1524,36 @@ mod tests {
             frame.get("channel_gap_ms").is_none(),
             "a channel that never went quiet has no gap to claim: {frame}"
         );
+    }
+
+    /// The frame registers this device's capabilities as service names, and every one parses: the
+    /// registry is the source, so a capability the name rules would reject is caught here.
+    #[test]
+    fn the_frame_registers_the_capability_service_names() {
+        for capability in summrise_core::registry::CAPABILITIES {
+            summrise_protocol::ServiceName::parse(capability.name)
+                .unwrap_or_else(|error| panic!("capability {}: {error}", capability.name));
+        }
+
+        let dir = TempDir::new("service-registration");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+        let frame: serde_json::Value =
+            serde_json::from_str(&frame(&data)).expect("the frame is JSON");
+        let registration: summrise_protocol::ServiceRegistration =
+            serde_json::from_value(frame["services"].clone())
+                .expect("the section is a registration");
+        assert!(registration.understood());
+        let names: Vec<&str> = registration
+            .names
+            .iter()
+            .map(|name| name.as_str())
+            .collect();
+        let expected: Vec<&str> = summrise_core::registry::CAPABILITIES
+            .iter()
+            .map(|capability| capability.name)
+            .collect();
+        assert_eq!(names, expected);
     }
 
     /// A zero gap and an unknown gap are not facts: neither puts a key on the wire.

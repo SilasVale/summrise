@@ -4819,6 +4819,119 @@ async fn present_device(
     (device_id, token, device)
 }
 
+/// The `services` field `/fleet` serves for `device_id`, or `None` when the row omits it.
+async fn fleet_services(fixture: &Fixture, session: &str, device_id: &str) -> Option<Vec<String>> {
+    let row = fleet_row(fixture.app(), session, device_id).await;
+    row.get("services").and_then(Value::as_array).map(|names| {
+        names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// Wait until `/fleet` serves exactly `expected` as the device's services.
+async fn wait_for_services(
+    fixture: &Fixture,
+    session: &str,
+    device_id: &str,
+    expected: Option<&[&str]>,
+) -> Option<Vec<String>> {
+    let expected: Option<Vec<String>> =
+        expected.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+    for _ in 0..100 {
+        let served = fleet_services(fixture, session, device_id).await;
+        if served == expected {
+            return served;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the services never became {expected:?}");
+}
+
+/// **REGISTER ON THE CHANNEL, FORGET WITH IT.** The device's own frame fills the console's service
+/// directory, a malformed one is refused whole, a replacement channel is the only claim, and a
+/// dropped socket takes the names with it. An older device that sends no section stays readable.
+#[tokio::test]
+async fn a_device_registers_services_on_its_channel_and_they_leave_with_it() {
+    let fixture = Fixture::new("services-lifecycle");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, token, mut device) =
+        present_device(&fixture, &server, &signing_key(0x7e)).await;
+    let session = fixture.authenticate().await;
+
+    // An older device sends no section: the row is the same row, with nothing invented.
+    assert_eq!(fleet_services(&fixture, &session, &device_id).await, None);
+
+    device
+        .send(WsMessage::Text(
+            json!({ "services": { "v": 1, "names": ["browser", "files"] } }).to_string(),
+        ))
+        .await
+        .expect("the registration is sent");
+    assert_eq!(
+        wait_for_services(&fixture, &session, &device_id, Some(&["browser", "files"])).await,
+        Some(vec!["browser".to_owned(), "files".to_owned()])
+    );
+
+    // One malformed name refuses the whole registration. The marker host frame is processed
+    // after it on the same socket, so waiting for the marker proves the refusal was handled.
+    device
+        .send(WsMessage::Text(
+            json!({ "services": { "v": 1, "names": ["browser", "Nope"] } }).to_string(),
+        ))
+        .await
+        .expect("the malformed registration is sent");
+    device
+        .send(WsMessage::Text(
+            json!({ "host": { "machine": "marker" } }).to_string(),
+        ))
+        .await
+        .expect("the marker frame is sent");
+    for _ in 0..100 {
+        let row = fleet_row(fixture.app(), &session, &device_id).await;
+        if row.pointer("/host/machine") == Some(&json!("marker")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        fleet_services(&fixture, &session, &device_id).await,
+        Some(vec!["browser".to_owned(), "files".to_owned()]),
+        "a malformed registration changes nothing"
+    );
+
+    // A replacement channel is the device's only claim: what it registers replaces the old set.
+    let mut second = open_channel(&server, &device_id, &token)
+        .await
+        .expect("the replacement channel");
+    let subscribe = tokio::time::timeout(Duration::from_secs(2), second.next())
+        .await
+        .expect("the channel subscribes to the journal")
+        .expect("the socket stays open")
+        .expect("a websocket message");
+    assert!(matches!(&subscribe, WsMessage::Text(text) if text.as_str().contains("\"events\"")));
+    second
+        .send(WsMessage::Text(
+            json!({ "services": { "v": 1, "names": ["terminal"] } }).to_string(),
+        ))
+        .await
+        .expect("the replacement registration is sent");
+    assert_eq!(
+        wait_for_services(&fixture, &session, &device_id, Some(&["terminal"])).await,
+        Some(vec!["terminal".to_owned()]),
+        "the replacement's claim is the whole set"
+    );
+
+    drop(second);
+    assert_eq!(
+        wait_for_services(&fixture, &session, &device_id, None).await,
+        None,
+        "a closed channel serves nothing"
+    );
+}
+
 #[tokio::test]
 async fn an_operator_mcp_call_is_one_audit_line_without_its_payload() {
     let fixture = Fixture::new("audit-mcp");

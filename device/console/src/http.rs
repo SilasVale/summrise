@@ -6620,6 +6620,12 @@ async fn rename_device(
     let day = app.audit.day((app.now)()).await;
     Ok(Json(DeviceView {
         online: app.channels.online(&device.id),
+        services: app
+            .channels
+            .services(&device.id)
+            .into_iter()
+            .map(|name| name.as_str().to_owned())
+            .collect(),
         version: app.channels.version(&device.id),
         host: app.channels.host(&device.id),
         update: app.channels.update(&device.id),
@@ -6944,6 +6950,12 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
         .into_iter()
         .map(|device| DeviceView {
             online: app.channels.online(&device.id),
+            services: app
+                .channels
+                .services(&device.id)
+                .into_iter()
+                .map(|name| name.as_str().to_owned())
+                .collect(),
             // The live channel wins; the registry's last announced version is the offline answer.
             version: app
                 .channels
@@ -7116,6 +7128,10 @@ struct DeviceView {
     last_left_ms: Option<u64>,
     /// Whether a frame arrived on a live channel inside the presence window.
     online: bool,
+    /// The service names this device's live channel registered, sorted. Omitted when it registered
+    /// none — an older device sends no registration — or when its channel is not online.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    services: Vec<String>,
     /// The version the device announced on its channel, when it announced one.
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,

@@ -41,8 +41,10 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::audit::{self, parse_channel_gap_ms, Audit, Caller, DeviceGapClaim};
+use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
+use summrise_protocol::{ServiceName, ServiceRegistration};
 
 /// What authorizes one request on the wire: the legacy signed grant, or the console's permanent
 /// token scope. The device accepts both (`remote::Admitted`); the console sends whichever the
@@ -295,6 +297,10 @@ pub(crate) struct ChannelRegistry {
     /// Which workspace owns each device's channel. A follow is served only to that workspace.
     /// Owners are in-process facts, never put on a frame, in an error, or on disk.
     owners: Mutex<HashMap<String, WorkspaceId>>,
+    /// The service names each device's live channel registered, bounded by the directory's own
+    /// ceilings. A row belongs to one channel: it is cleared when that channel is replaced or
+    /// closed, because a name nobody is serving any more must not resolve.
+    directory: Mutex<ServiceDirectory>,
     /// This store's pre-Task-8 namespace: an in-memory sentinel, not the persisted
     /// `workspace.json` identity. The legacy wrapper uses it on open and subscribe so its path is
     /// unchanged until Task 8 threads the verified principal through `subscribe_for`.
@@ -345,6 +351,7 @@ impl ChannelRegistry {
             next_trace: AtomicU64::new(0),
             minted_traces: Mutex::new(VecDeque::new()),
             owners: Mutex::new(HashMap::new()),
+            directory: Mutex::new(ServiceDirectory::new()),
             local: WorkspaceId::mint(),
         }
     }
@@ -524,6 +531,42 @@ impl ChannelRegistry {
         lock(&self.last_frames).get(device_id).copied()
     }
 
+    /// The service names the device's live channel registered, sorted.
+    ///
+    /// Empty when the channel is not online: a socket silent past [`PRESENCE_WINDOW`] is not
+    /// evidence that its services are still served, so the claim expires with the presence and the
+    /// stale row is dropped here rather than kept until the socket finally closes. A device that
+    /// comes back registers again.
+    pub(crate) fn services(&self, device_id: &str) -> Vec<ServiceName> {
+        let online = self.online(device_id);
+        let mut directory = lock(&self.directory);
+        if !online {
+            directory.remove(device_id);
+            return Vec::new();
+        }
+        directory.list(device_id).into_iter().cloned().collect()
+    }
+
+    /// Record the services a frame from `generation`'s channel registered.
+    ///
+    /// The live generation is the guard, like [`Self::record_frame`]'s: a frame racing in from a
+    /// socket that has already been replaced cannot register for the replacement. A registration
+    /// the directory's ceilings refuse is logged and changes nothing.
+    fn register_services(&self, device_id: &str, generation: u64, names: &[ServiceName]) {
+        // The live lock is held across the directory write so a replacement cannot slip between
+        // "this generation is live" and "store its names": [`Self::open`] takes the same lock to
+        // replace the channel and clear the row, so either this registration lands first (and the
+        // open clears it) or the open lands first (and this returns).
+        let live = lock(&self.live);
+        match live.get(device_id) {
+            Some(channel) if channel.generation == generation => {}
+            _ => return,
+        }
+        if let Err(error) = lock(&self.directory).replace(device_id, names) {
+            eprintln!("summrise-console: refused {device_id}'s service registration: {error:?}");
+        }
+    }
+
     /// The sequence a reopening subscription should ask the device for: one after the last row
     /// this console saw, or [`u64::MAX`] when it has seen none (a first connect is live-only).
     fn events_from(&self, device_id: &str) -> u64 {
@@ -664,6 +707,9 @@ impl ChannelRegistry {
                                 }
                                 if let Some(facts) = frame.host {
                                     self.announce_host(&device_id, facts);
+                                }
+                                if let Some(services) = frame.services {
+                                    self.register_services(&device_id, open.generation, &services);
                                 }
                                 if let Some(update) = frame.update {
                                     self.announce_update(&device_id, update);
@@ -984,6 +1030,8 @@ impl ChannelRegistry {
         }
         lock(&self.versions).remove(device_id);
         lock(&self.names).remove(device_id);
+        // A revoked device serves nothing: its registration goes with the channel.
+        lock(&self.directory).remove(device_id);
         // A removed device's last-seen moment belonged to a registration that no longer exists; a
         // later registration under the same key must not inherit it.
         lock(&self.last_frames).remove(device_id);
@@ -1067,6 +1115,11 @@ impl ChannelRegistry {
                 .try_send(Outbound::Close("replaced by a new channel"));
         }
 
+        // A registration belongs to the channel that made it. The replacement starts with none and
+        // its own frame fills them in; the old socket's late frame is refused by the generation
+        // guard above, so it cannot put them back.
+        lock(&self.directory).remove(device_id);
+
         self.changed.notify_waiters();
         // A gap belongs to the join that carried it; the new generation starts with no claim.
         lock(&self.device_gaps).remove(device_id);
@@ -1099,6 +1152,9 @@ impl ChannelRegistry {
         // and register a waiter nobody will drop. The audit write comes after the waiters are told.
         lock(pending).clear();
         if closed {
+            // The channel that registered these services is gone; a row that outlived it would
+            // resolve a name to a machine that is not serving it.
+            lock(&self.directory).remove(device_id);
             self.record_boundary(device_id, audit::DEVICE_LEFT, left_at)
                 .await;
         }
@@ -1221,6 +1277,8 @@ struct Unsolicited {
     /// The range retention took from a subscription, which is not an event: it carries no journal
     /// sequence and is published as its own notice.
     reset: Option<serde_json::Value>,
+    /// The services the device registered in this frame, already validated and version-checked.
+    services: Option<Vec<ServiceName>>,
 }
 
 /// Hand one inbound text frame to whoever is waiting for it.
@@ -1264,6 +1322,7 @@ fn deliver(
                 gap_ms: None,
                 events: None,
                 reset: Some(reset.clone()),
+                services: None,
             });
         }
         return Some(Unsolicited {
@@ -1272,6 +1331,7 @@ fn deliver(
             gap_ms: None,
             events: Some(event.clone()),
             reset: None,
+            services: None,
         });
     }
     if value.get("id").is_none() {
@@ -1281,6 +1341,7 @@ fn deliver(
             gap_ms: parse_channel_gap_ms(value.get("channel_gap_ms")),
             events: None,
             reset: None,
+            services: value.get("services").and_then(parse_services),
         });
     }
     let frame: summrise_protocol::Answer = match serde_json::from_value(value) {
@@ -1311,6 +1372,30 @@ fn deliver(
         }
     }
     None
+}
+
+/// The services a status frame registers, or `None` when it carries none this console can read.
+///
+/// A registration is read whole or not at all: a malformed name, a list over the wire bound or a
+/// version this build does not know is logged and refused, never half-registered. An older device
+/// that sends no section is the ordinary `None`, not a failure.
+fn parse_services(raw: &Value) -> Option<Vec<ServiceName>> {
+    let registration: ServiceRegistration = match serde_json::from_value(raw.clone()) {
+        Ok(registration) => registration,
+        Err(error) => {
+            eprintln!("summrise-console: device sent a malformed service registration: {error}");
+            return None;
+        }
+    };
+    if !registration.understood() {
+        eprintln!(
+            "summrise-console: device sent service registration version {}; this console reads {}",
+            registration.v,
+            summrise_protocol::SERVICE_REGISTRATION_VERSION
+        );
+        return None;
+    }
+    Some(registration.names)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2035,5 +2120,157 @@ mod tests {
         for call in calls {
             call.abort();
         }
+    }
+
+    fn names(values: &[&str]) -> Vec<ServiceName> {
+        values
+            .iter()
+            .map(|value| ServiceName::parse(value).expect("test name is valid"))
+            .collect()
+    }
+
+    fn status(text: Value) -> Unsolicited {
+        deliver(
+            &Mutex::new(HashMap::new()),
+            &Mutex::new(HashMap::new()),
+            &text.to_string(),
+        )
+        .expect("an id-less frame is a status frame")
+    }
+
+    #[test]
+    fn a_status_frame_carries_a_service_registration() {
+        let frame = status(json!({
+            "host": { "machine": "workshop" },
+            "services": { "v": 1, "names": ["browser", "files"] },
+        }));
+
+        assert!(frame.host.is_some(), "the host section is unchanged");
+        assert_eq!(frame.services, Some(names(&["browser", "files"])));
+    }
+
+    /// An older device sends no section: that is the ordinary absent member, not a failure.
+    #[test]
+    fn a_frame_without_services_is_an_older_device_not_an_error() {
+        let frame = status(json!({ "host": { "machine": "workshop" } }));
+
+        assert!(frame.host.is_some());
+        assert_eq!(frame.services, None);
+    }
+
+    /// The member is additive: a reader that only knows the old sections reads exactly what it
+    /// read before, so an old console is not disturbed by a new device.
+    #[test]
+    fn an_old_reader_sees_the_old_sections_unchanged() {
+        let without = status(json!({ "host": { "machine": "workshop" }, "channel_gap_ms": 41 }));
+        let with = status(json!({
+            "host": { "machine": "workshop" },
+            "channel_gap_ms": 41,
+            "services": { "v": 1, "names": ["terminal"] },
+        }));
+
+        assert_eq!(with.host, without.host);
+        assert_eq!(with.gap_ms, without.gap_ms);
+        assert!(with.services.is_some());
+    }
+
+    #[test]
+    fn a_malformed_name_refuses_the_whole_registration() {
+        let frame = status(json!({
+            "host": { "machine": "workshop" },
+            "services": { "v": 1, "names": ["browser", "Nope"] },
+        }));
+
+        assert_eq!(frame.services, None, "one bad name is not half-registered");
+        assert!(frame.host.is_some(), "the rest of the frame still reads");
+    }
+
+    #[test]
+    fn an_unknown_registration_version_is_ignored() {
+        let frame = status(json!({ "services": { "v": 2, "names": ["terminal"] } }));
+
+        assert_eq!(frame.services, None);
+    }
+
+    #[tokio::test]
+    async fn a_channel_registers_services_and_loses_them_on_close() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+
+        registry.register_services(&id, open.generation, &names(&["browser", "files"]));
+        assert_eq!(registry.services(&id), names(&["browser", "files"]));
+
+        registry.close(&id, open.generation, &open.pending).await;
+        assert!(
+            registry.services(&id).is_empty(),
+            "a closed channel serves nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_replaces_the_previous_registration() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        let first = registry.open(&id).await;
+        registry.record_frame(&id, first.generation);
+        registry.register_services(&id, first.generation, &names(&["browser", "files"]));
+
+        let second = registry.open(&id).await;
+        registry.record_frame(&id, second.generation);
+        assert!(
+            registry.services(&id).is_empty(),
+            "the replacement starts with none of the old channel's names"
+        );
+        // A late frame from the replaced socket cannot put them back.
+        registry.register_services(&id, first.generation, &names(&["stale"]));
+        assert!(registry.services(&id).is_empty());
+
+        registry.register_services(&id, second.generation, &names(&["terminal"]));
+        assert_eq!(registry.services(&id), names(&["terminal"]));
+
+        registry
+            .close(&id, second.generation, &second.pending)
+            .await;
+        assert!(registry.services(&id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn services_expire_with_presence() {
+        let (registry, clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+        assert_eq!(registry.services(&id), names(&["terminal"]));
+
+        clock.fetch_add(200_000, Ordering::Relaxed);
+        assert!(
+            registry.services(&id).is_empty(),
+            "a channel silent past the presence window no longer serves its names"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_registration_over_the_cap_keeps_the_previous_set() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        let full: Vec<ServiceName> = (0..crate::directory::MAX_SERVICES_PER_DEVICE)
+            .map(|index| ServiceName::parse(&format!("svc-{index:02}")).expect("valid"))
+            .collect();
+        registry.register_services(&id, open.generation, &full);
+        assert_eq!(registry.services(&id).len(), full.len());
+
+        let mut one_more = full.clone();
+        one_more.push(ServiceName::parse("one-more").expect("valid"));
+        registry.register_services(&id, open.generation, &one_more);
+        assert_eq!(
+            registry.services(&id),
+            full,
+            "a refused registration changes nothing"
+        );
     }
 }
