@@ -8227,7 +8227,7 @@ try {
     await page.locator('.service-row').getByRole('button', { name: 'Stop watching', exact: true }).click();
     await page.locator('.service-confirm').waitFor({ state: 'visible' });
     await collectRenderedAcceptance('service-stop-confirm-1280', 'machine', 'overview');
-    await page.locator('.service-confirm').getByRole('button', { name: 'Keep', exact: true }).click();
+    await page.locator('.service-confirm').getByRole('button', { name: 'Keep watching', exact: true }).click();
     await page.getByRole('button', { name: 'Restart app', exact: true }).click();
     await page.getByRole('dialog', { name: 'Restart the device app?' }).waitFor({ state: 'visible' });
     await collectRenderedAcceptance('machine-restart-1280', 'machine', 'overview', { overlay: true });

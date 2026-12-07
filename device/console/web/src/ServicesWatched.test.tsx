@@ -118,7 +118,7 @@ describe("ServicesWatched — what the device probes", () => {
     expect(screen.getByText(/Its series is discarded/)).toBeInTheDocument();
     expect(mocked).not.toHaveBeenCalledWith(GRANT, "monitor.remove", expect.anything());
     mocked.mockResolvedValueOnce(JSON.stringify({ ok: true }));
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop watching" }));
     await waitFor(() => expect(mocked).toHaveBeenCalledWith(GRANT, "monitor.remove", { id: UP.id }));
   });
 
@@ -241,7 +241,7 @@ describe("ServicesWatched — what the device probes", () => {
         fireEvent.click(screen.getByRole("button", { name: "Probe now" }));
       } else {
         fireEvent.click(screen.getByRole("button", { name: "Stop watching" }));
-        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+        fireEvent.click(screen.getByRole("button", { name: "Stop watching" }));
       }
       expect(mocked.mock.calls.filter(([, name]) => name === operation)).toHaveLength(1);
 
@@ -276,15 +276,16 @@ describe("ServicesWatched — what the device probes", () => {
     expect(mocked.mock.calls.filter(([, name]) => name !== "monitor.list")).toHaveLength(0);
   });
 
-  it("offers Keep before Stop and cancellation never removes the watch", async () => {
+  it("offers Keep watching before Stop watching and cancellation never removes the watch", async () => {
     mocked.mockResolvedValue(answer([UP]));
     render(<ServicesWatched grant={GRANT} online />);
     await screen.findByText("Up");
     fireEvent.click(screen.getByRole("button", { name: "Stop watching" }));
-    const confirmation = screen.getByRole("button", { name: "Keep" }).closest(".service-confirm") as HTMLElement;
-    expect(within(confirmation).getAllByRole("button")[0]).toHaveTextContent("Keep");
-    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
-    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    const confirmation = screen.getByRole("button", { name: "Keep watching" }).closest(".service-confirm") as HTMLElement;
+    expect(within(confirmation).getAllByRole("button")[0]).toHaveTextContent("Keep watching");
+    expect(within(confirmation).getAllByRole("button")[1]).toHaveTextContent("Stop watching");
+    fireEvent.click(screen.getByRole("button", { name: "Keep watching" }));
+    expect(screen.queryByText(/Its series is discarded/)).not.toBeInTheDocument();
     expect(mocked.mock.calls.filter(([, name]) => name === "monitor.remove")).toHaveLength(0);
   });
 
