@@ -976,6 +976,15 @@ impl DeviceServer {
         mut arguments: Map<String, Value>,
         caller: Caller<'_>,
     ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
+        // **A STABLE ALIAS IS THE SAME TOOL.** A harness registers a dotted MCP name under a
+        // normalized name plus a hash (`runs_exec_<12 hex>`); the underscore form is advertised
+        // beside it, and this is where it becomes the registry's own name. An exact name always
+        // wins, and an unknown name is left alone so the ordinary unknown-tool refusal answers it.
+        let name = if self.plugins.destructive(name).is_some() {
+            name
+        } else {
+            alias_target(name).unwrap_or(name)
+        };
         let now_ms = crate::http::now_ms();
         let id = self.next_call_id();
         let arrival = caller.arrival();
@@ -1873,6 +1882,31 @@ impl ServerHandler for DeviceServer {
     }
 }
 
+/// The registry tool a stable alias names, when it names exactly one.
+///
+/// `runs.exec` is advertised to harnesses as `runs_exec` as well, because a dot makes the
+/// normalized model-facing name carry a hash. An exact registry name is never an alias
+/// (`system.net_test` stays itself), and a flattened name two tools would share resolves to
+/// neither: the caller's unknown-tool refusal is safer than a guess.
+fn alias_target(name: &str) -> Option<&'static str> {
+    if registry::tool(name).is_some() {
+        return None;
+    }
+    let mut found = None;
+    for capability in registry::CAPABILITIES {
+        for tool in capability.tools {
+            if tool.name == name || tool.name.replace('.', "_") != name {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(tool.name);
+        }
+    }
+    found
+}
+
 /// Every tool the registry declares, in registry order: the whole MCP surface.
 fn registry_tools() -> Vec<Tool> {
     registry::CAPABILITIES
@@ -2727,7 +2761,7 @@ fn forward_list_keys() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, CallFailure, Caller};
+    use super::{alias_target, Call, CallFailure, Caller};
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -11213,5 +11247,16 @@ mod tests {
             json!({ "txn": txn, "purpose": "your console on the machine" }),
             "the refusal names the open record and its declared purpose: {second}"
         );
+    }
+
+    #[test]
+    fn a_stable_alias_names_the_registry_tool() {
+        assert_eq!(alias_target("runs_exec"), Some("runs.exec"));
+        assert_eq!(alias_target("files_read"), Some("files.read"));
+        // A name that reads flattened is still only an alias: the registry has no such exact tool.
+        assert_eq!(alias_target("system_net_test"), Some("system.net_test"));
+        // An exact registry name is never redirected, even when it reads like an alias.
+        assert_eq!(alias_target("runs.exec"), None);
+        assert_eq!(alias_target("no_such_tool"), None);
     }
 }
