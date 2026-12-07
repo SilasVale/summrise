@@ -1754,7 +1754,7 @@ impl BrowserRegistry {
             target_owners: Mutex::new(HashMap::new()),
             casts: std::sync::Mutex::new(std::collections::HashMap::new()),
             closed: AtomicBool::new(false),
-            broker: Arc::new(BrokerSupervisor::from_env(data)),
+            broker: Arc::new(BrokerSupervisor::from_env(data, install)),
         }
     }
 
@@ -4177,6 +4177,9 @@ struct BrokerTarget {
 enum BrokerLaunch {
     Spawn {
         data: PathBuf,
+        /// The device's install root. The broker is a child of the device and on a versioned
+        /// install runs from `<install>/versions/<name>/`, so it cannot derive this itself.
+        install: PathBuf,
     },
     #[cfg(test)]
     External {
@@ -4204,7 +4207,7 @@ struct BrokerSupervisor {
     restarts: AtomicU64,
 }
 
-fn broker_args(data: &Path) -> Vec<String> {
+fn broker_args(data: &Path, install: &Path) -> Vec<String> {
     // Port 0: the broker picks a free loopback port and prints it on its ready line.
     vec![
         "--browse-broker".into(),
@@ -4212,6 +4215,8 @@ fn broker_args(data: &Path) -> Vec<String> {
         "0".into(),
         "--data".into(),
         data.to_string_lossy().into_owned(),
+        "--install".into(),
+        install.to_string_lossy().into_owned(),
     ]
 }
 
@@ -4238,7 +4243,7 @@ async fn read_ready_line<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 impl BrokerSupervisor {
-    fn new(data: &Path, mode: BrowseMode) -> Self {
+    fn new(data: &Path, install: &Path, mode: BrowseMode) -> Self {
         let mut bytes = [0u8; 32];
         OsRng.fill_bytes(&mut bytes);
         let token = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -4250,6 +4255,7 @@ impl BrokerSupervisor {
             mode,
             launch: BrokerLaunch::Spawn {
                 data: data.to_owned(),
+                install: install.to_owned(),
             },
             token,
             client,
@@ -4262,18 +4268,18 @@ impl BrokerSupervisor {
         }
     }
 
-    fn from_env(data: &Path) -> Self {
-        Self::new(data, BrowseMode::from_env())
+    fn from_env(data: &Path, install: &Path) -> Self {
+        Self::new(data, install, BrowseMode::from_env())
     }
 
     #[cfg(test)]
     fn off(data: &Path) -> Self {
-        Self::new(data, BrowseMode::Off)
+        Self::new(data, data, BrowseMode::Off)
     }
 
     #[cfg(test)]
     fn external(data: &Path, mode: BrowseMode, candidates: Vec<(String, String)>) -> Self {
-        let mut supervisor = Self::new(data, mode);
+        let mut supervisor = Self::new(data, data, mode);
         supervisor.launch = BrokerLaunch::External {
             candidates: Mutex::new(candidates.into_iter().collect()),
         };
@@ -4300,12 +4306,12 @@ impl BrokerSupervisor {
                     pid: None,
                 })
             }
-            BrokerLaunch::Spawn { data } => {
+            BrokerLaunch::Spawn { data, install } => {
                 let executable = std::env::current_exe().map_err(|error| {
                     BrokerError::fatal(format!("browser_broker_start_failed: {error}"))
                 })?;
                 let mut child = TokioCommand::new(executable)
-                    .args(broker_args(data))
+                    .args(broker_args(data, install))
                     .env(BROWSE_TOKEN_ENV, &self.token)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -5674,8 +5680,16 @@ mod broker_tests {
         );
         assert_eq!(BROKER_READY_TIMEOUT, Duration::from_secs(2));
         assert_eq!(
-            broker_args(Path::new("/data/dir")),
-            vec!["--browse-broker", "--port", "0", "--data", "/data/dir"]
+            broker_args(Path::new("/data/dir"), Path::new("/install/root")),
+            vec![
+                "--browse-broker",
+                "--port",
+                "0",
+                "--data",
+                "/data/dir",
+                "--install",
+                "/install/root"
+            ]
         );
     }
 
