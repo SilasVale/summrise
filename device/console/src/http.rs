@@ -40,6 +40,7 @@ use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
 };
 use crate::connections;
+use crate::control_plane;
 use crate::denials::{CredentialFacts, Denials};
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
@@ -53,6 +54,7 @@ use crate::workspace::{
 };
 use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
+use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{ServiceRef, ServiceUri, ServiceUriError, UriScheme};
 
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
@@ -1837,6 +1839,10 @@ struct RegisterResponse {
     device: Device,
     /// The channel token. Returned once, never again; the registry keeps only its hash.
     token: String,
+    /// P3-2: the signed `(workspace, node, peer key)` credential, emitted only under
+    /// `SUMMRISE_P3_CLAIMS=1`; absent is today's response, byte for byte.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enrollment: Option<EnrollmentEnvelope>,
 }
 
 #[derive(Serialize)]
@@ -3448,9 +3454,34 @@ async fn register_device(
     app.record("register", Some(&device.id), StatusCode::OK, None)
         .await;
 
+    let enrollment = if control_plane::claims_enabled() {
+        let workspace = app.principal().workspace.as_hex();
+        let epoch = app.workspace().grant_epoch;
+        match control_plane::mint(
+            &app.grant_key,
+            &workspace,
+            &device.id,
+            &device.id,
+            epoch,
+            now,
+        ) {
+            Ok(envelope) => Some(envelope),
+            // The id was proved to be this key above and the workspace id is internally minted;
+            // a mint failure can only be a local fault, never a caller-facing reason.
+            Err(_) => {
+                return Err(app
+                    .refuse(presented_id.as_deref(), ApiError::internal())
+                    .await)
+            }
+        }
+    } else {
+        None
+    };
+
     Ok(Json(RegisterResponse {
         device,
         token: hex::encode(&token),
+        enrollment,
     }))
 }
 

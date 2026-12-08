@@ -41,8 +41,9 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use crate::config::{Config, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG};
 use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
-use crate::node::Node;
+use crate::node::{Node, WorkspacePin};
 use crate::remote::{self, RemoteFrame};
+use summrise_protocol::enrollment::{Enrollment, EnrollmentEnvelope, EnrollmentError};
 
 /// How long one connect attempt may take before it is a failure to retry.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -134,6 +135,28 @@ pub(crate) enum ConsoleError {
         /// The identity file that named it.
         identity_file: PathBuf,
     },
+    /// A stored credential is present but is not a credential this device can accept.
+    Credential {
+        /// The token file that carried it.
+        path: PathBuf,
+        /// The closed-set reason; never an id, workspace, signature, token or seed.
+        reason: EnrollmentError,
+    },
+    /// A credential names a different node than this device's identity. Both ids are public keys,
+    /// so naming them helps an operator; the token, the seed and the workspace never appear.
+    CredentialMismatch {
+        /// This device's node id.
+        node_id: String,
+        /// The node id the credential named.
+        credential_id: String,
+        /// The token file that carried the credential.
+        channel_file: PathBuf,
+    },
+    /// A credential was present but this build pins no console key to verify it.
+    CredentialKey {
+        /// The token file that carried it.
+        path: PathBuf,
+    },
 }
 
 impl std::fmt::Display for ConsoleError {
@@ -198,6 +221,27 @@ impl std::fmt::Display for ConsoleError {
                 channel_file.display(),
                 identity_file.display()
             ),
+            ConsoleError::Credential { path, reason } => write!(
+                f,
+                "{CONSOLE_TOKEN_FLAG}: {} carries a credential that cannot be accepted: {reason}",
+                path.display()
+            ),
+            ConsoleError::CredentialMismatch {
+                node_id,
+                credential_id,
+                channel_file,
+            } => write!(
+                f,
+                "{CONSOLE_TOKEN_FLAG}: {} carries a credential naming node {credential_id}, but \
+                 this device's identity is {node_id}. Unset {NODE_ENV} to skip the check.",
+                channel_file.display()
+            ),
+            ConsoleError::CredentialKey { path } => write!(
+                f,
+                "{CONSOLE_TOKEN_FLAG}: {} carries a credential, but this build pins no console key \
+                 to verify it",
+                path.display()
+            ),
         }
     }
 }
@@ -240,11 +284,30 @@ pub(crate) struct ConsoleEndpoint {
     pub(crate) device_id: String,
     /// The registration token, as lowercase hex.
     pub(crate) token: String,
+    /// The workspace and epoch floor from a verified credential, when the token file carries one.
+    pub(crate) pin: Option<WorkspacePin>,
 }
 
 impl ConsoleEndpoint {
+    /// The workspace/epoch pin learned from a verified credential, when the file carried one.
+    ///
+    /// P3-2 establishes the pin; P3-3/P3-4 are its readers.
+    #[allow(dead_code)]
+    pub(crate) fn pin(&self) -> Option<&WorkspacePin> {
+        self.pin.as_ref()
+    }
+
     /// Load the endpoint from the device's configuration, or `None` when the link is off.
     pub(crate) fn from_config(config: &Config) -> Result<Option<ConsoleEndpoint>, ConsoleError> {
+        Self::from_config_with_key(config, pinned_console_key().ok())
+    }
+
+    /// The same load with an explicit console key: production pins one at build time, the tests
+    /// supply their own so verification is exercised without a signed release build.
+    fn from_config_with_key(
+        config: &Config,
+        console_key: Option<VerifyingKey>,
+    ) -> Result<Option<ConsoleEndpoint>, ConsoleError> {
         let (Some(url), Some(token_file)) = (&config.console_url, &config.console_token_file)
         else {
             return match (&config.console_url, &config.console_token_file) {
@@ -270,10 +333,23 @@ impl ConsoleEndpoint {
                 path: token_file.clone(),
                 expected: "the registration response ({\"id\",\"token\"}) or `<id> <token>`",
             })?;
+        // Dual read: a token file without a credential is today's file. A present one is read
+        // whole — an unknown version is refused here, never partially decoded.
+        let credential = match parse_credential(&text) {
+            None => None,
+            Some(Ok(value)) => value,
+            Some(Err(reason)) => {
+                return Err(ConsoleError::Credential {
+                    path: token_file.clone(),
+                    reason,
+                })
+            }
+        };
         // The identity consistency check, off unless SUMMRISE_NODE=1 (the flag is the rollback).
         // A grant names one device: the console channel and the mesh must present that same key.
         // Enrollment writes both from one identity, but a restore, a copy or a re-mint can leave
         // them disagreeing - and then a grant could name a device the channel is not.
+        let mut pin = None;
         if node_check_enabled() {
             let node = Node::from_config(config).map_err(|source| ConsoleError::NodeIdentity {
                 channel_id: device_id.clone(),
@@ -287,6 +363,32 @@ impl ConsoleEndpoint {
                     node_id: node.id().to_string(),
                     identity_file: config.data.join(identity::IDENTITY_FILE),
                 });
+            }
+            // With the node check on, a credential is verified against the pinned console key
+            // and the node's own identity before it can pin a workspace. Absence stays legacy.
+            if let Some(envelope) = credential {
+                let key = console_key.ok_or_else(|| ConsoleError::CredentialKey {
+                    path: token_file.clone(),
+                })?;
+                crate::enroll::verify_credential(&envelope, node.id().as_str(), &key).map_err(
+                    |reason| match reason {
+                        EnrollmentError::NodeMismatch | EnrollmentError::KeyMismatch => {
+                            ConsoleError::CredentialMismatch {
+                                node_id: node.id().to_string(),
+                                credential_id: envelope.enrollment.node.clone(),
+                                channel_file: token_file.clone(),
+                            }
+                        }
+                        _ => ConsoleError::Credential {
+                            path: token_file.clone(),
+                            reason,
+                        },
+                    },
+                )?;
+                pin = Some(WorkspacePin::from_credential(
+                    &envelope.enrollment.workspace,
+                    envelope.enrollment.grant_epoch,
+                ));
             }
         }
         // The release the launcher started us with, not the crate version: a rebuilt binary keeps
@@ -307,6 +409,7 @@ impl ConsoleEndpoint {
             channel_url,
             device_id,
             token,
+            pin,
         }))
     }
 }
@@ -384,6 +487,24 @@ fn parse_enrollment(text: &str) -> Option<(String, String)> {
 
 fn is_hex_64(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Read the optional `enrollment` member of a token file using the P3-1 dual-read type.
+///
+/// `None` means there is no member (or the file is not JSON — in that case [`parse_enrollment`]
+/// already refused it). `Some` is either a legacy value or a validated v1 envelope; an unknown
+/// version is an error and refuses the whole file before the channel opens.
+fn parse_credential(text: &str) -> Option<Result<Option<EnrollmentEnvelope>, EnrollmentError>> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    let member = value.get("enrollment")?;
+    Some(Enrollment::from_value(member).map(|read| match read {
+        Enrollment::V1(envelope) => Some(envelope),
+        Enrollment::Legacy(_) => None,
+    }))
 }
 
 /// Build the channel URL from the console base and the device id.
@@ -1547,6 +1668,7 @@ mod tests {
     use crate::test_support::TempDir;
     use summrise_core::grant::{canonical_message, Grant, GrantEnvelope};
     use summrise_core::{Holder, HolderKind};
+    use summrise_protocol::enrollment::{EnrollmentEnvelope, EnrollmentV1};
 
     const SIGNING_SEED: [u8; 32] = [0x51; 32];
     const TOKEN: [u8; 32] = [0x6b; 32];
@@ -1642,6 +1764,7 @@ mod tests {
             channel_url: format!("{url}/devices/{}/channel", device_id()),
             device_id: device_id(),
             token: token(),
+            pin: None,
         }
     }
 
@@ -4178,5 +4301,103 @@ mod tests {
             second.uri
         );
         handle.abort();
+    }
+
+    // ---- P3-2: the channel-open read verifies and pins a stored credential ----
+
+    /// Write a token file whose `enrollment` member is a signed v1 credential.
+    fn write_credential_file(dir: &TempDir, channel_id: &str, envelope: EnrollmentEnvelope) {
+        let token_file = dir.join("console-token.json");
+        fs::write(
+            &token_file,
+            json!({
+                "id": channel_id,
+                "token": token(),
+                "enrollment": envelope,
+            })
+            .to_string(),
+        )
+        .expect("the credential file is written");
+        #[cfg(windows)]
+        summrise_winsec::protect_file(&token_file)
+            .expect("the fixture token file is protected the way enrollment writes it");
+    }
+
+    /// Build a credential naming `node`/`peer_key`, signed by the console key `key`.
+    fn signed_credential(
+        key: &SigningKey,
+        workspace: &str,
+        node: &str,
+        peer_key: &str,
+    ) -> EnrollmentEnvelope {
+        let body =
+            EnrollmentV1::new(workspace, node, peer_key, 2, 1_700_000_000_000).expect("a v1 body");
+        let signature = summrise_mesh::keys::hex_encode(
+            &key.sign(body.canonical_message().as_bytes()).to_bytes(),
+        );
+        EnrollmentEnvelope {
+            enrollment: body,
+            signature,
+        }
+    }
+
+    #[test]
+    fn node_mode_refuses_a_workspace_credential_that_does_not_match_its_identity() {
+        let _env = node_env(Some("1"));
+        let key = SigningKey::from_bytes(&[0x57; 32]);
+        let (dir, config, node_id) = node_link("p3-2-credential-mismatch", true);
+        let node_id = node_id.expect("the fixture minted an identity");
+        let other = "cd".repeat(32);
+        write_credential_file(
+            &dir,
+            &node_id,
+            signed_credential(&key, &"ab".repeat(16), &other, &other),
+        );
+        let token_file = config
+            .console_token_file
+            .clone()
+            .expect("the fixture configured a token file");
+
+        let error = ConsoleEndpoint::from_config_with_key(&config, Some(key.verifying_key()))
+            .expect_err("a credential for another node is refused");
+        assert!(
+            matches!(error, ConsoleError::CredentialMismatch { .. }),
+            "the refusal is typed: {error}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains(&other) && message.contains(&node_id),
+            "the refusal names both ids: {message}"
+        );
+        assert!(
+            message.contains(&token_file.display().to_string()),
+            "the refusal names the file: {message}"
+        );
+        assert!(
+            !message.contains(&token()) && !message.contains("ab".repeat(16).as_str()),
+            "the refusal carries neither the token nor the workspace: {message}"
+        );
+        assert!(
+            !config.data.join("events.jsonl").exists(),
+            "a startup refusal writes no audit row"
+        );
+    }
+
+    #[test]
+    fn a_token_file_without_a_credential_loads_as_legacy() {
+        // The legacy file stays the primary shape in both flag states: no credential means no pin,
+        // and the channel opens exactly as it did before this slice.
+        for value in [None, Some("1")] {
+            let _env = node_env(value);
+            let (_dir, config, node_id) = node_link("p3-2-credential-legacy", true);
+            let _ = node_id.expect("the fixture minted an identity");
+            let endpoint = ConsoleEndpoint::from_config_with_key(&config, None)
+                .expect("a token file with no credential still loads")
+                .expect("the console link is configured");
+            assert!(
+                endpoint.pin().is_none(),
+                "a legacy file pins no workspace or epoch"
+            );
+        }
     }
 }
