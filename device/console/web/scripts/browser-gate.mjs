@@ -1919,7 +1919,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       ['helper', root.querySelector('.session-card-age, .plugin-path, .token-id code, .audit-age, .fleet-empty'), 'color', 'rgb(105, 105, 110)'],
       ...surfaceRoles,
       ['accent', root.querySelector('button.primary:not(:disabled)'), 'backgroundColor', 'rgb(29, 29, 31)'],
-      ['error', root.querySelector('.error'), 'color', 'rgb(165, 42, 34)'],
+      ['error', root.querySelector('.error'), 'color', 'rgb(192, 57, 43)'],
       ['sidebar', rail, 'backgroundColor', 'rgb(255, 255, 255)'],
       ['sidebar ink', rail, 'color', 'rgb(29, 29, 31)']
     ].filter(([, el]) => el && visible(el)).map(([role, el, property, want]) => ({ role, actual: style(el)[property], want }));
