@@ -19,12 +19,15 @@ export function EmptyStateKit({
   emptyKey,
   machine,
   cap,
+  actionDisabled = false,
   onAction
 }: {
   emptyKey: OpsEmptyKey;
   machine?: string;
   /** The server's retained-step cap; absent means it is not known, never 200 as a stand-in. */
   cap?: number;
+  /** True when the caller has no handler for this key: the action is drawn disabled, not inert. */
+  actionDisabled?: boolean;
   onAction?: (key: OpsEmptyKey) => void;
 }) {
   const spec = OPS_EMPTY_SPECS[emptyKey];
@@ -37,7 +40,9 @@ export function EmptyStateKit({
         <path d={HAIRLINE} />
       </svg>
       <p className="ops-empty-message">{message}</p>
-      <button type="button" className="ops-empty-action" onClick={() => onAction?.(emptyKey)}>
+      <button type="button" className="ops-empty-action" disabled={actionDisabled}
+        title={actionDisabled ? "Not available yet" : undefined}
+        onClick={() => onAction?.(emptyKey)}>
         {spec.action}
       </button>
     </div>

@@ -2690,6 +2690,7 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-unwired { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); max-width: 100%; }
 .ops-unwired p { margin: 0; line-height: var(--lh-body); }
 .ops-unwired-note { color: var(--muted); font-size: var(--fs-xs); }
+.ops-unwired-retry { align-self: flex-start; }
 .ops-gaps { margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn); border-radius: var(--radius); color: var(--warn); font-size: var(--fs-xs); }
 .ops-receipt-pending { margin: var(--sp-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
 .ops-takeover { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }

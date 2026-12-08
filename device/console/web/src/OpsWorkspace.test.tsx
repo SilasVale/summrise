@@ -137,6 +137,32 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(empty.textContent).not.toContain("pty");
   });
 
+  it("disables an empty-state action it cannot perform and retries the one it can (O15)", () => {
+    const onRetry = vi.fn();
+    const { container, unmount } = render(<OpsWorkspace machine="m" events={[]} wired />);
+    const noSession = container.querySelector('[data-empty-key="E7"] .ops-empty-action') as HTMLButtonElement;
+    expect(noSession).toBeDisabled();
+    expect(noSession).toHaveAttribute("title", "Not available yet");
+    unmount();
+
+    const { container: unreadable } = render(
+      <OpsWorkspace machine="m" events={[]} wired readable={false} onRetry={onRetry} />);
+    const retry = unreadable.querySelector('[data-empty-key="E3"] .ops-empty-action') as HTMLButtonElement;
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a retry instead of a dead end when the ops read failed", () => {
+    const onRetry = vi.fn();
+    const { container } = render(<OpsWorkspace machine="m" events={[]} onRetry={onRetry} />);
+    const unwired = container.querySelector('[data-ops-unwired="true"]') as HTMLElement;
+    const retry = unwired.querySelector("button") as HTMLButtonElement;
+    expect(retry.textContent).toBe("Retry");
+    fireEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
   it("exposes gaps, source_states and next verbatim", () => {
     const { container } = render(<OpsWorkspace machine="m" events={[]} wired
       gaps={[{ lost: 4, reason: "relay buffer dropped" }]}
@@ -214,9 +240,22 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(container.querySelector(".ops-artifact-sheet")).toHaveAttribute("data-open", "true");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector(".ops-artifact-sheet")).toHaveAttribute("data-open", "false");
-    fireEvent.click(container.querySelector('[data-mode="replay"]') as HTMLElement);
-    expect(container.querySelector('[data-mode="replay"]')).toHaveAttribute("aria-pressed", "true");
+    expect(container.querySelector('[data-mode="replay"]')).toBeDisabled();
     expect(document.querySelectorAll("[aria-live]")).toHaveLength(1);
+  });
+
+  it("offers only the stream mode it can honour (O6)", () => {
+    const { container } = render(<OpsWorkspace machine="m" events={TEN_CARDS} wired />);
+    const paused = container.querySelector('[data-mode="paused"]') as HTMLButtonElement;
+    const replay = container.querySelector('[data-mode="replay"]') as HTMLButtonElement;
+    for (const button of [paused, replay]) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", "Not available yet");
+    }
+    fireEvent.click(paused);
+    fireEvent.click(replay);
+    expect(container.querySelector('[data-mode="live"]')).toHaveAttribute("aria-pressed", "true");
+    expect(container.textContent).not.toContain("Paused · new steps waiting");
   });
 
   it("humanizes filter buttons while keeping the raw wire key as the value (O3)", () => {

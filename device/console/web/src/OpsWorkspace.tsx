@@ -110,6 +110,8 @@ export interface OpsWorkspaceProps {
   /** L2 takeover door. The confirm step and the real receipt belong to this seam only. */
   takeoverApi?: (request: OpsTakeoverRequest) => Promise<OpsTakeoverResponse>;
   onAction?: (key: string) => void;
+  /** Re-read the ops source. The only empty-state action the workspace can perform itself. */
+  onRetry?: () => void;
 }
 
 export function OpsWorkspace({
@@ -117,7 +119,7 @@ export function OpsWorkspace({
   events = [], counts, readable = true, reportedOnly = false,
   capReached = false, managedChrome = true, retainedFrameIds, banners = [], receipts,
   wired = false, connecting = false, next, more = false, gaps = [], sourceStates, lastSeenMs,
-  onDecision, onTakeover, takeoverApi, onAction
+  onDecision, onTakeover, takeoverApi, onAction, onRetry
 }: OpsWorkspaceProps) {
   const [filter, setFilter] = useState<OpsUiCard | "all">("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -281,6 +283,7 @@ export function OpsWorkspace({
               <div className="ops-unwired" data-ops-unwired="true" role="status">
                 <p>The ops stream is not connected. No event data is shown.</p>
                 <p className="ops-unwired-note">This is not a claim that the machine has no session.</p>
+                {onRetry && <button type="button" className="ops-unwired-retry" onClick={onRetry}>Retry</button>}
               </div>
             )
           ) : (
@@ -299,7 +302,12 @@ export function OpsWorkspace({
 
               {emptyKey ? (
                 <EmptyStateKit emptyKey={emptyKey} machine={machine} cap={counts?.cap}
-                  onAction={(key) => { setFilter("all"); onAction?.(key); }} />
+                  actionDisabled={emptyKey !== "E5" && !(emptyKey === "E3" ? onRetry : onAction)}
+                  onAction={(key) => {
+                    if (key === "E5") { setFilter("all"); return; }
+                    if (key === "E3" && onRetry) { onRetry(); return; }
+                    onAction?.(key);
+                  }} />
               ) : (
                 <Timeline rows={rows} counts={counts} next={next} more={more} capReached={capReached}
                   expandedIds={expanded} onToggleCard={toggleCard} onOpenFrame={openFrame}

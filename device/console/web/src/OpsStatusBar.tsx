@@ -80,6 +80,8 @@ export function OpsStatusBar({
         <div className="ops-modes" role="group" aria-label="Stream mode">
           {MODES.map((entry) => (
             <button key={entry} type="button" className="ops-mode" data-mode={entry}
+              disabled={entry !== "live"}
+              title={entry === "live" ? undefined : "Not available yet"}
               aria-pressed={entry === mode} onClick={() => onMode?.(entry)}>
               {entry === "live" ? "● Live" : entry === "paused" ? "⏸ Paused" : "⏱ Replay"}
             </button>
