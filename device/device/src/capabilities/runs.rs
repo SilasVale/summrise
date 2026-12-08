@@ -3574,38 +3574,28 @@ mod tests {
                 }))
             });
 
-            // Prove worker-first deterministically: only a worker that took the slot can publish a
-            // confirmed terminal state and close the pending row, so observing both is proof that
-            // it won before the caller was allowed to inspect the slot.
+            // Prove worker-first deterministically by waiting for the worker's DURABLE history row:
+            // only a worker that took the slot can finish the run and append it, and the row stays
+            // readable while the gate keeps the registry locked. The pending row polled here before
+            // is transient - the worker can open and close it inside one 2 ms poll - which failed
+            // this test with "accept never opened a row" in 11 of 50 isolated runs.
             let deadline = Instant::now() + Duration::from_secs(10);
             let before = now_ms();
-            let mut opened = Vec::new();
-            while opened.is_empty() {
-                opened = runs.pending.open_ids();
-                assert!(Instant::now() < deadline, "accept never opened a row");
-                thread::sleep(Duration::from_millis(2));
-            }
-            let id = opened[0].clone();
-            loop {
-                let terminal = live.page(&id, 0).map(|page| {
-                    matches!(
-                        page.state,
-                        RunState::Succeeded(_)
-                            | RunState::Failed(_)
-                            | RunState::TimedOut
-                            | RunState::Signalled
-                            | RunState::Cancelled
-                    )
-                }) == Some(true);
-                if terminal && runs.pending.disposition_of(&id).is_some() {
-                    break;
+            let id = loop {
+                if let Some(record) = runs
+                    .list(1)
+                    .expect("the history is readable")
+                    .into_iter()
+                    .next()
+                {
+                    break record.id;
                 }
                 assert!(
                     Instant::now() < deadline,
                     "the worker never claimed the slot and finished"
                 );
                 thread::sleep(Duration::from_millis(2));
-            }
+            };
 
             // Only now may the caller see the full registry and inspect the now-empty slot.
             drop(gate);

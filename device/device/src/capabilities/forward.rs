@@ -816,6 +816,13 @@ static PROBE_GATE: std::sync::OnceLock<
     >,
 > = std::sync::OnceLock::new();
 
+/// How long a gated test waits for its probe to reach the gate. The probe task cannot start
+/// until the supervisor has installed its executor (and, on a loaded runner, been scheduled at
+/// all), so this is a liveness guard with real margin over the 2 s health timeout - not a
+/// latency assertion. At 2 s it lost the race under load (`Elapsed(())`, F14).
+#[cfg(test)]
+const GATE_WAIT: Duration = Duration::from_secs(10);
+
 /// Keyed by the rule's `listen`: tests run in parallel, so two gated supervisors must not steal
 /// each other's verdicts.
 #[cfg(test)]
@@ -2423,7 +2430,7 @@ mod tests {
         // Two failures spend the one restart; two more exhaust the budget and leave `failed`.
         let mut observed = false;
         for _ in 0..8 {
-            let verdict = tokio::time::timeout(Duration::from_secs(2), gate_rx.recv())
+            let verdict = tokio::time::timeout(GATE_WAIT, gate_rx.recv())
                 .await
                 .expect("a probe reached the gate")
                 .expect("the gate is live");
@@ -2497,12 +2504,12 @@ mod tests {
             .registry
             .supervisor_generation("s")
             .expect("the old prober is installed");
-        let first = tokio::time::timeout(Duration::from_secs(2), gate_rx.recv())
+        let first = tokio::time::timeout(GATE_WAIT, gate_rx.recv())
             .await
             .expect("first probe reached the gate")
             .expect("gate is live");
         first.send(false).expect("deliver the first verdict");
-        let stale = tokio::time::timeout(Duration::from_secs(2), gate_rx.recv())
+        let stale = tokio::time::timeout(GATE_WAIT, gate_rx.recv())
             .await
             .expect("second probe reached the gate")
             .expect("gate is live");
