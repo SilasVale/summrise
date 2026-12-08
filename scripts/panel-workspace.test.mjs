@@ -22,6 +22,7 @@ const helperSource = source.slice(helperStart, helperEnd)
   + "\nglobalThis.markBoundedList = markBoundedList;"
   + "\nglobalThis.renderWorkspace = renderWorkspace;"
   + "\nglobalThis.renderOperations = typeof renderOperations === \"function\" ? renderOperations : undefined;"
+  + "\nglobalThis.setWorkspaceStatus = typeof setWorkspaceStatus === \"function\" ? setWorkspaceStatus : undefined;"
   // Resolved lazily so a missing Address guard fails the guard tests, not every page harness.
   + "\nglobalThis.addressGuard = () => ({ prefillAddress, markAddressEdited, focusAddress, blurAddress, releaseAddress, selectTarget, submitOpen, submitNavigate, editSequence: () => addressEditSequence });";
 
@@ -35,6 +36,7 @@ class Element {
     this.children = [];
     this.parent = null;
     this.text = "";
+    this.textWrites = 0;
     this.hidden = false;
   }
 
@@ -43,6 +45,7 @@ class Element {
   }
 
   set textContent(value) {
+    this.textWrites += 1;
     this.text = String(value);
     for (const child of this.children) child.parent = null;
     this.children = [];
@@ -1801,6 +1804,43 @@ test("Operations renders only bounded row facts with honest status and explicit 
 
   page.renderOps({ ...view, truncated: true });
   assert.equal(page.opsStatus.textContent, "Showing the newest 50 operations in this bounded view.");
+});
+
+test("polite live regions are rewritten only when their state actually changes", () => {
+  const page = workspace();
+  const status = new Element("span");
+  page.context.workspaceStatus = status;
+
+  page.context.setWorkspaceStatus("Live", false);
+  assert.equal(status.textContent, "Live");
+  assert.equal(status.className, "chip ok workspace-status-chip is-idle");
+  const statusWrites = status.textWrites;
+  page.context.setWorkspaceStatus("Live", false);
+  assert.equal(status.textWrites, statusWrites, "an unchanged 1 s poll must not rewrite #workspace-status");
+
+  page.context.setWorkspaceStatus("Live updates disconnected · retry 1/3", true);
+  assert.equal(status.textWrites, statusWrites + 1, "a real state change is written");
+  assert.equal(status.className, "chip warn workspace-status-chip is-alert");
+
+  const view = {
+    schema_version: 1,
+    session: "session-a",
+    machine_work: false,
+    missing_session: false,
+    truncated: false,
+    operations: [
+      { id: 1, at_ms: 1_700_000_001_000, time: "10:00:01", tool: "runs.exec", group: "runs", summary: "Ran a command", status: "running", session: "session-a", txn: null, outcome: "", key: "boot-a:1" },
+    ],
+  };
+  page.renderOps(view);
+  const opsWrites = page.opsStatus.textWrites;
+  assert.equal(page.opsStatus.dataset.state, "success");
+  page.renderOps(view);
+  assert.equal(page.opsStatus.textWrites, opsWrites, "an unchanged Operations poll must not rewrite #ops-status");
+
+  page.renderOps({ ...view, operations: [] });
+  assert.equal(page.opsStatus.textWrites, opsWrites + 1, "a changed Operations state is written");
+  assert.equal(page.opsStatus.dataset.state, "empty");
 });
 
 // Task 7 — Files preview UI. Every fetch below goes through the real call() boundary, so the token

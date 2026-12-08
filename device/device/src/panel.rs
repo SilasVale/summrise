@@ -235,7 +235,7 @@ html { -webkit-text-size-adjust:100%; }
   :root {
     color-scheme: dark;
     --bg:#1c1c1e; --panel:#2c2c2e; --panel-2:#3a3a3c; --panel-3:#333335;
-    --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
+    --ink:#f5f5f7; --muted:#a8a8ad; --faint:#98989f;
     --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
     --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
     --accent:#ff9d73; --accent-solid:#ff9d73; --accent-hover:#ffb28e;
@@ -523,7 +523,7 @@ pub(crate) const FINAL_S5: &str = r##"
     /* The S5 dark contract (design-system-s5.md §1): the same ink and hierarchy as light, only
        the colour values and the shadow change. */
     --bg:#121214; --panel:#1c1c1f; --panel-2:#3a3a3c; --panel-3:#333335; --sidebar:#121214;
-    --ink:#f5f5f7; --muted:#a1a1a6; --faint:#8e8e94;
+    --ink:#f5f5f7; --muted:#a8a8ad; --faint:#8e8e94;
     --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
     --line:#343438; --line-strong:#48484e; --line-soft:#343438;
     /* Radius is not a colour: the contract keeps it identical in both schemes. */
@@ -2576,6 +2576,26 @@ mod tests {
         );
     }
 
+    /// A11y S2: the phone Work sheet is `role=dialog aria-modal=true`, so Tab must stay inside the
+    /// detail while it is open, and closing must return focus to the row that opened it.
+    #[test]
+    fn the_phone_work_sheet_traps_tab_and_restores_focus() {
+        // Git checks this asset out with CRLF on Windows; normalise before matching the
+        // multi-line snippets below so the source-shape assertion is line-ending agnostic.
+        let js = include_str!("../assets/panel-workspace.js").replace("\r\n", "\n");
+        for snippet in [
+            "function sheetFocusStops()",
+            "event.key !== \"Tab\"",
+            "sheetDetail.contains(active)",
+            "event.preventDefault();\n      last.focus();",
+            "event.preventDefault();\n      first.focus();",
+            "sheetTrigger.focus();",
+            "sheetMaster.removeAttribute(\"inert\")",
+        ] {
+            assert!(js.contains(snippet), "the modal sheet needs {snippet}");
+        }
+    }
+
     #[test]
     fn a3_local_workspace_keeps_navigation_tasks_and_support_reachable() {
         let html = page(&facts(), None, "test-boot").into_string();
@@ -4377,6 +4397,45 @@ mod tests {
         assert!(
             rule(MACOS_V2, ".workspace-counts-caption").contains("font-size:13px"),
             "the bounded-window caption is key text, not 12px metadata"
+        );
+    }
+
+    /// The dark unselected live-tab label was `#a1a1a6` on `--panel-2 #3a3a3c` = 4.41:1, below AA
+    /// for 13px text. `--muted` is now `#a8a8ad`: 4.79:1 on `--panel-2`, and it clears AA on the
+    /// other dark surfaces it paints on too.
+    #[test]
+    fn dark_muted_text_clears_aa_on_every_recessed_surface() {
+        let dark = dark_root(MACOS_V2);
+        let muted = token(dark, "--muted");
+        assert_eq!(muted, "#a8a8ad", "the documented dark muted value");
+        for surface in ["--panel", "--panel-2", "--panel-3"] {
+            let bg = token(dark, surface);
+            let ratio = contrast_ratio(muted, bg);
+            assert!(
+                ratio >= 4.5,
+                "--muted {muted} on {surface} {bg} = {ratio:.2}:1, below the AA floor"
+            );
+        }
+        // The workspace sheet paints the unselected tab label: muted text on the panel-2 track.
+        let track = rule(panel_workspace::WORKSPACE_COMPONENTS, "#live-tabs");
+        assert!(
+            track.contains("background:var(--panel-2)"),
+            "the tab track is panel-2"
+        );
+        let tab = rule(panel_workspace::WORKSPACE_COMPONENTS, ".live-tab");
+        assert!(
+            tab.contains("color:var(--muted)"),
+            "the unselected tab label is muted"
+        );
+        // FINAL_S5 is appended last and re-declares the dark palette on body.local-workspace, so
+        // that scope must carry the same value or the cascade would restore the failing pair.
+        let dark_s5 = FINAL_S5
+            .split("@media (prefers-color-scheme: dark)")
+            .nth(1)
+            .expect("the S5 sheet restores dark tokens");
+        assert_eq!(
+            token(rule(dark_s5, "body.local-workspace"), "--muted"),
+            muted
         );
     }
 

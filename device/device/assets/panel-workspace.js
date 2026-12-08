@@ -278,22 +278,30 @@
     }
     opsList.hidden = view.operations.length === 0;
     if (opsStatus) {
-      opsStatus.textContent = operationsStatus(view);
-      opsStatus.dataset.state = view.missing_session ? "missing"
+      // A polite live region rewritten by the 1 s poll must change only when the state does,
+      // otherwise AT re-announces the same sentence every second.
+      const text = operationsStatus(view);
+      const state = view.missing_session ? "missing"
         : view.operations.length === 0 ? "empty" : "success";
+      if (opsStatus.textContent !== text) opsStatus.textContent = text;
+      if (opsStatus.dataset.state !== state) opsStatus.dataset.state = state;
     }
     return opsList;
   }
 
   function setWorkspaceStatus(text, disconnected) {
     if (!workspaceStatus) return;
-    workspaceStatus.textContent = text;
     // The default "Live" state stays in the accessibility tree but out of sight, so the Live view
     // head carries one state concept (the follow toggle). Any other state is a visible status chip.
     const idle = text === "Live" && !disconnected;
-    workspaceStatus.className = idle
+    const className = idle
       ? "chip ok workspace-status-chip is-idle"
       : `chip ${disconnected ? "warn" : "ok"} workspace-status-chip is-alert`;
+    // This is a polite live region rewritten by the 1 s poll: writing the same state again would
+    // make AT re-announce it every second, so write only on an actual transition.
+    if (workspaceStatus.textContent === text && workspaceStatus.className === className) return;
+    workspaceStatus.textContent = text;
+    workspaceStatus.className = className;
   }
 
   function evidenceCell(row, name, value, hidden = false) {
@@ -816,8 +824,9 @@
       }
     } catch {
       if (!retired && opsVisible && generation === opsGeneration && session === opsSession && opsStatus) {
-        opsStatus.textContent = "Operations could not be loaded. Check the machine connection, then retry.";
-        opsStatus.dataset.state = "failed";
+        const text = "Operations could not be loaded. Check the machine connection, then retry.";
+        if (opsStatus.textContent !== text) opsStatus.textContent = text;
+        if (opsStatus.dataset.state !== "failed") opsStatus.dataset.state = "failed";
       }
     } finally {
       if (flight === opsFlight) {
@@ -1565,10 +1574,38 @@
     sheetBack?.focus();
   });
   sheetBack?.addEventListener("click", closeSheet);
+  // While the sheet is open the detail is the only live surface: Tab cycles inside it and Escape
+  // closes it. `aria-modal` states that contract; the trap keeps the keyboard inside it too.
+  function sheetFocusStops() {
+    if (!sheetDetail) return [];
+    return [...sheetDetail.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    )].filter((node) => !node.hidden && node.getAttribute("aria-hidden") !== "true");
+  }
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && masterDetail?.classList.contains("sheet-open")) {
+    if (!masterDetail?.classList.contains("sheet-open")) return;
+    if (event.key === "Escape") {
       event.preventDefault();
       closeSheet();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const stops = sheetFocusStops();
+    if (stops.length === 0) {
+      event.preventDefault();
+      sheetBack?.focus();
+      return;
+    }
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const active = document.activeElement;
+    const inside = !!sheetDetail && sheetDetail.contains(active);
+    if (event.shiftKey && (active === first || !inside)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !inside)) {
+      event.preventDefault();
+      first.focus();
     }
   });
 
