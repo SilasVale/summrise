@@ -25,7 +25,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, SigningKey};
+use ed25519_dalek::{Signature, Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -55,7 +55,9 @@ use crate::workspace::{
 use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
-use summrise_protocol::{ServiceRef, ServiceUri, ServiceUriError, UriScheme};
+use summrise_protocol::{
+    ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri, ServiceUriError, UriScheme,
+};
 
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
@@ -4367,9 +4369,41 @@ async fn device_channel(
         }
     }
 
+    // Queue the current epoch for this join. It is sent as soon as the device's status frame
+    // advertises `features.control_state`; an old device never receives the unknown frame.
+    let workspace = app.workspace();
+    if let Some(frame) =
+        signed_control_frame(&app, &workspace.id.to_string(), workspace.grant_epoch)
+    {
+        app.channels.queue_control(&device_id, frame.clone());
+        app.channels.send_control(&device_id, frame);
+    }
+
     upgrade.on_upgrade(move |socket| async move {
         app.channels.serve(device_id, socket).await;
     })
+}
+
+/// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
+///
+/// The workspace comes from the verified record, never the request; the signature is over the
+/// wire's canonical message with the grant key the devices already pin.
+fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<String> {
+    let mut control = ControlStateV1::new(workspace, epoch, (app.now)(), &"00".repeat(64)).ok()?;
+    let signature = app.grant_key.sign(control.canonical_message().as_bytes());
+    control.signature = crate::hex::encode(&signature.to_bytes());
+    serde_json::to_string(&ProtocolFrame {
+        id: 0,
+        mcp: None,
+        subscribe: None,
+        events: None,
+        unsubscribe: None,
+        grant: None,
+        token: None,
+        trace: None,
+        control: Some(control),
+    })
+    .ok()
 }
 
 #[derive(Deserialize)]
@@ -7541,11 +7575,19 @@ async fn remove_device(
     let principal = app.principal();
     let _write = app.workspace_write.lock().await;
     let mut workspace = app.workspace();
+    let workspace_id = workspace.id.to_string();
     match workspace
         .bump_grant_epoch(&principal, &app.data, (app.now)(), &app.audit)
         .await
     {
-        Ok(_) => *lock(&app.workspace) = workspace,
+        Ok(epoch) => {
+            *lock(&app.workspace) = workspace;
+            // A live device that advertised control state learns the bump now; one whose status
+            // frame has not arrived yet gets the fact queued for its next one.
+            if let Some(frame) = signed_control_frame(&app, &workspace_id, epoch) {
+                app.channels.broadcast_control(frame);
+            }
+        }
         Err(error) => eprintln!(
             "summrise-console: the grant epoch was not bumped after removing {device_id}: {error:?}"
         ),

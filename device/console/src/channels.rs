@@ -168,6 +168,10 @@ enum Outbound {
         /// Completed once the socket accepts the frame, with the transport error if it does not.
         accepted: oneshot::Sender<Result<(), RequestError>>,
     },
+    /// A control-only fact: no correlation id, no pending waiter, no answer expected.
+    Control {
+        frame: String,
+    },
     Close(&'static str),
 }
 
@@ -265,6 +269,12 @@ pub(crate) struct ChannelRegistry {
     /// device that names `terminal.stream`; an older build would fail to parse the frame and say
     /// nothing, which is a hung stream rather than a fallback.
     caps: Mutex<HashMap<String, Vec<String>>>,
+    /// The control-state version each device advertised in its status frame. A device that never
+    /// advertised it gets no control frame: an old build must never see an unknown frame.
+    control_features: Mutex<HashMap<String, u32>>,
+    /// A signed control frame waiting for a device that has not advertised yet. It is spent on the
+    /// first status frame that does, which is how a reconnect learns the epoch it missed offline.
+    queued_control: Mutex<HashMap<String, String>>,
     /// The live terminal subscriptions, by the frame id that opened each one. A `term` frame on the
     /// channel is delivered here and never mistaken for an answer.
     streams: Mutex<HashMap<u64, mpsc::Sender<Value>>>,
@@ -339,6 +349,8 @@ impl ChannelRegistry {
             hosts: Mutex::new(HashMap::new()),
             updates: Mutex::new(HashMap::new()),
             caps: Mutex::new(HashMap::new()),
+            control_features: Mutex::new(HashMap::new()),
+            queued_control: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             event_seqs: Mutex::new(HashMap::new()),
             device_gaps: Mutex::new(HashMap::new()),
@@ -502,6 +514,56 @@ impl ChannelRegistry {
         lock(&self.caps)
             .get(device_id)
             .is_some_and(|caps| caps.iter().any(|name| name == cap))
+    }
+
+    /// Record the control-state version a device advertised. An absence is an old device.
+    pub(crate) fn announce_control_state(&self, device_id: &str, version: u32) {
+        lock(&self.control_features).insert(device_id.to_owned(), version);
+    }
+
+    /// Whether this device asked for signed epoch facts.
+    pub(crate) fn supports_control(&self, device_id: &str) -> bool {
+        lock(&self.control_features)
+            .get(device_id)
+            .is_some_and(|version| *version >= 1)
+    }
+
+    /// Hold a control frame for a device that has not advertised yet.
+    pub(crate) fn queue_control(&self, device_id: &str, frame: String) {
+        lock(&self.queued_control).insert(device_id.to_owned(), frame);
+    }
+
+    /// Take the frame a reconnect owed this device, once it advertises support.
+    fn take_queued_control(&self, device_id: &str) -> Option<String> {
+        lock(&self.queued_control).remove(device_id)
+    }
+
+    /// Send one signed control frame to a device that advertised support. `false` means it is
+    /// offline or old; the caller keeps the workspace fact and sends it again on the next join.
+    pub(crate) fn send_control(&self, device_id: &str, frame: String) -> bool {
+        if !self.supports_control(device_id) {
+            return false;
+        }
+        let live = lock(&self.live);
+        match live.get(device_id) {
+            Some(channel) => channel
+                .outbound
+                .try_send(Outbound::Control { frame })
+                .is_ok(),
+            None => false,
+        }
+    }
+
+    /// Send a bumped epoch to every device that advertised support, and leave a queued fact for
+    /// those whose status frame has not arrived yet.
+    pub(crate) fn broadcast_control(&self, frame: String) {
+        for device_id in lock(&self.live).keys().cloned().collect::<Vec<_>>() {
+            if self.supports_control(&device_id) {
+                self.send_control(&device_id, frame.clone());
+            } else {
+                self.queue_control(&device_id, frame.clone());
+            }
+        }
     }
 
     /// Whether a frame arrived on the live channel within [`PRESENCE_WINDOW`].
@@ -727,6 +789,12 @@ impl ChannelRegistry {
                         let _ = socket.send(Message::Close(Some(frame))).await;
                         break;
                     }
+                    Some(Outbound::Control { frame }) => {
+                        // A control frame is not a call: no pending waiter and no answer to read.
+                        if socket.send(Message::Text(frame)).await.is_err() {
+                            break;
+                        }
+                    }
                     None => break,
                 },
                 incoming = socket.recv() => match incoming {
@@ -742,6 +810,16 @@ impl ChannelRegistry {
                                 }
                                 if let Some(facts) = frame.host {
                                     self.announce_host(&device_id, facts);
+                                }
+                                if let Some(version) = frame.control_state {
+                                    self.announce_control_state(&device_id, version);
+                                    if let Some(control) = self.take_queued_control(&device_id) {
+                                        // This loop owns the socket; send the queued fact here
+                                        // rather than routing through the command Receiver.
+                                        if socket.send(Message::Text(control)).await.is_err() {
+                                            break;
+                                        }
+                                    }
                                 }
                                 if let Some(services) = frame.services {
                                     self.register_services(&device_id, open.generation, &services);
@@ -1322,6 +1400,8 @@ struct Unsolicited {
     reset: Option<serde_json::Value>,
     /// The services the device registered in this frame, already validated and version-checked.
     services: Option<Vec<ServiceName>>,
+    /// The control-state version a device advertised in its status frame.
+    control_state: Option<u32>,
 }
 
 /// Hand one inbound text frame to whoever is waiting for it.
@@ -1366,6 +1446,7 @@ fn deliver(
                 events: None,
                 reset: Some(reset.clone()),
                 services: None,
+                control_state: None,
             });
         }
         return Some(Unsolicited {
@@ -1375,6 +1456,7 @@ fn deliver(
             events: Some(event.clone()),
             reset: None,
             services: None,
+            control_state: None,
         });
     }
     if value.get("id").is_none() {
@@ -1385,6 +1467,11 @@ fn deliver(
             events: None,
             reset: None,
             services: value.get("services").and_then(parse_services),
+            control_state: value
+                .get("features")
+                .and_then(|features| features.get("control_state"))
+                .and_then(Value::as_u64)
+                .and_then(|version| u32::try_from(version).ok()),
         });
     }
     let frame: summrise_protocol::Answer = match serde_json::from_value(value) {
@@ -2180,6 +2267,27 @@ mod tests {
             &text.to_string(),
         )
         .expect("an id-less frame is a status frame")
+    }
+
+    #[test]
+    fn an_old_device_that_never_advertised_gets_no_control_frame() {
+        let registry = ChannelRegistry::new();
+        assert!(
+            !registry.supports_control("old"),
+            "no status frame means no control frame"
+        );
+        assert!(
+            !registry.send_control("old", "{}".to_owned()),
+            "the gate refuses before touching a socket"
+        );
+
+        let advertised = status(json!({
+            "host": { "machine": "workshop" },
+            "features": { "control_state": 1 }
+        }));
+        assert_eq!(advertised.control_state, Some(1));
+        registry.announce_control_state("new", advertised.control_state.expect("advertised"));
+        assert!(registry.supports_control("new"));
     }
 
     #[test]

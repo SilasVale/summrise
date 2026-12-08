@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -41,7 +41,7 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use crate::config::{Config, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG};
 use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
-use crate::node::{Node, WorkspacePin};
+use crate::node::{self, Node, WorkspacePin};
 use crate::remote::{self, RemoteFrame};
 use summrise_protocol::enrollment::{Enrollment, EnrollmentEnvelope, EnrollmentError};
 
@@ -705,6 +705,10 @@ pub(crate) fn spawn_with_key(
 
 /// Connect forever: one socket at a time, with a 1 s → 60 s backoff between attempts.
 async fn run(endpoint: ConsoleEndpoint, server: DeviceServer, key: Option<VerifyingKey>) {
+    // P3-2's verified credential pin is the floor every remote door reads from here on.
+    if let Some(pin) = endpoint.pin() {
+        node::seed_pin(pin.clone());
+    }
     let mut attempt: u8 = 1;
     let mut note: Option<RetryNote> = None;
     // The device's own liveness view: when its channel was last observed active. It lives only in
@@ -989,6 +993,15 @@ where
                 let text = match gap_ms {
                     Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
                     None => crate::host::frame(data_dir),
+                };
+                // Advertise the control state this build understands. An old console ignores an
+                // additive member; a console that knows it sends signed epoch facts only here.
+                let text = match serde_json::from_str::<Value>(&text) {
+                    Ok(mut value) => {
+                        value["features"] = json!({ "control_state": 1 });
+                        value.to_string()
+                    }
+                    Err(_) => text,
                 };
                 let sent = socket.send(Message::text(text)).await;
                 match sent {
@@ -1558,6 +1571,59 @@ fn busy_answer(text: &str) -> Option<(Value, String)> {
     Some((answer, tool))
 }
 
+/// Apply a signed control-state fact, or say the frame is not a control-only one.
+///
+/// A control frame is not a call: it is verified against the console key this device pins, raises
+/// the monotonic `(workspace, epoch)` pin, and returns without an answer, an audit row or a journal
+/// row. Every failure is silent for the same reason. A frame that mixes control with a call is
+/// dropped as malformed, so no caller can hide work behind a control section.
+fn handle_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
+    let Some(control) = frame.control.as_ref() else {
+        return false;
+    };
+    if frame.mcp.is_some()
+        || frame.subscribe.is_some()
+        || frame.events.is_some()
+        || frame.unsubscribe.is_some()
+        || frame.grant.is_some()
+        || frame.token.is_some()
+        || frame.trace.is_some()
+    {
+        return true;
+    }
+    let Some(key) = key else {
+        return true;
+    };
+    let bytes = control.signature.as_bytes();
+    if bytes.len() != 128 {
+        return true;
+    }
+    let mut raw = [0u8; 64];
+    for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let text = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|text| u8::from_str_radix(text, 16).ok());
+        let Some(byte) = text else {
+            return true;
+        };
+        raw[index] = byte;
+    }
+    if key
+        .verify_strict(
+            control.canonical_message().as_bytes(),
+            &Signature::from_bytes(&raw),
+        )
+        .is_err()
+    {
+        return true;
+    }
+    if node::current_pin().is_some_and(|pin| pin.workspace() != control.workspace) {
+        return true;
+    }
+    node::raise_pin(&control.workspace, control.grant_epoch);
+    true
+}
+
 /// Handle one socket frame; `None` means the frame was malformed and cannot be correlated.
 async fn handle_frame(
     text: &str,
@@ -1572,6 +1638,11 @@ async fn handle_frame(
             return None;
         }
     };
+
+    // Control frames are handled before admission: they carry no call and write no row.
+    if handle_control(&frame, key) {
+        return None;
+    }
 
     let request_id = frame
         .mcp
@@ -1656,6 +1727,7 @@ mod tests {
 
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
+    use summrise_protocol::ControlStateV1;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -4399,5 +4471,69 @@ mod tests {
                 "a legacy file pins no workspace or epoch"
             );
         }
+    }
+
+    static CONTROL_PIN_LOCK: Mutex<()> = Mutex::new(());
+
+    fn control_frame(epoch: u64, signer: &SigningKey) -> RemoteFrame {
+        let mut body = ControlStateV1::new(&"ab".repeat(16), epoch, 1_000, &"00".repeat(64))
+            .expect("a valid control state");
+        let signature = signer.sign(body.canonical_message().as_bytes());
+        body.signature = hex(&signature.to_bytes());
+        RemoteFrame {
+            id: 0,
+            mcp: None,
+            subscribe: None,
+            events: None,
+            unsubscribe: None,
+            grant: None,
+            token: None,
+            trace: None,
+            control: Some(body),
+        }
+    }
+
+    #[test]
+    fn a_signed_control_state_raises_the_pin() {
+        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let signer = signing();
+        assert!(handle_control(
+            &control_frame(3, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 3);
+    }
+
+    #[test]
+    fn a_replayed_lower_epoch_never_lowers_the_pin() {
+        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        assert!(handle_control(
+            &control_frame(2, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 3);
+    }
+
+    #[test]
+    fn a_bad_signature_control_frame_changes_nothing() {
+        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let signer = signing();
+        let other = SigningKey::from_bytes(&[0x77; 32]);
+        let before = node::current_pin();
+        assert!(handle_control(
+            &control_frame(99, &other),
+            Some(&signer.verifying_key())
+        ));
+        assert_eq!(node::current_pin(), before);
+    }
+
+    #[test]
+    fn a_control_frame_is_not_a_call() {
+        let frame = control_frame(3, &signing());
+        assert!(frame.mcp.is_none());
+        // `handle_control` takes no server, audit or journal: it cannot write a row.
+        assert!(handle_control(&frame, None));
     }
 }

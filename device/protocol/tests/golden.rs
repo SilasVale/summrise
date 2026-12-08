@@ -13,8 +13,9 @@ use summrise_protocol::{
     MAX_ASSERTION_TTL_MS, MAX_CREDENTIAL_BYTES, MAX_SERVICES, PROOF_VERSION,
 };
 use summrise_protocol::{
-    Answer, Body, Frame, Resolution, ResolveHolder, ResolveReply, ResolveRequest, ResolveWireError,
-    ServiceRef, ServiceUri, MAX_RESOLVE_HOLDERS, RESOLVE_VERSION,
+    Answer, Body, ControlStateV1, Frame, Resolution, ResolveHolder, ResolveReply, ResolveRequest,
+    ResolveWireError, ServiceRef, ServiceUri, CONTROL_STATE_VERSION, MAX_RESOLVE_HOLDERS,
+    RESOLVE_VERSION,
 };
 
 fn fixture(name: &str) -> Value {
@@ -42,6 +43,66 @@ fn every_frame_fixture_round_trips() {
         let value = fixture(name);
         assert_eq!(round_trip::<Frame>(&value), value, "{name} round-trips");
     }
+}
+
+#[test]
+fn a_frame_without_control_is_the_legacy_shape() {
+    let frame = Frame::call(1, serde_json::json!({ "jsonrpc": "2.0" }));
+    let value = serde_json::to_value(&frame).expect("serializes");
+    assert_eq!(
+        value,
+        serde_json::json!({ "id": 1, "mcp": { "jsonrpc": "2.0" } })
+    );
+    assert_eq!(round_trip::<Frame>(&value), value);
+}
+
+#[test]
+fn a_control_state_v1_round_trips_and_revalidates() {
+    let value = fixture("control_state_v1.json");
+    assert_eq!(round_trip::<Frame>(&value), value);
+    let control = value["control"].clone();
+    let parsed: ControlStateV1 = serde_json::from_value(control.clone()).expect("valid v1");
+    assert_eq!(parsed.v, CONTROL_STATE_VERSION);
+    assert_eq!(serde_json::to_value(parsed).expect("serializes"), control);
+}
+
+#[test]
+fn an_unknown_control_state_version_is_refused_whole() {
+    let mut value = fixture("control_state_v1.json");
+    value["control"]["v"] = serde_json::json!(2);
+    assert!(
+        serde_json::from_value::<Frame>(value.clone()).is_err(),
+        "a version this build does not know is refused whole"
+    );
+    assert!(
+        serde_json::from_value::<ControlStateV1>(value["control"].clone()).is_err(),
+        "the body refuses it directly too"
+    );
+}
+
+#[test]
+fn the_control_canonical_message_changes_with_every_field() {
+    let sig = "11".repeat(64);
+    let base = ControlStateV1::new(&"ab".repeat(16), 3, 1_700_000_000_000, &sig).expect("valid v1");
+    let message = base.canonical_message();
+    assert_eq!(
+        message,
+        format!("control\n1\n{}\n3\n1700000000000", "ab".repeat(16))
+    );
+    for changed in [
+        ControlStateV1::new(&"cd".repeat(16), 3, 1_700_000_000_000, &sig).expect("valid"),
+        ControlStateV1::new(&"ab".repeat(16), 4, 1_700_000_000_000, &sig).expect("valid"),
+        ControlStateV1::new(&"ab".repeat(16), 3, 1_700_000_000_001, &sig).expect("valid"),
+    ] {
+        assert_ne!(changed.canonical_message(), message);
+    }
+}
+
+#[test]
+fn a_malformed_control_state_is_refused() {
+    let mut value = fixture("control_state_v1.json");
+    value["control"]["workspace"] = serde_json::json!("AB");
+    assert!(serde_json::from_value::<Frame>(value).is_err());
 }
 
 #[test]
