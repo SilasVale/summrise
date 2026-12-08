@@ -90,7 +90,7 @@
   },
   "hairline": {
     "line": "#ececf0",
-    "strong": "#8e8e93",
+    "strong": "#8b8b90",
     "soft": "#ececf0",
     "stateMarksCarryOwnColour": true,
     "stateMarksCarryWord": true

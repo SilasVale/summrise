@@ -294,7 +294,10 @@ function textPairs(): [string, string][] {
 }
 /** Non-text pairs that still need the 3:1 control floor. */
 function controlPairs(): [string, string][] {
-  return [["focus-ring", "panel"], ["focus-ring", "bg"], ["line-strong", "panel"], ["line-strong", "bg"], ["sidebar-focus", "sidebar-selected"]];
+  // The secondary button paints its boundary with --line-strong and swaps its fill to
+  // --accent-soft on hover (panel.rs: the .final-btn.secondary rule and its :hover), so the
+  // boundary is measured on the wash it actually sits on, not only on panel/bg.
+  return [["focus-ring", "panel"], ["focus-ring", "bg"], ["line-strong", "panel"], ["line-strong", "bg"], ["line-strong", "accent-soft"], ["sidebar-focus", "sidebar-selected"]];
 }
 function rustConstant(source: string, name: string): string {
   const match = new RegExp(`const ${name}: &str = r(#+)"([\\s\\S]*?)"\\1;`).exec(source);

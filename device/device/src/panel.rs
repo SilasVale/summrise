@@ -699,7 +699,7 @@ body.local-workspace {
   --surface-recessed:#ffffff;
   /* Text and hairlines: ink + semantic greys only. */
   --ink:#1d1d1f; --muted:#6e6e73; --faint:#6e6e73;
-  --line:#ececf0; --line-soft:#ececf0; --line-strong:#8e8e93;
+  --line:#ececf0; --line-soft:#ececf0; --line-strong:#8b8b90;
   /* Ink primary / white secondary buttons; neutral washes instead of terracotta. */
   --accent:#1d1d1f; --accent-solid:#1d1d1f; --accent-hover:#3a3a3c;
   --accent-fg:#ffffff; --accent-soft:#f2f2f5; --accent-on-soft:#1d1d1f;
@@ -4820,7 +4820,7 @@ mod final_view_tests {
             ("--faint", "#6e6e73"),
             ("--line", "#ececf0"),
             ("--line-soft", "#ececf0"),
-            ("--line-strong", "#8e8e93"),
+            ("--line-strong", "#8b8b90"),
             ("--accent", "#1d1d1f"),
             ("--accent-solid", "#1d1d1f"),
             ("--accent-hover", "#3a3a3c"),
@@ -4876,7 +4876,10 @@ mod final_view_tests {
             let ratio = contrast_ratio(value, "#ffffff");
             assert!(ratio >= 4.5, "{name} must reach AA on white: {ratio:.2}:1");
         }
-        assert!(contrast_ratio("#8e8e93", "#ffffff") >= 3.0);
+        // The control boundary is painted on white and, for the secondary button's hover, on
+        // the --accent-soft wash; both keep WCAG's 3:1 non-text floor (#8b8b90 is 3.39 / 3.03).
+        assert!(contrast_ratio("#8b8b90", "#ffffff") >= 3.0);
+        assert!(contrast_ratio("#8b8b90", "#f2f2f5") >= 3.0);
         // The component deltas the token layer cannot express: S5 card elevation, the light
         // terminal canvas and the ink focus ring.
         assert!(css.contains(".local-workspace .card { box-shadow: var(--shadow); }"));
