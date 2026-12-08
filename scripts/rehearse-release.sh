@@ -44,9 +44,14 @@ echo "== building the signer"
 cargo build --release --manifest-path device/Cargo.toml -p summrise-release
 
 echo "== deriving the three public keys"
-export SUMMRISE_LAUNCHER_PUBKEY="$("$signer" pubkey --key-file "$keys/launcher.seed")"
-export SUMMRISE_RELEASE_PUBKEY="$("$signer" pubkey --key-file "$keys/release.seed")"
-export SUMMRISE_CONSOLE_GRANT_KEY="$("$signer" pubkey --key-file "$keys/console.seed")"
+# Assign before exporting: under `set -e` an `export VAR="$(cmd)"` masks a failing cmd (SC2155),
+# which would publish an empty key instead of stopping the rehearsal.
+SUMMRISE_LAUNCHER_PUBKEY="$("$signer" pubkey --key-file "$keys/launcher.seed")"
+export SUMMRISE_LAUNCHER_PUBKEY
+SUMMRISE_RELEASE_PUBKEY="$("$signer" pubkey --key-file "$keys/release.seed")"
+export SUMMRISE_RELEASE_PUBKEY
+SUMMRISE_CONSOLE_GRANT_KEY="$("$signer" pubkey --key-file "$keys/console.seed")"
+export SUMMRISE_CONSOLE_GRANT_KEY
 printf '  launcher %s\n  release  %s\n  console  %s\n' \
     "$SUMMRISE_LAUNCHER_PUBKEY" "$SUMMRISE_RELEASE_PUBKEY" "$SUMMRISE_CONSOLE_GRANT_KEY"
 
