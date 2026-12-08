@@ -5851,6 +5851,67 @@ async fn the_audit_source_reports_the_record_and_omits_a_rotation() {
     );
 }
 
+/// The size `/audit/source` reports is the quantity the cap governs: the retained rows' JSON
+/// bytes, never the SQLite file's page overhead. The budget is a row budget, so a file whose pages
+/// push it past `max_bytes` while its rows fit must not read as an over-cap audit.
+#[tokio::test]
+async fn the_audit_source_size_is_within_its_cap() {
+    const CAP: u64 = 2_048;
+    let fixture = Fixture::with_audit_cap("audit-source-cap", CAP);
+    let session = fixture.authenticate().await;
+    for _ in 0..40 {
+        let (status, _) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/grants",
+                &session,
+                json!({
+                    "device_id": "ab".repeat(32),
+                    "tools": ["files.read"],
+                    "expires_in_s": 60,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    let file_bytes = std::fs::metadata(fixture.config.data.join("audit.db"))
+        .expect("the record exists")
+        .len();
+    assert!(
+        file_bytes > CAP,
+        "the fixture overflows the cap in pages: {file_bytes} > {CAP}"
+    );
+
+    let (status, body) = send(fixture.app(), get("/audit/source", Some(&session))).await;
+    assert_eq!(status, StatusCode::OK, "the source read: {body}");
+    assert_eq!(body["max_bytes"], json!(CAP));
+    let bytes = body["bytes"].as_u64().expect("the answer has a size");
+    assert!(bytes > 0, "a record with rows has a size: {body}");
+    assert!(
+        bytes <= CAP,
+        "the reported size is the capped rows, not the file's pages: {body}"
+    );
+
+    let record = summrise_record::Record::open_file(fixture.config.data.join("audit.db"), u64::MAX)
+        .expect("the audit record opens");
+    assert!(
+        record.last_seq() >= 40,
+        "the sequence is monotonic: {}",
+        record.last_seq()
+    );
+    assert!(
+        record.oldest_seq() > 1,
+        "the oldest rows were pruned, not the newest: {}",
+        record.oldest_seq()
+    );
+    assert!(
+        !record.newest(1).expect("the newest row reads").is_empty(),
+        "the newest row is still readable"
+    );
+}
+
 /// The record's span is its own oldest and newest row, not a generation's: the page states one
 /// history, and there is no older file to name.
 #[tokio::test]
