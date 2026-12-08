@@ -4,9 +4,10 @@
   /* S5 "White + Soft Card": the one value set. Legacy names at the bottom are aliases. */
   --s5-bg:#ffffff; --s5-surface:#ffffff; --s5-surface-solid:#ffffff;
   --s5-hairline:#ececf0;
-  /* S5 adaptation: #d9d9de is 1.41:1 as a control boundary; #8e8e93 is 3.26:1 on white. It is a
-     neutral grey ink, not a fill, and the console's S5 sheet already carried it. */
-  --s5-hairline-strong:#8e8e93;
+  /* S5 adaptation: #d9d9de is 1.41:1 as a control boundary; #8b8b90 is 3.39:1 on white and
+     3.03:1 on the --accent-soft wash the secondary button hovers on (WCAG 1.4.11 wants 3:1 for
+     both). It is a neutral grey ink, not a fill, and #8e8e93 missed the wash at 2.92:1. */
+  --s5-hairline-strong:#8b8b90;
   --s5-text:#1d1d1f; --s5-ink:#1d1d1f; --s5-ink-hover:#3a3a3c;
   /* S5 AA: #6e6e73 is 5.07:1 on white but 4.41:1 on --surface-recessed (#efefef), where the
      segmented track and the evidence panel draw muted text. #69696e keeps the neutral hue and
