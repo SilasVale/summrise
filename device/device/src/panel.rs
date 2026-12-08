@@ -520,24 +520,31 @@ pub(crate) const FINAL_S5: &str = r##"
 }
 @media (prefers-color-scheme: dark) {
   body.local-workspace {
-    --bg:#1c1c1e; --panel:#2c2c2e; --panel-2:#3a3a3c; --panel-3:#333335; --sidebar:#1c1c1e;
-    --ink:#f5f5f7; --muted:#a1a1a6; --faint:#98989f;
+    /* The S5 dark contract (design-system-s5.md §1): the same ink and hierarchy as light, only
+       the colour values and the shadow change. */
+    --bg:#121214; --panel:#1c1c1f; --panel-2:#3a3a3c; --panel-3:#333335; --sidebar:#121214;
+    --ink:#f5f5f7; --muted:#a1a1a6; --faint:#8e8e94;
     --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
-    --line:#3a3a3c; --line-strong:#545458; --line-soft:#3a3a3c;
-    /* Every S5 surface keeps the same radius in both schemes; dark must not reset the token. */
+    --line:#343438; --line-strong:#48484e; --line-soft:#343438;
+    /* Radius is not a colour: the contract keeps it identical in both schemes. */
     --card-radius:var(--s5-card-radius);
-    --shadow:0 8px 30px rgba(0,0,0,.34), 0 2px 8px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.05);
+    --radius:var(--s5-card-radius);
+    --shadow:0 8px 30px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06);
     --accent:#f5f5f7; --accent-hover:#f5f5f7; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
     --accent-soft:#3a3a3c; --accent-on-soft:#f5f5f7; --focus-ring:#f5f5f7;
-    --sidebar-selected:#3a3a3c; --nav-hover:rgba(255,255,255,.06);
-    --term-bg:#1e1f22; --term-canvas:#1e1f22; --term-ink:#d4d4d4; --term-fg:#d4d4d4;
-    --term-muted:#98989d; --term-border:#333437; --term-cta-bg:#3a3a3c; --term-cta-hover:#48484a;
-    --term-cta-border:#545458; --term-green:#4ec993; --term-red:#ff7b72;
-    --term-blue:#6cb6ff; --term-yellow:#e3b341; --term-magenta:#d2a8ff; --term-cyan:#56d4dd;
-    --term-black:#98989d; --term-white:#d4d4d4;
-    /* Bright roles also meet 4.5:1 on the dark #1e1f22 canvas. */
+    --sidebar-selected:#3a3a3c; --sidebar-focus:#f5f5f7; --nav-hover:rgba(255,255,255,.06);
+    --ok:#5bd68f; --warn:#e0b357; --danger:#ff7a6e;
+    --term-bg:#121214; --term-canvas:#121214; --term-ink:#f5f5f7; --term-fg:#f5f5f7;
+    /* panel-terminal.js reads --term-selection for xterm; the contract's dark value is blue ink,
+       not A3's terracotta. */
+    --term-selection:rgba(125,184,255,.22);
+    --term-muted:#a1a1a6; --term-border:#343438; --term-cta-bg:#3a3a3c; --term-cta-hover:#48484a;
+    --term-cta-border:#48484e; --term-green:#5bd68f; --term-red:#ff7a6e;
+    --term-blue:#7db8ff; --term-yellow:#e0b357; --term-magenta:#d2a8ff; --term-cyan:#56d4dd;
+    --term-black:#a1a1a6; --term-white:#f5f5f7;
+    /* Bright roles also meet 4.5:1 on the dark #121214 canvas. */
     --term-bright-black:#a1a1a6; --term-bright-red:#ff7b72; --term-bright-green:#7ee787;
-    --term-bright-yellow:#f2cc60; --term-bright-blue:#6cb6ff; --term-bright-magenta:#c084fc;
+    --term-bright-yellow:#f2cc60; --term-bright-blue:#7db8ff; --term-bright-magenta:#c084fc;
     --term-bright-cyan:#22d3ee; --term-bright-white:#f5f5f7;
   }
 }
@@ -4875,6 +4882,87 @@ mod final_view_tests {
             dark.contains("--card-radius:var(--s5-card-radius)"),
             "dark cards must keep the light 20px radius from the root token: {dark}"
         );
+    }
+
+    /// S5 owns the dark scheme's geometry and neutral ink: a token the light layer sets must not
+    /// silently fall back to A3 in dark (10px corners, terracotta selection and sidebar focus).
+    /// The light layer is the palette source this audit pinned, so it must stay byte-identical.
+    #[test]
+    fn s5_dark_layer_keeps_the_light_geometry_and_drops_the_a3_accents() {
+        let declared = |sheet: &str, name: &str| -> String {
+            let at = sheet
+                .find(&format!("{name}:"))
+                .unwrap_or_else(|| panic!("{name} is declared in {sheet}"));
+            sheet[at + name.len() + 1..]
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        let light = S5_DEVICE
+            .split("body.local-workspace {")
+            .nth(1)
+            .expect("the S5 light scope")
+            .split("\n}")
+            .next()
+            .unwrap();
+        let dark = FINAL_S5
+            .split("@media (prefers-color-scheme: dark)")
+            .nth(1)
+            .expect("the final dark block")
+            .split("body.local-workspace {")
+            .nth(1)
+            .expect("the dark workspace scope")
+            .split('}')
+            .next()
+            .unwrap();
+        // Light is unchanged: the audit's source values are still what ships.
+        assert_eq!(declared(light, "--radius"), "20px");
+        assert_eq!(declared(light, "--term-selection"), "rgba(29,29,31,.14)");
+        assert_eq!(declared(light, "--sidebar-focus"), "#1d1d1f");
+        // Dark keeps the same geometry instead of A3's 10px --radius.
+        assert_eq!(declared(dark, "--card-radius"), "var(--s5-card-radius)");
+        assert_eq!(declared(dark, "--radius"), "var(--s5-card-radius)");
+        // The S5 dark contract's values, not A3's: neutral/blue ink, no warm accent.
+        assert_eq!(declared(dark, "--term-selection"), "rgba(125,184,255,.22)");
+        assert_eq!(declared(dark, "--sidebar-focus"), "#f5f5f7");
+        assert_eq!(declared(dark, "--bg"), "#121214");
+        assert_eq!(declared(dark, "--panel"), "#1c1c1f");
+        assert_eq!(declared(dark, "--line"), "#343438");
+        assert_eq!(declared(dark, "--line-strong"), "#48484e");
+        assert_eq!(declared(dark, "--faint"), "#8e8e94");
+        for (name, value) in [
+            ("--term-canvas", "#121214"),
+            ("--term-ink", "#f5f5f7"),
+            ("--term-muted", "#a1a1a6"),
+            ("--term-border", "#343438"),
+            ("--term-green", "#5bd68f"),
+            ("--term-red", "#ff7a6e"),
+            ("--term-blue", "#7db8ff"),
+            ("--term-yellow", "#e0b357"),
+            ("--ok", "#5bd68f"),
+            ("--warn", "#e0b357"),
+            ("--danger", "#ff7a6e"),
+        ] {
+            assert_eq!(declared(dark, name), value, "{name} is the S5 dark value");
+        }
+        for name in [
+            "--accent",
+            "--accent-solid",
+            "--accent-soft",
+            "--focus-ring",
+            "--sidebar-focus",
+            "--term-selection",
+        ] {
+            let value = declared(dark, name);
+            for a3 in ["#ff9d73", "#ffb28e", "rgba(255,157,115"] {
+                assert!(
+                    !value.contains(a3),
+                    "{name} keeps the A3 terracotta {a3} in dark: {value}"
+                );
+            }
+        }
     }
 
     #[test]
