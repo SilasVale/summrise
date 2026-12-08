@@ -110,6 +110,21 @@ fn generated_tokens_match_the_canonical_sheet() {
 }
 
 #[test]
+fn s5_contract_literals_are_the_published_values() {
+    // The S5 contract (design-system-s5.md §1) publishes these literals; a local adaptation is
+    // only allowed where it is documented at the declaration.
+    assert_eq!(declared(TOKENS, "s5-ink-hover"), Some("#000000"));
+    assert_eq!(declared(TOKENS, "s5-danger-text"), Some("#c0392b"));
+    assert_eq!(follows(TOKENS, "accent-hover"), Some("#000000"));
+    assert_eq!(follows(TOKENS, "danger"), Some("#c0392b"));
+    // The panel's light terminal selection must read the same blue the console paints.
+    assert_eq!(
+        declared(TOKENS, "s5-term-selection"),
+        Some("rgba(11,98,196,.14)")
+    );
+}
+
+#[test]
 fn type_roles_keep_body_status_and_metadata_readable() {
     let sizes = all_declared(TOKENS, "--fs-");
     assert_eq!(

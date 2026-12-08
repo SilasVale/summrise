@@ -415,7 +415,8 @@ describe("S5 light layout contract", () => {
     const source = tokens();
     for (const [role, value] of Object.entries({ bg: contract.ground.light, panel: contract.ground.surface,
       ink: contract.palette.ink, muted: contract.palette.muted, faint: contract.palette.faint,
-      accent: contract.palette.accent, danger: contract.palette.danger, line: contract.hairline.line,
+      accent: contract.palette.accent, "accent-hover": contract.palette.accentFamily.hover,
+      danger: contract.palette.danger, line: contract.hairline.line,
       "line-strong": contract.hairline.strong })) expect(resolveRole(source, role), role).toBe(value);
     for (const [role, value] of Object.entries({ sidebar: contract.palette.sidebar.surface, "sidebar-ink": contract.palette.sidebar.ink,
       "sidebar-muted": contract.palette.sidebar.muted, "sidebar-selected": contract.palette.sidebar.selected, "sidebar-focus": contract.palette.sidebar.focus })) {
