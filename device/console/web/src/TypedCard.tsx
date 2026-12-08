@@ -2,7 +2,7 @@
  * The single renderer switch for the 10 server-derived `ui_card` values (ui-design §4).
  * Collapsed by default: time + status dot + kind + verb + redacted summary + duration + frame link.
  * Expanded: redacted args/results, closed error_kind, links, type-specific fields, artifacts.
- * Frame selection uses `aria-selected` + `data-active-frame` — never `aria-current`.
+ * Frame selection uses `aria-pressed` + `data-active-frame` — never `aria-current`.
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { FrameAnchor } from "./FrameAnchor";
@@ -183,7 +183,7 @@ export function TypedCard({
             active={active} onJump={() => onOpenFrame?.(event)} />
         ) : event.frame ? (
           <button type="button" className="ops-frame-link" data-active-frame={active ? "true" : undefined}
-            aria-selected={active} aria-label={`Open frame ${event.frame.id}`}
+            aria-pressed={active} aria-label={`Open frame ${event.frame.id}`}
             onClick={() => onOpenFrame?.(event)}>▸ {event.frame.id}</button>
         ) : (
           <span className="ops-no-frame">No frame captured</span>

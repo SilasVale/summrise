@@ -863,7 +863,7 @@ function FleetHome(props: HomePageProps) {
                   </div>
                 )}
                 {props.devices.length > 0 && (
-                  <div className="machine-work-grid" aria-label="Machine workspaces">
+                  <div className="machine-work-grid" role="group" aria-label="Machine workspaces">
                     {props.devices.map((device) => <MachineWorkCard key={device.id} device={device}
                       selected={props.selectedId === device.id} onOpen={() => props.onOpen(device.id)} onFacts={() => props.onOpenMachine(device.id)} />)}
                   </div>

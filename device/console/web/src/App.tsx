@@ -1637,7 +1637,7 @@ export function App() {
             aria-expanded={navigationOpen} aria-label="Navigation" onClick={() => setNavigationOpen((open) => !open)}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
           </button>}
-          <div className="workspace-breadcrumb" aria-label="Current location">
+          <div className="workspace-breadcrumb" role="navigation" aria-label="Current location">
             <span>Workspace</span><span aria-hidden="true"> / </span>
             <strong>{page === "device" ? chosen ? chosen.name ?? shortId(chosen.id) : "Choose a machine" : PAGE_LABELS[page]}</strong>
           </div>

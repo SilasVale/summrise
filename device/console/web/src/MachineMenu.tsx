@@ -90,7 +90,7 @@ export function MachineMenu({
           <path d="m6 9 6 6 6-6" />
         </svg>
       </summary>
-      <div className="machine-pop" aria-label="Machines">
+      <div className="machine-pop" role="group" aria-label="Machines">
         <button
           type="button"
           aria-pressed={chosen === null}

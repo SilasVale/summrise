@@ -21,10 +21,10 @@ describe("FrameAnchor — timeline step ↔ frame jump", () => {
     expect(onJump).toHaveBeenCalledWith({ frame: FRAME, step: 31 });
   });
 
-  it("marks only the active frame with aria-selected and data-active-frame", () => {
+  it("marks only the active frame with aria-pressed and data-active-frame", () => {
     const { container } = render(<FrameAnchor frame={FRAME} step={31} active availableFrameIds={["frame31"]} />);
     const link = container.querySelector(".ops-frame-link") as HTMLElement;
-    expect(link).toHaveAttribute("aria-selected", "true");
+    expect(link).toHaveAttribute("aria-pressed", "true");
     expect(link).toHaveAttribute("data-active-frame", "true");
     expect(link).not.toHaveAttribute("aria-current");
   });
