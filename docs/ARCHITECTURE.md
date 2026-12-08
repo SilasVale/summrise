@@ -84,8 +84,9 @@ forwarding the console shapes the interface:
 - A client's bare `runs.exec` (no `session`, no `txn`) rides a one-shot session-bound transaction
   the console opens and ends under the caller's grant; the answer carries `txn`, `session` and
   `auto: true` (#176).
-- A `txn_ended` refusal carries `next` (`error.data.next`, or `structuredContent.next` for a
-  tool-level error) naming `txn.begin` as the next call (#175).
+- A refusal carries `next` (`error.data.next`, or `structuredContent.next` for a tool-level
+  error) naming the next call: `txn_ended` names `txn.begin`, and `session_required` names
+  `terminal.create` (#175).
 
 ## Repository layout
 
