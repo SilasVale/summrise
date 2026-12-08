@@ -170,26 +170,9 @@ pub fn frame_with_channel_gap(data: &std::path::Path, channel_gap_ms: Option<u64
     // does not know, and an old device sends none, so the frame stays readable both ways. It repeats
     // with every report on purpose: a registration is a claim about the channel that is live now,
     // and repeating it is what lets a console that missed one still converge.
-    frame["services"] =
-        serde_json::to_value(summrise_protocol::ServiceRegistration::new(service_names()))
-            .expect("a registration of valid names serializes");
+    frame["services"] = serde_json::to_value(crate::node::registration())
+        .expect("a registration of valid names serializes");
     frame.to_string()
-}
-
-/// The service names this device offers: one per capability the registry declares.
-///
-/// The registry is the device's own declaration of what it serves, so the directory's names are
-/// read from it rather than kept as a second list that could drift. Every capability name is a
-/// valid [`summrise_protocol::ServiceName`] (a test asserts it), so an invalid one is a programming
-/// error, not a runtime state.
-fn service_names() -> Vec<summrise_protocol::ServiceName> {
-    summrise_core::registry::CAPABILITIES
-        .iter()
-        .map(|capability| {
-            summrise_protocol::ServiceName::parse(capability.name)
-                .expect("every capability name is a service name")
-        })
-        .collect()
 }
 
 /// Convert the device's monotonic channel-loss duration into the wire's millisecond `u64`.
