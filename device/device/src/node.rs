@@ -16,6 +16,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use summrise_protocol::{ServiceName, ServiceRegistration};
 
@@ -313,6 +314,76 @@ impl std::error::Error for NodeError {
     }
 }
 
+/// Why an epoch was refused. Fieldless: no workspace, device id or number reaches a caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StaleEpoch;
+
+/// Move P3-2's credential pin to a verified control fact; `Ok(true)` only when it moved.
+///
+/// A different workspace is refused outright, a lower or equal epoch is a no-op, and only a higher
+/// epoch for the pinned workspace raises the floor. The workspace itself is never re-adopted.
+pub(crate) fn raise(
+    pin: &mut Option<WorkspacePin>,
+    workspace: &str,
+    epoch: u64,
+) -> Result<bool, PinMismatch> {
+    match pin {
+        None => {
+            *pin = Some(WorkspacePin::from_credential(workspace, epoch));
+            Ok(true)
+        }
+        Some(current) => {
+            if workspace != current.workspace() {
+                return Err(PinMismatch::Workspace);
+            }
+            if epoch <= current.grant_epoch() {
+                return Ok(false);
+            }
+            current.grant_epoch = epoch;
+            Ok(true)
+        }
+    }
+}
+
+/// The one epoch admission both credential doors call.
+///
+/// Epoch 0 means a signer that predates the field: the legacy grant is admitted exactly as before.
+/// With a pin, a lower epoch is stale; an equal or higher one is admitted. Only a signed control
+/// fact raises the pin — a token scope checked against it never does.
+pub(crate) fn admit_epoch(grant_epoch: u64, pin: Option<&WorkspacePin>) -> Result<(), StaleEpoch> {
+    if grant_epoch == 0 {
+        return Ok(());
+    }
+    match pin {
+        Some(pin) => pin
+            .admits(pin.workspace(), grant_epoch)
+            .map_err(|_| StaleEpoch),
+        None => Ok(()),
+    }
+}
+
+static EPOCH_PIN: OnceLock<Mutex<Option<WorkspacePin>>> = OnceLock::new();
+
+fn pin_state() -> &'static Mutex<Option<WorkspacePin>> {
+    EPOCH_PIN.get_or_init(|| Mutex::new(None))
+}
+
+/// Seed the boot's pin from the verified enrollment credential at channel open.
+pub(crate) fn seed_pin(pin: WorkspacePin) {
+    *pin_state().lock().expect("the epoch pin") = Some(pin);
+}
+
+/// The current pin, copied out so a check never holds a lock across a decision.
+pub(crate) fn current_pin() -> Option<WorkspacePin> {
+    pin_state().lock().expect("the epoch pin").clone()
+}
+
+/// Apply a verified control-state fact to the boot's pin. Silent on a mismatch or replay.
+pub(crate) fn raise_pin(workspace: &str, epoch: u64) -> bool {
+    let mut pin = pin_state().lock().expect("the epoch pin");
+    raise(&mut pin, workspace, epoch).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -520,6 +591,52 @@ mod tests {
         assert!(
             pin.admits(&workspace, 4).is_ok(),
             "a signed fact may raise the epoch"
+        );
+    }
+
+    #[test]
+    fn a_signed_control_state_raises_the_credential_pin() {
+        let mut pin = None;
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 3), Ok(true));
+        assert_eq!(pin.expect("pinned").grant_epoch(), 3);
+    }
+
+    #[test]
+    fn a_replayed_lower_epoch_never_lowers_the_pin() {
+        let mut pin = Some(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 2), Ok(false));
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 3), Ok(false));
+        assert_eq!(pin.as_ref().expect("pin kept").grant_epoch(), 3);
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 4), Ok(true));
+        assert_eq!(pin.as_ref().expect("pin raised").grant_epoch(), 4);
+    }
+
+    #[test]
+    fn a_different_workspace_is_refused_when_pinned() {
+        let mut pin = Some(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        assert_eq!(
+            raise(&mut pin, &"cd".repeat(16), 9),
+            Err(PinMismatch::Workspace)
+        );
+        assert_eq!(pin.as_ref().expect("pin unchanged").grant_epoch(), 3);
+    }
+
+    #[test]
+    fn a_legacy_epoch_is_admitted_with_no_pin() {
+        assert_eq!(admit_epoch(0, None), Ok(()));
+        assert_eq!(admit_epoch(7, None), Ok(()));
+    }
+
+    #[test]
+    fn a_grant_below_the_pin_is_stale_and_one_at_or_above_it_is_admitted() {
+        let pin = WorkspacePin::from_credential(&"ab".repeat(16), 3);
+        assert_eq!(admit_epoch(0, Some(&pin)), Ok(()), "legacy is dual-read");
+        assert_eq!(admit_epoch(2, Some(&pin)), Err(StaleEpoch));
+        assert_eq!(admit_epoch(3, Some(&pin)), Ok(()));
+        assert_eq!(
+            admit_epoch(9, Some(&pin)),
+            Ok(()),
+            "a signed fact may raise"
         );
     }
 }

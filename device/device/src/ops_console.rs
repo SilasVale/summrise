@@ -60,6 +60,8 @@ pub(crate) enum Refusal {
     ToolNotCovered,
     /// The grant is authentic and live, and this device has already admitted it.
     Replay,
+    /// The grant predates the epoch this device pinned from a signed control fact.
+    StaleEpoch,
 }
 
 /// Verify the grant on one `/ops/frames` request, or say why not.
@@ -98,6 +100,11 @@ pub(crate) fn authorize(
     };
 
     grant::verify(&envelope.grant, &envelope.signature, key).map_err(|_| Refusal::BadSignature)?;
+    crate::node::admit_epoch(
+        envelope.grant.grant_epoch,
+        crate::node::current_pin().as_ref(),
+    )
+    .map_err(|_| Refusal::StaleEpoch)?;
     if envelope.grant.device_id != device_id {
         return Err(Refusal::DeviceMismatch);
     }
@@ -353,5 +360,12 @@ mod tests {
         let text = envelope(&grant(NOW + 60_000, &["browser.cast"], ""), &key());
         assert_eq!(authorize(&headers(&text), &auth, NOW), Ok(()));
         assert_eq!(authorize(&headers(&text), &auth, NOW), Ok(()));
+    }
+
+    #[test]
+    fn a_stale_epoch_refusal_is_typed_and_names_no_id_or_number() {
+        let refusal = Refusal::StaleEpoch;
+        assert!(!format!("{refusal:?}").contains("abab"));
+        assert!(!format!("{refusal:?}").contains('3'));
     }
 }

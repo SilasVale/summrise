@@ -40,6 +40,8 @@ pub(crate) enum GrantRefusal {
     /// The grant is authentic and live, and this device has already admitted it. A captured frame
     /// run twice is two side effects from one consent, which is what the nonce exists to stop.
     Replay,
+    /// The grant predates the epoch this device pinned from a signed control fact.
+    StaleEpoch,
 }
 
 impl GrantRefusal {
@@ -52,6 +54,7 @@ impl GrantRefusal {
             GrantRefusal::Expired => "grant_expired",
             GrantRefusal::ToolNotCovered => "tool_not_covered",
             GrantRefusal::Replay => "replay",
+            GrantRefusal::StaleEpoch => "stale_epoch",
         }
     }
 
@@ -64,6 +67,7 @@ impl GrantRefusal {
             GrantRefusal::Expired => "the console grant has expired",
             GrantRefusal::ToolNotCovered => "tool not permitted by grant",
             GrantRefusal::Replay => "this console grant has already been used on this device",
+            GrantRefusal::StaleEpoch => "the console grant predates this device's current epoch",
         }
     }
 }
@@ -188,6 +192,11 @@ pub(crate) fn admit<'a>(
         Ok(())
     }
     .map_err(|_| GrantRefusal::BadSignature)?;
+    crate::node::admit_epoch(
+        envelope.grant.grant_epoch,
+        crate::node::current_pin().as_ref(),
+    )
+    .map_err(|_| GrantRefusal::StaleEpoch)?;
     if envelope.grant.device_id != device_id {
         return Err(GrantRefusal::DeviceMismatch);
     }
@@ -291,6 +300,16 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_stale_epoch_refusal_is_typed_and_names_no_id_or_number() {
+        let refusal = GrantRefusal::StaleEpoch;
+        assert_eq!(refusal.error_kind(), "stale_epoch");
+        let message = refusal.message();
+        assert!(!message.contains(&device_id()));
+        assert!(!message.contains("abab"), "no workspace id in the answer");
+        assert!(!message.contains('3'), "no epoch number in the answer");
+    }
+
     fn call(name: &str) -> Value {
         json!({
             "jsonrpc": "2.0",
@@ -310,6 +329,7 @@ mod tests {
             grant,
             token: None,
             trace: None,
+            control: None,
         }
     }
 
@@ -350,6 +370,7 @@ mod tests {
             grant: None,
             token: Some(scope),
             trace: None,
+            control: None,
         };
         assert!(
             matches!(
@@ -384,6 +405,7 @@ mod tests {
                 claims: None,
             }),
             trace: None,
+            control: None,
         };
         assert!(admit(
             &covered,
@@ -403,6 +425,7 @@ mod tests {
             grant: None,
             token: Some(narrowed),
             trace: None,
+            control: None,
         };
         assert_eq!(
             admit(
@@ -436,6 +459,7 @@ mod tests {
             grant: None,
             token: Some(scope.clone()),
             trace: None,
+            control: None,
         };
         assert!(
             matches!(
@@ -548,6 +572,7 @@ mod tests {
             grant: None,
             token: Some(scope),
             trace: None,
+            control: None,
         };
         assert_eq!(
             admit(
