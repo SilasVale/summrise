@@ -45,6 +45,12 @@ export function MachineMenu({
     ref.current?.removeAttribute("open");
     action();
   };
+  // Escape must not strand focus: the popup it was inside disappears with `open`, so the summary
+  // takes focus back first (AccountMenu and RowMenu already do this).
+  const dismiss = () => {
+    ref.current?.querySelector<HTMLElement>("summary")?.focus();
+    ref.current?.removeAttribute("open");
+  };
   const label = chosen ? chosen.name ?? shortId(chosen.id) : "All machines";
 
   return (
@@ -52,7 +58,11 @@ export function MachineMenu({
       className="machine-menu"
       ref={ref}
       onKeyDown={(event) => {
-        if (event.key === "Escape") ref.current?.removeAttribute("open");
+        if (event.key === "Escape" && ref.current?.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
+        }
       }}
     >
       <summary aria-label={chosen ? `Machine: ${label}` : "All machines"}>

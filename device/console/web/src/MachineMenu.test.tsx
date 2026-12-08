@@ -209,6 +209,22 @@ describe("MachineMenu — a switcher, not a second fleet table", () => {
     expect(onChoose).toHaveBeenCalledWith("dev-workshop");
     expect(details.open).toBe(false);
   });
+
+  it("returns focus to the summary when Escape closes the menu", () => {
+    // round18/a11y-static-audit.md S2 #2: Escape closed `<details>` while focus was inside, so
+    // focus fell to <body>. AccountMenu and RowMenu already restore the trigger; this one must too.
+    const { container } = draw([device()]);
+    const details = container.querySelector("details.machine-menu") as HTMLDetailsElement;
+    const summary = details.querySelector("summary") as HTMLElement;
+    const row = screen.getByRole("button", { name: /^workshop/ });
+
+    row.focus();
+    expect(row).toHaveFocus();
+    fireEvent.keyDown(row, { key: "Escape" });
+
+    expect(details.open).toBe(false);
+    expect(summary).toHaveFocus();
+  });
 });
 
 /**

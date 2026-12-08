@@ -144,7 +144,7 @@ export function Timeline({
           </span>
         )}
       </div>
-      <div className="ops-timeline-scroll" ref={scroller} tabIndex={0}
+      <div className="ops-timeline-scroll" ref={scroller} tabIndex={0} role="group"
         aria-label="Timeline rows; use arrow keys to move"
         data-virtual-start={visibleWindow.start} data-virtual-end={visibleWindow.end}
         onScroll={(event) => {
