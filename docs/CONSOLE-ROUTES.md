@@ -44,14 +44,14 @@ authenticated principal and the server's ops policy, checked against the route
 | GET | `/` | public | The React workspace; a `?code` query is forwarded to `/next` instead. | HTML (committed `dist`, or `SUMMRISE_CONSOLE_PAGE_DIR`) |
 | GET | `/app` | public | Same page HTML, without the `?code` special case. | HTML |
 | GET | `/favicon.ico` | public | The console icon at the path a browser asks for. | PNG |
-| GET | `/assets/icon.png` | public | The same icon, cacheable. | PNG (`public, max-age=86400`) |
+| GET | `/assets/icon.png` | public | The same icon. | PNG (`no-store`, like every answer) |
 
 ### Authentication and session (4)
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
 | POST | `/auth` | credential in body | Exchange an operator token or login code for a session. | JSON `{token, expires_at_ms}` + `Set-Cookie: summrise_session=…` (401 on a bad code) |
-| GET | `/next` | one-time code in query | Redeem the `--login-link` code, set the session cookie and land on `/`; no code just goes home. | 302 → `/` + `Set-Cookie`; 401 text for a spent/unknown code |
+| GET | `/next` | one-time code in query | Redeem the `--login-link` code, set the session cookie and land on `/`; no code just goes home. | 303 → `/` + `Set-Cookie`; 401 text for a spent/unknown code |
 | GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?, access:{configured, header, error?}}` |
 | POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{access_logout: url\|null}` + clearing `Set-Cookie` |
 
