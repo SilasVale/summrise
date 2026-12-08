@@ -83,6 +83,69 @@ impl fmt::Display for NodeId {
     }
 }
 
+/// The workspace and epoch floor a verified enrollment credential pins on this device.
+///
+/// P3-2 learns this from the signed credential and only holds it; later slices raise the epoch
+/// from signed facts and check claims against it. The pin is monotonic: a different workspace is
+/// never adopted and a lower epoch never lowers it. Both refusals are fieldless typed codes, so no
+/// id reaches a caller-facing answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspacePin {
+    workspace: String,
+    grant_epoch: u64,
+}
+
+/// Why a fact could not be reconciled with the pinned workspace and epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PinMismatch {
+    /// The fact names a different workspace; a pin is never adopted from a stranger.
+    Workspace,
+    /// The fact's epoch is below the pin.
+    Stale,
+}
+
+impl fmt::Display for PinMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Workspace => "the fact names another workspace",
+            Self::Stale => "the fact predates the pinned epoch",
+        })
+    }
+}
+
+impl std::error::Error for PinMismatch {}
+
+impl WorkspacePin {
+    /// Pin the validated workspace and epoch of a v1 credential.
+    pub(crate) fn from_credential(workspace: &str, grant_epoch: u64) -> Self {
+        Self {
+            workspace: workspace.to_owned(),
+            grant_epoch,
+        }
+    }
+
+    /// The pinned workspace hex.
+    pub(crate) fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    /// The pinned epoch floor.
+    pub(crate) fn grant_epoch(&self) -> u64 {
+        self.grant_epoch
+    }
+
+    /// Whether a signed fact may be admitted, and whether it raises the floor.
+    pub(crate) fn admits(&self, workspace: &str, grant_epoch: u64) -> Result<(), PinMismatch> {
+        if workspace != self.workspace {
+            return Err(PinMismatch::Workspace);
+        }
+        if grant_epoch < self.grant_epoch {
+            return Err(PinMismatch::Stale);
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for NodeIdError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -431,6 +494,32 @@ mod tests {
         assert!(
             !identity_path.exists(),
             "deriving the view must not mint an identity"
+        );
+    }
+
+    #[test]
+    fn a_pin_refuses_a_foreign_workspace_without_disclosing_either_id() {
+        let workspace = "ab".repeat(16);
+        let pin = WorkspacePin::from_credential(&workspace, 3);
+        assert_eq!(pin.workspace(), workspace);
+        assert_eq!(pin.grant_epoch(), 3);
+
+        let error = pin
+            .admits(&"cd".repeat(16), 3)
+            .expect_err("a second workspace cannot raise this pin");
+        assert_eq!(error, PinMismatch::Workspace);
+        let message = error.to_string();
+        assert!(
+            !message.contains(&workspace) && !message.contains("cd".repeat(16).as_str()),
+            "a refusal names no workspace: {message}"
+        );
+        assert!(
+            pin.admits(&workspace, 2).is_err(),
+            "a lower epoch cannot lower the pin"
+        );
+        assert!(
+            pin.admits(&workspace, 4).is_ok(),
+            "a signed fact may raise the epoch"
         );
     }
 }

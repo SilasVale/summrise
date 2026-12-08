@@ -27,9 +27,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ed25519_dalek::VerifyingKey;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use summrise_protocol::enrollment::{
+    Enrollment as WireEnrollment, EnrollmentEnvelope, EnrollmentError,
+};
 
 use crate::config::CONSOLE_FILE;
 use crate::fsutil;
@@ -170,6 +174,13 @@ pub(crate) enum EnrollError {
         /// The existing file.
         path: PathBuf,
     },
+    /// A credential was present but its signature or identity binding did not verify.
+    ///
+    /// The reason is a fieldless closed-set code: no id, workspace, signature, token or seed is
+    /// carried back to the operator.
+    Credential(EnrollmentError),
+    /// A credential was present but this build pins no console key to verify it against.
+    NoConsoleKey,
     /// A file could not be written.
     Write {
         /// The destination.
@@ -203,6 +214,8 @@ impl EnrollError {
             | EnrollError::BadResponse { .. }
             | EnrollError::ConsoleFile { .. }
             | EnrollError::TokenConflict { .. }
+            | EnrollError::Credential(_)
+            | EnrollError::NoConsoleKey
             | EnrollError::Write { .. } => 1,
             #[cfg(windows)]
             EnrollError::Protect { .. } => 1,
@@ -271,6 +284,12 @@ impl fmt::Display for EnrollError {
                  (registering again rotates the token)",
                 path.display()
             ),
+            EnrollError::Credential(reason) => {
+                write!(f, "the enrollment credential was refused: {reason}")
+            }
+            EnrollError::NoConsoleKey => f.write_str(
+                "the registration carried a credential but this build pins no console key to verify it",
+            ),
             EnrollError::Write { path, source } => {
                 write!(f, "cannot write {}: {source}", path.display())
             }
@@ -309,6 +328,10 @@ struct RegisterBody<'a> {
 struct RegisterResponse {
     id: String,
     token: String,
+    /// The signed credential, absent in a legacy answer. Kept as a value so the P3-1 dual-read
+    /// type applies all its validation rules (including whole-value refusal of an unknown `v`).
+    #[serde(default)]
+    enrollment: Option<Value>,
 }
 
 /// The console's refusal body: `{"error":"<closed-set code>"}`.
@@ -319,6 +342,15 @@ struct ErrorBody {
 
 /// Enrol this device with the console at `invocation.console_url`.
 pub(crate) async fn enroll(invocation: &EnrollInvocation) -> Result<Enrollment, EnrollError> {
+    enroll_with_key(invocation, crate::console::pinned_console_key().ok()).await
+}
+
+/// The same enrolment with an explicit verifier. Production supplies the key pinned at build
+/// time; the tests supply their own so verification is exercised without a signed release build.
+async fn enroll_with_key(
+    invocation: &EnrollInvocation,
+    console_key: Option<VerifyingKey>,
+) -> Result<Enrollment, EnrollError> {
     let url = parse_console_url(&invocation.console_url, invocation.allow_plaintext)?;
     fs::create_dir_all(&invocation.data).map_err(|source| EnrollError::DataDir {
         path: invocation.data.clone(),
@@ -418,9 +450,28 @@ pub(crate) async fn enroll(invocation: &EnrollInvocation) -> Result<Enrollment, 
         });
     }
 
+    // Dual read: an absent member is today's registration; a present one must be a v1 envelope.
+    // Verification happens here, before a single byte is written.
+    let credential = match response.enrollment.as_ref() {
+        None => None,
+        Some(value) => match WireEnrollment::from_value(value).map_err(EnrollError::Credential)? {
+            WireEnrollment::V1(envelope) => Some(envelope),
+            WireEnrollment::Legacy(_) => None,
+        },
+    };
+    let credential = match credential {
+        Some(envelope) => {
+            let key = console_key.ok_or(EnrollError::NoConsoleKey)?;
+            verify_credential(&envelope, &response.id, &key).map_err(EnrollError::Credential)?;
+            Some(envelope)
+        }
+        None => None,
+    };
+
     let token_bytes = serde_json::to_vec(&TokenFile {
         id: &response.id,
         token: &response.token,
+        enrollment: credential.as_ref(),
     })
     .map_err(|error| EnrollError::BadResponse {
         detail: format!("cannot encode the registration response: {error}"),
@@ -446,6 +497,35 @@ pub(crate) async fn enroll(invocation: &EnrollInvocation) -> Result<Enrollment, 
 struct TokenFile<'a> {
     id: &'a str,
     token: &'a str,
+    /// The verified credential, additive: an old reader ignores it and a legacy file has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enrollment: Option<&'a EnrollmentEnvelope>,
+}
+
+/// Verify a credential's signature and its two names for one identity before any write.
+///
+/// Both the node and the peer key must be this device's id; the signature must be the pinned
+/// console key's over the canonical message. Nothing here logs an id or a workspace, and the
+/// returned pin is the only thing that carries them forward.
+pub(crate) fn verify_credential(
+    envelope: &EnrollmentEnvelope,
+    own_id: &str,
+    key: &VerifyingKey,
+) -> Result<(), EnrollmentError> {
+    if envelope.enrollment.node != own_id {
+        return Err(EnrollmentError::NodeMismatch);
+    }
+    if envelope.enrollment.peer_key != own_id {
+        return Err(EnrollmentError::KeyMismatch);
+    }
+    let bytes = summrise_mesh::keys::hex_decode(&envelope.signature)
+        .ok()
+        .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
+        .ok_or(EnrollmentError::BadSignature)?;
+    let signature = ed25519_dalek::Signature::from_bytes(&bytes);
+    key.verify_strict(envelope.canonical_message().as_bytes(), &signature)
+        .map_err(|_| EnrollmentError::BadSignature)?;
+    Ok(())
 }
 
 /// Parse and validate the console base URL.
@@ -762,17 +842,28 @@ mod tests {
     use axum::response::{IntoResponse, Redirect, Response};
     use axum::routing::post;
     use axum::{Json, Router};
-    use ed25519_dalek::{Signature, VerifyingKey};
+    use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
     use serde_json::{json, Value};
     use tokio::net::TcpListener;
 
     use super::*;
     use crate::test_support::TempDir;
 
+    /// What the fake console signs into its registration answer when a credential is requested.
+    struct CredentialSpec {
+        key: SigningKey,
+        workspace: String,
+        epoch: u64,
+        node: Option<String>,
+        peer_key: Option<String>,
+    }
+
     /// What one fake console answers.
     struct FakeState {
         /// When set, every registration is refused with this console error code.
         refusal: Option<&'static str>,
+        /// When set, the answer carries a credential signed by this key.
+        credential: Option<CredentialSpec>,
         /// The next token's counter; the token is its 64-hex form.
         tokens: AtomicU64,
         /// Every body the console received, in order.
@@ -788,12 +879,42 @@ mod tests {
 
     impl FakeConsole {
         async fn start(refusal: Option<&'static str>) -> FakeConsole {
+            Self::start_inner(refusal, None).await
+        }
+
+        /// A fake console whose answer carries a credential signed by `key`. `node`/`peer_key`
+        /// override the registered id so a mismatch can be tested end to end.
+        async fn start_with_credential(
+            key: SigningKey,
+            workspace: String,
+            epoch: u64,
+            node: Option<String>,
+            peer_key: Option<String>,
+        ) -> FakeConsole {
+            Self::start_inner(
+                None,
+                Some(CredentialSpec {
+                    key,
+                    workspace,
+                    epoch,
+                    node,
+                    peer_key,
+                }),
+            )
+            .await
+        }
+
+        async fn start_inner(
+            refusal: Option<&'static str>,
+            credential: Option<CredentialSpec>,
+        ) -> FakeConsole {
             let listener = TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("a loopback listener");
             let base_url = format!("http://{}", listener.local_addr().expect("an address"));
             let state = Arc::new(FakeState {
                 refusal,
+                credential,
                 tokens: AtomicU64::new(0),
                 seen: Mutex::new(Vec::new()),
             });
@@ -923,17 +1044,38 @@ mod tests {
         }
 
         let token = format!("{:064x}", state.tokens.fetch_add(1, Ordering::SeqCst) + 1);
-        (
-            StatusCode::OK,
-            Json(json!({
+        let credential = state.credential.as_ref().map(|spec| {
+            let node = spec.node.as_deref().unwrap_or(id);
+            let peer_key = spec.peer_key.as_deref().unwrap_or(id);
+            // A struct literal, not `new`: the two-name divergence is the attack being tested,
+            // and the device's reader must refuse it rather than the fixture refusing to send.
+            let body = summrise_protocol::enrollment::EnrollmentV1 {
+                v: 1,
+                workspace: spec.workspace.clone(),
+                node: node.to_owned(),
+                peer_key: peer_key.to_owned(),
+                grant_epoch: spec.epoch,
+                issued_at_ms: 0,
+            };
+            let signature = summrise_mesh::keys::hex_encode(
+                &spec
+                    .key
+                    .sign(body.canonical_message().as_bytes())
+                    .to_bytes(),
+            );
+            json!({ "enrollment": body, "signature": signature })
+        });
+        let mut answer = json!({
                 "id": id,
                 "public_key": public_key,
                 "registered_at_ms": 0,
                 "last_seen_ms": 0,
                 "token": token,
-            })),
-        )
-            .into_response()
+        });
+        if let Some(credential) = credential {
+            answer["enrollment"] = credential;
+        }
+        (StatusCode::OK, Json(answer)).into_response()
     }
 
     #[cfg(unix)]
@@ -1457,5 +1599,140 @@ mod tests {
         assert!(parse_console_url("http://host:19000/#frag", true).is_err());
         assert!(parse_console_url("ftp://host:19000", true).is_err());
         assert!(parse_console_url("host:19000", true).is_err());
+    }
+
+    // ---- P3-2: verify the credential before writing it, and persist it additively ----
+
+    fn console_key() -> SigningKey {
+        SigningKey::from_bytes(&[0x53; 32])
+    }
+
+    fn invocation(console_url: &str, data: &std::path::Path) -> EnrollInvocation {
+        EnrollInvocation {
+            console_url: console_url.to_owned(),
+            code: "e".repeat(64),
+            data: data.to_owned(),
+            force: false,
+            allow_plaintext: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn enrollment_persists_a_verified_credential() {
+        let key = console_key();
+        let console =
+            FakeConsole::start_with_credential(key.clone(), "ab".repeat(16), 3, None, None).await;
+        let dir = TempDir::new("enroll-credential-ok");
+        let data = dir.join("data");
+
+        enroll_with_key(
+            &invocation(&console.base_url, &data),
+            Some(key.verifying_key()),
+        )
+        .await
+        .expect("a verified credential enrols the device");
+
+        let token_path = data.join("console-token.json");
+        let stored: Value = serde_json::from_slice(
+            &fs::read(&token_path).expect("the registration response is written"),
+        )
+        .expect("the token file is JSON");
+        let envelope: summrise_protocol::enrollment::EnrollmentEnvelope =
+            serde_json::from_value(stored["enrollment"].clone())
+                .expect("the credential is stored beside the token");
+        assert_eq!(envelope.enrollment.workspace, "ab".repeat(16));
+        assert_eq!(envelope.enrollment.node, envelope.enrollment.peer_key);
+        assert_eq!(envelope.enrollment.grant_epoch, 3);
+        assert_eq!(stored["token"], console.token(0));
+        #[cfg(unix)]
+        assert_eq!(
+            mode(&token_path),
+            0o600,
+            "the additive file stays owner-only"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_credential_for_another_node_or_key_is_refused_before_writing() {
+        let key = console_key();
+        let other = "cd".repeat(32);
+        // The node and the peer key are two names for one identity; either divergence is refused
+        // with a typed code before a single byte is written.
+        for (node, peer_key) in [(Some(other.clone()), None), (None, Some(other.clone()))] {
+            let console =
+                FakeConsole::start_with_credential(key.clone(), "ab".repeat(16), 1, node, peer_key)
+                    .await;
+            let dir = TempDir::new("enroll-credential-mismatch");
+            let data = dir.join("data");
+
+            let error = enroll_with_key(
+                &invocation(&console.base_url, &data),
+                Some(key.verifying_key()),
+            )
+            .await
+            .expect_err("a credential for another identity is refused");
+            assert!(
+                matches!(
+                    error,
+                    EnrollError::Credential(
+                        summrise_protocol::enrollment::EnrollmentError::NodeMismatch
+                            | summrise_protocol::enrollment::EnrollmentError::KeyMismatch
+                    )
+                ),
+                "the refusal is typed: {error}"
+            );
+            assert_eq!(error.exit_code(), 1);
+            assert!(!data.join("console-token.json").exists());
+            assert!(!data.join("console.json").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_signature_is_refused_before_writing() {
+        let wrong = SigningKey::from_bytes(&[0x99; 32]);
+        let key = console_key();
+        let console =
+            FakeConsole::start_with_credential(wrong, "ab".repeat(16), 1, None, None).await;
+        let dir = TempDir::new("enroll-credential-bad-sig");
+        let data = dir.join("data");
+
+        let error = enroll_with_key(
+            &invocation(&console.base_url, &data),
+            Some(key.verifying_key()),
+        )
+        .await
+        .expect_err("the console key the device pins does not verify this signature");
+        assert!(
+            matches!(
+                error,
+                EnrollError::Credential(
+                    summrise_protocol::enrollment::EnrollmentError::BadSignature
+                )
+            ),
+            "the refusal is typed: {error}"
+        );
+        assert!(!data.join("console-token.json").exists());
+        assert!(
+            !error.to_string().contains("token"),
+            "the refusal carries no credential material: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_legacy_registration_still_enrolls_with_the_flag_off() {
+        let console = FakeConsole::start(None).await;
+        let dir = TempDir::new("enroll-credential-legacy");
+        let data = dir.join("data");
+
+        // Even a build that pins no console key can enroll a legacy answer: there is no credential
+        // to verify. The flag-off path is byte-for-byte today's path.
+        enroll_with_key(&invocation(&console.base_url, &data), None)
+            .await
+            .expect("a registration without a credential still enrols");
+        let stored: Value = serde_json::from_slice(
+            &fs::read(data.join("console-token.json")).expect("the token file is written"),
+        )
+        .expect("the token file is JSON");
+        assert!(stored.get("enrollment").is_none(), "no credential member");
     }
 }

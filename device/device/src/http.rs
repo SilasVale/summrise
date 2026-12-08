@@ -4135,6 +4135,8 @@ fn enroll_error_code(error: &crate::enroll::EnrollError) -> &'static str {
         EnrollError::BadResponse { .. } => "bad_response",
         EnrollError::ConsoleFile { .. } => "console_file",
         EnrollError::TokenConflict { .. } => "token_conflict",
+        EnrollError::Credential(_) => "bad_credential",
+        EnrollError::NoConsoleKey => "no_console_key",
         EnrollError::Write { .. } => "write",
         #[cfg(windows)]
         EnrollError::Protect { .. } => "protect",

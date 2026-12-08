@@ -12,6 +12,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -20,6 +21,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use summrise_console::{AccessConfig, Config, Console, OpsPolicy, ACCESS_HEADER};
+use summrise_protocol::enrollment::EnrollmentEnvelope;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
@@ -2007,5 +2009,131 @@ async fn a_legacy_workspace_file_reads_as_one_admin_member_and_is_not_rewritten_
         fs::read(&path).expect("the file after load"),
         before,
         "load never rewrites it"
+    );
+}
+// ---- P3-2: the console mints the signed (workspace, node, peer key) credential ----
+
+/// `SUMMRISE_P3_CLAIMS` is process-wide. The tests that flip it hold this lock for the whole
+/// request window and clear it on drop, so neither a passing nor a failed assertion can leak it.
+static CLAIMS_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct ClaimsEnv {
+    _guard: ClaimsEnvGuard,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+struct ClaimsEnvGuard;
+
+impl Drop for ClaimsEnvGuard {
+    fn drop(&mut self) {
+        std::env::remove_var("SUMMRISE_P3_CLAIMS");
+    }
+}
+
+fn claims_env(value: Option<&str>) -> ClaimsEnv {
+    let lock = CLAIMS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match value {
+        Some(value) => std::env::set_var("SUMMRISE_P3_CLAIMS", value),
+        None => std::env::remove_var("SUMMRISE_P3_CLAIMS"),
+    }
+    ClaimsEnv {
+        _guard: ClaimsEnvGuard,
+        _lock: lock,
+    }
+}
+
+/// Register with one code and return the whole response body, not just `(id, token)`.
+async fn register_body(fixture: &Fixture, key: &SigningKey) -> Value {
+    let session = fixture.authenticate().await;
+    let code = fixture.enroll(&session).await;
+    let (status, body) = fixture
+        .register_with_code(key, &code, fixture.now_ms())
+        .await;
+    assert_eq!(status, StatusCode::OK, "register: {body}");
+    body
+}
+
+#[tokio::test]
+async fn a_registration_answers_with_a_credential_the_device_key_verifies() {
+    let _env = claims_env(Some("1"));
+    let fixture = Fixture::new("p3-2-mint");
+    let key = signing_key(DEVICE_A_KEY);
+
+    let body = register_body(&fixture, &key).await;
+    let envelope: EnrollmentEnvelope = serde_json::from_value(
+        body.get("enrollment")
+            .expect("the flag adds one credential member")
+            .clone(),
+    )
+    .expect("the credential is the v1 envelope");
+
+    let id = public_hex(&key);
+    assert_eq!(envelope.enrollment.v, 1);
+    assert_eq!(envelope.enrollment.workspace, fixture.workspace_hex());
+    assert_eq!(envelope.enrollment.node, id);
+    assert_eq!(envelope.enrollment.peer_key, id);
+    assert_eq!(envelope.enrollment.grant_epoch, 1);
+    assert_eq!(envelope.enrollment.issued_at_ms, START_MS);
+
+    // The key the device pins at build time is this console's grant key: verify with that key,
+    // with no trusted field from the response other than the three facts under test.
+    let grant_key = SigningKey::from_bytes(&GRANT_SEED);
+    summrise_console::verify_enrollment(
+        &grant_key.verifying_key(),
+        &envelope,
+        &fixture.workspace_hex(),
+        &id,
+    )
+    .expect("the device key verifies the signed triple");
+}
+
+#[tokio::test]
+async fn the_flag_off_registration_response_is_byte_identical() {
+    let _env = claims_env(None);
+    let fixture = Fixture::new("p3-2-legacy-bytes");
+    let key = signing_key(DEVICE_B_KEY);
+
+    let body = register_body(&fixture, &key).await;
+    assert!(
+        body.get("enrollment").is_none(),
+        "flag off adds no member: {body}"
+    );
+    let expected = serde_json::json!({
+        "id": public_hex(&key),
+        "public_key": public_hex(&key),
+        "registered_at_ms": START_MS,
+        "last_seen_ms": START_MS,
+        "token": body["token"].as_str().expect("a token"),
+    });
+    assert_eq!(
+        serde_json::to_string(&body).expect("the body serializes"),
+        serde_json::to_string(&expected).expect("the legacy shape serializes"),
+        "the flag-off response is today's bytes, in today's field order"
+    );
+}
+
+#[tokio::test]
+async fn the_credential_never_reaches_the_audit() {
+    let _env = claims_env(Some("1"));
+    let fixture = Fixture::new("p3-2-audit");
+    let key = signing_key(DEVICE_A_KEY);
+
+    let body = register_body(&fixture, &key).await;
+    let signature = body["enrollment"]["signature"]
+        .as_str()
+        .expect("a signature")
+        .to_owned();
+    let rows = audit_lines(&fixture).await;
+    let audit = serde_json::to_string(&rows).expect("the audit serializes");
+    assert!(
+        rows.iter().all(|row| row.get("enrollment").is_none()),
+        "no row carries the credential member: {audit}"
+    );
+    assert!(!audit.contains(&signature), "no signature: {audit}");
+    assert!(
+        !audit.contains(&fixture.workspace_hex()),
+        "no workspace id in a caller-facing row: {audit}"
     );
 }

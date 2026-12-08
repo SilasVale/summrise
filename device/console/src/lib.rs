@@ -25,6 +25,7 @@ mod channels;
 mod codes;
 mod config;
 mod connections;
+mod control_plane;
 mod denials;
 mod devices;
 mod directory;
@@ -47,6 +48,7 @@ pub use config::{
     AccessConfig, Config, ConfigError, OpsPolicy, StartupError, BIND_FLAG, DEFAULT_BIND,
     DEFAULT_PORT,
 };
+pub use control_plane::verify as verify_enrollment;
 pub use devices::Device;
 pub use grants::{
     canonical_message, Grant, GrantEnvelope, MAX_GRANT_LIFETIME_S, MIN_GRANT_LIFETIME_S,
