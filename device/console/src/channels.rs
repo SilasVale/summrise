@@ -1460,6 +1460,7 @@ mod tests {
                 expires_at_ms: u64::MAX,
                 allow_destructive: false,
                 nonce: String::new(),
+                grant_epoch: 0,
             },
             signature: "00".repeat(64),
         }

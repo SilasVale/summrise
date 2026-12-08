@@ -1586,6 +1586,7 @@ mod tests {
                 // One nonce per grant, as the console's signer does it: a frame built twice in a test
                 // must carry the same nonce for the replay check to have something to compare.
                 nonce: "5a5a".repeat(8),
+                grant_epoch: 0,
             },
         )
     }
@@ -2712,6 +2713,7 @@ mod tests {
                 expires_at_ms: now_ms() as u64 + 60_000,
                 allow_destructive: false,
                 nonce: nonce.to_owned(),
+                grant_epoch: 0,
             },
         )
     }
@@ -3296,6 +3298,7 @@ mod tests {
                 expires_at_ms: now_ms() as u64 + 60_000,
                 allow_destructive: false,
                 nonce: "6b6b".repeat(8),
+                grant_epoch: 0,
             },
         );
         let denied_trace = "console-round9-frame-2";
@@ -3763,6 +3766,7 @@ mod tests {
                 expires_at_ms: now_ms() as u64 + 60_000,
                 allow_destructive: false,
                 nonce: String::new(),
+                grant_epoch: 0,
             },
         );
         send_frame(

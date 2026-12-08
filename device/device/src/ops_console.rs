@@ -159,6 +159,7 @@ mod tests {
             expires_at_ms,
             allow_destructive: false,
             nonce: nonce.to_owned(),
+            grant_epoch: 0,
         }
     }
 

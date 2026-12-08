@@ -689,6 +689,7 @@ mod tests {
                 expires_at_ms: 1_000,
                 allow_destructive: false,
                 nonce: String::new(),
+                grant_epoch: 0,
             },
             signature: "cd".repeat(64),
         }
@@ -1029,6 +1030,7 @@ mod tests {
                 expires_at_ms: 1_000,
                 allow_destructive: false,
                 nonce: String::new(),
+                grant_epoch: 0,
             },
             signature: "cd".repeat(64),
         }

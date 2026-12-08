@@ -431,6 +431,15 @@ impl Fixture {
 
     /// A permanent token for one device, the credential an AI client presents on `/mcp/:id`.
     async fn create_device_token(&self, session: &str, device_id: &str) -> String {
+        self.create_device_token_with_id(session, device_id).await.1
+    }
+
+    /// The same token with the record id, for a test that revokes or edits that row.
+    async fn create_device_token_with_id(
+        &self,
+        session: &str,
+        device_id: &str,
+    ) -> (String, String) {
         let body = json!({
             "name": "standard",
             "device_id": device_id,
@@ -439,7 +448,10 @@ impl Fixture {
         });
         let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
         assert_eq!(status, StatusCode::CREATED, "create token: {created}");
-        created["token"].as_str().expect("the plaintext").to_owned()
+        (
+            created["id"].as_str().expect("the record id").to_owned(),
+            created["token"].as_str().expect("the plaintext").to_owned(),
+        )
     }
 }
 
@@ -487,6 +499,15 @@ fn post_json(uri: &str, body: Value) -> Request<Body> {
         .method("POST")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))
+        .expect("a request")
+}
+
+fn delete_bearer(uri: &str, session: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("DELETE")
+        .header(header::AUTHORIZATION, format!("Bearer {session}"))
+        .body(Body::empty())
         .expect("a request")
 }
 
@@ -1360,4 +1381,144 @@ async fn a_grant_of_a_foreign_or_malformed_device_is_refused_without_content() {
         assert_eq!(body["error"], json!("invalid_device_id"), "{bad:?}");
     }
     assert!(stored_workspace(&fixture).get("granted").is_none());
+}
+
+/// A device removal is a revocation event: the workspace's grant epoch moves, so every grant and
+/// token minted before it is stale even inside its own expiry. A token row from before the epoch
+/// field is still a credential (the rolling-upgrade read), and the bump survives a reload.
+#[tokio::test]
+async fn removing_a_device_bumps_epoch_and_refuses_stale_grants() {
+    let mut fixture = Fixture::new("epoch-bump");
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (other_id, _) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let session = fixture.authenticate().await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let door = format!("/mcp/{device_id}");
+    let grant_body = || {
+        json!({
+            "device_id": device_id,
+            "tools": ["files.read"],
+            "expires_in_s": 60,
+        })
+    };
+
+    // One grant and one token, both minted at the opening epoch.
+    let (status, grant) = send(
+        fixture.app(),
+        post_json_bearer("/grants", &session, grant_body()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the console signs: {grant}");
+    let stale_grant = hex(&serde_json::to_vec(&grant).expect("grant JSON"));
+    let (token_id, token) = fixture
+        .create_device_token_with_id(&session, &device_id)
+        .await;
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the token is live at epoch 1: {body}"
+    );
+
+    // Removing the other device is a revocation: the epoch moves and is persisted.
+    let (status, body) = send(
+        fixture.app(),
+        delete_bearer(&format!("/fleet/{other_id}"), &session),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the device is removed: {body}"
+    );
+    assert_eq!(
+        stored_workspace(&fixture)["grant_epoch"],
+        json!(2),
+        "the bump is on disk"
+    );
+
+    // The grant signed at epoch 1 is refused by a closed-set code that names nothing.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(&door, &stale_grant, ping.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a stale grant: {body}");
+    assert_eq!(body["error"], json!("stale_epoch"));
+    let text = body.to_string();
+    assert!(
+        !text.contains(&fixture.workspace_hex()),
+        "no workspace id: {text}"
+    );
+    assert!(!text.contains(&device_id), "no device id: {text}");
+
+    // The token minted at epoch 1 is refused too, and its answer carries no secret.
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a stale token: {body}");
+    assert_eq!(body["error"], json!("unauthorized"));
+    assert!(
+        !body.to_string().contains(&token),
+        "the token never crosses"
+    );
+
+    // A grant minted now carries epoch 2 and is admitted.
+    let (status, fresh) = send(
+        fixture.app(),
+        post_json_bearer("/grants", &session, grant_body()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a fresh grant: {fresh}");
+    assert_eq!(
+        fresh["grant"]["grant_epoch"],
+        json!(2),
+        "the new grant carries the new epoch"
+    );
+    let fresh_grant = hex(&serde_json::to_vec(&fresh).expect("grant JSON"));
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(&door, &fresh_grant, ping.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the fresh grant admits: {body}");
+    assert_eq!(body["result"], json!({}));
+
+    // Dual-read: the same token row with the epoch field stripped is a legacy row and is admitted.
+    let path = fixture._dir.join("data").join("tokens.json");
+    let mut rows: Vec<Value> =
+        serde_json::from_slice(&fs::read(&path).expect("the token file")).expect("JSON");
+    for row in &mut rows {
+        if row["id"] == json!(token_id) {
+            row.as_object_mut()
+                .expect("an object")
+                .remove("grant_epoch");
+        }
+    }
+    write_private(&path, serde_json::to_string(&rows).expect("JSON"));
+    fixture.reload();
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a legacy token row is still a credential: {body}"
+    );
+
+    // The bump survives a reload: the old grant is still stale.
+    fixture.reload();
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &stale_grant, ping)).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "still stale after reload: {body}"
+    );
+    assert_eq!(body["error"], json!("stale_epoch"));
+
+    // Exactly one audited epoch-change row.
+    let rows: Vec<Value> = audit_lines(&fixture)
+        .await
+        .into_iter()
+        .filter(|row| row["kind"] == json!("workspace.epoch"))
+        .collect();
+    assert_eq!(rows.len(), 1, "one row for the one bump");
+    assert_eq!(rows[0]["detail"], json!("grant_epoch 1 -> 2"));
+    assert_eq!(rows[0]["actor"], json!("session"));
 }

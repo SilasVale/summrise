@@ -1029,6 +1029,9 @@ const GRANT_LIFETIME_S: u64 = 60;
 pub(crate) struct GrantSigning {
     pub(crate) key: Arc<SigningKey>,
     pub(crate) now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// The workspace's grant epoch at signing time, read per grant: a revocation between two
+    /// handshakes must reach the next envelope.
+    pub(crate) epoch: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 /// One attempt's grant signer: a fresh, single-use envelope for every handshake.
@@ -1064,6 +1067,7 @@ impl GrantSigner {
             GRANT_LIFETIME_S,
             false,
             (self.signing.now)(),
+            (self.signing.epoch)(),
         )?;
         Ok(crate::grants::GrantEnvelope {
             grant: signed.grant,
@@ -1401,6 +1405,10 @@ pub(crate) async fn handle(
     let signing = GrantSigning {
         key: Arc::new(app.grant_key.clone()),
         now: app.now.clone(),
+        epoch: {
+            let app = app.clone();
+            Arc::new(move || app.workspace().grant_epoch)
+        },
     };
     if let Err(error) = feed_for(app.ops_frames.settings(), &params, &headers, &signing) {
         return feed_refusal(error);
@@ -1915,6 +1923,7 @@ mod tests {
         GrantSigning {
             key: Arc::new(SigningKey::from_bytes(&[0x22; 32])),
             now: Arc::new(|| 1_700_000_000_000),
+            epoch: Arc::new(|| 1),
         }
     }
 

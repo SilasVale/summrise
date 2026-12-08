@@ -1795,21 +1795,25 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
         .expect("the grant carries the nonce it signed")
         .to_owned();
     assert_eq!(nonce.len(), 32, "sixteen bytes of hex: {nonce}");
+    let epoch = body["grant"]["grant_epoch"]
+        .as_u64()
+        .expect("the grant carries the epoch it signed");
     let canonical = summrise_console::canonical_message(&summrise_console::Grant {
         device_id: device_id.clone(),
         tools: tools.clone(),
         expires_at_ms: START_MS + 3_600_000,
         allow_destructive: true,
         nonce: nonce.clone(),
+        grant_epoch: epoch,
     });
     assert_eq!(
         canonical,
         format!(
-            "grant\n{device_id}\n{}\n{}\ntrue\n{nonce}",
+            "grant\n{device_id}\n{}\n{}\ntrue\n{nonce}\n{epoch}",
             tools.join(","),
             START_MS + 3_600_000
         ),
-        "the signed document is the five-line message"
+        "the signed document is the five-line message plus the epoch"
     );
     let signature = decode_signature(body["signature"].as_str().expect("a hex signature"));
     let grant_key = SigningKey::from_bytes(&GRANT_SEED);
@@ -1838,6 +1842,9 @@ async fn a_grant_that_does_not_ask_for_destruction_gets_false() {
             .as_str()
             .expect("the grant carries a nonce")
             .to_owned(),
+        grant_epoch: grant["grant"]["grant_epoch"]
+            .as_u64()
+            .expect("the grant carries an epoch"),
     });
     let signature = decode_signature(grant["signature"].as_str().expect("a hex signature"));
     SigningKey::from_bytes(&GRANT_SEED)
@@ -1856,6 +1863,7 @@ fn the_canonical_message_is_exactly_the_agreed_string() {
             expires_at_ms: 1_700_000_000_000,
             allow_destructive: false,
             nonce: String::new(),
+            grant_epoch: 0,
         }),
         "grant\nabc123\nfiles.read,terminal.create\n1700000000000\nfalse"
     );
@@ -3449,8 +3457,8 @@ async fn the_forwarded_grant_reverifies_over_the_canonical_bytes() {
             .expect("the granted facts are an object");
         assert_eq!(
             facts.len(),
-            5,
-            "exactly the five canonical fields: {facts:?}"
+            6,
+            "exactly the six canonical fields: {facts:?}"
         );
         let delivered_nonce = facts["nonce"]
             .as_str()
@@ -3471,14 +3479,17 @@ async fn the_forwarded_grant_reverifies_over_the_canonical_bytes() {
         let delivered_consent = facts["allow_destructive"]
             .as_bool()
             .expect("a destructive-consent flag in the forwarded grant");
+        let delivered_epoch = facts["grant_epoch"]
+            .as_u64()
+            .expect("a grant epoch in the forwarded grant");
         assert_eq!(delivered_device, device_id);
         assert_eq!(delivered_tools, tools);
         assert_eq!(delivered_expiry, START_MS + 120_000);
         assert!(delivered_consent, "the operator's consent is forwarded");
 
         let canonical = format!(
-            "grant\n{delivered_device}\n{}\n{delivered_expiry}\n{delivered_consent}\n{delivered_nonce}",
-            delivered_tools.join(",")
+            "grant\n{delivered_device}\n{}\n{delivered_expiry}\n{delivered_consent}\n{delivered_nonce}\n{delivered_epoch}",
+            delivered_tools.join(","),
         );
         let signature = decode_signature(
             forwarded["signature"]
@@ -7143,7 +7154,7 @@ async fn an_unknown_device_without_a_grant_is_unauthorized_not_not_found() {
 }
 
 #[tokio::test]
-async fn a_valid_grant_for_a_removed_device_is_not_found_and_audited() {
+async fn a_grant_for_a_removed_device_is_stale_and_denied() {
     let fixture = Fixture::new("standard-removed-device");
     let (device_id, _token) = fixture.register(&signing_key(0xd5)).await;
     let session = fixture.authenticate().await;
@@ -7167,14 +7178,27 @@ async fn a_valid_grant_for_a_removed_device_is_not_found_and_audited() {
     )
     .await;
 
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("unknown_device"));
+    // The removal bumped the workspace's grant epoch, so the grant is stale even inside its own
+    // expiry: a closed-set refusal, checked before any registry lookup.
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!("stale_epoch"));
+    assert!(
+        body.get("device").is_none() && body.get("workspace").is_none(),
+        "the refusal names nothing: {body}"
+    );
+    let denials = denial_lines(&fixture);
+    assert!(
+        denials
+            .iter()
+            .any(|line| line["kind"] == json!("denied") && line["detail"] == json!("stale_epoch")),
+        "the stale refusal is recorded: {denials:?}"
+    );
     let audit = audit_lines(&fixture);
     assert!(
-        audit.iter().any(
-            |line| line["kind"] == json!("denied") && line["detail"] == json!("unknown_device")
-        ),
-        "the caller held a valid grant, so the missing device is an audited action: {audit:?}"
+        audit
+            .iter()
+            .any(|line| line["kind"] == json!("workspace.epoch")),
+        "the removal recorded the epoch change: {audit:?}"
     );
 }
 
@@ -10998,6 +11022,7 @@ async fn a_token_can_scope_a_plugin_tool_the_device_advertises() {
             "allow_destructive",
             "created_at_ms",
             "device_id",
+            "grant_epoch",
             "hash",
             "id",
             "kind",
@@ -11005,7 +11030,7 @@ async fn a_token_can_scope_a_plugin_tool_the_device_advertises() {
             "owner_hex",
             "tools"
         ],
-        "a plugin tool adds no field to the record: {stored}"
+        "a plugin tool adds no field to the record (the epoch is the workspace claim): {stored}"
     );
 }
 

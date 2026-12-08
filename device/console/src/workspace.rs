@@ -74,9 +74,19 @@ struct StoredWorkspace {
     /// Device ids an admin has explicitly granted to workspace members. Strict requires one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     granted: Vec<String>,
+    /// The grant epoch: a revocation counter every token and grant is minted under.
+    ///
+    /// Absent in a file written before the field existed, and read as the first epoch: that is the
+    /// same rolling-upgrade read as a token row without its own epoch.
+    #[serde(default = "one_epoch")]
+    grant_epoch: u64,
 }
 
 fn one_principal() -> usize {
+    1
+}
+
+fn one_epoch() -> u64 {
     1
 }
 
@@ -155,6 +165,9 @@ pub(crate) struct Workspace {
     pub(crate) principals: usize,
     /// Device ids an admin explicitly granted to workspace members.
     pub(crate) granted: Vec<String>,
+    /// The epoch every token and grant minted now carries. A revocation event increments it, and
+    /// a credential carrying an older one is stale even inside its own expiry.
+    pub(crate) grant_epoch: u64,
 }
 
 impl Workspace {
@@ -185,6 +198,7 @@ impl Workspace {
             policy: None,
             principals: 1,
             granted: Vec::new(),
+            grant_epoch: 1,
         };
         persist(&path, &workspace).map_err(|source| StartupError::Registry {
             path: path.clone(),
@@ -202,6 +216,7 @@ impl Workspace {
             policy: None,
             principals: 1,
             granted: Vec::new(),
+            grant_epoch: 1,
         }
     }
 
@@ -238,6 +253,8 @@ fn load_existing(path: &Path) -> Option<Workspace> {
         policy: stored.policy,
         principals: stored.principals.max(1),
         granted: stored.granted,
+        // Zero is not an epoch any write can produce; a hand-edited file reads as the first one.
+        grant_epoch: stored.grant_epoch.max(1),
     })
 }
 
@@ -251,6 +268,7 @@ fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
             policy: workspace.policy,
             principals: workspace.principals,
             granted: workspace.granted.clone(),
+            grant_epoch: workspace.grant_epoch,
         },
     )
 }
@@ -425,6 +443,50 @@ impl Workspace {
             })
             .await;
         Ok(true)
+    }
+
+    /// Admin-only: move the workspace to its next grant epoch, persist it, and write the audit row.
+    ///
+    /// A revocation event (a device removed, a member removed) calls this: every token and every
+    /// signed grant minted under the old epoch is stale from then on, even inside its own expiry.
+    /// The in-memory value changes only after the file write succeeds, exactly like
+    /// [`Workspace::set_policy`]: an epoch that could not be persisted is not in force. The detail
+    /// is the old and new number only; no workspace id, device or principal name enters the row.
+    pub(crate) async fn bump_grant_epoch(
+        &mut self,
+        principal: &Principal,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<u64, PolicyError> {
+        if principal.role != Role::Admin || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        let from = self.grant_epoch;
+        let to = from.saturating_add(1);
+        self.grant_epoch = to;
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.grant_epoch = from;
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!("grant_epoch {from} -> {to}");
+        audit
+            .append(&crate::audit::Entry {
+                ts_ms: now_ms,
+                kind: "workspace.epoch",
+                device_id: None,
+                status: 200,
+                detail: Some(&detail),
+                tool: None,
+                token_id: None,
+                caller: None,
+                trace: None,
+                txn: None,
+                machine_seq: None,
+                actor: Some(principal.label()),
+            })
+            .await;
+        Ok(to)
     }
 }
 
@@ -789,6 +851,66 @@ mod tests {
             1,
             "still only one file, no backup and no leftover temp"
         );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn the_grant_epoch_is_persisted_and_a_bump_is_admin_only_and_audited() {
+        let data = tempdir("epoch");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        assert_eq!(workspace.grant_epoch, 1, "a new workspace opens at epoch 1");
+        let audit = audit(&data);
+
+        let member = Principal::member(workspace.id);
+        assert!(
+            matches!(
+                block_on(workspace.bump_grant_epoch(&member, &data, 10, &audit)),
+                Err(PolicyError::NotAdmin)
+            ),
+            "a member cannot rotate the workspace's grant epoch"
+        );
+        assert_eq!(workspace.grant_epoch, 1, "a refused bump changes nothing");
+
+        let admin = Principal::admin(workspace.id);
+        let epoch = block_on(workspace.bump_grant_epoch(&admin, &data, 11, &audit))
+            .expect("an admin bumps");
+        assert_eq!(epoch, 2);
+        assert_eq!(workspace.grant_epoch, 2);
+
+        let reloaded = Workspace::local(&data).expect("reload");
+        assert_eq!(
+            reloaded.grant_epoch, 2,
+            "the bump is stored with the workspace"
+        );
+
+        let last = block_on(audit.newest(10))
+            .into_iter()
+            .next()
+            .expect("one audit row");
+        assert_eq!(last["kind"], "workspace.epoch");
+        assert_eq!(last["actor"], "session");
+        assert_eq!(
+            last["detail"], "grant_epoch 1 -> 2",
+            "the row names the old and new epoch"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_legacy_workspace_file_reads_at_epoch_one() {
+        let data = tempdir("epoch-legacy");
+        let workspace = Workspace::local(&data).expect("a workspace");
+        // The file a console released before the epoch wrote: id and name only.
+        let legacy = serde_json::json!({ "id": workspace.id.as_hex(), "name": "Local" });
+        fs::write(
+            data.join("workspace.json"),
+            serde_json::to_vec(&legacy).expect("legacy JSON"),
+        )
+        .expect("the legacy file is written");
+
+        let reloaded = Workspace::local(&data).expect("the legacy file loads");
+        assert_eq!(reloaded.id, workspace.id, "the id is kept, not re-minted");
+        assert_eq!(reloaded.grant_epoch, 1, "an absent epoch is the first one");
         fs::remove_dir_all(&data).ok();
     }
 }
