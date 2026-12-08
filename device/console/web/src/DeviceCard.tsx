@@ -145,7 +145,7 @@ export function DeviceCard({
         {device.version ? (
           <span className="fleet-build mono">v{device.version}</span>
         ) : (
-          <span className="fleet-empty" aria-label="No version reported">—</span>
+          <span className="fleet-empty" role="img" aria-label="No version reported">—</span>
         )}
       </td>
       <td className="fleet-started">
@@ -159,7 +159,7 @@ export function DeviceCard({
             {started.text}
           </span>
         ) : (
-          <span className="fleet-empty" aria-label="No start reported">—</span>
+          <span className="fleet-empty" role="img" aria-label="No start reported">—</span>
         )}
       </td>
       <td className="fleet-actions">
