@@ -20,7 +20,7 @@ The endpoint correctly delegates to the capability rather than inventing a secon
 
 ### Important 2 — The required full Node gate has no green head evidence and regressed from its green baseline
 
-Task 54 explicitly requires `node --test scripts/*.test.mjs` to pass at the completed head. The [baseline log](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-baseline-node.log#L246-L253>) records **224 passed, 0 failed**. The last complete full-suite artifact, despite its `node-full-green` filename, records **183 passed, 24 failed, 1 cancelled** with `Chromium timed out during Page.navigate` and `owned Chromium required signal fallback`; the new Files observer is among the failures ([full log](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-node-full-green.log#L120-L120>, [summary](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-node-full-green.log#L223-L243>)). The sequential diagnostic also failed **29** tests with **3** cancellations ([summary](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-node-sequential.log#L150-L174>)). The final fix report explicitly says the exact full Node command was not repeated and a focused observer retry hit the same fallback ([report](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-report.md#L457-L460>)).
+Task 54 explicitly requires `node --test scripts/*.test.mjs` to pass at the completed head. The baseline log (evidence artifact no longer present in repo) records **224 passed, 0 failed**. The last complete full-suite artifact, despite its `node-full-green` filename, records **183 passed, 24 failed, 1 cancelled** with `Chromium timed out during Page.navigate` and `owned Chromium required signal fallback`; the new Files observer is among the failures (full log (evidence artifact no longer present in repo), summary (evidence artifact no longer present in repo)). The sequential diagnostic also failed **29** tests with **3** cancellations (summary (evidence artifact no longer present in repo)). The final fix report explicitly says the exact full Node command was not repeated and a focused observer retry hit the same fallback (report (evidence artifact no longer present in repo)).
 
 The Rust-owned real-Chrome acceptance gate is genuinely green and is strong product evidence, but it is a separate required gate and cannot turn the required full Node command green. Because the same command was green at baseline, the failures cannot be dismissed as proven pre-existing infrastructure behavior.
 
@@ -97,9 +97,9 @@ The refusal lookup uses `FILES_REFUSALS[code]` on a normal object ([lookup](<../
 
 ### Real-Chrome evidence and gate integrity
 
-- The final Rust-owned acceptance log at `69ece4e5` records **1 passed, 0 failed, 1005 filtered out** ([Chrome cargo log](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-final-chrome.log#L1-L8>)).
-- The final driver records Files fixture passes at 390, 1280, and 1440, the complete Files state/Retry interaction, and a final **66 cases / 35 interactions / pass** summary ([driver output](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-final-driver.stdout.log#L1-L103>)).
-- The final machine-readable result records empty/refused/failed distinctions, no fabricated refused path, keyboard Retry recovery, authenticated bounded requests, native long-list scrolling, and zero semantic failures ([results](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-final-results.json>)).
+- The final Rust-owned acceptance log at `69ece4e5` records **1 passed, 0 failed, 1005 filtered out** (Chrome cargo log (evidence artifact no longer present in repo)).
+- The final driver records Files fixture passes at 390, 1280, and 1440, the complete Files state/Retry interaction, and a final **66 cases / 35 interactions / pass** summary (driver output (evidence artifact no longer present in repo)).
+- The final machine-readable result records empty/refused/failed distinctions, no fabricated refused path, keyboard Retry recovery, authenticated bounded requests, native long-list scrolling, and zero semantic failures (results (evidence artifact no longer present in repo)).
 - Screenshots were inspected for the refused state and the narrow long-list state: refusal shows only the verified root crumb, fixed refusal text, and Retry; the long list is visibly clipped and scrollable.
 - No semantic, contrast, focus, viewport, timeout, or case-count threshold was weakened. The browser timing fixture changed from an unreachable HTTP URL to deterministic FTP, while retaining its typed-error, five-second, and failed-tab-cleanup assertions.
 - The final full Rust suite records **1004 unit + 11 integration/gate tests passed, 0 failed, 3 pre-existing ignored**; all Files capability/API tests passed. Strict Clippy and fmt logs are clean.
@@ -119,12 +119,12 @@ The refusal lookup uses `FILES_REFUSALS[code]` on a normal object ([lookup](<../
 
 ## Evidence Inventory
 
-- [Complete initial review diff](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/review-661f7ad7..12d58053.diff>) and [final fix diff](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/review-12d58053..dbe24295.diff>)
-- [Task 56 report](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-56-report.md>) and [Task 56 review](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-56-review.md>)
-- [Task 54 report and fix addendum](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-report.md>), [Task 54 review](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-review.md>), and [limited rereview](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-54-rereview.md>)
-- [Task 55 sandbox fix report](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-sandbox-fix-report.md>), [first limited rereview](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-rereview.md>), and [compatibility follow-up rereview](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-rereview-2.md>)
+- Complete initial review diff (evidence artifact no longer present in repo) and final fix diff (evidence artifact no longer present in repo)
+- Task 56 report (evidence artifact no longer present in repo) and Task 56 review (evidence artifact no longer present in repo)
+- Task 54 report and fix addendum (evidence artifact no longer present in repo), Task 54 review (evidence artifact no longer present in repo), and limited rereview (evidence artifact no longer present in repo)
+- Task 55 sandbox fix report (evidence artifact no longer present in repo), first limited rereview (evidence artifact no longer present in repo), and compatibility follow-up rereview (evidence artifact no longer present in repo)
 - [Files API/security ruling](<../../../docs/superpowers/reviews/2026-11-30-panel-files-listing.md>)
-- [Final real-Chrome cargo log](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-final-chrome.log>), [driver output](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-final-driver.stdout.log>), and [machine-readable results](<../../../.superpowers/sdd/2026-11-30-device-panel-files-readonly-v1/task-55-final-results.json>)
+- Final real-Chrome cargo log (evidence artifact no longer present in repo), driver output (evidence artifact no longer present in repo), and machine-readable results (evidence artifact no longer present in repo)
 
 ## Final Ruling
 

@@ -31,15 +31,15 @@ Borrow the **seams and evidence model**, not Rune's implementation. Summrise is 
 
 ### Product and security invariants
 
-The canonical product model is in [PRODUCT.md](<docs/PRODUCT.md#L29-L71>): Capability → Tool → Call → Record, with Session as the live object and Record as the audit plus token scope. The panel is the local, loopback-only brake; the console is the remote operator surface. The console is React built at build time into one HTML file, not a Node/Electron runtime ([PRODUCT.md](<docs/PRODUCT.md#L92-L103>).
+The canonical product model is in [PRODUCT.md](<../../../docs/PRODUCT.md#L29-L71>): Capability → Tool → Call → Record, with Session as the live object and Record as the audit plus token scope. The panel is the local, loopback-only brake; the console is the remote operator surface. The console is React built at build time into one HTML file, not a Node/Electron runtime ([PRODUCT.md](<../../../docs/PRODUCT.md#L92-L103>).
 
 The current security chain is already layered:
 
-- The device listener binds loopback and protects panel routes with a per-boot panel token; protected JSON also checks the peer address ([http.rs](<device/device/src/http.rs#L204-L267>), [http.rs](<device/device/src/http.rs#L449-L534>)).
-- `/api/panel/workspace` checks loopback plus `x-summrise-panel`, then projects facts ([http.rs](<device/device/src/http.rs#L776-L805>).
-- MCP calls resolve the caller, registry destructive flag, grant/token policy, and transaction scope before execution. `authorize` runs before dispatch; the audit `begin` must be writable before the capability runs; the `end` follows the result ([mcp.rs](<device/device/src/mcp.rs#L987-L1194>).
-- The console authenticates the operator session, checks tool scope, records the proxy exchange, and forwards a signed grant or token scope to the device ([console http.rs](<device/console/src/http.rs#L4334-L4428>), [console http.rs](<device/console/src/http.rs#L4789-L4839>), [channels.rs](<device/console/src/channels.rs#L649-L714>)). The device checks again.
-- Resource invariants live below UI: file roots and canonical confinement in [files.rs](<device/device/src/capabilities/files.rs#L1-L11>) and [files.rs](<device/device/src/capabilities/files.rs#L968-L1037>); terminal state/audit locking in [terminal.rs](<device/device/src/capabilities/terminal.rs#L1092-L1224>); lazy Chrome and target ownership in [browser.rs](<device/device/src/capabilities/browser.rs#L1688-L1856>).
+- The device listener binds loopback and protects panel routes with a per-boot panel token; protected JSON also checks the peer address ([http.rs](<../../../device/device/src/http.rs#L204-L267>), [http.rs](<../../../device/device/src/http.rs#L449-L534>)).
+- `/api/panel/workspace` checks loopback plus `x-summrise-panel`, then projects facts ([http.rs](<../../../device/device/src/http.rs#L776-L805>).
+- MCP calls resolve the caller, registry destructive flag, grant/token policy, and transaction scope before execution. `authorize` runs before dispatch; the audit `begin` must be writable before the capability runs; the `end` follows the result ([mcp.rs](<../../../device/device/src/mcp.rs#L987-L1194>).
+- The console authenticates the operator session, checks tool scope, records the proxy exchange, and forwards a signed grant or token scope to the device ([console http.rs](<../../../device/console/src/http.rs#L4334-L4428>), [console http.rs](<../../../device/console/src/http.rs#L4789-L4839>), [channels.rs](<../../../device/console/src/channels.rs#L649-L714>)). The device checks again.
+- Resource invariants live below UI: file roots and canonical confinement in [files.rs](<../../../device/device/src/capabilities/files.rs#L1-L11>) and [files.rs](<../../../device/device/src/capabilities/files.rs#L968-L1037>); terminal state/audit locking in [terminal.rs](<../../../device/device/src/capabilities/terminal.rs#L1092-L1224>); lazy Chrome and target ownership in [browser.rs](<../../../device/device/src/capabilities/browser.rs#L1688-L1856>).
 
 Any host or contract refactor must preserve those layers. UI may transport a request; it must not become the authority that permits it.
 
@@ -47,9 +47,9 @@ Any host or contract refactor must preserve those layers. UI may transport a req
 
 There are three related but non-identical views:
 
-1. **Device AI workspace.** [panel_workspace.rs](<device/device/src/panel_workspace.rs#L8-L103>) pairs the bounded audit tail into `WorkspaceView`: selected Session or Machine work, up to 50 events, whole-filtered-window counts, explicit missing/unreadable/truncated states. It excludes polling reads and derives natural summaries ([panel_workspace.rs](<device/device/src/panel_workspace.rs#L210-L355>). The same view drives Maud and `/api/panel/workspace` ([panel_workspace.rs](<device/device/src/panel_workspace.rs#L524-L675>).
-2. **Device Activity document.** [activity.rs](<device/device/src/activity.rs#L535-L653>) has `ActivityRow` and `ActivityPage`, including source sequence, late-end updates, turns, receipts, and orphan ends. Its paging contract is boot-scoped and handles an end arriving after newer calls ([activity.rs](<device/device/src/activity.rs#L722-L788>), [activity.rs](<device/device/src/activity.rs#L988-L1051>). It shares `panel::call_pairs` with the workspace ([panel.rs](<device/device/src/panel.rs#L943-L981>).
-3. **Console Activity and Session rail.** The console has its own audit/live window, machine-journal joins, caller buckets, and time semantics in [api.ts](<device/console/web/src/api.ts#L482-L545>), [activityMerge.ts](<device/console/web/src/activityMerge.ts#L1-L88>), and [activitySummary.ts](<device/console/web/src/activitySummary.ts#L1-L164>). The active Session rail independently narrows live lines, coalesces typed writes, and withholds unattributed calls in [sessionActivity.ts](<device/console/web/src/sessionActivity.ts#L346-L449>). [sessionSpine.ts](<device/console/web/src/sessionSpine.ts#L1-L127>) groups session → transaction → call, and [ActivityRail.tsx](<device/console/web/src/ActivityRail.tsx#L168-L244>) renders it.
+1. **Device AI workspace.** [panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L8-L103>) pairs the bounded audit tail into `WorkspaceView`: selected Session or Machine work, up to 50 events, whole-filtered-window counts, explicit missing/unreadable/truncated states. It excludes polling reads and derives natural summaries ([panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L210-L355>). The same view drives Maud and `/api/panel/workspace` ([panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L524-L675>).
+2. **Device Activity document.** [activity.rs](<../../../device/device/src/activity.rs#L535-L653>) has `ActivityRow` and `ActivityPage`, including source sequence, late-end updates, turns, receipts, and orphan ends. Its paging contract is boot-scoped and handles an end arriving after newer calls ([activity.rs](<../../../device/device/src/activity.rs#L722-L788>), [activity.rs](<../../../device/device/src/activity.rs#L988-L1051>). It shares `panel::call_pairs` with the workspace ([panel.rs](<../../../device/device/src/panel.rs#L943-L981>).
+3. **Console Activity and Session rail.** The console has its own audit/live window, machine-journal joins, caller buckets, and time semantics in [api.ts](<../../../device/console/web/src/api.ts#L482-L545>), [activityMerge.ts](<../../../device/console/web/src/activityMerge.ts#L1-L88>), and [activitySummary.ts](<../../../device/console/web/src/activitySummary.ts#L1-L164>). The active Session rail independently narrows live lines, coalesces typed writes, and withholds unattributed calls in [sessionActivity.ts](<../../../device/console/web/src/sessionActivity.ts#L346-L449>). [sessionSpine.ts](<../../../device/console/web/src/sessionSpine.ts#L1-L127>) groups session → transaction → call, and [ActivityRail.tsx](<../../../device/console/web/src/ActivityRail.tsx#L168-L244>) renders it.
 
 These views must not be flattened into one list. They answer different questions over different windows:
 
@@ -64,20 +64,20 @@ A shared contract should share **event semantics and state vocabulary**, not for
 
 ### Shared UI today
 
-[summrise-ui](<device/ui/src/lib.rs#L1-L14>) owns the palette, type/spacing scale, shared shell components, and Maud primitives. React's [tokens.css](<device/console/web/src/tokens.css>) is generated from it and checked by [tokens.rs](<device/console/tests/tokens.rs#L1-L11>) and [tokens.rs](<device/console/tests/tokens.rs#L96-L106>). This is a good visual-token boundary.
+[summrise-ui](<../../../device/ui/src/lib.rs#L1-L14>) owns the palette, type/spacing scale, shared shell components, and Maud primitives. React's [tokens.css](<../../../device/console/web/src/tokens.css>) is generated from it and checked by [tokens.rs](<../../../device/console/tests/tokens.rs#L1-L11>) and [tokens.rs](<../../../device/console/tests/tokens.rs#L96-L106>). This is a good visual-token boundary.
 
-It is not an activity-state boundary. `summrise-ui` has no Session model, projection, reducer, or React implementation, and [the architecture gate](<scripts/check-architecture.mjs#L45-L69>) intentionally keeps it a leaf. Putting device policy or a second UI framework there would be an inversion.
+It is not an activity-state boundary. `summrise-ui` has no Session model, projection, reducer, or React implementation, and [the architecture gate](<../../../scripts/check-architecture.mjs#L45-L69>) intentionally keeps it a leaf. Putting device policy or a second UI framework there would be an inversion.
 
 ### Existing acceptance machinery
 
 Summrise already has much of Rune's practical acceptance loop:
 
-- [device-ui-browser.mjs](<scripts/device-ui-browser.mjs#L12-L65>) validates a Rust-owned fixture manifest.
-- [device-ui-a11y.mjs](<scripts/device-ui-a11y.mjs>) captures accessibility/layout facts.
-- [device-ui-browser.mjs](<scripts/device-ui-browser.mjs#L648-L772>) runs fixed-width fixture passes, keyboard/focus checks, forced colors, reduced motion, zoom, screenshots, and live scripted interactions, then writes sanitized evidence.
-- [the ignored Rust browser test](<device/device/src/http.rs#L6527-L6644>) owns the loopback server, real temporary PTY/browser fixture, security prechecks, cleanup, and evidence directory.
-- The React side already has Playwright, Testing Library, and Vitest ([package.json](<device/console/web/package.json#L7-L35>)); [browser-gate.mjs](<device/console/web/scripts/browser-gate.mjs#L1-L18>) drives the built page through an echo MCP fixture, and [screenshot.mjs](<device/console/web/scripts/screenshot.mjs#L1-L23>) captures routed fixtures without a live console.
-- CI already runs architecture, Rust, layout, device-browser, React type/test/build, and React browser gates ([ci.yml](<.github/workflows/ci.yml#L42-L56>), [ci.yml](<.github/workflows/ci.yml#L162-L178>), [ci.yml](<.github/workflows/ci.yml#L220-L249>).
+- [device-ui-browser.mjs](<../../../scripts/device-ui-browser.mjs#L12-L65>) validates a Rust-owned fixture manifest.
+- [device-ui-a11y.mjs](<../../../scripts/device-ui-a11y.mjs>) captures accessibility/layout facts.
+- [device-ui-browser.mjs](<../../../scripts/device-ui-browser.mjs#L648-L772>) runs fixed-width fixture passes, keyboard/focus checks, forced colors, reduced motion, zoom, screenshots, and live scripted interactions, then writes sanitized evidence.
+- [the ignored Rust browser test](<../../../device/device/src/http.rs#L6527-L6644>) owns the loopback server, real temporary PTY/browser fixture, security prechecks, cleanup, and evidence directory.
+- The React side already has Playwright, Testing Library, and Vitest ([package.json](<../../../device/console/web/package.json#L7-L35>)); [browser-gate.mjs](<../../../device/console/web/scripts/browser-gate.mjs#L1-L18>) drives the built page through an echo MCP fixture, and [screenshot.mjs](<../../../device/console/web/scripts/screenshot.mjs#L1-L23>) captures routed fixtures without a live console.
+- CI already runs architecture, Rust, layout, device-browser, React type/test/build, and React browser gates ([ci.yml](<../../../.github/workflows/ci.yml#L42-L56>), [ci.yml](<../../../.github/workflows/ci.yml#L162-L178>), [ci.yml](<../../../.github/workflows/ci.yml#L220-L249>).
 
 The Rune-inspired improvement is to add a stable semantic-tree artifact and declarative scenario input to this machinery, not to create a parallel test stack.
 
@@ -201,7 +201,7 @@ Rules:
 - Cross-snapshot React reconciliation must use `key`, never bare `id`. The panel keeps `data-event-id` for compatibility and adds `data-event-key` for reconciliation. A payload without `source_boot` and `key` is not a valid v1 workspace event.
 - Each profile documents its window and cursor. A count from a 1,000-line console window must not be presented as a whole-day count.
 
-For the first slice, `WorkspaceViewV1` keeps every existing field from [panel_workspace.rs](<device/device/src/panel_workspace.rs#L53-L64>) and adds `schema_version`; each `WorkspaceEventV1` also adds `source_boot` and `key`. The HTTP adapter takes `source_boot` from the router's existing `AppState.boot` ([http.rs](<device/device/src/http.rs#L178-L188>)). Existing clients may ignore the additive fields, but no v1 consumer may use bare `id` as a cross-snapshot key. No existing field is renamed or removed.
+For the first slice, `WorkspaceViewV1` keeps every existing field from [panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L53-L64>) and adds `schema_version`; each `WorkspaceEventV1` also adds `source_boot` and `key`. The HTTP adapter takes `source_boot` from the router's existing `AppState.boot` ([http.rs](<../../../device/device/src/http.rs#L178-L188>)). Existing clients may ignore the additive fields, but no v1 consumer may use bare `id` as a cross-snapshot key. No existing field is renamed or removed.
 
 #### Profile adapters preserve today's wire and DOM vocabulary
 
@@ -216,8 +216,8 @@ The existing surfaces do not currently map those enums identically. Versioned pr
 
 | Canonical fact | Workspace adapter → existing `WorkspaceEventV1` | Activity adapter → existing `ActivityRow` |
 |---|---|---|
-| `browser.*` group | `group: "browser"` ([panel_workspace.rs](<device/device/src/panel_workspace.rs#L291-L303>)) | `group: "other"` ([activity.rs](<device/device/src/activity.rs#L680-L690>)) |
-| begin decision `deny` / `ask` | `status: "refused"` ([panel_workspace.rs](<device/device/src/panel_workspace.rs#L305-L320>)) | retain `decision`, but an ended false call maps to `status: "failed"`; decision is not consulted by `call_row` ([activity.rs](<device/device/src/activity.rs#L799-L862>)) |
+| `browser.*` group | `group: "browser"` ([panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L291-L303>)) | `group: "other"` ([activity.rs](<../../../device/device/src/activity.rs#L680-L690>)) |
+| begin decision `deny` / `ask` | `status: "refused"` ([panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L305-L320>)) | retain `decision`, but an ended false call maps to `status: "failed"`; decision is not consulted by `call_row` ([activity.rs](<../../../device/device/src/activity.rs#L799-L862>)) |
 | end `ok: true` | `status: "ok"` | `status: "ok"` |
 | end `ok: false` without refusal | `status: "failed"` | `status: "failed"` |
 | no end | `status: "running"` | `status: "running"` |
@@ -269,9 +269,9 @@ AuditLineV1
   ok?, outcome?, error_kind?, run_id?
 ```
 
-`AuditLineV1` ignores additional audit fields for forward compatibility. `PanelFacts` remains in [panel.rs](<device/device/src/panel.rs#L329-L361>) and is mapped to `WorkspaceFactsV1` by the device adapter; `panel_token`, release facts, paths, enrollment state, and every other credential or machine-management field stay outside the contract.
+`AuditLineV1` ignores additional audit fields for forward compatibility. `PanelFacts` remains in [panel.rs](<../../../device/device/src/panel.rs#L329-L361>) and is mapped to `WorkspaceFactsV1` by the device adapter; `panel_token`, release facts, paths, enrollment state, and every other credential or machine-management field stay outside the contract.
 
-Move the existing pure selection rule from [activity.rs](<device/device/src/activity.rs#L1393-L1445>) into the contract:
+Move the existing pure selection rule from [activity.rs](<../../../device/device/src/activity.rs#L1393-L1445>) into the contract:
 
 ```rust
 pub(crate) fn select_session(
@@ -416,12 +416,12 @@ The host owns resource dispatch and existing resource invariants. It does **not*
 
 Authorization and audit remain above it:
 
-- MCP: [mcp.rs](<device/device/src/mcp.rs#L987-L1194>) keeps caller resolution, `authorize`, transaction admission, audit-before-dispatch, and audit-after-result. `DeviceServer` receives an `Arc<LiveResourceHost>` for the three live-resource families.
-- Panel: [http.rs](<device/device/src/http.rs#L1687-L1803>) keeps loopback/panel-token checks, panel transaction admission, and `panel_call_begin` / `panel_call_end`. The panel adapter keeps its narrower allowlist: no SSH create and no arbitrary Browser eval/CDP.
-- Console: [console http.rs](<device/console/src/http.rs#L4789-L4839>) remains the remote door. The device still verifies the forwarded grant/token. There is no new console-to-device registry route.
-- Files confinement stays in [files.rs](<device/device/src/capabilities/files.rs#L968-L1037>); Browser target ownership stays in [browser.rs](<device/device/src/capabilities/browser.rs#L1688-L1856>); terminal lifecycle/state locking stays in [terminal.rs](<device/device/src/capabilities/terminal.rs#L1092-L1224>).
+- MCP: [mcp.rs](<../../../device/device/src/mcp.rs#L987-L1194>) keeps caller resolution, `authorize`, transaction admission, audit-before-dispatch, and audit-after-result. `DeviceServer` receives an `Arc<LiveResourceHost>` for the three live-resource families.
+- Panel: [http.rs](<../../../device/device/src/http.rs#L1687-L1803>) keeps loopback/panel-token checks, panel transaction admission, and `panel_call_begin` / `panel_call_end`. The panel adapter keeps its narrower allowlist: no SSH create and no arbitrary Browser eval/CDP.
+- Console: [console http.rs](<../../../device/console/src/http.rs#L4789-L4839>) remains the remote door. The device still verifies the forwarded grant/token. There is no new console-to-device registry route.
+- Files confinement stays in [files.rs](<../../../device/device/src/capabilities/files.rs#L968-L1037>); Browser target ownership stays in [browser.rs](<../../../device/device/src/capabilities/browser.rs#L1688-L1856>); terminal lifecycle/state locking stays in [terminal.rs](<../../../device/device/src/capabilities/terminal.rs#L1092-L1224>).
 
-Wiring should construct one `Arc<LiveResourceHost>` beside the existing registries in [http.rs](<device/device/src/http.rs#L128-L188>) and share that exact instance with MCP and panel handlers. A test should assert pointer identity, as the current Browser fixture already does.
+Wiring should construct one `Arc<LiveResourceHost>` beside the existing registries in [http.rs](<../../../device/device/src/http.rs#L128-L188>) and share that exact instance with MCP and panel handlers. A test should assert pointer identity, as the current Browser fixture already does.
 
 ### React client port
 
@@ -454,9 +454,9 @@ export type LiveResourcePort = {
 };
 ```
 
-`consoleLiveResource.ts` implements it with the existing cookie-authenticated `/mcp` transport and terminal SSE. It may know the selected device and legacy grant envelope; components may not. [TerminalWorkspace.tsx](<device/console/web/src/TerminalWorkspace.tsx#L733-L807>), [BrowserPane.tsx](<device/console/web/src/BrowserPane.tsx#L71-L130>), and [FilesPage.tsx](<device/console/web/src/FilesPage.tsx#L41-L80>) receive the port instead of importing `callTool` or carrying `Grant`. [terminal.ts](<device/console/web/src/terminal.ts#L101-L153>) remains a transport adapter, not policy.
+`consoleLiveResource.ts` implements it with the existing cookie-authenticated `/mcp` transport and terminal SSE. It may know the selected device and legacy grant envelope; components may not. [TerminalWorkspace.tsx](<../../../device/console/web/src/TerminalWorkspace.tsx#L733-L807>), [BrowserPane.tsx](<../../../device/console/web/src/BrowserPane.tsx#L71-L130>), and [FilesPage.tsx](<../../../device/console/web/src/FilesPage.tsx#L41-L80>) receive the port instead of importing `callTool` or carrying `Grant`. [terminal.ts](<../../../device/console/web/src/terminal.ts#L101-L153>) remains a transport adapter, not policy.
 
-The panel has a separate loopback adapter around its existing token-bearing fetch in [panel-workspace.js](<device/device/assets/panel-workspace.js#L57-L91>) and terminal glue. Both adapters implement the same semantic operations; neither implements authorization.
+The panel has a separate loopback adapter around its existing token-bearing fetch in [panel-workspace.js](<../../../device/device/assets/panel-workspace.js#L57-L91>) and terminal glue. Both adapters implement the same semantic operations; neither implements authorization.
 
 ## Semantic-tree and scripted-input acceptance
 
@@ -464,7 +464,7 @@ Extend the existing device and console drivers with three stable artifacts.
 
 ### `--tree`
 
-Add `semanticTree()` to [device-ui-a11y.mjs](<scripts/device-ui-a11y.mjs>) and emit `SemanticTreeV1` JSON beside each fixture result. React's Playwright gate can use the same shape via its accessibility snapshot support or the same small DOM walker. The tree includes roles, accessible names, selected/expanded/disabled/hidden/live state, and focusability; it excludes token values, raw terminal bytes, and page contents.
+Add `semanticTree()` to [device-ui-a11y.mjs](<../../../scripts/device-ui-a11y.mjs>) and emit `SemanticTreeV1` JSON beside each fixture result. React's Playwright gate can use the same shape via its accessibility snapshot support or the same small DOM walker. The tree includes roles, accessible names, selected/expanded/disabled/hidden/live state, and focusability; it excludes token values, raw terminal bytes, and page contents.
 
 Golden scenarios should cover:
 
@@ -496,7 +496,7 @@ Allowed operations: `goto`, `click`, `fill`, `press`, `waitFor`, `assertTree`, `
 
 ### `--snap`
 
-Keep screenshots as evidence, not truth. Reuse the existing fixed viewport, forced-colors, reduced-motion, zoom, and screenshot code in [device-ui-browser.mjs](<scripts/device-ui-browser.mjs#L704-L760>) and [screenshot.mjs](<device/console/web/scripts/screenshot.mjs>). A snapshot pass must name its fixture, viewport, semantic-tree hash, and source build so two surfaces can be compared without pretending pixel identity is required.
+Keep screenshots as evidence, not truth. Reuse the existing fixed viewport, forced-colors, reduced-motion, zoom, and screenshot code in [device-ui-browser.mjs](<../../../scripts/device-ui-browser.mjs#L704-L760>) and [screenshot.mjs](<../../../device/console/web/scripts/screenshot.mjs>). A snapshot pass must name its fixture, viewport, semantic-tree hash, and source build so two surfaces can be compared without pretending pixel identity is required.
 
 ## Browser sidecar assessment
 
@@ -504,7 +504,7 @@ Keep screenshots as evidence, not truth. Reuse the existing fixed viewport, forc
 
 Rune's [README](https://github.com/anomalyco/opencode-rune/blob/main/README.md) describes a lazily fetched, isolated CEF sidecar excluded from the workspace, and [ARCHITECTURE](https://github.com/anomalyco/opencode-rune/blob/main/ARCHITECTURE.md) separates the pure-Rust client, shared Browser policy, and engine binary.
 
-Summrise already gets much of the startup benefit: [BrowserRegistry](<device/device/src/capabilities/browser.rs#L1688-L1817>) starts Chrome only on the first call that needs it, supports managed/system Chrome or Chromium/Edge, chooses its debug port/profile, and shuts the process tree down. It can also launch through the per-user helper so the Browser uses the logged-in user's session and profile. Replacing that with CEF would be a product change, not an architecture cleanup.
+Summrise already gets much of the startup benefit: [BrowserRegistry](<../../../device/device/src/capabilities/browser.rs#L1688-L1817>) starts Chrome only on the first call that needs it, supports managed/system Chrome or Chromium/Edge, chooses its debug port/profile, and shuts the process tree down. It can also launch through the per-user helper so the Browser uses the logged-in user's session and profile. Replacing that with CEF would be a product change, not an architecture cleanup.
 
 A later spike is worthwhile only if measurements show persistent problems that the managed Browser pack, lazy launch, and helper cannot solve: version skew, discovery failure, crash recovery, profile isolation, update/signing burden, or service/session interaction. The spike must prove:
 
@@ -522,13 +522,13 @@ Until those questions have measurements, a sidecar adds a second Browser lifecyc
 ### Scope
 
 1. Add `device/device/src/activity_contract.rs` as a pure module. It may use `std`, serde, and serde_json already in the crate; it may not import chrono, Maud, Axum, `AppState`, registries, tokens, audit, or UI assets.
-2. Register `mod activity_contract;` in [main.rs](<device/device/src/main.rs#L20-L48>). This is the only module-root change in the slice.
-3. Move reusable primitives from [panel.rs](<device/device/src/panel.rs#L943-L981>) and [panel_workspace.rs](<device/device/src/panel_workspace.rs#L8-L355>): call pairing, Session attribution and selection, closed semantic status/group rules, source summaries, filtering, counts, and `WorkspaceViewV1` projection.
-4. Keep `panel_workspace::project` as a compatibility wrapper and keep its Maud renderer. Keep the Activity transcript's turns, receipts, orphan ends, and boot/sequence paging in [activity.rs](<device/device/src/activity.rs#L535-L1051>), but call the shared primitives and the explicit `ActivityProfileAdapter`.
+2. Register `mod activity_contract;` in [main.rs](<../../../device/device/src/main.rs#L20-L48>). This is the only module-root change in the slice.
+3. Move reusable primitives from [panel.rs](<../../../device/device/src/panel.rs#L943-L981>) and [panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L8-L355>): call pairing, Session attribution and selection, closed semantic status/group rules, source summaries, filtering, counts, and `WorkspaceViewV1` projection.
+4. Keep `panel_workspace::project` as a compatibility wrapper and keep its Maud renderer. Keep the Activity transcript's turns, receipts, orphan ends, and boot/sequence paging in [activity.rs](<../../../device/device/src/activity.rs#L535-L1051>), but call the shared primitives and the explicit `ActivityProfileAdapter`.
 5. Add `device/activity-contract/v1/workspace.schema.json`, `activity.schema.json`, `fixtures/manifest.json`, the fixture files, and `device/activity-contract/README.md`. This directory is data, not a Cargo crate.
 6. Add `device/console/web/src/activityContract.ts` and `activityContract.test.ts` with TypeScript types and a runtime guard over the same fixtures. No React component changes in this slice.
 7. Add the additive `schema_version`, `WorkspaceEventV1.source_boot`, and `WorkspaceEventV1.key` fields to `/api/panel/workspace`; retain every existing field, cap, route, header, peer check, and panel DOM hook. Fill `source_boot` from `AppState.boot`.
-8. Update [panel-workspace.js](<device/device/assets/panel-workspace.js#L147-L197>) to reconcile by `data-event-key` while preserving `data-event-id` and all existing classes/labels. A missing key is a fixture/protocol error, not permission to fall back to bare id across snapshots.
+8. Update [panel-workspace.js](<../../../device/device/assets/panel-workspace.js#L147-L197>) to reconcile by `data-event-key` while preserving `data-event-id` and all existing classes/labels. A missing key is a fixture/protocol error, not permission to fall back to bare id across snapshots.
 9. Add the dependency-free fixture/schema checker and source-import checker described below, their unit tests, and CI steps. No package or Cargo dependency changes.
 
 ### Explicitly not in the slice
@@ -572,24 +572,24 @@ Until those questions have measurements, a sidecar adds a second Browser lifecyc
 
 | Path | Allowed boundary |
 |---|---|
-| [main.rs](<device/device/src/main.rs#L20-L48>) | add `mod activity_contract;` only |
-| [panel.rs](<device/device/src/panel.rs#L329-L361>) | keep token-bearing `PanelFacts` outside; map it to `WorkspaceFactsV1`; re-export/delegate `call_pairs`; no new policy |
-| [panel_workspace.rs](<device/device/src/panel_workspace.rs#L53-L103>) | keep `project` wrapper and Maud rendering; map adapter facts/query/formatter into the pure contract |
-| [activity.rs](<device/device/src/activity.rs#L535-L1051>) | keep transcript rows/paging/ledger and legacy wire; delegate selection/pairing/semantic mapping through `ActivityProfileAdapter` |
-| [http.rs](<device/device/src/http.rs#L776-L805>) | keep route, peer/token checks, fact assembly, and response mapping; pass `AppState.boot`; expose only additive v1 identity fields |
-| [panel-workspace.js](<device/device/assets/panel-workspace.js#L147-L197>) | reconcile by `data-event-key`; preserve `data-event-id`, classes, labels, escaping, and polling behavior |
-| [ci.yml](<.github/workflows/ci.yml#L42-L56>) | run fixture/schema/import checks before compilation; no product runtime change |
+| [main.rs](<../../../device/device/src/main.rs#L20-L48>) | add `mod activity_contract;` only |
+| [panel.rs](<../../../device/device/src/panel.rs#L329-L361>) | keep token-bearing `PanelFacts` outside; map it to `WorkspaceFactsV1`; re-export/delegate `call_pairs`; no new policy |
+| [panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L53-L103>) | keep `project` wrapper and Maud rendering; map adapter facts/query/formatter into the pure contract |
+| [activity.rs](<../../../device/device/src/activity.rs#L535-L1051>) | keep transcript rows/paging/ledger and legacy wire; delegate selection/pairing/semantic mapping through `ActivityProfileAdapter` |
+| [http.rs](<../../../device/device/src/http.rs#L776-L805>) | keep route, peer/token checks, fact assembly, and response mapping; pass `AppState.boot`; expose only additive v1 identity fields |
+| [panel-workspace.js](<../../../device/device/assets/panel-workspace.js#L147-L197>) | reconcile by `data-event-key`; preserve `data-event-id`, classes, labels, escaping, and polling behavior |
+| [ci.yml](<../../../.github/workflows/ci.yml#L42-L56>) | run fixture/schema/import checks before compilation; no product runtime change |
 
 ### Existing or new files — reserved for later phases
 
 | Path | Reserved boundary |
 |---|---|
-| [api.ts](<device/console/web/src/api.ts#L482-L545>) | Phase 4: import canonical event types; do not replace audit transport in the first slice |
-| [sessionActivity.ts](<device/console/web/src/sessionActivity.ts#L346-L449>) | Phase 4: adapt `LiveLine`/`StartedCall`; keep write coalescing/jump behavior as view logic |
-| [sessionSpine.ts](<device/console/web/src/sessionSpine.ts#L1-L127>) | Phase 4: consume canonical event/txn fields; do not infer missing attribution |
-| [ActivityTimeline.tsx](<device/console/web/src/ActivityTimeline.tsx#L775-L1064>) and [ActivityRail.tsx](<device/console/web/src/ActivityRail.tsx#L168-L244>) | Phase 4: remain renderers; no direct audit/security policy |
-| [summrise-ui](<device/ui/src/lib.rs#L1-L14>) | unchanged; visual tokens/components only |
-| [device-ui-browser.mjs](<scripts/device-ui-browser.mjs>) and [device-ui-a11y.mjs](<scripts/device-ui-a11y.mjs>) | Phase 2: semantic-tree/scenario/snapshot artifacts; keep existing gates |
+| [api.ts](<../../../device/console/web/src/api.ts#L482-L545>) | Phase 4: import canonical event types; do not replace audit transport in the first slice |
+| [sessionActivity.ts](<../../../device/console/web/src/sessionActivity.ts#L346-L449>) | Phase 4: adapt `LiveLine`/`StartedCall`; keep write coalescing/jump behavior as view logic |
+| [sessionSpine.ts](<../../../device/console/web/src/sessionSpine.ts#L1-L127>) | Phase 4: consume canonical event/txn fields; do not infer missing attribution |
+| [ActivityTimeline.tsx](<../../../device/console/web/src/ActivityTimeline.tsx#L775-L1064>) and [ActivityRail.tsx](<../../../device/console/web/src/ActivityRail.tsx#L168-L244>) | Phase 4: remain renderers; no direct audit/security policy |
+| [summrise-ui](<../../../device/ui/src/lib.rs#L1-L14>) | unchanged; visual tokens/components only |
+| [device-ui-browser.mjs](<../../../scripts/device-ui-browser.mjs>) and [device-ui-a11y.mjs](<../../../scripts/device-ui-a11y.mjs>) | Phase 2: semantic-tree/scenario/snapshot artifacts; keep existing gates |
 | `device/device/src/live_resource.rs` | Phase 3: resource dispatch only; no auth/audit/UI |
 | `device/console/web/src/liveResource.ts` and `consoleLiveResource.ts` | Phase 3–4: client port + existing transport adapter; no policy |
 
@@ -647,7 +647,7 @@ The checker strips comments/string literals, inspects `use` / `::` references, a
 
 ### Phase 0 — baseline and freeze behavior
 
-1. Record current projection fixtures and commands for [panel_workspace.rs](<device/device/src/panel_workspace.rs#L738-L1458>), [activity.rs](<device/device/src/activity.rs>) tests, panel JSON/security tests in [http.rs](<device/device/src/http.rs>), React activity tests, layout, and device/console browser gates.
+1. Record current projection fixtures and commands for [panel_workspace.rs](<../../../device/device/src/panel_workspace.rs#L738-L1458>), [activity.rs](<../../../device/device/src/activity.rs>) tests, panel JSON/security tests in [http.rs](<../../../device/device/src/http.rs>), React activity tests, layout, and device/console browser gates.
 2. Write down the three profile windows and identity rules from this document. Do not “unify” cursors or counts.
 
 **Ship gate:** baseline is green and the only intended behavioral change is none.
@@ -703,13 +703,13 @@ Only after Phases 1–4 show real reuse, consider a leaf crate/WASM build. Only 
 | Deterministic time | expected display strings do not depend on host timezone | `FixtureTimeFormatter` + `time_labels`; no wall-clock/environment access in the contract |
 | Identity | repeated call ids after restart do not collide; running → finished keeps one key | Restart fixture; `(source_boot, call_id)` uniqueness; panel `data-event-key` reconciliation |
 | Wire compatibility | additive `schema_version`, `source_boot`, and `key`; old fields/DOM hooks unchanged | Axum `/api/panel/workspace` tests; TS runtime-guard fixture tests |
-| Profile semantics | workspace/Activity keep their different Browser and refused/failed wire mappings; console-live stays separate | Separate workspace/Activity adapter fixtures; existing [activity.rs](<device/device/src/activity.rs#L3124-L3225>) late-end tests and [activityMerge.ts](<device/console/web/src/activityMerge.ts>) tests |
+| Profile semantics | workspace/Activity keep their different Browser and refused/failed wire mappings; console-live stays separate | Separate workspace/Activity adapter fixtures; existing [activity.rs](<../../../device/device/src/activity.rs#L3124-L3225>) late-end tests and [activityMerge.ts](<../../../device/console/web/src/activityMerge.ts>) tests |
 | Import purity | `activity_contract` cannot reach UI, HTTP, auth, audit, registries, wall clock, I/O, environment, process, network, source/file inclusion, or any parent/crate module | `scripts/check-activity-contract.mjs`; positive `std` allowlist and inclusion/`#[path]`/filesystem/network/process/environment/`super::` deny tests |
 | Security | loopback/token/session/scope/destructive/audit-before-dispatch still hold | Existing device MCP/panel tests and console proxy tests; no policy in contract/host |
 | Resource invariants | terminal identity/lifecycle, Browser ownership/lazy launch, Files confinement/caps | Existing capability tests; later host integration tests using the same registries |
 | Semantic render | roles/names/state match across surfaces | New `SemanticTreeV1` goldens in device and React browser gates |
-| Scripted input | selection, tabs, evidence, filters, failure states work through real interaction | Extend [device-ui-browser.mjs](<scripts/device-ui-browser.mjs>) and [browser-gate.mjs](<device/console/web/scripts/browser-gate.mjs>) with declarative scenarios |
-| Visual/layout | no clipping, overflow, focus, contrast, motion regressions | Existing [layout-gate.mjs](<scripts/layout-gate.mjs>), [screenshot.mjs](<device/console/web/scripts/screenshot.mjs>), token/contrast tests |
+| Scripted input | selection, tabs, evidence, filters, failure states work through real interaction | Extend [device-ui-browser.mjs](<../../../scripts/device-ui-browser.mjs>) and [browser-gate.mjs](<../../../device/console/web/scripts/browser-gate.mjs>) with declarative scenarios |
+| Visual/layout | no clipping, overflow, focus, contrast, motion regressions | Existing [layout-gate.mjs](<../../../scripts/layout-gate.mjs>), [screenshot.mjs](<../../../device/console/web/scripts/screenshot.mjs>), token/contrast tests |
 | Architecture | no upward dependency or UI-policy inversion | `node scripts/check-architecture.mjs` plus the intra-crate source-import checker |
 
 Commands for the first implementation slice:

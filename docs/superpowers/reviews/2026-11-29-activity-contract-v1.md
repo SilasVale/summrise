@@ -35,12 +35,12 @@ Scope: Task 5 only — TypeScript v1 types/runtime guard, canonical-fixture test
 
 ## TDD evidence
 
-1. Wrote the canonical-fixture guard tests first. `npm --prefix device/console/web test -- --run activityContract.test.ts` failed because `./activityContract` did not exist ([RED log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-red.log>)).
-2. Implemented the minimal types/guard; the retained focused GREEN log records 65/65 after self-review added sparse-array coverage ([GREEN log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-green.log>)).
-3. The sparse Session case was observed failing before traversal changed from `forEach` to `entries`; event traversal changed to `Array.from` so holes cannot skip validation ([sparse RED log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-sparse-red.log>)).
-4. The pre-existing layout assertion was observed red in the clean baseline, then corrected and passed 33/33 ([baseline log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-baseline-web.log>), [focused GREEN](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-baseline-layout-green.log>)).
+1. Wrote the canonical-fixture guard tests first. `npm --prefix device/console/web test -- --run activityContract.test.ts` failed because `./activityContract` did not exist (RED log (evidence artifact no longer present in repo)).
+2. Implemented the minimal types/guard; the retained focused GREEN log records 65/65 after self-review added sparse-array coverage (GREEN log (evidence artifact no longer present in repo)).
+3. The sparse Session case was observed failing before traversal changed from `forEach` to `entries`; event traversal changed to `Array.from` so holes cannot skip validation (sparse RED log (evidence artifact no longer present in repo)).
+4. The pre-existing layout assertion was observed red in the clean baseline, then corrected and passed 33/33 (baseline log (evidence artifact no longer present in repo), focused GREEN (evidence artifact no longer present in repo)).
 5. The Browser API close race was observed twice in full parallel device runs, passed alone, and was fixed test-only; two consecutive full device runs then passed 973/973.
-6. Review fix round 1 added one failing mixed-boot test ([RED](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix1-red.log>)), two failing count/truncation tests ([RED](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix2-red-corrected.log>)), and eight failing view-invariant tests ([RED](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix3-red.log>)). Each fix then passed its focused suite: 66/66, 68/68, and 76/76. The Browser settlement regression now waits for explicit unfiltered target absence and passes its focused Rust test ([log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix4-browser-focused.log>)).
+6. Review fix round 1 added one failing mixed-boot test (RED (evidence artifact no longer present in repo)), two failing count/truncation tests (RED (evidence artifact no longer present in repo)), and eight failing view-invariant tests (RED (evidence artifact no longer present in repo)). Each fix then passed its focused suite: 66/66, 68/68, and 76/76. The Browser settlement regression now waits for explicit unfiltered target absence and passes its focused Rust test (log (evidence artifact no longer present in repo)).
 
 ## Final gate results
 
@@ -50,67 +50,67 @@ All commands ran from `/home/zss/summrise-product/.superpowers/worktrees/device-
 PATH=/home/zss/.cargo/bin:$PATH cargo fmt --manifest-path device/Cargo.toml --all -- --check
 ```
 
-Exit 0. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-cargo-fmt.log>)
+Exit 0. Log (evidence artifact no longer present in repo)
 
 ```bash
 PATH=/home/zss/.cargo/bin:$PATH cargo clippy --manifest-path device/Cargo.toml -p summrise-device --all-targets -- -D warnings
 ```
 
-Exit 0. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-cargo-clippy.log>)
+Exit 0. Log (evidence artifact no longer present in repo)
 
 ```bash
 PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-path device/Cargo.toml -p summrise-device
 ```
 
-Exit 0 on two consecutive final runs; each primary binary reported `973 passed; 0 failed; 2 ignored`. [Run 1](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-cargo-test.log>) · [Run 2](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-cargo-test-run2.log>)
+Exit 0 on two consecutive final runs; each primary binary reported `973 passed; 0 failed; 2 ignored`. Run 1 (evidence artifact no longer present in repo) · Run 2 (evidence artifact no longer present in repo)
 
 ```bash
 node scripts/check-activity-contract.mjs
 ```
 
-Exit 0: `activity contract: 9 fixtures and production imports passed`. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final-contract-check.log>)
+Exit 0: `activity contract: 9 fixtures and production imports passed`. Log (evidence artifact no longer present in repo)
 
 ```bash
 node --test scripts/check-activity-contract.test.mjs scripts/device-ui-browser.test.mjs scripts/device-terminal.test.mjs
 ```
 
-Exit 0: 115 tests, 115 pass, 0 fail. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final-node-tests.log>)
+Exit 0: 115 tests, 115 pass, 0 fail. Log (evidence artifact no longer present in repo)
 
 ```bash
 npm --prefix device/console/web test
 ```
 
-Exit 0: 89 files, 1,842 tests passed. [Latest full-web log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-web.log>)
+Exit 0: 89 files, 1,842 tests passed. Latest full-web log (evidence artifact no longer present in repo)
 
 ```bash
 npm --prefix device/console/web run typecheck
 ```
 
-Exit 0. [Final log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final3-typecheck.log>)
+Exit 0. Final log (evidence artifact no longer present in repo)
 
 ```bash
 npm --prefix device/console/web run build
 ```
 
-Exit 0; Vite built the single-file console bundle. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-web-build.log>)
+Exit 0; Vite built the single-file console bundle. Log (evidence artifact no longer present in repo)
 
 ```bash
 scripts/build-web.sh --check
 ```
 
-Exit 0; embedded console logic and generated bundle check passed. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-build-web-check.log>)
+Exit 0; embedded console logic and generated bundle check passed. Log (evidence artifact no longer present in repo)
 
 ```bash
 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/google-chrome-stable npm --prefix device/console/web run gate:browser
 ```
 
-Exit 0: `PASS — 281 steps`, marker echoed, stale cursor refused once, one limited read, stream resumed. Screenshots: `/tmp/console-browser-gate-1753327-1795947027451`. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-console-browser.log>)
+Exit 0: `PASS — 281 steps`, marker echoed, stale cursor refused once, one limited read, stream resumed. Screenshots: `/tmp/console-browser-gate-1753327-1795947027451`. Log (evidence artifact no longer present in repo)
 
 ```bash
 node scripts/check-architecture.mjs
 ```
 
-Exit 0: 16 packages, 27 dependency edges, 0 upward. [Log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final-architecture.log>)
+Exit 0: 16 packages, 27 dependency edges, 0 upward. Log (evidence artifact no longer present in repo)
 
 ```bash
 dir=$(mktemp -d)
@@ -118,22 +118,22 @@ SUMMRISE_PANEL_DIR="$dir" PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-
 CHROME=/usr/bin/google-chrome-stable node scripts/layout-gate.mjs "$dir" 390 1280
 ```
 
-Both exit 0. Final `dir=/tmp/tmp.6PHcjKYddR`; layout reported `6 pages x 390/1280 -> 0 failure(s)`. [Render log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-panel-render.log>) · [Layout log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-layout-gate.log>)
+Both exit 0. Final `dir=/tmp/tmp.6PHcjKYddR`; layout reported `6 pages x 390/1280 -> 0 failure(s)`. Render log (evidence artifact no longer present in repo) · Layout log (evidence artifact no longer present in repo)
 
 ```bash
 SUMMRISE_DEVICE_UI_OUT=/tmp/device-panel-activity-contract-v1 PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device -- --ignored device_ui_browser_acceptance
 ```
 
-Exit 0: 1 acceptance test passed in 89.56 s. The driver recorded 60 cases and 32 interactions passing; [driver.exit](</tmp/device-panel-activity-contract-v1/driver.exit>) is `0`. Evidence: `/tmp/device-panel-activity-contract-v1/device-ui-yMjmDg`. [Cargo log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-final2-device-chrome-acceptance.log>) · [Driver summary](</tmp/device-panel-activity-contract-v1/driver.stdout.log>)
+Exit 0: 1 acceptance test passed in 89.56 s. The driver recorded 60 cases and 32 interactions passing; driver.exit (evidence artifact no longer present in repo) is `0`. Evidence: `/tmp/device-panel-activity-contract-v1/device-ui-yMjmDg`. Cargo log (evidence artifact no longer present in repo) · Driver summary (evidence artifact no longer present in repo)
 
 ## Review fix round 1 covering verification
 
-- `npm --prefix device/console/web test -- --run activityContract.test.ts`: exit 0, 76/76 ([log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-focused.log>)).
-- `npm --prefix device/console/web run typecheck`: exit 0 ([log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-typecheck.log>)).
-- `npm --prefix device/console/web test`: exit 0, 89 files / 1,842 tests ([log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-web.log>)).
-- `PATH=/home/zss/.cargo/bin:$PATH cargo clippy --manifest-path device/Cargo.toml -p summrise-device --all-targets -- -D warnings`: exit 0 ([log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-clippy.log>)).
-- `PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-path device/Cargo.toml -p summrise-device`: exit 0, primary binary 973 passed / 0 failed / 2 ignored ([log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-device.log>)).
-- `SUMMRISE_DEVICE_UI_OUT=/tmp/device-panel-activity-contract-v1 PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device -- --ignored device_ui_browser_acceptance`: exit 0, 1 passed in 88.00 s; driver 60 cases / 32 interactions passed and `driver.exit` is `0` ([Cargo log](<../../../.superpowers/sdd/2026-11-29-activity-contract-v1/task-5-fix-round1-chrome.log>), [driver summary](</tmp/device-panel-activity-contract-v1/driver.stdout.log>)). Evidence: `/tmp/device-panel-activity-contract-v1/device-ui-rTIh37`.
+- `npm --prefix device/console/web test -- --run activityContract.test.ts`: exit 0, 76/76 (log (evidence artifact no longer present in repo)).
+- `npm --prefix device/console/web run typecheck`: exit 0 (log (evidence artifact no longer present in repo)).
+- `npm --prefix device/console/web test`: exit 0, 89 files / 1,842 tests (log (evidence artifact no longer present in repo)).
+- `PATH=/home/zss/.cargo/bin:$PATH cargo clippy --manifest-path device/Cargo.toml -p summrise-device --all-targets -- -D warnings`: exit 0 (log (evidence artifact no longer present in repo)).
+- `PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-path device/Cargo.toml -p summrise-device`: exit 0, primary binary 973 passed / 0 failed / 2 ignored (log (evidence artifact no longer present in repo)).
+- `SUMMRISE_DEVICE_UI_OUT=/tmp/device-panel-activity-contract-v1 PATH=/home/zss/.cargo/bin:$PATH cargo test --manifest-path device/Cargo.toml -p summrise-device --bin summrise-device -- --ignored device_ui_browser_acceptance`: exit 0, 1 passed in 88.00 s; driver 60 cases / 32 interactions passed and `driver.exit` is `0` (Cargo log (evidence artifact no longer present in repo), driver summary (evidence artifact no longer present in repo)). Evidence: `/tmp/device-panel-activity-contract-v1/device-ui-rTIh37`.
 
 ## Self-review and concerns
 
