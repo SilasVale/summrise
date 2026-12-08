@@ -99,7 +99,7 @@ Three version streams ship from this repository and none of them is deployed by 
 |---|---|
 | device runtime | the installer, or the device's own update check against the mirror |
 | **console** | **built here, fetched by the host over the tailnet, swapped by a `.cmd`** |
-| console page | React 19, built into one HTML file and embedded in the console binary — no separate deploy |
+| console page | React 19, built into one HTML file and embedded in the console binary by default; an operator may opt into serving it from `<data>\page` (see "The page directory deploy") — then a UI change deploys without a console restart |
 
 The console host has **no Rust toolchain**: `cargo`, `rustc` and `git` are absent (measured
 2026-10-28). So the binary is built on the Linux box for `x86_64-pc-windows-msvc`, staged on the
@@ -230,6 +230,85 @@ accepts digits and dots only.
    the Measured table; do not copy the previous version's numbers. If `/installer` still names an
    older setup, step 3 either did not run or its endpoint check did not pass — fix that before closing
    the deploy; never edit the installer directory by hand to make the number match.
+
+## The page directory deploy (A1) — opt in with `--page-dir`
+
+By default the page is compiled into the console binary (`include_str!`) and a UI change needs a
+rebuild and a console restart. With `SUMMRISE_CONSOLE_PAGE_DIR=<data>\page` the console reads
+`index.html` and `icon.png` from disk on every request instead (`device/console/src/http.rs:311`,
+`device/console-page/src/lib.rs:264-310`); the page is stamped with the running build's version at
+read time, and a configured but missing directory is a loud 500, never a silent fallback. The
+capability is proven on the device, but it turns one signed artifact into two, so permanent
+enablement was NO-GO until four guardrails existed. They are implemented by
+`scripts/stage-console-deploy.bash --page-dir` and the generated PowerShell:
+
+| guardrail | what it does |
+|---|---|
+| **G1 lockstep** | The page must be the bytes embedded in the very exe being staged. ONE manifest (`deploy-console-<version>.manifest.json`) carries the exe sha256 and every page file's sha256; the host re-checks the manifest's pinned hash, the bundle hash, every file hash and the running exe's hash before touching the page. A page from another build is refused at staging and again on the host. |
+| **G2 ACL** | Every page file and directory is set to SYSTEM + Administrators only (by SID, inheritance removed) and read back item by item; `icacls` pins the owner to SYSTEM. The data directory is checked for foreign write/delete rights, because a writable parent can replace the whole directory. |
+| **G3 atomic swap** | The bundle is extracted to a temp directory and hash-verified file by file; the live directory is moved aside and the new one moved in with `Move-Item`. A failed check swaps the old directory back. A half-written page is never served; a request in the two-rename window gets the console's 500 "page is unreadable", never partial bytes. |
+| **G4 planned record** | The deploy cmd writes `<data>\deploys\planned-<version>.json` and appends to `deploy.log` before the restart; the page script writes `page-<version>.json` with its outcome. A mirror copy `planned-deploy-<version>.json` is staged so the soak can see the deploy was planned. |
+
+### Enable
+
+1. Stage as in step 1 above, adding the page directory:
+
+   ```bash
+   scripts/stage-console-deploy.bash <version> --mirror-dir /tmp/canary-mirror \
+     --console-origin http://127.0.0.1:7736 --page-dir device/console/web/dist
+   ```
+
+   Besides the exe and deploy cmd, this publishes `console-page-<version>.zip`,
+   `deploy-console-<version>.manifest.json`, `deploy-console-page-<version>.ps1` and
+   `planned-deploy-<version>.json`, and extends the deploy cmd with the page steps. Without
+   `--page-dir` nothing changes: the deploy is exactly the embedded-page one.
+2. Run the printed deploy cmd as before, in the elevated/SYSTEM context the console task uses:
+   after G2 the page directory is readable only by SYSTEM and Administrators. It downloads and
+   verifies the binary, records the planned deploy, restarts once, checks `/health`, then verifies
+   and swaps the page directory (the page step restarts nothing).
+3. Enable the override: back up `<data>\run-console.cmd`, then add exactly one line
+
+   ```bat
+   set SUMMRISE_CONSOLE_PAGE_DIR=<data>\page
+   ```
+
+4. Restart the task once, from a detached process (the console serves the MCP connection that
+   started it), and verify.
+
+### Verify
+
+- `console.log` has `console page served from <data>\page`.
+- `curl /health` names the staged version; `curl /` is 200 and carries
+  `<meta name="console-version" content="<version>">`; `curl /assets/icon.png` is 200 (with the
+  override on, the icon also comes from the page directory).
+- On the host, `<data>\deploys\page-<version>.json` says `"outcome":"ok"`, and
+  `icacls <data>\page` lists only `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`.
+- The page files hash-equal the manifest.
+
+### Rollback
+
+- **Page only (no restart):** rename `<data>\page` aside and rename the newest `page.bak-*` back to
+  `page`. Keep the last two backups, like the exe backups.
+- **Disable the override:** restore the backed-up `run-console.cmd`, restart the task detached; the
+  embedded page is served again and the page directory is left unused.
+- **Binary:** the ordinary rollback above. If the page step failed after the binary swap, roll the
+  binary back too, or fix the page before the next request: the page and the binary must be the
+  same build.
+
+### Soak attribution (G4)
+
+A planned restart must not be scored as an incident. Before the restart the deploy cmd writes
+`<data>\deploys\planned-<version>.json` (start time, previous version, both hashes) and appends a
+line to `deploy.log`; the page script then records its outcome in `page-<version>.json`. The soak
+reads them through the host device's shell (`runs.exec` on `DESKTOP-9VH92BJ`):
+
+```powershell
+Get-Content C:\SummriseConsole\deploys\deploy.log -Tail 20
+```
+
+It may also fetch `planned-deploy-<version>.json` from the mirror, which only says a deploy was
+staged; the host record carries the actual restart time. A restart covered by a planned record is a
+deploy; a restart outside one is still an incident.
 
 ## Real-device checks after a deploy
 
@@ -367,6 +446,9 @@ served the new release through a full deploy cycle.
   the previous setup stays the fallback and rollback is a single file delete.
 - It does not deploy the device runtime. The plugin host is a device build; the console half degrades
   when the device does not have it.
+- It does not enable `SUMMRISE_CONSOLE_PAGE_DIR`: the page swap stages and verifies the directory;
+  adding the env line and restarting is a separate, visible operator step.
+- It does not delete old page directories: keep the last two `page.bak-*` like the exe backups.
 
 ## Measured
 
