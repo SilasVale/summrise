@@ -63,6 +63,72 @@ default; `SUMMRISE_CONSOLE_PAGE_DIR` points it at a runtime directory instead, s
 version and ops mode. A UI change deploys without rebuilding or restarting the console, and an
 unreadable configured directory is an error at request time, never a silent fallback (#178).
 
+## Console roles (A2)
+
+The console process plays four roles - page host, directory, token minting and relay (the
+architecture design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
+§8 A2). They share one process, one `Console` value (`device/console/src/http.rs:126`), one
+router (`http.rs:328`) and one audit record; the boundary below is who owns which state, not yet
+a process boundary.
+
+| Role | What it answers | State it owns | Persisted |
+|---|---|---|---|
+| Page host | The operator page, its icon and the `/events` stream | The stamped page (embedded `dist` or the `SUMMRISE_CONSOLE_PAGE_DIR` override), the ops-mode stamp, each stream's cursor. No secret. | No |
+| Directory | Which devices serve a service name, inside one workspace | The names each live channel registered, bounded 64 per device and 4096 total (`directory.rs:23-25`) | No |
+| Token minting | Permanent API tokens: create, rotate, revoke; the grant they exchange for | `tokens.json` (hashes only), the Ed25519 grant key, the workspace policy and grants | Yes |
+| Relay | MCP calls, terminal and frame streams to devices over their outbound channel | Device sockets and presence, in-flight calls, streams, transactions, frame feeds. The only stateful hop. | No |
+
+- **Page host.** The routes are the page crate: `device/console-page/src/lib.rs:318` `router`,
+  `:334` `root`, `:359` `react_page`, `:374` `favicon`, `:389` `icon`, `:415` `event_stream`;
+  `Page` is `:256`, and the runtime page directory is read at `:294`/`:305`. The console mounts it
+  at `device/console/src/http.rs:461`, and the glue it cannot own lives in
+  `device/console/src/http/page_host.rs`: the `PageSource` reads, the version/ops stamp and the
+  operator gate over `/events` (installed at `http.rs:466`). The page is handed those reads and
+  nothing else - not the workspace registry, not the tokens, not the signing key.
+- **Directory.** `device/console/src/directory.rs:33` is the in-memory map keyed by
+  `(workspace, device)`; `register`/`replace`/`remove`/`resolve`/`list`/`holders` are
+  `:71`/`:113`/`:138`/`:149`/`:161`/`:172`. The relay's channel registry feeds it from the device
+  status frame (`device/console/src/channels.rs:584`), clears a device's row on close
+  (`channels.rs:544`), and reads it through `services` (`channels.rs:540`) and `route_service`
+  (`channels.rs:561`); the page's device views (`rename_device`
+  `http.rs:6843`; `device_views` `http.rs:7168`) and the aggregate MCP door (`http.rs:6545`) are
+  the consumers. A registration exists only while the channel is
+  online (`channels.rs:514`): presence is the evidence the name is still served. The device
+  registry (`devices.rs:143`, persisted `devices.json`) is identity and outlives a restart; the
+  directory is a claim that expires with the socket.
+- **Token minting.** `device/console/src/tokens.rs` owns the store: `Token` `:92`, the mint
+  `issue` `:226`, `hash_token` `:892`, and `Tokens` `:288` with `create` `:400`, `rotate` `:512`,
+  `revoke` `:563`, `find_by_hash` `:639` and `mark_used` `:663`. The routes are `http.rs:380-382`
+  (`list_tokens` `:3334`, `create_token` `:3507`, `rotate_token` `:3668`, `revoke_token` `:3705`);
+  a presented token is exchanged for a grant at `http.rs:5131` (`live_token`), `:5151`
+  (`token_scope`), and signed by `grants::sign` (`grants.rs:87`, called at `http.rs:3269`). The
+  grant key is the console's (`http.rs:132`), and the MCP door verifies it (`grants::verify`
+  `grants.rs:40`, called at `http.rs:3977`).
+- **Relay.** `device/console/src/channels.rs:224` (`ChannelRegistry`) holds the live sockets,
+  in-flight calls, streams and the directory; the device channel route is `http.rs:354`
+  (`device_channel` `:3734`), the MCP doors are `http.rs:389-391` (`proxy_mcp` `:5767`,
+  `standard_mcp` `:5840`, `aggregate_mcp` `:6354`), and the terminal stream is `http.rs:396`
+  (`terminal_stream` `:2713`). The pure transport half is `device/console/src/mcp.rs`; the
+  console's own transaction book is `TxnBook` (`http.rs:4079`), and the frame relay is
+  `device/console/src/ops/frames.rs:119` behind `/ops/frames` (`http.rs:453`).
+
+**Coupling points.** One `Inner` (`http.rs:130`) holds every role's state, and one router table
+registers every role's routes, so the roles are separated by state ownership rather than by
+process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs:303`)
+and expire on the relay's presence check, so the directory cannot be read without the relay.
+Token minting shares the grant key with the relay's MCP door, and creating a token reads a
+device's live tool list through the relay (`read_live_tools`, `http.rs:6966`). The page host's
+routes are the one role already outside the console crate (`summrise-console-page`); the console
+keeps only the reads in `page_host.rs`.
+
+**Split in this pass.** The page-host glue moved from `http.rs` into
+`device/console/src/http/page_host.rs` (the `PageSource` reads, the page build/stamp and the
+`/events` gate): a module boundary with no behavior change. The directory and token minting are
+not split yet: the directory is presence-gated by the relay, and the minting route depends on the
+relay and on the device registry, so a move now would either duplicate those facts or reach into
+the relay - the service-directory step (A3/A4) is when that boundary is worth cutting. The relay
+stays whole by design: it is the only stateful hop.
+
 ## The MCP interface
 
 The console carries one MCP endpoint per device (`/mcp/<device-id>`) and one aggregate endpoint
