@@ -36,8 +36,8 @@ pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// One tool a plugin advertises, before its namespace is prefixed.
 ///
 /// The annotation hints are carried as the plugin wrote them (MCP makes them optional). The default
-/// the device applies when they are absent — destructive unless the plugin said otherwise — is
-/// computed in one place, [`PluginTool::destructive`].
+/// the device applies when they are absent — destructive unless `destructiveHint` says otherwise —
+/// is computed in one place, [`PluginTool::destructive`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginTool {
     /// The tool's own name, without the plugin's namespace.
@@ -60,9 +60,14 @@ pub struct PluginTool {
 
 impl PluginTool {
     /// Whether calling this tool is destructive, by MCP's defaults (design §15.7):
-    /// `!readOnlyHint && destructiveHint.unwrap_or(true)`.
+    /// `destructiveHint.unwrap_or(true)`.
+    ///
+    /// The hints are the plugin's self-report, not an authority: `readOnlyHint` describes the tool
+    /// and never removes destructiveness, so a plugin cannot downgrade the consent the device
+    /// requires by claiming to be read-only. Only an explicit `destructiveHint=false` says the tool
+    /// is non-destructive; an absent hint keeps MCP's destructive default.
     pub fn destructive(&self) -> bool {
-        !self.read_only.unwrap_or(false) && self.destructive.unwrap_or(true)
+        self.destructive.unwrap_or(true)
     }
 }
 
@@ -1116,5 +1121,42 @@ mod tests {
             tools[0].destructive(),
             "an unannotated tool is destructive: the default is a denial, not a permission"
         );
+    }
+
+    /// `readOnlyHint` and `destructiveHint` are independent plugin self-reports, and only the latter
+    /// can make a tool non-destructive: a plugin cannot remove destructiveness by claiming to be
+    /// read-only, because consent is the device's decision, not the plugin's.
+    #[test]
+    fn read_only_hint_never_downgrades_destructiveness() {
+        let cases = [
+            (
+                json!({
+                    "name": "both-true",
+                    "annotations": { "readOnlyHint": true, "destructiveHint": true }
+                }),
+                true,
+                "readOnlyHint cannot erase an explicit destructiveHint=true",
+            ),
+            (
+                json!({
+                    "name": "destructive-absent",
+                    "annotations": { "readOnlyHint": true }
+                }),
+                true,
+                "absent destructiveHint keeps the MCP default: destructive",
+            ),
+            (
+                json!({
+                    "name": "destructive-false",
+                    "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                }),
+                false,
+                "destructiveHint=false is the only way a tool is non-destructive",
+            ),
+        ];
+        for (fixture, expected, why) in cases {
+            let tool = parse_tool(&fixture).expect("the fixture is a valid tool");
+            assert_eq!(tool.destructive(), expected, "{why}");
+        }
     }
 }
