@@ -138,6 +138,15 @@ destination; `#devices` opens Overview. `#capabilities`, `#capabilities/<tool>` 
 **Device → Tools** when a machine is selected, or Overview when none is selected. There is one
 navigation; the old names are bookmarks, not a second rail.
 
+## Console HTTP routes
+
+The console serves one HTTP surface from two roles: the control role in
+`device/console/src/http.rs` and the page role in `device/console-page/src/lib.rs`. The complete
+table — 55 method+path pairs, each with its auth class, purpose and response shape, grouped by
+area, plus every public route and its justification (including the intentional unauthenticated
+diagnostic exemption `/ops/health`) — is [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the
+contract; that page is the map, kept in step with it.
+
 ## Looking at the page without a live console
 
 The screenshot harness serves the built file from loopback, answers the JSON routes with fixtures,
