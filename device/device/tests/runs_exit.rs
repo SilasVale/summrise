@@ -484,9 +484,9 @@ fn wait_until_dead(pid: u32, timeout: Duration) -> bool {
     }
 }
 
-/// How many live processes carry `marker` in their command line.
-fn marker_processes(marker: &str) -> usize {
-    let mut count = 0;
+/// The live pids that carry `marker` in their command line.
+fn marker_pids(marker: &str) -> Vec<u32> {
+    let mut pids = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -495,12 +495,61 @@ fn marker_processes(marker: &str) -> usize {
             }
             if let Ok(cmdline) = fs::read(entry.path().join("cmdline")) {
                 if String::from_utf8_lossy(&cmdline).contains(marker) {
-                    count += 1;
+                    if let Ok(pid) = name.parse::<u32>() {
+                        pids.push(pid);
+                    }
                 }
             }
         }
     }
-    count
+    pids
+}
+
+/// Wait until no live process carries `marker` in its command line.
+///
+/// A killed child is reaped before the refusal is answered, but its `/proc` entry can outlive
+/// the reap by a scheduling tick, and a worker that raced this refusal for the same child reaps
+/// it on its own thread. One snapshot can therefore read a process that is already on its way
+/// out. The deadline is a hard cap, never a pass path: a real leak still fails, and the panic
+/// dumps the surviving pids with their kernel state so the next occurrence is attributable
+/// instead of being another bare count.
+fn wait_no_marker_process(what: &str, marker: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut polls = 0u32;
+    loop {
+        let alive = marker_pids(marker);
+        if alive.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let mut dump = String::new();
+            for pid in &alive {
+                let state = fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .ok()
+                    .and_then(|stat| {
+                        stat.rsplit_once(')').map(|(_, rest)| {
+                            let fields: Vec<&str> = rest.split_whitespace().collect();
+                            format!(
+                                "state={} ppid={}",
+                                fields.first().copied().unwrap_or("?"),
+                                fields.get(1).copied().unwrap_or("?")
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| "state=unreadable".to_owned());
+                let cmdline = fs::read(format!("/proc/{pid}/cmdline"))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "))
+                    .unwrap_or_default();
+                dump.push_str(&format!("\n  pid {pid}: {state} cmdline={cmdline:?}"));
+            }
+            panic!(
+                "{what}: count={} after {polls} polls/{timeout:?}{dump}",
+                alive.len()
+            );
+        }
+        polls += 1;
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn wait_for_pid_file(path: &Path, timeout: Duration) -> u32 {
@@ -765,7 +814,12 @@ async fn a_real_device_sigterm_leaves_no_orphan_and_closes_the_pending_row() {
 
     client.close().await.expect("the MCP client closes");
     device.sigterm();
-    assert!(device.wait_exit().success(), "the device exits cleanly");
+    let status = device.wait_exit();
+    assert!(
+        status.success(),
+        "the device exits cleanly: {status}\n--- device stderr ---\n{}",
+        device.stderr_text()
+    );
     assert!(
         wait_until_dead(pid, Duration::from_secs(5)),
         "pid {pid} is gone after SIGTERM — no orphan"
@@ -892,18 +946,19 @@ async fn a_worker_limit_refusal_has_no_accepted_answer_no_side_effects_and_one_c
     }
 
     // No process carrying the refused command's marker may survive the refusal or the drain.
-    assert_eq!(
-        marker_processes(marker),
-        0,
-        "the refusal leaves no marker process"
+    // Bounded waits, not snapshots: the reap can finish a scheduling tick after the answer.
+    wait_no_marker_process(
+        "the refusal leaves no marker process",
+        marker,
+        Duration::from_secs(10),
     );
     client.close().await.expect("the MCP client closes");
     device.sigterm();
     assert!(device.wait_exit().success(), "the device exits cleanly");
-    assert_eq!(
-        marker_processes(marker),
-        0,
-        "the drain leaves no marker process"
+    wait_no_marker_process(
+        "the drain leaves no marker process",
+        marker,
+        Duration::from_secs(10),
     );
 
     // A fresh registry over the same data dir has no live/status entry for the real or any
