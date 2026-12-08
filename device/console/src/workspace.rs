@@ -57,6 +57,88 @@ impl fmt::Display for WorkspaceId {
     }
 }
 
+/// Sixteen bytes naming one principal inside a workspace.
+///
+/// The owner is the reserved all-zero id, so a session written before principals existed maps to it
+/// without a mint-on-load write. A joined principal gets random non-zero bytes. The id is opaque:
+/// it is never derived from an email, a device id or a request header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PrincipalId([u8; 16]);
+
+impl PrincipalId {
+    /// The workspace owner, the principal every legacy session and edge identity resolves to.
+    pub(crate) const OWNER: Self = Self([0u8; 16]);
+
+    /// Mint a fresh, non-zero id from the same CSPRNG that names workspaces and sessions.
+    pub(crate) fn mint() -> Self {
+        loop {
+            let bytes = crate::auth::random_32();
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&bytes[..16]);
+            if id != [0u8; 16] {
+                return Self(id);
+            }
+        }
+    }
+
+    /// Lowercase hex, the form stored in a member row and a session row.
+    pub(crate) fn as_hex(&self) -> String {
+        crate::hex::encode(&self.0)
+    }
+
+    /// Read a stored id. Any length or digit outside 32 hex characters is refused whole; case is
+    /// canonicalised so a hand-edited uppercase row is not silently orphaned.
+    pub(crate) fn from_hex(text: &str) -> Option<Self> {
+        if text.len() != 32
+            || !text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+        let bytes = crate::hex::decode_bytes(&text.to_ascii_lowercase())?;
+        let id: [u8; 16] = bytes.try_into().ok()?;
+        Some(Self(id))
+    }
+
+    /// Whether this is the reserved owner id.
+    pub(crate) fn is_owner(self) -> bool {
+        self == Self::OWNER
+    }
+}
+
+impl fmt::Display for PrincipalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.as_hex())
+    }
+}
+
+impl serde::Serialize for PrincipalId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_hex())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PrincipalId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::from_hex(&text)
+            .ok_or_else(|| serde::de::Error::custom("a principal id is 32 hex characters"))
+    }
+}
+
+/// One persisted member of the workspace.
+///
+/// `label` is display-only and never an authority: role changes and revocations key on the id.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Member {
+    pub(crate) principal: PrincipalId,
+    pub(crate) role: Role,
+    pub(crate) joined_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) label: Option<String>,
+}
+
 /// The on-disk shape of `workspace.json`.
 ///
 /// The id is hex rather than a JSON byte array so the file reads the same as the workspace fields
@@ -80,6 +162,9 @@ struct StoredWorkspace {
     /// same rolling-upgrade read as a token row without its own epoch.
     #[serde(default = "one_epoch")]
     grant_epoch: u64,
+    /// The member list. Absent in a file written before principals existed: one owner admin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<Member>,
 }
 
 fn one_principal() -> usize {
@@ -168,6 +253,9 @@ pub(crate) struct Workspace {
     /// The epoch every token and grant minted now carries. A revocation event increments it, and
     /// a credential carrying an older one is stale even inside its own expiry.
     pub(crate) grant_epoch: u64,
+    /// The persisted members. Empty means the legacy single-owner workspace; it is materialised on
+    /// the first member write, never on load.
+    pub(crate) members: Vec<Member>,
 }
 
 impl Workspace {
@@ -199,6 +287,7 @@ impl Workspace {
             principals: 1,
             granted: Vec::new(),
             grant_epoch: 1,
+            members: Vec::new(),
         };
         persist(&path, &workspace).map_err(|source| StartupError::Registry {
             path: path.clone(),
@@ -217,13 +306,53 @@ impl Workspace {
             principals: 1,
             granted: Vec::new(),
             grant_epoch: 1,
+            members: Vec::new(),
         }
+    }
+
+    /// The principal count the profile computes from: the member list when one exists, else the
+    /// legacy persisted count (one for a single-owner workspace).
+    pub(crate) fn principal_count(&self) -> usize {
+        if self.members.is_empty() {
+            self.principals.max(1)
+        } else {
+            self.members.len().max(1)
+        }
+    }
+
+    /// The members in force, materialising the legacy owner without writing it. This is the dual
+    /// read: an old file becomes one admin member in memory and stays byte-identical on disk.
+    pub(crate) fn effective_members(&self) -> Vec<Member> {
+        if self.members.is_empty() {
+            vec![Member {
+                principal: PrincipalId::OWNER,
+                role: Role::Admin,
+                joined_at_ms: 0,
+                label: None,
+            }]
+        } else {
+            self.members.clone()
+        }
+    }
+
+    /// Make the implicit owner explicit before the first member write. The count then comes from
+    /// the list, and `principals` keeps recording that count for old readers.
+    fn materialise(&mut self) {
+        if self.members.is_empty() {
+            self.members.push(Member {
+                principal: PrincipalId::OWNER,
+                role: Role::Admin,
+                joined_at_ms: 0,
+                label: None,
+            });
+        }
+        self.principals = self.members.len();
     }
 
     /// The profile in force: an admin's explicit choice, else the principal-count default.
     pub(crate) fn effective_policy(&self) -> WorkspacePolicy {
         self.policy
-            .unwrap_or_else(|| WorkspacePolicy::default_for(self.principals))
+            .unwrap_or_else(|| WorkspacePolicy::default_for(self.principal_count()))
     }
 
     /// Whether the workspace records an explicit grant for `device_id`.
@@ -255,6 +384,7 @@ fn load_existing(path: &Path) -> Option<Workspace> {
         granted: stored.granted,
         // Zero is not an epoch any write can produce; a hand-edited file reads as the first one.
         grant_epoch: stored.grant_epoch.max(1),
+        members: stored.members,
     })
 }
 
@@ -269,6 +399,7 @@ fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
             principals: workspace.principals,
             granted: workspace.granted.clone(),
             grant_epoch: workspace.grant_epoch,
+            members: workspace.members.clone(),
         },
     )
 }
@@ -279,6 +410,8 @@ pub(crate) struct Principal {
     pub(crate) workspace: WorkspaceId,
     /// The principal's role in that workspace: only an admin may change its policy.
     pub(crate) role: Role,
+    /// The member this session is: the owner for the operator session and every edge identity.
+    pub(crate) principal: PrincipalId,
 }
 
 /// A principal's role in one workspace.
@@ -339,6 +472,7 @@ impl Principal {
         Self {
             workspace,
             role: Role::Admin,
+            principal: PrincipalId::OWNER,
         }
     }
 
@@ -348,6 +482,7 @@ impl Principal {
         Self {
             workspace,
             role: Role::Member,
+            principal: PrincipalId::OWNER,
         }
     }
 
@@ -357,6 +492,7 @@ impl Principal {
         Self {
             workspace,
             role: Role::Operator,
+            principal: PrincipalId::OWNER,
         }
     }
 
@@ -539,6 +675,137 @@ impl Workspace {
             })
             .await;
         Ok(to)
+    }
+}
+
+/// Why a member write was refused. Kept separate from `PolicyError` so the existing policy routes'
+/// exhaustive matches stay whole; every variant is a bare wire code at the route.
+pub(crate) enum MemberError {
+    /// The caller is not an admin of this workspace.
+    NotAdmin,
+    /// No member with that id is in this workspace.
+    NoSuchMember,
+    /// The owner cannot be demoted or removed: that would lock the workspace.
+    OwnerImmutable,
+    /// The principal already has a member row.
+    AlreadyJoined,
+    /// The workspace file could not be written; nothing changed.
+    Persist(std::io::Error),
+}
+
+impl Workspace {
+    /// Add a joined principal to the list. The join code, not the caller, chose the role; this is
+    /// not an admin mutation and writes no audit row here - `new_session` writes the one `auth`
+    /// row with `via = join-code`. `principals` keeps recording the count for old readers.
+    pub(crate) fn join_member(&mut self, member: Member, data: &Path) -> Result<(), MemberError> {
+        if self
+            .effective_members()
+            .iter()
+            .any(|existing| existing.principal == member.principal)
+        {
+            return Err(MemberError::AlreadyJoined);
+        }
+        let previous = self.members.clone();
+        let previous_count = self.principals;
+        self.materialise();
+        self.members.push(member);
+        self.principals = self.members.len();
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.members = previous;
+            self.principals = previous_count;
+            return Err(MemberError::Persist(source));
+        }
+        Ok(())
+    }
+
+    /// Admin-only role change. The member row and the epoch move in one persist; the one audited
+    /// row is the existing `workspace.epoch` row from `bump_grant_epoch`, which carries no principal
+    /// id. A failed persist rolls the in-memory member back with the epoch.
+    pub(crate) async fn set_member_role(
+        &mut self,
+        principal: &Principal,
+        target: &PrincipalId,
+        role: Role,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<u64, MemberError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(MemberError::NotAdmin);
+        }
+        if target.is_owner() {
+            return Err(MemberError::OwnerImmutable);
+        }
+        if !self
+            .effective_members()
+            .iter()
+            .any(|member| member.principal == *target)
+        {
+            return Err(MemberError::NoSuchMember);
+        }
+        let previous = self.members.clone();
+        self.materialise();
+        if let Some(member) = self
+            .members
+            .iter_mut()
+            .find(|member| member.principal == *target)
+        {
+            member.role = role;
+        }
+        match self.bump_grant_epoch(principal, data, now_ms, audit).await {
+            Ok(epoch) => Ok(epoch),
+            Err(PolicyError::NotAdmin) => {
+                self.members = previous;
+                Err(MemberError::NotAdmin)
+            }
+            Err(PolicyError::Persist(source)) => {
+                self.members = previous;
+                Err(MemberError::Persist(source))
+            }
+        }
+    }
+
+    /// Admin-only removal. The epoch bump is the revocation: a token or grant minted under the old
+    /// epoch is stale from here, and the route drops this member's sessions.
+    pub(crate) async fn remove_member(
+        &mut self,
+        principal: &Principal,
+        target: &PrincipalId,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<u64, MemberError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(MemberError::NotAdmin);
+        }
+        if target.is_owner() {
+            return Err(MemberError::OwnerImmutable);
+        }
+        if !self
+            .effective_members()
+            .iter()
+            .any(|member| member.principal == *target)
+        {
+            return Err(MemberError::NoSuchMember);
+        }
+        let previous = self.members.clone();
+        let previous_count = self.principals;
+        self.materialise();
+        self.members.retain(|member| member.principal != *target);
+        self.principals = self.members.len();
+        match self.bump_grant_epoch(principal, data, now_ms, audit).await {
+            Ok(epoch) => Ok(epoch),
+            Err(PolicyError::NotAdmin) => {
+                self.members = previous;
+                self.principals = previous_count;
+                Err(MemberError::NotAdmin)
+            }
+            Err(PolicyError::Persist(source)) => {
+                self.members = previous;
+                self.principals = previous_count;
+                Err(MemberError::Persist(source))
+            }
+        }
     }
 }
 

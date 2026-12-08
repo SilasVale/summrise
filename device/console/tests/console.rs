@@ -16862,7 +16862,7 @@ mod recovery_gap {
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 55 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 60 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -17045,12 +17045,14 @@ fn matrix_request(
 
 #[tokio::test]
 async fn every_documented_route_enforces_its_documented_auth_class() {
+    // The P3-5 routes are flag-gated at load; the matrix must prove them, not their 404 fallback.
+    std::env::set_var("SUMMRISE_P3_PRINCIPALS", "1");
     let fixture = Fixture::new("route-auth-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 55, "the doc names 55 method+path pairs");
+    assert_eq!(rows.len(), 60, "the doc names 60 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -17305,6 +17307,34 @@ async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'
                 "{}",
                 row.label()
             );
+        }
+        "/join" => {
+            // The join code is the credential: no session exists yet, and a missing or unknown
+            // code mints no principal.
+            let empty = probe(
+                fixture.app(),
+                matrix_request("POST", "/join", None, Some(json!({}))),
+                BodyRead::Read,
+            )
+            .await;
+            assert!(
+                empty.status.is_client_error(),
+                "{} refuses a missing code",
+                row.label()
+            );
+            let unknown = probe(
+                fixture.app(),
+                matrix_request(
+                    "POST",
+                    "/join",
+                    None,
+                    Some(json!({ "code": "00".repeat(32) })),
+                ),
+                BodyRead::Read,
+            )
+            .await;
+            assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", row.label());
+            assert_eq!(unknown.json()["error"], json!("join_code_denied"));
         }
         other => panic!("a credential-in-body row with no probe: {other}"),
     }
@@ -17587,5 +17617,5 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 53, "55 method+path pairs over 53 paths");
+    assert_eq!(registered.len(), 58, "60 method+path pairs over 58 paths");
 }
