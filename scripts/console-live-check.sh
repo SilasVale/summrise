@@ -76,6 +76,10 @@ wait_for() { # wait_for <seconds> <expression> — a shell predicate, polled
     local deadline=$((SECONDS + $1))
     shift
     while (( SECONDS < deadline )); do
+        # SC2294: the three call sites below pass in-file literal predicates only; two of them call
+        # the in-shell `online_now` function, which a `bash -c`/argument-form replacement would lose.
+        # Never pass external input here. The self-check asserts the current polling semantics.
+        # shellcheck disable=SC2294
         if eval "$@"; then return 0; fi
         sleep 0.2
     done

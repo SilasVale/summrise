@@ -43,7 +43,6 @@ base_url="http://100.85.163.159:18100"
 console_origin="${SUMMRISE_CONSOLE_ORIGIN-http://127.0.0.1:19000}"
 console_origin_explicit="${SUMMRISE_CONSOLE_ORIGIN+x}"
 target="x86_64-pc-windows-msvc"
-previous=""
 installer_base=""
 installer_url=""
 installer_sha256=""
@@ -71,7 +70,11 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { echo "stage-console-deploy: --console-data needs a value" >&2; exit 2; }
             console_data="${2%/}"; shift 2 ;;
         --target) target="$2"; shift 2 ;;
-        --previous) previous="$2"; shift 2 ;;
+        --previous)
+            # Accepted since 0.3.13 but never documented or read: silently ignoring it could stage
+            # a release while the operator believed a specific previous version was pinned.
+            echo "stage-console-deploy: --previous is not supported (undocumented and unused); the rollback line below always uses the newest .bak-<previous> on the console host" >&2
+            exit 2 ;;
         -h | --help) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "stage-console-deploy: unknown argument $1" >&2; exit 2 ;;
         *) version="$1"; shift ;;
