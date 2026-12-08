@@ -7089,6 +7089,76 @@ fn resolve_service_uri(offering: &[DeviceRef]) -> DeviceResolution {
     }
 }
 
+/// The one unknown-device answer: a machine that does not exist is not a scope refusal.
+fn unknown_device_refusal(requested: &str, uri: Option<&ServiceUri>) -> (String, Value) {
+    (
+        format!(
+            "unknown device: {requested} is not in this console's fleet; check the id on \
+             the Machines page"
+        ),
+        with_service_ref(json!({ "device": requested }), uri),
+    )
+}
+
+/// The one workspace-profile refusal: the device resolved, the profile did not admit it.
+fn workspace_policy_refusal(device_id: &str) -> (String, Value) {
+    (
+        format!(
+            "device {device_id} is not permitted by this workspace's policy; an admin can grant \
+             it on the workspace page"
+        ),
+        json!({ "device": device_id }),
+    )
+}
+
+/// The legacy resolution arm, unchanged: id -> unique device name -> service for a bare value,
+/// and holders only for a URI. P4-3's flag-off path calls exactly this, so the reviewed
+/// precedence keeps one home.
+fn inline_aggregate_resolution(
+    app: &AppState,
+    service_uri: &Option<ServiceUri>,
+    devices: &[DeviceRef],
+    fleet: &[DeviceRef],
+    allowed: &[String],
+    requested: &str,
+) -> DeviceResolution {
+    match service_uri {
+        None => {
+            // A `device` value that names no machine may still name a service. Routing is
+            // workspace-scoped and then narrowed to this token's devices: the directory knows
+            // only the caller's workspace, and the token's list is the one authorization rule.
+            let offering: Vec<DeviceRef> = match summrise_protocol::ServiceName::parse(requested) {
+                Ok(name) => {
+                    let holders = app
+                        .channels
+                        .route_service(&app.principal().workspace, &name);
+                    devices
+                        .iter()
+                        .filter(|device| holders.contains(&device.id))
+                        .cloned()
+                        .collect()
+                }
+                Err(_) => Vec::new(),
+            };
+            resolve_aggregate_device(allowed, devices, fleet, requested, &offering)
+        }
+        Some(uri) => {
+            // A URI addresses the service namespace only: the id/name paths are not consulted
+            // for it. The holders come from the caller's workspace and are narrowed by the same
+            // token allow-list as the bare path, so a URI adds no reach.
+            let holders = app
+                .channels
+                .route_service(&app.principal().workspace, uri.authority());
+            let offering: Vec<DeviceRef> = devices
+                .iter()
+                .filter(|device| holders.contains(&device.id))
+                .cloned()
+                .collect();
+            resolve_service_uri(&offering)
+        }
+    }
+}
+
 /// Add the versioned `service` member to a refusal's data when the argument was a URI.
 ///
 /// The member is additive beside `device`, which an old reader still reads unchanged (ADR §6); a
@@ -7231,6 +7301,124 @@ fn fleet_devices(app: &AppState) -> Vec<DeviceRef> {
             name: device.name,
         })
         .collect()
+}
+
+/// P4-3's one call into the router for a parsed `mcp://` argument.
+///
+/// Every fact is the door's existing state: the caller's verified workspace and its epoch, the
+/// token's allow-list already narrowed to this workspace, the online holders from the directory,
+/// and the workspace profile as the one `permits` answer. The §2.1 request is built here from the
+/// parsed `ServiceRef`, never from caller-supplied JSON. No device is called, no row is written,
+/// no grant is minted: the door maps the decision.
+fn route_aggregate_device(
+    app: &AppState,
+    uri: &ServiceUri,
+    devices: &[DeviceRef],
+    credential_epoch: u64,
+) -> crate::router::RouteDecision {
+    use summrise_protocol::{ResolveRequest, ResolveRequestV1};
+
+    let workspace = app.principal().workspace;
+    let workspace_epoch = app.workspace().grant_epoch;
+    let scope: Vec<String> = devices.iter().map(|device| device.id.clone()).collect();
+    let devices: Vec<crate::router::ResolveDevice> = devices
+        .iter()
+        .map(|device| crate::router::ResolveDevice {
+            id: device.id.clone(),
+            name: device.name.clone(),
+        })
+        .collect();
+    let holders = app.channels.route_service(&workspace, uri.authority());
+    let request = ResolveRequest::V1(ResolveRequestV1::new(ServiceRef::new(
+        uri.scheme(),
+        uri.authority().clone(),
+    )));
+    let permits = |id: &str| app.workspace().permits_device(id);
+    crate::router::route(crate::router::RouteInput {
+        request: &request,
+        scope: &crate::router::ResolveScope {
+            workspace_epoch,
+            credential_epoch,
+            allowed: &scope,
+            devices: &devices,
+        },
+        holders: &holders,
+        permits: &permits,
+    })
+}
+
+/// The bounded candidates a router reply names, in the legacy list shape the refusal renders.
+fn reply_holders(reply: &summrise_protocol::ResolveReply) -> Vec<DeviceRef> {
+    reply
+        .holders
+        .iter()
+        .map(|holder| DeviceRef {
+            id: holder.id.clone(),
+            name: holder.name.clone(),
+        })
+        .collect()
+}
+
+/// The one wrong-door refusal: `panel://` at the MCP router, before any lookup.
+async fn refuse_wrong_door(
+    app: &AppState,
+    id: Value,
+    requested: &str,
+    uri: &ServiceUri,
+    token_id: Option<&str>,
+) -> Response {
+    app.record_facts(AuditFacts {
+        kind: "denied",
+        device_id: Some(requested),
+        status: StatusCode::BAD_REQUEST,
+        detail: Some("wrong_door"),
+        tool: None,
+        token_id,
+        caller: Some(Caller::Client),
+        trace: None,
+        txn: None,
+        machine_seq: None,
+    })
+    .await;
+    jsonrpc_error(
+        StatusCode::BAD_REQUEST,
+        id,
+        -32602,
+        "panel:// addresses the device panel; pass mcp:// or a device id/name",
+        Some(with_service_ref(json!({ "device": requested }), Some(uri))),
+    )
+}
+
+/// The one URI refusal: a `://` value that did not parse, or a router wire refusal. `uri` is
+/// present only when the value parsed, so a `service` member is added only then.
+async fn refuse_service_uri(
+    app: &AppState,
+    id: Value,
+    requested: &str,
+    uri: Option<&ServiceUri>,
+    reason: &str,
+    token_id: Option<&str>,
+) -> Response {
+    app.record_facts(AuditFacts {
+        kind: "denied",
+        device_id: Some(requested),
+        status: StatusCode::BAD_REQUEST,
+        detail: Some("service_uri"),
+        tool: None,
+        token_id,
+        caller: Some(Caller::Client),
+        trace: None,
+        txn: None,
+        machine_seq: None,
+    })
+    .await;
+    jsonrpc_error(
+        StatusCode::BAD_REQUEST,
+        id,
+        -32602,
+        &format!("invalid service URI {requested}: {reason}"),
+        Some(with_service_ref(json!({ "device": requested }), uri)),
+    )
 }
 
 /// `POST /mcp/all`: one standard MCP transport for every device an aggregate token names.
@@ -7444,92 +7632,164 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
             let service_uri = match aggregate_service_uri(&requested) {
                 Ok(uri) => uri,
                 Err(error) => {
-                    app.record_facts(AuditFacts {
-                        kind: "denied",
-                        device_id: Some(requested.as_str()),
-                        status: StatusCode::BAD_REQUEST,
-                        detail: Some("service_uri"),
-                        tool: None,
-                        token_id: Some(&record.id),
-                        caller: Some(Caller::Client),
-                        trace: None,
-                        txn: None,
-                        machine_seq: None,
-                    })
-                    .await;
-                    return jsonrpc_error(
-                        StatusCode::BAD_REQUEST,
+                    return refuse_service_uri(
+                        &app,
                         id,
-                        -32602,
-                        &format!("invalid service URI {requested}: {error}"),
-                        Some(json!({ "device": requested })),
-                    );
+                        &requested,
+                        None,
+                        &error.to_string(),
+                        Some(&record.id),
+                    )
+                    .await;
                 }
             };
             if let Some(uri) = &service_uri {
                 // The wrong door is refused before any lookup, so a panel URI is not an oracle
                 // for the device set this token's MCP door never serves (ADR S7).
                 if uri.scheme() != UriScheme::Mcp {
-                    app.record_facts(AuditFacts {
-                        kind: "denied",
-                        device_id: Some(requested.as_str()),
-                        status: StatusCode::BAD_REQUEST,
-                        detail: Some("wrong_door"),
-                        tool: None,
-                        token_id: Some(&record.id),
-                        caller: Some(Caller::Client),
-                        trace: None,
-                        txn: None,
-                        machine_seq: None,
-                    })
-                    .await;
-                    return jsonrpc_error(
-                        StatusCode::BAD_REQUEST,
-                        id,
-                        -32602,
-                        "panel:// addresses the device panel; pass mcp:// or a device id/name",
-                        Some(with_service_ref(json!({ "device": requested }), Some(uri))),
-                    );
+                    return refuse_wrong_door(&app, id, &requested, uri, Some(&record.id)).await;
                 }
             }
+            // P4-3: with the router enabled, a parsed `mcp://` argument is the §2.1 request and
+            // the router decides it once. A bare value keeps the legacy inline path (D4), and the
+            // flag off leaves this arm byte for byte as it was.
+            let routed = match (&service_uri, crate::router::enabled()) {
+                (Some(uri), true) => Some(route_aggregate_device(
+                    &app,
+                    uri,
+                    &devices,
+                    record.grant_epoch.unwrap_or(0),
+                )),
+                _ => None,
+            };
             let fleet = fleet_devices(&app);
-            let resolution = match &service_uri {
-                None => {
-                    // A `device` value that names no machine may still name a service. Routing is
-                    // workspace-scoped and then narrowed to this token's devices: the directory
-                    // knows only the caller's workspace, and the token's list is the one
-                    // authorization rule.
-                    let offering: Vec<DeviceRef> =
-                        match summrise_protocol::ServiceName::parse(&requested) {
-                            Ok(name) => {
-                                let holders = app
-                                    .channels
-                                    .route_service(&app.principal().workspace, &name);
-                                devices
-                                    .iter()
-                                    .filter(|device| holders.contains(&device.id))
-                                    .cloned()
-                                    .collect()
+            // The router already asked the workspace profile for the one device it resolved; a
+            // second pass in the forward path would be the double authorization P4 forbids.
+            let mut policy_checked = false;
+            let resolution = match routed {
+                None => inline_aggregate_resolution(
+                    &app,
+                    &service_uri,
+                    &devices,
+                    &fleet,
+                    &allowed,
+                    &requested,
+                ),
+                Some(decision) => {
+                    use crate::router::{ResolveRefusal, RouteDecision};
+                    match decision {
+                        // A bare name cannot reach here (only a URI is routed), but the
+                        // dual-read answer stays the inline one if it ever does.
+                        RouteDecision::Legacy => inline_aggregate_resolution(
+                            &app,
+                            &service_uri,
+                            &devices,
+                            &fleet,
+                            &allowed,
+                            &requested,
+                        ),
+                        RouteDecision::Resolved(reply) => {
+                            policy_checked = true;
+                            DeviceResolution::Resolved(
+                                reply.device.expect("a resolved reply names its device"),
+                            )
+                        }
+                        RouteDecision::Ambiguous(reply) => {
+                            DeviceResolution::AmbiguousService(reply_holders(&reply))
+                        }
+                        RouteDecision::Unknown => DeviceResolution::Unknown,
+                        RouteDecision::OutOfScope => {
+                            // §3: the wire answer is the unknown-device one (a distinct answer
+                            // would be a scope oracle); the operator's row names the scope.
+                            app.record_facts(AuditFacts {
+                                kind: "denied",
+                                device_id: Some(requested.as_str()),
+                                status: StatusCode::NOT_FOUND,
+                                detail: Some("device_not_permitted"),
+                                tool: None,
+                                token_id: Some(&record.id),
+                                caller: Some(Caller::Client),
+                                trace: None,
+                                txn: None,
+                                machine_seq: None,
+                            })
+                            .await;
+                            let (message, data) =
+                                unknown_device_refusal(&requested, service_uri.as_ref());
+                            return jsonrpc_error(
+                                StatusCode::NOT_FOUND,
+                                id,
+                                -32602,
+                                &message,
+                                Some(data),
+                            );
+                        }
+                        RouteDecision::PolicyDenied(reply) => {
+                            let device_id = reply
+                                .device
+                                .expect("a policy-denied reply names its device");
+                            app.record_facts(AuditFacts {
+                                kind: "denied",
+                                device_id: audit_device_id(&device_id).as_deref(),
+                                status: StatusCode::FORBIDDEN,
+                                detail: Some("workspace_policy_denied"),
+                                tool: None,
+                                token_id: Some(&record.id),
+                                caller: Some(Caller::Client),
+                                trace: None,
+                                txn: None,
+                                machine_seq: None,
+                            })
+                            .await;
+                            let (message, data) = workspace_policy_refusal(&device_id);
+                            return jsonrpc_error(
+                                StatusCode::FORBIDDEN,
+                                id,
+                                -32001,
+                                &message,
+                                Some(data),
+                            );
+                        }
+                        RouteDecision::Refused(refusal) => match refusal {
+                            // `live_token` already refuses a stale token; this keeps the same
+                            // answer if a revocation lands between the two reads.
+                            ResolveRefusal::StaleEpoch => {
+                                return refuse_token(
+                                    &app,
+                                    TokenRefusal::Unauthenticated("stale_epoch"),
+                                    &headers,
+                                    peer,
+                                )
+                                .await
                             }
-                            Err(_) => Vec::new(),
-                        };
-                    resolve_aggregate_device(&allowed, &devices, &fleet, &requested, &offering)
-                }
-                Some(uri) => {
-                    // A URI addresses the service namespace only: the id/name paths are not
-                    // consulted for it. The holders come from the caller's workspace and are
-                    // narrowed by the same token allow-list as the bare path, so a URI adds no
-                    // reach; the workspace policy on the resolved device is checked below,
-                    // unchanged.
-                    let holders = app
-                        .channels
-                        .route_service(&app.principal().workspace, uri.authority());
-                    let offering: Vec<DeviceRef> = devices
-                        .iter()
-                        .filter(|device| holders.contains(&device.id))
-                        .cloned()
-                        .collect();
-                    resolve_service_uri(&offering)
+                            // Unreachable for a request built from a parsed URI; the mapping
+                            // stays at the door's one site anyway.
+                            ResolveRefusal::WrongDoor => match &service_uri {
+                                Some(uri) => {
+                                    return refuse_wrong_door(
+                                        &app,
+                                        id,
+                                        &requested,
+                                        uri,
+                                        Some(&record.id),
+                                    )
+                                    .await
+                                }
+                                None => DeviceResolution::Unknown,
+                            },
+                            ResolveRefusal::Wire(error) => {
+                                return refuse_service_uri(
+                                    &app,
+                                    id,
+                                    &requested,
+                                    service_uri.as_ref(),
+                                    &error.to_string(),
+                                    Some(&record.id),
+                                )
+                                .await
+                            }
+                        },
+                    }
                 }
             };
             match &resolution {
@@ -7554,37 +7814,38 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                             .await
                             .into_response();
                     }
-                    // The workspace profile is the second authorization rule, after the token's
-                    // own allow-list resolved this device: `open` admits a same-workspace member,
-                    // `strict` needs an explicit workspace grant, and the token list narrows both.
-                    let credential_allows = allowed.iter().any(|id| id == device_id);
-                    // The profile is read under the workspace lock and copied out: no guard is
-                    // held across the refusal's audit await below.
-                    let workspace_allows = app.workspace().permits_device(device_id);
-                    if !credential_allows || !workspace_allows {
-                        app.record_facts(AuditFacts {
-                            kind: "denied",
-                            device_id: audit_device_id(device_id).as_deref(),
-                            status: StatusCode::FORBIDDEN,
-                            detail: Some("workspace_policy_denied"),
-                            tool: None,
-                            token_id: Some(&record.id),
-                            caller: Some(Caller::Client),
-                            trace: None,
-                            txn: None,
-                            machine_seq: None,
-                        })
-                        .await;
-                        return jsonrpc_error(
-                            StatusCode::FORBIDDEN,
-                            id,
-                            -32001,
-                            &format!(
-                                "device {device_id} is not permitted by this workspace's policy; \
-                                 an admin can grant it on the workspace page"
-                            ),
-                            Some(json!({ "device": device_id })),
-                        );
+                    if !policy_checked {
+                        // The workspace profile is the second authorization rule, after the
+                        // token's own allow-list resolved this device: `open` admits a
+                        // same-workspace member, `strict` needs an explicit workspace grant, and
+                        // the token list narrows both.
+                        let credential_allows = allowed.iter().any(|id| id == device_id);
+                        // The profile is read under the workspace lock and copied out: no guard
+                        // is held across the refusal's audit await below.
+                        let workspace_allows = app.workspace().permits_device(device_id);
+                        if !credential_allows || !workspace_allows {
+                            app.record_facts(AuditFacts {
+                                kind: "denied",
+                                device_id: audit_device_id(device_id).as_deref(),
+                                status: StatusCode::FORBIDDEN,
+                                detail: Some("workspace_policy_denied"),
+                                tool: None,
+                                token_id: Some(&record.id),
+                                caller: Some(Caller::Client),
+                                trace: None,
+                                txn: None,
+                                machine_seq: None,
+                            })
+                            .await;
+                            let (message, data) = workspace_policy_refusal(device_id);
+                            return jsonrpc_error(
+                                StatusCode::FORBIDDEN,
+                                id,
+                                -32001,
+                                &message,
+                                Some(data),
+                            );
+                        }
                     }
                     let granted = match mint_aggregate_scope_from(&app, device_id, &record) {
                         Ok(granted) => granted,
@@ -7623,19 +7884,8 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                         machine_seq: None,
                     })
                     .await;
-                    jsonrpc_error(
-                        StatusCode::NOT_FOUND,
-                        id,
-                        -32602,
-                        &format!(
-                            "unknown device: {requested} is not in this console's fleet; check \
-                             the id on the Machines page"
-                        ),
-                        Some(with_service_ref(
-                            json!({ "device": requested }),
-                            service_uri.as_ref(),
-                        )),
-                    )
+                    let (message, data) = unknown_device_refusal(&requested, service_uri.as_ref());
+                    jsonrpc_error(StatusCode::NOT_FOUND, id, -32602, &message, Some(data))
                 }
                 DeviceResolution::OutOfScope
                 | DeviceResolution::Ambiguous
