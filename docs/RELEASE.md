@@ -867,6 +867,8 @@ identity: a redeploy replaces the **binary**, never the script.
   --port                19000
 :: optional, when the fleet has a mesh broker:
 ::  --mesh-broker http://<broker>:<port>
+::  the broker speaks plaintext HTTP and refuses a public bind unless
+::  --allow-public-bind; a public bind needs a TLS terminator (phase 2b)
 ```
 
 - `--data` holds `devices.json`, `codes.json`, `audit.jsonl` and `denials.jsonl`: the registry and the audit

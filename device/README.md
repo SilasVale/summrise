@@ -190,6 +190,16 @@ startup error naming the file — not a device that quietly serves without a con
 mesh. Re-running `--install-service` without the flags leaves an existing link in place; removing
 the file is how the operator disarms it.
 
+The broker itself (`summrise-broker`) listens on loopback by default (`127.0.0.1:0`, an ephemeral
+port) and refuses a bind outside the local boundary: loopback, RFC 1918 private, link-local, IPv6
+unique-local (`fc00::/7`) and the IPv4 shared range `100.64.0.0/10` (a tailnet) are accepted; the
+wildcard, multicast, documentation ranges and public addresses exit 2 before the socket is bound.
+The broker is plaintext HTTP, so a public bind needs `--allow-public-bind` **and** a TLS terminator
+in front of it (phase 2b); the flag prints a warning naming the plaintext control plane. A tailnet
+bind is already WireGuard-encrypted; loopback is not user-scoped. Until phase 2b, `https://` broker
+URLs are refused by the console and the mesh client (`rendezvous::origin`), so there is no TLS path
+to point at.
+
 ## Health is readiness, not liveness
 
 `GET /api/health` re-reads `<data>/state.json` on every probe:
@@ -324,6 +334,10 @@ the launcher key cannot be applied as an update. That split is the point of the 
 
 ## Not here yet
 
+- **The broker is plaintext and local.** `summrise-broker` speaks HTTP with no TLS, and it refuses
+  a bind outside loopback/private/link-local/unique-local/tailnet without `--allow-public-bind`;
+  even with the flag a public bind is only safe behind a TLS terminator, which is phase 2b. `https://`
+  broker URLs are refused until then, by both the console and the mesh client.
 - **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
   configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
   peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
