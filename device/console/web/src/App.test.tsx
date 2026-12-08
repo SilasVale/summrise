@@ -3798,6 +3798,95 @@ describe("App", () => {
     view.unmount();
   });
 
+  it("resolves a stored service URI to the one machine that offers it", async () => {
+    // The picker now hands up `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). The page
+    // parses the address with the shared parser and resolves its authority exactly as it resolved
+    // a bare service name: `/mcp` takes a machine id, so a unique holder's id is what reaches it.
+    localStorage.setItem("summrise.selected.device", "mcp://files");
+    mocks.health.mockResolvedValue({ version: "0.3.42", devices: 2, features: { service_uri: 1 } });
+    mocks.devices.mockResolvedValue([
+      { ...workshop, services: ["files", "terminal"] },
+      { ...attic, services: ["browser"] }
+    ]);
+    const view = await boot();
+    fireEvent.change(screen.getByLabelText("Operator token"), { target: { value: "operator-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+
+    await waitFor(() =>
+      expect(document.querySelector(".machine-menu-label")).toHaveTextContent("workshop")
+    );
+    // The stored address stays what the operator chose; resolution is the fleet's answer.
+    expect(localStorage.getItem("summrise.selected.device")).toBe("mcp://files");
+    view.unmount();
+  });
+
+  it("keeps no machine when a stored service URI is offered by two, and never guesses", async () => {
+    localStorage.setItem("summrise.selected.device", "mcp://files");
+    mocks.devices.mockResolvedValue([
+      { ...workshop, services: ["files"] },
+      { ...attic, services: ["files"] }
+    ]);
+    const view = await bootAndSignIn();
+
+    await waitFor(() =>
+      expect(document.querySelector(".machine-menu-label")).toHaveTextContent("All machines")
+    );
+    expect(localStorage.getItem("summrise.selected.device")).toBe("mcp://files");
+    view.unmount();
+  });
+
+  it("sends the bare service name when the console does not advertise the URI capability", async () => {
+    // An older console does not understand `mcp://` at its aggregate door: the page keeps the
+    // URI in the picker's display but hands the console the bare name it has always taken.
+    mocks.devices.mockResolvedValue([{ ...workshop, services: ["files"] }, attic]);
+    const view = await bootAndSignIn();
+    fireEvent.click(railMachine());
+    fireEvent.click(await screen.findByRole("button", { name: "Choose service files on workshop" }));
+
+    expect(localStorage.getItem("summrise.selected.device")).toBe("files");
+    view.unmount();
+  });
+
+  it("keeps the service URI as the selection when the console advertises it", async () => {
+    mocks.health.mockResolvedValue({ version: "0.3.42", devices: 2, features: { service_uri: 1 } });
+    mocks.devices.mockResolvedValue([{ ...workshop, services: ["files"] }, attic]);
+    const view = await bootAndSignIn();
+    await waitFor(() => expect(mocks.health).toHaveBeenCalled());
+    fireEvent.click(railMachine());
+    fireEvent.click(await screen.findByRole("button", { name: "Choose service files on workshop" }));
+
+    expect(localStorage.getItem("summrise.selected.device")).toBe("mcp://files");
+    view.unmount();
+  });
+
+  it("refuses a panel URI at the machine picker with the door that serves it", async () => {
+    // `panel://` names the device panel, never a machine. The authority here IS a machine id in
+    // this fleet, so resolving it would prove the scheme was ignored; the page must refuse the
+    // scheme before any lookup and say which door serves it.
+    localStorage.setItem("summrise.selected.device", `panel://${attic.id}`);
+    const view = await bootAndSignIn();
+
+    expect(
+      screen.getByText("panel:// addresses the device panel; pass mcp:// or a device id/name")
+    ).toBeInTheDocument();
+    expect(document.querySelector(".machine-menu-label")).toHaveTextContent("All machines");
+    fireEvent.click(screen.getByRole("button", { name: "Clear the selection" }));
+    expect(localStorage.getItem("summrise.selected.device")).toBeNull();
+    expect(screen.queryByText(/panel:\/\//)).toBeNull();
+    view.unmount();
+  });
+
+  it("refuses an unknown scheme instead of looking it up as a machine", async () => {
+    // ADR D1/D9: an unknown scheme is a refusal, never re-read as a bare name.
+    localStorage.setItem("summrise.selected.device", "http://workshop");
+    const view = await bootAndSignIn();
+
+    expect(screen.getByText(/^http:\/\/ is not a service address/)).toBeInTheDocument();
+    expect(document.querySelector(".machine-menu-label")).toHaveTextContent("All machines");
+    view.unmount();
+  });
+
   it("says the machine list is being read instead of drawing an empty fleet", async () => {
     const answer = deferred<Array<typeof workshop>>();
     mocks.devices.mockReturnValue(answer.promise);
