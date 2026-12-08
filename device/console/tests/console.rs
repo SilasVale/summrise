@@ -6934,6 +6934,40 @@ async fn health_says_whether_access_is_configured() {
     assert_eq!(body["access_configured"], true);
 }
 
+/// The page reads `features.service_uri` from this answer to decide whether the aggregate `device`
+/// argument accepts `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). It is a versioned
+/// capability number, not a boolean: `1` is the first version, and a page ignores a number it does
+/// not know. An answer without the member is the older-console path, which the page's own test
+/// covers (`App.test.tsx`, "sends the bare service name when the console does not advertise the
+/// URI capability").
+#[tokio::test]
+async fn health_advertises_the_service_uri_capability() {
+    let fixture = Fixture::new("health-features");
+    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["features"],
+        json!({ "service_uri": 1 }),
+        "the page compares the versioned number: {body}"
+    );
+    // Adding a member is the compatible direction: every field an older client reads is still
+    // there, under the same name.
+    for field in [
+        "status",
+        "devices",
+        "online",
+        "uptime_s",
+        "access_configured",
+        "max_queued_frames",
+        "version",
+    ] {
+        assert!(
+            body.get(field).is_some(),
+            "the older field {field} is gone: {body}"
+        );
+    }
+}
+
 /// A browser that signs in repeatedly must not grow the file without bound: the store keeps the
 /// newest few, not everything since the first deploy.
 #[tokio::test]
