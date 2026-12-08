@@ -530,7 +530,7 @@ pub(crate) const FINAL_S5: &str = r##"
     --card-radius:var(--s5-card-radius);
     --radius:var(--s5-card-radius);
     --shadow:0 8px 30px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06);
-    --accent:#f5f5f7; --accent-hover:#f5f5f7; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
+    --accent:#f5f5f7; --accent-hover:#4a4a4c; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
     --accent-soft:#3a3a3c; --accent-on-soft:#f5f5f7; --focus-ring:#f5f5f7;
     --sidebar-selected:#3a3a3c; --sidebar-focus:#f5f5f7; --nav-hover:rgba(255,255,255,.06);
     --ok:#5bd68f; --warn:#e0b357; --danger:#ff7a6e;
@@ -4881,6 +4881,34 @@ mod final_view_tests {
         assert!(
             dark.contains("--card-radius:var(--s5-card-radius)"),
             "dark cards must keep the light 20px radius from the root token: {dark}"
+        );
+    }
+
+    /// The primary button paints `--accent-fg` over `--accent-hover` on hover. In dark both were
+    /// `#f5f5f7`, so the label vanished (1.00:1); the hover fill must stay a fill, not become ink.
+    #[test]
+    fn s5_dark_primary_button_hover_keeps_aa_text_contrast() {
+        let dark = FINAL_S5
+            .split("@media (prefers-color-scheme: dark)")
+            .nth(1)
+            .expect("the final dark block")
+            .split("body.local-workspace {")
+            .nth(1)
+            .expect("the dark workspace scope")
+            .split('}')
+            .next()
+            .unwrap();
+        let token = |name: &str| -> &str {
+            dark.split(';')
+                .find_map(|decl| decl.trim().strip_prefix(&format!("{name}:")))
+                .map(str::trim)
+                .unwrap_or_else(|| panic!("dark workspace declares {name}: {dark}"))
+        };
+        let (fg, hover) = (token("--accent-fg"), token("--accent-hover"));
+        let ratio = contrast_ratio(fg, hover);
+        assert!(
+            ratio >= 4.5,
+            "primary button hover text must reach AA: {fg} on {hover} = {ratio:.2}:1"
         );
     }
 
