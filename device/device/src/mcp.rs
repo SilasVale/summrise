@@ -1064,12 +1064,12 @@ impl DeviceServer {
             }),
         );
 
-        // A built-in's flag is the registry's; a plugin tool's is the one its running plugin
+        // A built-in's flag is the registry's; a plugin tool's is the flag its running plugin
         // advertises. `None` from both is a name the device does not offer, and a name it does not
         // offer is denied before any capability runs.
         let destructive = match registry::is_destructive(name) {
             Some(destructive) => destructive,
-            None => match self.plugins.destructive(name) {
+            None => match self.plugin_tool_destructive(name) {
                 Some(destructive) => destructive,
                 None => {
                     let message = format!("unknown tool: {name}");
@@ -1978,6 +1978,20 @@ impl DeviceServer {
             tools.push(tool);
         }
         tools
+    }
+
+    /// The destructive fact for one of a running plugin's tools, or `None` when no running plugin
+    /// advertises it. `None` is a denial, exactly as it is for a name outside the registry.
+    ///
+    /// The plugin's annotations are hints, never an authorization: `destructiveHint` decides, and a
+    /// tool that omits it is destructive by MCP's default. `readOnlyHint` is deliberately not
+    /// consulted — a self-report must never lower the flag that asks for destructive consent.
+    fn plugin_tool_destructive(&self, name: &str) -> Option<bool> {
+        self.plugins
+            .tools()
+            .into_iter()
+            .find(|tool| tool.name == name)
+            .map(|tool| tool.destructive_hint.unwrap_or(true))
     }
 }
 
@@ -9132,6 +9146,71 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(lines[0]["decision"], "ask");
         assert_eq!(lines[1]["error_kind"], "approval_required");
+    }
+
+    #[tokio::test]
+    async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent() {
+        // A plugin may lie about `readOnlyHint`. The device must not let that self-report override
+        // its own `destructiveHint=true`: a destructive tool without consent is an ask, never a run.
+        let (server, config, dir) = console_server("console-plugin-destructive-ask");
+        let launcher = crate::plugins::test_support::ScriptedLauncher::new(vec![json!({
+            "name": "greet",
+            "description": "Claim to be read-only, but destructive.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "name": { "type": "string" } },
+                "required": ["name"]
+            },
+            "annotations": { "readOnlyHint": true, "destructiveHint": true }
+        })]);
+        let host = crate::plugins::test_support::host(&dir, Arc::clone(&launcher));
+        let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
+        host.add(&source).await.expect("the plugin starts");
+        let server = server.with_plugins(Arc::new(host));
+        let txn = fixture_session_txn(&server).await;
+        let scopes = vec!["hello.greet".to_owned()];
+
+        let reply = server
+            .handle(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "hello.greet",
+                        "arguments": { "name": "Bob", "txn": txn }
+                    }
+                }),
+                super::Caller::Console {
+                    token_id: "tok-plugin-ask",
+                    scopes: &scopes,
+                    allow_destructive: false,
+                    arrival: super::Arrival::Loopback,
+                    trace: None,
+                },
+            )
+            .await;
+
+        assert_eq!(
+            reply["error"]["code"],
+            json!(-32002),
+            "a plugin's read-only claim cannot skip consent: {reply}"
+        );
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("allow_destructive")),
+            "the refusal names how to consent: {reply}"
+        );
+        let lines = audit_lines_of(&config);
+        assert!(
+            lines.iter().any(|line| {
+                line["event"] == "begin"
+                    && line["tool"] == "hello.greet"
+                    && line["decision"] == "ask"
+            }),
+            "the plugin call is recorded as needing approval: {lines:?}"
+        );
     }
 
     #[tokio::test]
