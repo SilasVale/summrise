@@ -3,7 +3,8 @@
 Access page wiring for the workspace policy routes from PR #193 (`GET /workspace`,
 `POST /workspace/policy`, `POST /workspace/grants`), on `origin/main` `d4caa990`.
 
-- Worktree: `.superpowers/worktrees/r37-workspace-admin`, branch `feat/r37-workspace-admin`.
+- Worktree: `.superpowers/worktrees/r37-workspace-admin`, branch `feat/r37-workspace-admin`
+  (rebased onto `main` `53c76652` after #196/#197 moved it; force-pushed with lease).
 - PR: #202 (https://github.com/SilasVale/summrise/pull/202) · merge sha: (filled after CI)
 
 ## What changed
@@ -18,6 +19,7 @@ Access page wiring for the workspace policy routes from PR #193 (`GET /workspace
 | `device/console/web/src/api.test.ts` | The three routes' path, method and exact JSON body. |
 | `device/console/web/src/App.test.tsx` | The api mock gains the three methods (Access now mounts the section). |
 | `device/console/web/src/a11y-guards.test.ts` | The new error-drawing component joins the assertive-live-region guard. |
+| `device/console/web/src/App.legacy.test.ts` | The flag-off legacy subtree hash is rebaselined: the Access page gained a section (a deliberate product change, caught by CI's full suite). |
 | `device/console/web/dist/index.html` | Rebuilt bundle. |
 
 ## Honest states
