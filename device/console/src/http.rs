@@ -3456,8 +3456,19 @@ fn may_administer(principal: &Principal, workspace: WorkspaceId) -> bool {
 
 async fn admin_principal(app: &AppState) -> Result<Principal, ApiError> {
     let principal = app.principal();
-    if may_administer(&principal, app.workspace_id()) {
-        return Ok(principal);
+    require_admin(app, &principal).await?;
+    Ok(principal)
+}
+
+/// The admin guard for one principal: the write's second line beside the setter's own check.
+///
+/// `Inner::principal` is this workspace's admin today, so no HTTP request reaches the refusal
+/// yet; a member session is the next join. The refusal is still real code, and
+/// `a_non_admin_workspace_write_is_refused_and_audited` drives it against a real console and a
+/// real audit, so this is not a predicate no caller can fail.
+async fn require_admin(app: &AppState, principal: &Principal) -> Result<(), ApiError> {
+    if may_administer(principal, app.workspace_id()) {
+        return Ok(());
     }
     Err(app
         .deny(None, ApiError::forbidden("workspace_policy_denied"))
@@ -3508,9 +3519,12 @@ async fn set_workspace_policy(
         Err(PolicyError::NotAdmin) => Err(app
             .deny(None, ApiError::forbidden("workspace_policy_denied"))
             .await),
-        Err(PolicyError::Persist(_)) => Err(app
-            .deny(None, ApiError::internal_code("workspace_persist_failed"))
-            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace policy was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
     }
 }
 
@@ -3560,9 +3574,12 @@ async fn grant_workspace_device(
         Err(PolicyError::NotAdmin) => Err(app
             .deny(None, ApiError::forbidden("workspace_policy_denied"))
             .await),
-        Err(PolicyError::Persist(_)) => Err(app
-            .deny(None, ApiError::internal_code("workspace_persist_failed"))
-            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace grant was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
     }
 }
 
@@ -9049,17 +9066,39 @@ fn system_now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    /// The workspace write guard is a role AND a workspace check: a member of this workspace and
-    /// an admin of another are both refused. The verified session is this workspace's admin
-    /// today, so this is the layer that closes the door if a member credential ever reaches the
-    /// route; the HTTP-level twin covers the reachable refusals.
-    #[test]
-    fn only_an_admin_of_this_workspace_may_write_its_policy() {
-        let here = Workspace::fixture(0x11).id;
-        let elsewhere = Workspace::fixture(0x22).id;
-        assert!(may_administer(&Principal::admin(here), here));
-        assert!(!may_administer(&Principal::member(here), here));
-        assert!(!may_administer(&Principal::admin(elsewhere), here));
+    /// The workspace write guard is a role AND a workspace check, driven through the real guard
+    /// and the real audit: a member of this workspace and an admin of another are both refused
+    /// `workspace_policy_denied`, and each refusal is a `denied` audit row. `Inner::principal` is
+    /// this workspace's admin today, so this is the layer that closes the door when a member
+    /// credential reaches the route.
+    #[tokio::test]
+    async fn a_non_admin_workspace_write_is_refused_and_audited() {
+        let console = super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+
+        assert!(
+            require_admin(&app, &Principal::admin(here)).await.is_ok(),
+            "this workspace's admin may write"
+        );
+
+        for principal in [
+            Principal::member(here),
+            Principal::admin(Workspace::fixture(0x22).id),
+        ] {
+            let refusal = require_admin(&app, &principal)
+                .await
+                .expect_err("only this workspace's admin may write");
+            assert_eq!(refusal.code, "workspace_policy_denied");
+            assert_eq!(refusal.status, StatusCode::FORBIDDEN);
+        }
+
+        let rows = app.audit.newest(2).await;
+        assert_eq!(rows.len(), 2, "one denied row per refusal: {rows:?}");
+        for row in rows {
+            assert_eq!(row["kind"], "denied");
+            assert_eq!(row["detail"], "workspace_policy_denied");
+        }
     }
 
     /// **A TYPED PATH LANDS ON THE PAGE IT NAMES; AN API PATH STAYS A 404** (the hundred-and-forty-fourth list). Measured
@@ -10226,7 +10265,7 @@ mod ops_http_tests {
     use tower::ServiceExt;
 
     /// A real console loaded from a throwaway data dir — no network, no edge, no env flag.
-    fn real_console() -> Console {
+    pub(super) fn real_console() -> Console {
         real_console_with_frames(None)
     }
 

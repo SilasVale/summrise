@@ -93,10 +93,11 @@ fn stamp_page(page: &str, version: &str, ops_mode: &str) -> String {
 
 /// Replace `placeholder` with `value` in the content attribute of the `<meta name="{name}">`
 /// tag, if the page has one. Other tags, and the page's JS, are copied through unchanged.
+///
+/// The attribute is matched by its exact value, not by its spelling: `name='x'`, `name = "x"` and
+/// `name=x` are the same attribute, and a `content` that merely contains the placeholder
+/// (`prefix__OPS_STREAM__`) is not the placeholder. The document's quoting style is preserved.
 fn stamp_meta(page: &str, name: &str, placeholder: &str, value: &str) -> String {
-    let name_attr = format!("name=\"{name}\"");
-    let placeholder_attr = format!("content=\"{placeholder}\"");
-    let value_attr = format!("content=\"{value}\"");
     let mut stamped = String::with_capacity(page.len());
     let mut rest = page;
     while let Some(open) = rest.find("<meta") {
@@ -106,14 +107,114 @@ fn stamp_meta(page: &str, name: &str, placeholder: &str, value: &str) -> String 
         let end = open + len + 1;
         let tag = &rest[open..end];
         stamped.push_str(&rest[..open]);
-        if tag.contains(&name_attr) {
-            stamped.push_str(&tag.replace(&placeholder_attr, &value_attr));
-        } else {
-            stamped.push_str(tag);
-        }
+        stamped.push_str(&stamp_tag(tag, name, placeholder, value));
         rest = &rest[end..];
     }
     stamped.push_str(rest);
+    stamped
+}
+
+/// One attribute of a start tag: its name, its exact value, and where the value sits in the tag.
+struct Attribute<'a> {
+    name: &'a str,
+    value: &'a str,
+    value_start: usize,
+    value_end: usize,
+}
+
+/// The attributes of one `<meta ...>` tag, in document order.
+///
+/// This is the small part of HTML's start-tag grammar the stamp needs: a name, an optional `=`,
+/// and a value that is double-quoted, single-quoted or bare. Attribute names are case-insensitive;
+/// values are not.
+fn attributes(tag: &str) -> Vec<Attribute<'_>> {
+    let bytes = tag.as_bytes();
+    let mut attributes = Vec::new();
+    let mut at = "<meta".len().min(bytes.len());
+    while at < bytes.len() {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if at >= bytes.len() || bytes[at] == b'>' || bytes[at] == b'/' {
+            break;
+        }
+        let name_start = at;
+        while at < bytes.len()
+            && !bytes[at].is_ascii_whitespace()
+            && bytes[at] != b'='
+            && bytes[at] != b'>'
+            && bytes[at] != b'/'
+        {
+            at += 1;
+        }
+        let name = &tag[name_start..at];
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if at >= bytes.len() || bytes[at] != b'=' {
+            // A bare attribute (`<meta disabled>`): no value to match.
+            attributes.push(Attribute {
+                name,
+                value: "",
+                value_start: at,
+                value_end: at,
+            });
+            continue;
+        }
+        at += 1;
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let (value_start, value_end) = match bytes.get(at) {
+            Some(&quote @ (b'"' | b'\'')) => {
+                at += 1;
+                let value_start = at;
+                while at < bytes.len() && bytes[at] != quote {
+                    at += 1;
+                }
+                let value_end = at;
+                if at < bytes.len() {
+                    at += 1;
+                }
+                (value_start, value_end)
+            }
+            _ => {
+                let value_start = at;
+                while at < bytes.len() && !bytes[at].is_ascii_whitespace() && bytes[at] != b'>' {
+                    at += 1;
+                }
+                (value_start, at)
+            }
+        };
+        attributes.push(Attribute {
+            name,
+            value: &tag[value_start..value_end],
+            value_start,
+            value_end,
+        });
+    }
+    attributes
+}
+
+/// [`stamp_meta`] for one tag: replace only the value of the `content` attribute of the meta whose
+/// `name` attribute is exactly `name` and whose value is exactly `placeholder`.
+fn stamp_tag(tag: &str, name: &str, placeholder: &str, value: &str) -> String {
+    let attributes = attributes(tag);
+    let named = attributes
+        .iter()
+        .any(|attribute| attribute.name.eq_ignore_ascii_case("name") && attribute.value == name);
+    if !named {
+        return tag.to_owned();
+    }
+    let Some(content) = attributes.iter().find(|attribute| {
+        attribute.name.eq_ignore_ascii_case("content") && attribute.value == placeholder
+    }) else {
+        return tag.to_owned();
+    };
+    let mut stamped = String::with_capacity(tag.len() - content.value.len() + value.len());
+    stamped.push_str(&tag[..content.value_start]);
+    stamped.push_str(value);
+    stamped.push_str(&tag[content.value_end..]);
     stamped
 }
 
@@ -715,6 +816,36 @@ mod tests {
         );
     }
 
+    /// The stamp is a match on the attribute's value, not on one spelling of the markup: a page
+    /// built with single quotes, spaces around `=` or attributes in another order is the same page.
+    #[test]
+    fn stamping_matches_the_attribute_whatever_its_quoting() {
+        let page = concat!(
+            "<meta content='__CONSOLE_VERSION__' name = 'console-version' />",
+            "<meta name='ops-stream' content = '__OPS_STREAM__'>",
+        );
+        let stamped = stamp_page(page, "2.0.48", "local");
+        assert!(
+            stamped.contains("<meta content='2.0.48' name = 'console-version' />"),
+            "the single-quoted version meta is stamped: {stamped}"
+        );
+        assert!(
+            stamped.contains("<meta name='ops-stream' content = 'local'>"),
+            "the single-quoted ops meta is stamped: {stamped}"
+        );
+    }
+
+    /// Only the exact placeholder in the content of the named meta is a stamp target: another
+    /// meta, and a content that merely contains the placeholder, keep their bytes.
+    #[test]
+    fn stamping_leaves_other_metas_and_partial_placeholders() {
+        let page = concat!(
+            "<meta name=\"other\" content=\"__OPS_STREAM__\">",
+            "<meta name=\"ops-stream\" content=\"prefix-__OPS_STREAM__\">",
+        );
+        assert_eq!(stamp_page(page, "", "local"), page);
+    }
+
     #[test]
     fn a_page_from_a_directory_is_served_from_disk_not_the_embedded_copy() {
         let dir = std::env::temp_dir().join(format!("console-page-disk-{}", std::process::id()));
@@ -729,13 +860,28 @@ mod tests {
         let page =
             Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
         let html = page.page_html().expect("a readable page");
-        let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
         assert!(html.contains("FROM-DISK"), "the directory's page wins");
-        assert_eq!(
-            html,
-            stamp_page(document, version, ops_mode),
-            "the disk page is stamped exactly like the embedded one"
+        // Independent of `stamp_page`: the served disk page carries a stamp, not the placeholder,
+        // in both meta tags. This is the invariant the equality with `stamp_page` could not fail:
+        // a disk page served unstamped would still equal a no-op stamp only by both being broken.
+        for (name, placeholder) in [
+            ("console-version", "__CONSOLE_VERSION__"),
+            ("ops-stream", "__OPS_STREAM__"),
+        ] {
+            assert!(
+                !html.contains(&format!("<meta name=\"{name}\" content=\"{placeholder}\">")),
+                "the disk page's {name} meta is stamped, not left as the placeholder: {html}"
+            );
+        }
+        // The test binary configures no version and no ops mode, so the stamp is the empty claim:
+        // the page's own JS reads that as "no claim" and keeps its legacy tree.
+        assert!(
+            html.contains("<meta name=\"console-version\" content=\"\">"),
+            "the unconfigured version stamps the empty claim: {html}"
+        );
+        assert!(
+            html.contains("<meta name=\"ops-stream\" content=\"\">"),
+            "the unconfigured ops mode stamps the empty claim: {html}"
         );
         assert!(
             html.contains("const v = content === \"__CONSOLE_VERSION__\";"),
