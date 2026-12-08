@@ -860,13 +860,28 @@ mod tests {
         let page =
             Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
         let html = page.page_html().expect("a readable page");
-        let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
         assert!(html.contains("FROM-DISK"), "the directory's page wins");
-        assert_eq!(
-            html,
-            stamp_page(document, version, ops_mode),
-            "the disk page is stamped exactly like the embedded one"
+        // Independent of `stamp_page`: the served disk page carries a stamp, not the placeholder,
+        // in both meta tags. This is the invariant the equality with `stamp_page` could not fail:
+        // a disk page served unstamped would still equal a no-op stamp only by both being broken.
+        for (name, placeholder) in [
+            ("console-version", "__CONSOLE_VERSION__"),
+            ("ops-stream", "__OPS_STREAM__"),
+        ] {
+            assert!(
+                !html.contains(&format!("<meta name=\"{name}\" content=\"{placeholder}\">")),
+                "the disk page's {name} meta is stamped, not left as the placeholder: {html}"
+            );
+        }
+        // The test binary configures no version and no ops mode, so the stamp is the empty claim:
+        // the page's own JS reads that as "no claim" and keeps its legacy tree.
+        assert!(
+            html.contains("<meta name=\"console-version\" content=\"\">"),
+            "the unconfigured version stamps the empty claim: {html}"
+        );
+        assert!(
+            html.contains("<meta name=\"ops-stream\" content=\"\">"),
+            "the unconfigured ops mode stamps the empty claim: {html}"
         );
         assert!(
             html.contains("const v = content === \"__CONSOLE_VERSION__\";"),
