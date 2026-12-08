@@ -161,22 +161,27 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     // like the console's local clock, with no zone label (audit X3). Do not mutate process.env.TZ
     // to force a non-UTC zone: V8 caches the process zone, so the mutation is silently ineffective
     // in some workers and on some platforms, and this test then passed or failed by environment.
-    // Assert the exact reading of the runtime's own clock plus its explicit zone label instead;
-    // that fails on the UTC slice both in UTC (the missing label) and outside it (the wrong hour).
+    // Stub the zone instead: +02:00 is fixed here, so the expected reading is a literal that
+    // differs from the UTC slice on every machine, UTC runtimes included.
     const at = Date.UTC(2025, 0, 1, 14, 1, 58);
-    const date = new Date(at);
-    const pad = (value: number) => String(value).padStart(2, "0");
-    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-    const zone = date.getTimezoneOffset() === 0 ? "UTC" : "local";
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-120);
+    vi.spyOn(Date.prototype, "getHours").mockImplementation(function (this: Date) {
+      return (this.getUTCHours() + 2) % 24;
+    });
+    vi.spyOn(Date.prototype, "getMinutes").mockImplementation(function (this: Date) {
+      return this.getUTCMinutes();
+    });
+    vi.spyOn(Date.prototype, "getSeconds").mockImplementation(function (this: Date) {
+      return this.getUTCSeconds();
+    });
     // The relay-lost banner belongs to a down device source (relay is out of O1), so the
     // fixture that draws it is device:"down", relay:"down".
     const { container } = render(<OpsWorkspace machine="m" events={[]} wired
       sourceStates={{ device: "down", relay: "down" }} lastSeenMs={at} />);
     const banner = container.querySelector('[data-banner-key="relay-lost"]');
-    expect(banner?.textContent).toContain(`Last known view from ${clock} ${zone}`);
-    // In UTC the reading equals the wire slice, so only the label distinguishes the fix; outside
-    // UTC the bare UTC slice is exactly the defect and must be absent.
-    if (zone !== "UTC") expect(banner?.textContent).not.toContain("14:01:58");
+    expect(banner?.textContent).toContain("Last known view from 16:01:58 local");
+    // The bare UTC slice is exactly the defect, and with the zone fixed it must be absent.
+    expect(banner?.textContent).not.toContain("14:01:58");
   });
 
   it("keeps takeover inert until wired, then forwards the fixed request shape", () => {
