@@ -371,7 +371,8 @@ describe("FilesPage opening a file", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
-    expect(await screen.findByText("Created /docs/reports.")).toBeInTheDocument();
+    // The outcome is a status live region, so it is announced and not only drawn.
+    expect(await screen.findByRole("status")).toHaveTextContent("Created /docs/reports.");
     expect(mocked).toHaveBeenCalledWith(GRANT, "files.mkdir", { path: "docs/reports" });
     expect(await screen.findByRole("button", { name: "reports/" })).toBeInTheDocument();
     expect(lists).toEqual(["", "docs", "docs"]);
