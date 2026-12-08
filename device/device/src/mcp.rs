@@ -5871,6 +5871,7 @@ mod tests {
             expires_at_ms: (crate::http::now_ms() + 60_000) as u64,
             allow_destructive: true,
             nonce: String::new(),
+            grant_epoch: 0,
         };
         let console = super::Caller::Console {
             token_id: "operator",
@@ -9102,6 +9103,7 @@ mod tests {
             expires_at_ms: (crate::http::now_ms() + 60_000) as u64,
             allow_destructive: false,
             nonce: String::new(),
+            grant_epoch: 0,
         };
 
         let reply = server
@@ -9223,6 +9225,7 @@ mod tests {
             expires_at_ms: (crate::http::now_ms() + 60_000) as u64,
             allow_destructive: true,
             nonce: String::new(),
+            grant_epoch: 0,
         };
 
         let reply = server
@@ -10843,6 +10846,7 @@ mod tests {
             expires_at_ms: (crate::http::now_ms() + 60_000) as u64,
             allow_destructive: true,
             nonce: String::new(),
+            grant_epoch: 0,
         };
         let console = super::Caller::Console {
             token_id: "operator",

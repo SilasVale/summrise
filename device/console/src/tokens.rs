@@ -130,6 +130,13 @@ pub struct Token {
     owner_hex: Option<String>,
     /// SHA-256 of the token, 64 lowercase hex. The plaintext is never stored.
     pub hash: String,
+    /// The workspace grant epoch this token was minted under.
+    ///
+    /// Absent on a row written before the field existed: that is a legacy token, admitted as
+    /// before (the rolling-upgrade read), never read as stale. A row that carries an epoch is
+    /// refused once the workspace has moved past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_epoch: Option<u64>,
 }
 
 impl Token {
@@ -207,6 +214,9 @@ pub(crate) struct Draft {
     pub(crate) allow_destructive: bool,
     /// The requested lifetime in seconds; absent means the token never expires.
     pub(crate) expires_in_s: Option<u64>,
+    /// The workspace's grant epoch at mint time. `None` is the legacy shape a test or an old
+    /// caller produces: the record then carries no epoch and is admitted as before.
+    pub(crate) grant_epoch: Option<u64>,
 }
 
 /// The facts a token's identity shares with its replacement: everything except the secret, id,
@@ -218,6 +228,7 @@ struct Scope {
     device_ids: Option<Vec<String>>,
     tools: Vec<String>,
     allow_destructive: bool,
+    grant_epoch: Option<u64>,
 }
 
 /// Build one new record for `scope`: a fresh id and `srm_` secret, the given expiry and creation
@@ -250,6 +261,7 @@ fn issue(
         owner: *owner,
         owner_hex: Some(owner.as_hex()),
         hash: hash_token(&plaintext),
+        grant_epoch: scope.grant_epoch,
     };
     (token, plaintext)
 }
@@ -484,6 +496,7 @@ impl Tokens {
             device_ids,
             tools: draft.tools,
             allow_destructive: draft.allow_destructive,
+            grant_epoch: draft.grant_epoch,
         };
         let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
         let meta = token.meta();
@@ -545,6 +558,9 @@ impl Tokens {
             device_ids: old.device_ids.clone(),
             tools: old.tools.clone(),
             allow_destructive: old.allow_destructive,
+            // A rotation replaces the secret, not the authority: a stale record stays stale until
+            // the operator mints a new token at the current epoch.
+            grant_epoch: old.grant_epoch,
         };
         let expires_at_ms = lifetime.map(|duration| now_ms.saturating_add(duration));
         let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
@@ -921,6 +937,7 @@ mod tests {
             advertised_tools: BTreeSet::new(),
             allow_destructive: false,
             expires_in_s: None,
+            grant_epoch: None,
         }
     }
 
@@ -2044,6 +2061,7 @@ mod tests {
             advertised_tools: BTreeSet::new(),
             allow_destructive: false,
             expires_in_s: None,
+            grant_epoch: None,
         }
     }
 
@@ -2712,6 +2730,62 @@ mod tests {
         assert!(
             !encoded.contains(&a.id.as_hex()),
             "the page never sees the workspace id: {encoded}"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The epoch is the token's mint-time claim: a new record carries it, and a file written
+    /// before the field existed still loads its rows as credentials (the rolling-upgrade read).
+    #[test]
+    fn a_token_carries_the_epoch_it_was_minted_at_and_a_legacy_row_still_loads() {
+        let data = tempdir("epoch");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let mut stamped = draft("epoch-token", &device_id(), &["files.read"]);
+        stamped.grant_epoch = Some(a.grant_epoch);
+        let (_, plaintext) = tokens
+            .create_for(stamped, |_| true, 1_000, &a.id)
+            .expect("a token is minted");
+        let hash = hash_token(&plaintext);
+
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash, &a.id)
+                .expect("the token is stored")
+                .grant_epoch,
+            Some(1),
+            "the record carries the epoch it was minted at"
+        );
+        let path = data.join("tokens.json");
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).expect("the file")).expect("JSON");
+        assert_eq!(saved[0]["grant_epoch"], serde_json::json!(1));
+
+        // The same row as a console released before the epoch wrote it: no field at all.
+        let mut legacy = saved[0].clone();
+        legacy
+            .as_object_mut()
+            .expect("an object")
+            .remove("grant_epoch");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&vec![legacy]).expect("legacy JSON"),
+        )
+        .expect("the legacy file is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+        let tokens = Tokens::load(&data).expect("the legacy file loads");
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash, &a.id)
+                .expect("the legacy row is still a credential")
+                .grant_epoch,
+            None,
+            "an absent epoch is read as legacy, never as stale"
         );
         std::fs::remove_dir_all(&data).ok();
     }

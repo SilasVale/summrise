@@ -684,6 +684,7 @@ mod tests {
                 expires_at_ms,
                 allow_destructive: false,
                 nonce: String::new(),
+                grant_epoch: 0,
             },
         )
     }
@@ -982,6 +983,7 @@ mod tests {
                 expires_at_ms: now_ms() + 60_000,
                 allow_destructive: false,
                 nonce: String::new(),
+                grant_epoch: 0,
             },
         );
 

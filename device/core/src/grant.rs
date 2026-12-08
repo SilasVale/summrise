@@ -13,6 +13,8 @@
 //! {tool},{tool}
 //! {expires_at_ms}
 //! {allow_destructive}
+//! [{nonce}]
+//! [{grant_epoch}]
 //! ```
 //!
 //! Every field is constrained — the device id is hex, the tool names are registry names (none
@@ -21,6 +23,11 @@
 //! bytes. The type lives in `core`, which both the console and the device depend on, so the two
 //! sides cannot drift. Destructive consent is the last line because it is part of the document, not
 //! a local policy: a grant that did not consent must not be turned into one that did.
+//!
+//! The two optional lines are appended only when they carry a value, and the epoch line is always
+//! preceded by the nonce line (empty when the grant has no nonce): a console that predates either
+//! field signs the shorter message and its grants keep verifying, and no older message can be
+//! mistaken for a newer one.
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -62,6 +69,20 @@ pub struct Grant {
     /// before, because a missing nonce is an old console, not a forged one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub nonce: String,
+    /// The workspace grant epoch this grant was minted under.
+    ///
+    /// A workspace bumps its epoch when a member or device is removed, so a grant signed before
+    /// the bump is stale even inside its own expiry. Zero means the console that signed it
+    /// predates the field: the verifier reads that as "no epoch claim" rather than as a stale one,
+    /// which is what keeps a rolling upgrade working. It is inside the signature (see
+    /// [`canonical_message`]), so a presenter cannot move a stale grant into the live epoch.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grant_epoch: u64,
+}
+
+/// `skip_serializing_if` for the epoch: a legacy grant's JSON stays byte-identical.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// A grant and the console's signature, as `POST /grants` returns it and the device channel carries
@@ -94,7 +115,7 @@ impl std::error::Error for SignatureError {}
 /// It takes the grant rather than its fields so there is one spelling of the message: a caller
 /// cannot join the tools differently, or forget a separator, without changing this function.
 pub fn canonical_message(grant: &Grant) -> String {
-    let facts = format!(
+    let mut facts = format!(
         "grant\n{}\n{}\n{}\n{}",
         grant.device_id,
         grant.tools.join(","),
@@ -103,11 +124,22 @@ pub fn canonical_message(grant: &Grant) -> String {
     );
     // A fifth field only when there is one: a console that predates the nonce signs the four-field
     // message, and those grants must keep verifying after a device update.
-    if grant.nonce.is_empty() {
-        facts
-    } else {
-        format!("{facts}\n{}", grant.nonce)
+    if !grant.nonce.is_empty() {
+        facts.push('\n');
+        facts.push_str(&grant.nonce);
     }
+    // The epoch is a sixth field, and it always writes the fifth line first (empty if the grant has
+    // no nonce): a grant with an epoch can then never share its message with a legacy grant whose
+    // nonce happens to be the epoch's digits.
+    if grant.grant_epoch != 0 {
+        if grant.nonce.is_empty() {
+            // The nonce line is still written, empty, so the epoch occupies a fixed position.
+            facts.push('\n');
+        }
+        facts.push('\n');
+        facts.push_str(&grant.grant_epoch.to_string());
+    }
+    facts
 }
 
 /// Verify a signature over `grant` against the console key the device pins.
@@ -159,6 +191,7 @@ mod tests {
             expires_at_ms: 1_700_000_000_000,
             allow_destructive: false,
             nonce: String::new(),
+            grant_epoch: 0,
         }
     }
 
@@ -286,5 +319,60 @@ mod tests {
                 "{signature:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_grant_epoch_is_a_signed_line_and_a_missing_one_is_legacy() {
+        let key = SigningKey::from_bytes(&SEED);
+        // A grant from a console that predates the epoch signs exactly the old message.
+        assert_eq!(
+            canonical_message(&grant()),
+            "grant\nabababababababababababababababababababababababababababababababab\nfiles.read,terminal.create\n1700000000000\nfalse",
+            "epoch 0 adds no line: a rolling upgrade keeps verifying"
+        );
+
+        let base = Grant {
+            nonce: "11".repeat(16),
+            ..grant()
+        };
+        let epoch_one = Grant {
+            grant_epoch: 1,
+            ..base.clone()
+        };
+        let epoch_two = Grant {
+            grant_epoch: 2,
+            ..base.clone()
+        };
+        assert_eq!(
+            canonical_message(&epoch_one),
+            format!("{}\n1", canonical_message(&base)),
+            "the epoch is the last line, after the nonce"
+        );
+        assert_ne!(
+            canonical_message(&epoch_one),
+            canonical_message(&epoch_two),
+            "two epochs are two messages"
+        );
+        // An epoch with no nonce still writes the nonce line, so no legacy five-line grant can
+        // collide with it.
+        let epoch_no_nonce = Grant {
+            grant_epoch: 1,
+            ..grant()
+        };
+        assert_eq!(
+            canonical_message(&epoch_no_nonce),
+            format!("{}\n\n1", canonical_message(&grant()))
+        );
+
+        let envelope = signed(&epoch_one, &key);
+        assert_eq!(
+            verify(&epoch_one, &envelope.signature, &key.verifying_key()),
+            Ok(())
+        );
+        assert_eq!(
+            verify(&epoch_two, &envelope.signature, &key.verifying_key()),
+            Err(SignatureError::BadSignature),
+            "an epoch altered after signing is a different document"
+        );
     }
 }

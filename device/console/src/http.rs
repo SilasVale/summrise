@@ -3358,6 +3358,7 @@ async fn create_grant(
         request.expires_in_s,
         request.allow_destructive,
         (app.now)(),
+        app.workspace().grant_epoch,
     );
     let signed = match signed {
         Ok(signed) => signed,
@@ -3695,6 +3696,8 @@ async fn create_token(
         }
     }
 
+    // Read the epoch before taking the token lock: one lock at a time, as every mutation here does.
+    let grant_epoch = app.workspace().grant_epoch;
     let created = lock(&app.tokens).create_for(
         crate::tokens::Draft {
             name: request.name,
@@ -3703,6 +3706,9 @@ async fn create_token(
             advertised_tools,
             allow_destructive: request.allow_destructive,
             expires_in_s: request.expires_in_s,
+            // The record remembers the epoch it was minted under, so a later revocation can
+            // refuse it even before its own expiry.
+            grant_epoch: Some(grant_epoch),
         },
         |id| known.contains(id),
         (app.now)(),
@@ -4059,11 +4065,20 @@ fn verify_presented(
     device_id: &str,
     grant: &GrantEnvelope,
 ) -> Result<(), ApiError> {
-    match grants::verify(&app.grant_key, grant, device_id, (app.now)()) {
+    match grants::verify(
+        &app.grant_key,
+        grant,
+        device_id,
+        (app.now)(),
+        app.workspace().grant_epoch,
+    ) {
         Ok(()) => Ok(()),
         Err(VerifyError::BadSignature) => Err(ApiError::forbidden("invalid_grant_signature")),
         Err(VerifyError::DeviceMismatch) => Err(ApiError::forbidden("grant_device_mismatch")),
         Err(VerifyError::Expired) => Err(ApiError::forbidden("grant_expired")),
+        // A revocation happened after this grant was signed. The code is the whole answer: it
+        // names no workspace, device or epoch.
+        Err(VerifyError::StaleEpoch) => Err(ApiError::forbidden("stale_epoch")),
     }
 }
 
@@ -5171,6 +5186,10 @@ async fn refuse_token(app: &AppState, refusal: TokenRefusal) -> Response {
                 "expired_api_token" => {
                     "the bearer token has expired; mint a new fleet token for /mcp/all"
                 }
+                "stale_epoch" => {
+                    "the bearer token is stale: the workspace's grants were rotated after it \
+                     was minted; mint a new fleet token for /mcp/all"
+                }
                 _ => {
                     "the bearer token is not one this console issued, or it was revoked; mint a \
                      new fleet token for /mcp/all"
@@ -5226,6 +5245,14 @@ fn live_token(app: &AppState, token: &str) -> Result<Token, TokenRefusal> {
         .is_some_and(|expires_at| now >= expires_at)
     {
         return Err(TokenRefusal::Unauthenticated("expired_api_token"));
+    }
+    // A revocation event moved the workspace's epoch after this record was minted: the bearer is
+    // stale even though it has not expired. A record with no epoch is legacy and is admitted.
+    if record
+        .grant_epoch
+        .is_some_and(|epoch| epoch != app.workspace().grant_epoch)
+    {
+        return Err(TokenRefusal::Unauthenticated("stale_epoch"));
     }
     Ok(record)
 }
@@ -5978,6 +6005,10 @@ async fn standard_mcp(
                         "expired_api_token" => {
                             format!("the bearer token has expired; mint a new one for {door}")
                         }
+                        "stale_epoch" => format!(
+                            "the bearer token is stale: the workspace's grants were rotated after \
+                             it was minted; mint a new one for {door}"
+                        ),
                         _ => format!(
                             "the bearer token is not one this console issued, or it was revoked; \
                              mint a new token for {door}"
@@ -6822,6 +6853,22 @@ async fn remove_device(
         }
         Err(_) => eprintln!(
             "summrise-console: the tokens of removed device {device_id} could not be revoked"
+        ),
+    }
+
+    // A removal is a revocation event: the workspace's grant epoch moves, so every token and
+    // signed grant minted before it is stale even inside its own expiry. The device is already
+    // removed and its tokens revoked, so a bump that cannot be persisted is logged, not returned.
+    let principal = app.principal();
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .bump_grant_epoch(&principal, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => *lock(&app.workspace) = workspace,
+        Err(error) => eprintln!(
+            "summrise-console: the grant epoch was not bumped after removing {device_id}: {error:?}"
         ),
     }
 

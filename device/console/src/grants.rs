@@ -31,6 +31,8 @@ pub(crate) enum VerifyError {
     DeviceMismatch,
     /// The grant is authentic but has reached its expiry.
     Expired,
+    /// The grant is authentic and live, but was minted before the workspace's last revocation.
+    StaleEpoch,
 }
 
 /// Verify a presented grant against the console's own public key, this device and the clock.
@@ -42,6 +44,7 @@ pub(crate) fn verify(
     envelope: &GrantEnvelope,
     device_id: &str,
     now_ms: u64,
+    current_epoch: u64,
 ) -> Result<(), VerifyError> {
     summrise_core::grant::verify(
         &envelope.grant,
@@ -55,6 +58,11 @@ pub(crate) fn verify(
     }
     if now_ms >= envelope.grant.expires_at_ms {
         return Err(VerifyError::Expired);
+    }
+    // Zero is a grant from a console that predates the epoch: legacy, not stale. A nonzero epoch
+    // must be the workspace's own, and the refusal is the same closed-set name whoever presented it.
+    if envelope.grant.grant_epoch != 0 && envelope.grant.grant_epoch != current_epoch {
+        return Err(VerifyError::StaleEpoch);
     }
     Ok(())
 }
@@ -91,6 +99,7 @@ pub(crate) fn sign(
     expires_in_s: u64,
     allow_destructive: bool,
     now_ms: u64,
+    grant_epoch: u64,
 ) -> Result<SignedGrant, GrantError> {
     if tools.is_empty() {
         return Err(GrantError::EmptyTools);
@@ -117,6 +126,7 @@ pub(crate) fn sign(
         // Sixteen random bytes per signed grant: the device refuses a nonce it has already admitted,
         // which is what turns a captured frame into one that runs once.
         nonce: crate::hex::encode(&crate::auth::random_32()[..16]),
+        grant_epoch,
     };
     let signature = grant_key.sign(canonical_message(&grant).as_bytes());
 
@@ -134,7 +144,7 @@ mod tests {
         let key = SigningKey::from_bytes(&SEED);
         let tools = vec!["files.read".to_owned(), "memory.search".to_owned()];
 
-        let signed = sign(&key, "ab12", tools.clone(), 60, false, 1_000).expect("a valid grant");
+        let signed = sign(&key, "ab12", tools.clone(), 60, false, 1_000, 0).expect("a valid grant");
 
         assert_eq!(signed.grant.expires_at_ms, 61_000);
         assert_eq!(signed.grant.tools, tools);
@@ -176,6 +186,7 @@ mod tests {
             60,
             false,
             1_000,
+            0,
         )
         .expect("a valid grant");
         let second = sign(
@@ -185,6 +196,7 @@ mod tests {
             60,
             false,
             1_000,
+            0,
         )
         .expect("a valid grant");
         assert_ne!(
@@ -203,6 +215,7 @@ mod tests {
             60,
             true,
             1_000,
+            0,
         )
         .expect("a valid grant");
 
@@ -226,11 +239,20 @@ mod tests {
     fn refusals_are_typed() {
         let key = SigningKey::from_bytes(&SEED);
         assert_eq!(
-            sign(&key, "ab12", Vec::new(), 60, false, 0).err(),
+            sign(&key, "ab12", Vec::new(), 60, false, 0, 0).err(),
             Some(GrantError::EmptyTools)
         );
         assert_eq!(
-            sign(&key, "ab12", vec!["no.such.tool".to_owned()], 60, false, 0).err(),
+            sign(
+                &key,
+                "ab12",
+                vec!["no.such.tool".to_owned()],
+                60,
+                false,
+                0,
+                0
+            )
+            .err(),
             Some(GrantError::UnknownTool)
         );
         assert_eq!(
@@ -240,10 +262,53 @@ mod tests {
                 vec!["files.read".to_owned()],
                 MAX_GRANT_LIFETIME_S + 1,
                 false,
+                0,
                 0
             )
             .err(),
             Some(GrantError::ExpiryTooLong)
         );
+    }
+
+    #[test]
+    fn a_stale_epoch_grant_is_refused_and_a_legacy_grant_is_admitted() {
+        let key = SigningKey::from_bytes(&SEED);
+        let envelope = |epoch: u64| {
+            let signed = sign(
+                &key,
+                "ab12",
+                vec!["files.read".to_owned()],
+                60,
+                false,
+                1_000,
+                epoch,
+            )
+            .expect("a valid grant");
+            GrantEnvelope {
+                grant: signed.grant,
+                signature: crate::hex::encode(&signed.signature.to_bytes()),
+            }
+        };
+
+        let current = envelope(2);
+        assert_eq!(
+            verify(&key, &current, "ab12", 2_000, 2),
+            Ok(()),
+            "a grant at the workspace's epoch is live"
+        );
+        assert_eq!(
+            verify(&key, &current, "ab12", 2_000, 3),
+            Err(VerifyError::StaleEpoch),
+            "the same grant is stale once the workspace bumps"
+        );
+        let stale = envelope(1);
+        assert_eq!(
+            verify(&key, &stale, "ab12", 2_000, 2),
+            Err(VerifyError::StaleEpoch)
+        );
+        // A grant from a console that predates the epoch carries none: it is read as legacy, not
+        // as stale, so a rolling upgrade does not refuse every old console.
+        let legacy = envelope(0);
+        assert_eq!(verify(&key, &legacy, "ab12", 2_000, 2), Ok(()));
     }
 }
