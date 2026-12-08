@@ -8,8 +8,12 @@
 //! Optional members are omitted, not sent as `null`: a `null` is a value a reader cannot tell from a
 //! field it has not learned yet.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 
 pub use summrise_core::grant::GrantEnvelope;
 
@@ -145,8 +149,225 @@ pub struct Unsubscribe {
     pub sub: u64,
 }
 
+/// The one TokenScope shape this build writes.
+pub const TOKEN_SCOPE_VERSION: u8 = 1;
+
+/// The ceiling on a `services` claim, shared with the device's service registration ceiling.
+pub const MAX_TOKEN_SCOPE_SERVICES: usize = MAX_SERVICES_PER_REGISTRATION;
+
+/// Why a token scope was refused. The set is closed and fieldless: no error names a workspace, a
+/// device, a token or a service back to a caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenScopeError {
+    /// A version was present but is not [`TOKEN_SCOPE_VERSION`].
+    UnsupportedVersion,
+    /// A required member is missing, mistyped, out of range, or not a valid service name.
+    Malformed,
+}
+
+impl fmt::Display for TokenScopeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            TokenScopeError::UnsupportedVersion => "unsupported token scope version",
+            TokenScopeError::Malformed => "malformed token scope",
+        })
+    }
+}
+
+impl std::error::Error for TokenScopeError {}
+
+/// The role claim on a v1 token scope. The wire names are the console's lowercase words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenRole {
+    /// A read-only member; the device's service door refuses it.
+    Member,
+    /// A service caller without administrative rights.
+    Operator,
+    /// The workspace's administrator.
+    Admin,
+}
+
+impl TokenRole {
+    fn parse(text: &str) -> Result<Self, TokenScopeError> {
+        match text {
+            "member" => Ok(TokenRole::Member),
+            "operator" => Ok(TokenRole::Operator),
+            "admin" => Ok(TokenRole::Admin),
+            _ => Err(TokenScopeError::Malformed),
+        }
+    }
+}
+
+/// Exactly `bytes` ASCII characters from `[0-9a-f]`.
+fn is_lower_hex(value: &str, bytes: usize) -> bool {
+    value.len() == bytes
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn string_member<'a>(
+    object: &'a Map<String, Value>,
+    name: &str,
+) -> Result<&'a str, TokenScopeError> {
+    match object.get(name) {
+        Some(Value::String(text)) => Ok(text),
+        _ => Err(TokenScopeError::Malformed),
+    }
+}
+
+fn hex_member<'a>(
+    object: &'a Map<String, Value>,
+    name: &str,
+    bytes: usize,
+) -> Result<&'a str, TokenScopeError> {
+    let text = string_member(object, name)?;
+    if is_lower_hex(text, bytes) {
+        Ok(text)
+    } else {
+        Err(TokenScopeError::Malformed)
+    }
+}
+
+fn u64_member(object: &Map<String, Value>, name: &str) -> Result<u64, TokenScopeError> {
+    object
+        .get(name)
+        .and_then(Value::as_u64)
+        .ok_or(TokenScopeError::Malformed)
+}
+
+fn bool_member(object: &Map<String, Value>, name: &str) -> Result<bool, TokenScopeError> {
+    match object.get(name) {
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(TokenScopeError::Malformed),
+    }
+}
+
+fn string_array_member(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<Vec<String>, TokenScopeError> {
+    let array = match object.get(name) {
+        Some(Value::Array(items)) => items,
+        _ => return Err(TokenScopeError::Malformed),
+    };
+    array
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => Ok(text.clone()),
+            _ => Err(TokenScopeError::Malformed),
+        })
+        .collect()
+}
+
+/// Validate a services claim: a bounded set of A3 service names. `None` means "no service-level
+/// narrowing"; a present set default-denies anything it does not name and never widens `scopes`.
+fn validate_services(names: Option<Vec<String>>) -> Result<Option<Vec<String>>, TokenScopeError> {
+    let Some(names) = names else {
+        return Ok(None);
+    };
+    if names.len() > MAX_TOKEN_SCOPE_SERVICES {
+        return Err(TokenScopeError::Malformed);
+    }
+    let mut seen = HashSet::with_capacity(names.len());
+    for name in &names {
+        ServiceName::parse(name).map_err(|_| TokenScopeError::Malformed)?;
+        if !seen.insert(name.as_str()) {
+            return Err(TokenScopeError::Malformed);
+        }
+    }
+    Ok(Some(names))
+}
+
+/// The v1 claim set, additive to the existing token-scope fields. `v`, `workspace`, `role` and
+/// `grant_epoch` are all required; `services` is optional. Every constructor and every read
+/// re-applies these rules, so an unvalidated claim cannot travel on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TokenScopeClaims {
+    /// The shape's version; always [`TOKEN_SCOPE_VERSION`] for a validated value.
+    pub v: u8,
+    /// The console workspace's 32-lower-hex id, taken from the verified token record.
+    pub workspace: String,
+    /// The verified record's role.
+    pub role: TokenRole,
+    /// The epoch the token was minted at.
+    pub grant_epoch: u64,
+    /// Service names projected from the record's tools; absent means no narrowing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub services: Option<Vec<String>>,
+}
+
+impl TokenScopeClaims {
+    /// Build and validate a v1 claim set.
+    pub fn new(
+        workspace: &str,
+        role: TokenRole,
+        grant_epoch: u64,
+        services: Option<Vec<String>>,
+    ) -> Result<Self, TokenScopeError> {
+        if !is_lower_hex(workspace, 32) || grant_epoch == 0 {
+            return Err(TokenScopeError::Malformed);
+        }
+        Ok(Self {
+            v: TOKEN_SCOPE_VERSION,
+            workspace: workspace.to_owned(),
+            role,
+            grant_epoch,
+            services: validate_services(services)?,
+        })
+    }
+
+    /// Read a v1 claim set, re-applying every validation rule. A missing `v` is not v1; a present
+    /// but unknown `v` is refused whole rather than decoded as the fields this build knows.
+    pub fn from_value(value: &Value) -> Result<Self, TokenScopeError> {
+        let object = value.as_object().ok_or(TokenScopeError::Malformed)?;
+        let v = match object.get("v") {
+            Some(Value::Number(number)) => number.as_u64().ok_or(TokenScopeError::Malformed)?,
+            Some(_) => return Err(TokenScopeError::UnsupportedVersion),
+            None => return Err(TokenScopeError::Malformed),
+        };
+        if v != u64::from(TOKEN_SCOPE_VERSION) {
+            return Err(TokenScopeError::UnsupportedVersion);
+        }
+        let workspace = hex_member(object, "workspace", 32)?;
+        let role = TokenRole::parse(string_member(object, "role")?)?;
+        let grant_epoch = u64_member(object, "grant_epoch")?;
+        if grant_epoch == 0 {
+            return Err(TokenScopeError::Malformed);
+        }
+        let services = match object.get("services") {
+            None | Some(Value::Null) => None,
+            Some(_) => validate_services(Some(string_array_member(object, "services")?))?,
+        };
+        Ok(Self {
+            v: TOKEN_SCOPE_VERSION,
+            workspace: workspace.to_owned(),
+            role,
+            grant_epoch,
+            services,
+        })
+    }
+
+    /// Whether this build understands the shape's version.
+    pub fn understood(&self) -> bool {
+        self.v == TOKEN_SCOPE_VERSION
+    }
+}
+
+impl<'de> Deserialize<'de> for TokenScopeClaims {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_value(&value).map_err(serde::de::Error::custom)
+    }
+}
+
 /// A permanent token's scope, as the console's authenticated channel forwards it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+///
+/// **Dual read.** `v` absent is today's scope, byte for byte, with no claims. `v: 1` carries the
+/// v1 claim set; a partial v1 is malformed and any other `v` is refused whole. An old device never
+/// sees a claim it must enforce — adding a member to the frame changes no authorization path here.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenScope {
     /// The token record's id (never the `srm_` secret), for the audit line.
     pub token_id: String,
@@ -156,9 +377,75 @@ pub struct TokenScope {
     pub scopes: Vec<String>,
     /// Whether the token's record consented to destructive tools.
     pub allow_destructive: bool,
-    /// The token's expiry in Unix milliseconds, when it has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The token's expiry in Unix milliseconds, when it has one. Omitted when absent.
     pub expires_at_ms: Option<u64>,
+    /// The versioned claims, present only when the wire carried a `v`.
+    pub claims: Option<TokenScopeClaims>,
+}
+
+impl Serialize for TokenScope {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // A `flatten` field would sort the members through a map; writing them here keeps both
+        // shapes byte-stable, which is what the golden fixtures pin.
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("token_id", &self.token_id)?;
+        map.serialize_entry("device_id", &self.device_id)?;
+        map.serialize_entry("scopes", &self.scopes)?;
+        map.serialize_entry("allow_destructive", &self.allow_destructive)?;
+        if let Some(expires_at_ms) = &self.expires_at_ms {
+            map.serialize_entry("expires_at_ms", expires_at_ms)?;
+        }
+        if let Some(claims) = &self.claims {
+            map.serialize_entry("v", &claims.v)?;
+            map.serialize_entry("workspace", &claims.workspace)?;
+            map.serialize_entry("role", &claims.role)?;
+            map.serialize_entry("grant_epoch", &claims.grant_epoch)?;
+            if let Some(services) = &claims.services {
+                map.serialize_entry("services", services)?;
+            }
+        }
+        map.end()
+    }
+}
+
+impl TokenScope {
+    /// Read either shape: legacy when `v` is absent, v1 when it is 1, otherwise a whole refusal.
+    pub fn from_value(value: &Value) -> Result<Self, TokenScopeError> {
+        let object = value.as_object().ok_or(TokenScopeError::Malformed)?;
+        let legacy = Self {
+            token_id: string_member(object, "token_id")?.to_owned(),
+            device_id: string_member(object, "device_id")?.to_owned(),
+            scopes: string_array_member(object, "scopes")?,
+            allow_destructive: bool_member(object, "allow_destructive")?,
+            expires_at_ms: match object.get("expires_at_ms") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(u64_member(object, "expires_at_ms")?),
+            },
+            claims: None,
+        };
+        if !object.contains_key("v") {
+            return Ok(legacy);
+        }
+        let claims = TokenScopeClaims::from_value(value)?;
+        Ok(Self {
+            claims: Some(claims),
+            ..legacy
+        })
+    }
+
+    /// Whether every claim this scope carries is one this build understands.
+    pub fn understood(&self) -> bool {
+        self.claims
+            .as_ref()
+            .is_none_or(TokenScopeClaims::understood)
+    }
+}
+
+impl<'de> Deserialize<'de> for TokenScope {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_value(&value).map_err(serde::de::Error::custom)
+    }
 }
 
 /// The answer a device sends back for a frame.

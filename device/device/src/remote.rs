@@ -339,6 +339,7 @@ mod tests {
             scopes: vec!["*".to_owned()],
             allow_destructive: true,
             expires_at_ms: None,
+            claims: None,
         };
         let frame = RemoteFrame {
             id: 7,
@@ -365,6 +366,7 @@ mod tests {
             scopes: vec!["files.*".to_owned()],
             allow_destructive: false,
             expires_at_ms: None,
+            claims: None,
         };
         let covered = RemoteFrame {
             id: 8,
@@ -379,6 +381,7 @@ mod tests {
                 scopes: narrowed.scopes.clone(),
                 allow_destructive: false,
                 expires_at_ms: None,
+                claims: None,
             }),
             trace: None,
         };
@@ -422,6 +425,7 @@ mod tests {
             scopes: vec!["runs.exec".into()],
             allow_destructive: false,
             expires_at_ms: None,
+            claims: None,
         };
         let frame = |name| RemoteFrame {
             id: 7,
@@ -533,6 +537,7 @@ mod tests {
             scopes: vec!["runs.exec".into()],
             allow_destructive: false,
             expires_at_ms: Some((now_ms() - CLOCK_SKEW_MS - 1) as u64),
+            claims: None,
         };
         let frame = RemoteFrame {
             id: 7,
