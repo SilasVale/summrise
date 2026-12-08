@@ -18,6 +18,7 @@
 
 mod access;
 mod activity;
+mod assertion;
 mod audit;
 mod auth;
 mod captures;

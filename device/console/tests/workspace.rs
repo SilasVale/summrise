@@ -2137,3 +2137,488 @@ async fn the_credential_never_reaches_the_audit() {
         "no workspace id in a caller-facing row: {audit}"
     );
 }
+
+// --------------------------------------------------------------------------------------------
+// C1-2: the console mints the portable principal assertion (the brief's eight tests, RED first).
+// --------------------------------------------------------------------------------------------
+
+/// `SUMMRISE_C1_ASSERTIONS` is process-wide and read once at console load. Every test below holds
+/// this lock for its whole fixture lifetime, so two tests never load consoles under two values.
+static C1_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct C1Env {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for C1Env {
+    fn drop(&mut self) {
+        std::env::remove_var("SUMMRISE_C1_ASSERTIONS");
+    }
+}
+
+/// Set (or clear) the mint flag before a fixture loads, and restore it on drop.
+fn c1_assertions(on: bool) -> C1Env {
+    let lock = C1_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if on {
+        std::env::set_var("SUMMRISE_C1_ASSERTIONS", "1");
+    } else {
+        std::env::remove_var("SUMMRISE_C1_ASSERTIONS");
+    }
+    C1Env { _lock: lock }
+}
+
+/// The client half of a holder proof: its public key is the only part the assertion carries.
+fn holder_key() -> SigningKey {
+    signing_key(0x77)
+}
+
+fn mint_request(holder: &str, audience: &str, ttl_ms: Option<u64>) -> Value {
+    let mut body = json!({ "holder": holder, "audience": audience });
+    if let Some(ttl) = ttl_ms {
+        body["ttl_ms"] = json!(ttl);
+    }
+    body
+}
+
+async fn mint(fixture: &Fixture, credential: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        fixture.app(),
+        post_json_bearer("/principal/assertion", credential, body),
+    )
+    .await
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&text[index..index + 2], 16)
+                .expect("the fixture writes lowercase hex")
+        })
+        .collect()
+}
+
+/// The envelope, read back through the wire's own validator and checked against the root key.
+///
+/// Every grammar rule is re-applied by `AssertionEnvelope::from_value`; verifying here with the
+/// console's grant key proves the mint used the one trust root a device already pins.
+fn verified_assertion(body: &Value) -> summrise_protocol::AssertionEnvelope {
+    let envelope =
+        summrise_protocol::AssertionEnvelope::from_value(body).expect("a v1 assertion envelope");
+    let grant_key = SigningKey::from_bytes(&GRANT_SEED);
+    let signature = ed25519_dalek::Signature::from_slice(&unhex(&envelope.signature))
+        .expect("a 64-byte signature");
+    grant_key
+        .verifying_key()
+        .verify_strict(
+            envelope.assertion.canonical_message().as_bytes(),
+            &signature,
+        )
+        .expect("the workspace root signed these claims");
+    envelope
+}
+
+#[tokio::test]
+async fn a_session_principal_gets_a_signed_assertion_for_its_workspace() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-session-mint");
+    let session = fixture.authenticate().await;
+    let holder = public_hex(&holder_key());
+
+    let (status, body) = mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+    assert_eq!(status, StatusCode::OK, "mint: {body}");
+    let claims = verified_assertion(&body).assertion;
+
+    use summrise_protocol::principal::{Policy, Role};
+    assert_eq!(claims.v, 1);
+    assert_eq!(claims.workspace, fixture.workspace_hex());
+    assert_eq!(
+        claims.principal,
+        "00".repeat(16),
+        "the operator session is the owner principal"
+    );
+    assert_eq!(claims.role, Role::Admin);
+    assert_eq!(
+        claims.policy,
+        Policy::Open,
+        "one principal defaults to open"
+    );
+    assert_eq!(claims.grant_epoch, 1);
+    assert_eq!(claims.audience, summrise_protocol::Audience::Workspace);
+    assert_eq!(claims.holder, holder);
+    assert_eq!(claims.issued_at_ms, fixture.now_ms());
+    assert_eq!(
+        claims.expires_at_ms,
+        fixture.now_ms() + 15 * 60 * 1000,
+        "the default lives a quarter hour, inside the one-hour cap"
+    );
+    assert_eq!(claims.nonce.len(), 32, "a fresh correlation nonce");
+    assert!(
+        claims.services.is_none(),
+        "a session has no token tool list to project"
+    );
+    assert!(!claims.allow_destructive, "consent is never a default");
+}
+
+#[tokio::test]
+async fn a_member_assertion_names_member_and_an_operator_names_operator() {
+    enable_principals();
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-roles");
+    let admin = fixture.authenticate().await;
+
+    let (_, operator_code) = issue_join_code(&fixture, &admin, "operator").await;
+    let (_, operator) = join_with(&fixture, operator_code["code"].as_str().unwrap()).await;
+    let operator_session = operator["token"].as_str().unwrap().to_owned();
+    let (_, member_code) = issue_join_code(&fixture, &admin, "member").await;
+    let (_, member) = join_with(&fixture, member_code["code"].as_str().unwrap()).await;
+    let member_session = member["token"].as_str().unwrap().to_owned();
+
+    // Two principals make strict the default; the owner re-opens it so a workspace audience is
+    // mintable and this test reads the role claim rather than the policy refusal.
+    let (status, _) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &admin, json!({ "policy": "open" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    use summrise_protocol::principal::Role;
+    let holder = public_hex(&holder_key());
+    let (status, body) = mint(
+        &fixture,
+        &operator_session,
+        mint_request(&holder, "workspace", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "operator mint: {body}");
+    assert_eq!(verified_assertion(&body).assertion.role, Role::Operator);
+
+    let (status, body) = mint(
+        &fixture,
+        &member_session,
+        mint_request(&holder, "workspace", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "member mint: {body}");
+    let claims = verified_assertion(&body).assertion;
+    assert_eq!(claims.role, Role::Member);
+    // The principal claim is the joined member's own id, never the owner's.
+    let (_, members) = send(fixture.app(), get_bearer("/members", &admin)).await;
+    assert_eq!(claims.principal, joined_id(&members, "member"));
+}
+
+#[tokio::test]
+async fn the_assertion_carries_the_current_grant_epoch_and_policy() {
+    let _env = c1_assertions(true);
+    let mut fixture = Fixture::new("c1-epoch-policy");
+    let session = fixture.authenticate().await;
+    let (status, _) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A later revocation moved the epoch: the persisted workspace is the state the mint reads.
+    let path = fixture._dir.join("data").join("workspace.json");
+    let mut stored: Value =
+        serde_json::from_slice(&fs::read(&path).expect("the workspace")).expect("workspace JSON");
+    stored["grant_epoch"] = json!(7);
+    write_private(
+        &path,
+        serde_json::to_string(&stored).expect("the workspace serializes"),
+    );
+    fixture.reload();
+
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (status, _) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/grants",
+            &session,
+            json!({ "device_id": device_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let holder = public_hex(&holder_key());
+    let (status, body) = mint(
+        &fixture,
+        &session,
+        mint_request(&holder, &format!("device:{device_id}"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "strict device mint: {body}");
+    let claims = verified_assertion(&body).assertion;
+    assert_eq!(claims.grant_epoch, 7, "the epoch in force at mint");
+    assert_eq!(
+        claims.policy,
+        summrise_protocol::principal::Policy::Strict,
+        "the profile in force at mint"
+    );
+    assert_eq!(
+        claims.audience,
+        summrise_protocol::Audience::Device(device_id)
+    );
+}
+
+#[tokio::test]
+async fn a_holder_key_is_required_and_a_malformed_one_is_refused() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-holder");
+    let session = fixture.authenticate().await;
+
+    // Required: a mint with no holder could never be proven by anyone.
+    let (status, _) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/principal/assertion",
+            &session,
+            json!({ "audience": "workspace" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "the body cannot describe a mint without the key it is for"
+    );
+
+    // Uppercase, short and a 32-byte value that is not an Ed25519 point (y = 2 has no x) are
+    // each not a holder key; each refusal is the same closed, fieldless code and names nothing
+    // the caller sent.
+    for holder in [
+        public_hex(&holder_key()).to_uppercase(),
+        "ab".repeat(16),
+        format!("02{}", "00".repeat(31)),
+    ] {
+        let (status, body) =
+            mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "holder {holder}: {body}");
+        assert_eq!(body["error"], json!("invalid_holder"));
+        assert_eq!(body.as_object().map(|object| object.len()), Some(1));
+    }
+}
+
+#[tokio::test]
+async fn the_flag_off_route_is_not_registered() {
+    let _env = c1_assertions(false);
+    let fixture = Fixture::new("c1-flag-off");
+    let session = fixture.authenticate().await;
+    let holder = public_hex(&holder_key());
+
+    let (status, body) = mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+    // The path is not a route at all: it falls to the console's page-shaped fallback, which is the
+    // same answer any unknown page path gets. What matters is that it is not a mint.
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "the flag off mounts nothing: {body}"
+    );
+    assert_ne!(body["assertion"], json!({}), "no assertion is minted");
+    // Not merely a handler answering 404: a registered POST would answer 405 to this probe and
+    // name POST in Allow, so this proves the path is absent from the router.
+    let request = Request::builder()
+        .uri("/principal/assertion")
+        .method("PUT")
+        .body(Body::empty())
+        .expect("a request");
+    let response = fixture
+        .app()
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(response.headers().get(header::ALLOW).is_none());
+}
+
+#[tokio::test]
+async fn a_strict_workspace_mints_only_a_granted_device_audience() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-strict");
+    let session = fixture.authenticate().await;
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let holder = public_hex(&holder_key());
+
+    // Open: the workspace audience is mintable.
+    let (status, body) = mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Strict: a workspace-wide assertion is refused at mint, before a device ever sees it.
+    let (status, body) = mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!("assertion_policy_denied"));
+
+    // A device audience is minted only for a device this workspace granted.
+    let device_audience = format!("device:{device_id}");
+    let (status, body) = mint(
+        &fixture,
+        &session,
+        mint_request(&holder, &device_audience, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!("assertion_policy_denied"));
+
+    let (status, _) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/grants",
+            &session,
+            json!({ "device_id": device_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = mint(
+        &fixture,
+        &session,
+        mint_request(&holder, &device_audience, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        verified_assertion(&body).assertion.audience,
+        summrise_protocol::Audience::Device(device_id)
+    );
+}
+
+#[tokio::test]
+async fn a_token_backed_request_projects_its_services_and_a_session_omits_them() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-token-services");
+    let session = fixture.authenticate().await;
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let token = fixture.create_device_token(&session, &device_id).await;
+    let holder = public_hex(&holder_key());
+
+    // The bearer is a permanent token: its tool list is the assertion's service ceiling.
+    let (status, body) = mint(
+        &fixture,
+        &token,
+        mint_request(&holder, &format!("device:{device_id}"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token mint: {body}");
+    let claims = verified_assertion(&body).assertion;
+    assert_eq!(
+        claims.services,
+        Some(vec![
+            summrise_protocol::ServiceName::parse("files").expect("a service name")
+        ]),
+        "the capability of the token's one tool, not a new stored ACL"
+    );
+    assert_eq!(
+        claims.role,
+        summrise_protocol::principal::Role::Admin,
+        "the record's role claim travels"
+    );
+
+    // The same request as the operator's session carries no services claim: nothing narrowed it.
+    let (status, body) = mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+    assert_eq!(status, StatusCode::OK, "session mint: {body}");
+    assert!(verified_assertion(&body).assertion.services.is_none());
+}
+
+#[tokio::test]
+async fn an_assertion_is_never_written_to_audit_or_disk() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-no-persist");
+    let session = fixture.authenticate().await;
+    let holder = public_hex(&holder_key());
+    let (status, body) = mint(&fixture, &session, mint_request(&holder, "workspace", None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let envelope = verified_assertion(&body);
+    let signature = envelope.signature.clone();
+
+    // One auth row names the mint by its via and its actor, and carries no principal id, no
+    // holder key and no signature.
+    let rows = audit_lines(&fixture).await;
+    let mint_rows: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == json!("auth") && row["detail"] == json!("assertion"))
+        .collect();
+    assert_eq!(mint_rows.len(), 1, "one row for one mint: {rows:?}");
+    assert_eq!(
+        mint_rows[0]["actor"],
+        json!("admin"),
+        "the actor is the role label"
+    );
+    let audit_text = serde_json::to_string(&rows).expect("the audit serializes");
+    assert!(
+        !audit_text.contains(&signature),
+        "no signature in the audit"
+    );
+    assert!(!audit_text.contains(&holder), "no holder key in the audit");
+    assert!(
+        !audit_text.contains(&fixture.workspace_hex()),
+        "no workspace id in a caller-facing row"
+    );
+
+    // Nothing under the data directory holds the credential either: it exists only in the
+    // response, so a copy of the disk is not a copy of the assertion.
+    fn holds(dir: &Path, needle: &str) -> bool {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => return false,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if holds(&path, needle) {
+                    return true;
+                }
+            } else if fs::read(&path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).contains(needle))
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    let data = fixture._dir.join("data");
+    assert!(!holds(&data, &signature), "the signature is not on disk");
+    assert!(!holds(&data, &holder), "the holder key is not on disk");
+}
+
+#[tokio::test]
+async fn a_ttl_over_the_one_hour_cap_is_refused_and_the_cap_itself_is_minted() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-ttl");
+    let session = fixture.authenticate().await;
+    let holder = public_hex(&holder_key());
+    let max = summrise_protocol::MAX_ASSERTION_TTL_MS;
+
+    for ttl in [0, max + 1] {
+        let (status, body) = mint(
+            &fixture,
+            &session,
+            mint_request(&holder, "workspace", Some(ttl)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "ttl {ttl}: {body}");
+        assert_eq!(body["error"], json!("invalid_ttl"));
+    }
+
+    let (status, body) = mint(
+        &fixture,
+        &session,
+        mint_request(&holder, "workspace", Some(max)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let claims = verified_assertion(&body).assertion;
+    assert_eq!(claims.expires_at_ms - claims.issued_at_ms, max);
+}
