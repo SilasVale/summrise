@@ -34,6 +34,7 @@ import {
   MIN_FONT_SIZE
 } from "./terminalFont";
 import { api, HttpError, type SavedConnection } from "./api";
+import { loadSessionList, type SessionListCache } from "./sessionRevCache";
 import { downloadFile } from "./download";
 import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
@@ -834,6 +835,11 @@ export function TerminalWorkspace({
   const [sessionsById, setSessionsById] = useState<ReadonlyMap<string, SessionListEntry>>(
     () => new Map()
   );
+  /** The last list this device answered, with its revision, so a refresh can ask for a delta. */
+  const sessionCacheRef = useRef<{ deviceId: string; cache: SessionListCache | null }>({
+    deviceId: grant.deviceId,
+    cache: null
+  });
   // The device's session list is read on mount now, not behind an "Attach" click. These are the two
   // states that read has: a request in flight, and the sentence when it failed.
   const [listing, setListing] = useState(true);
@@ -2044,10 +2050,15 @@ export function TerminalWorkspace({
     setListing(true);
     setListError(null);
     try {
-      const answer = JSON.parse(
-        await callTool(grantRef.current, "terminal.list", {}, { poll })
+      const held = sessionCacheRef.current;
+      const deviceId = grantRef.current.deviceId;
+      const { cache, items } = await loadSessionList(
+        async (args) =>
+          JSON.parse(await callTool(grantRef.current, "terminal.list", args, { poll })),
+        held.deviceId === deviceId ? held.cache : null
       );
-      const sessions: SessionListEntry[] = Array.isArray(answer) ? answer : [];
+      sessionCacheRef.current = { deviceId, cache };
+      const sessions: SessionListEntry[] = [...items];
       // Newest first. The device lists its sessions oldest-first, and the page attaches to the head:
       // without this an operator opening the Terminal met the shell they abandoned an hour ago,
       // while the one an AI client had just started sat at the bottom of the list.

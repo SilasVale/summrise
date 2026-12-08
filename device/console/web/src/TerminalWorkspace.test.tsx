@@ -2643,3 +2643,94 @@ describe("TerminalWorkspace session goal", () => {
     expect(rule![0]).toMatch(/overflow-wrap:\s*anywhere/);
   });
 });
+
+describe("rev-delta session list", () => {
+  const first = [
+    { id: "a", kind: "pty", started_at_ms: 100 },
+    { id: "b", kind: "pty", started_at_ms: 200 }
+  ];
+  const changed = { id: "b", kind: "pty", started_at_ms: 900 };
+  const added = { id: "c", kind: "pty", started_at_ms: 300 };
+
+  function listCalls() {
+    return callToolMock.mock.calls.filter(([, name]) => name === "terminal.list");
+  }
+
+  /** Coming back to the page is the other read cue besides the empty-page Refresh button. */
+  function relist(view: ReturnType<typeof render>) {
+    view.rerender(<TerminalWorkspace grant={GRANT} visible={false} />);
+    view.rerender(<TerminalWorkspace grant={GRANT} visible />);
+  }
+
+  async function sessionsDialog() {
+    fireEvent.click(screen.getByLabelText("Session tools"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Sessions/ }));
+    return await screen.findByRole("dialog", { name: "Sessions on this machine" });
+  }
+
+  it("sends sinceRev only after a rev is cached, then merges the delta into the list", async () => {
+    const base = callToolMock.getMockImplementation()!;
+    let n = 0;
+    callToolMock.mockImplementation(async (grant, name, args, options) => {
+      if (name !== "terminal.list") return base(grant, name, args, options);
+      n += 1;
+      if (n === 1) return JSON.stringify({ items: first, rev: 10 });
+      return JSON.stringify({ rev: 11, items: [changed, added], removed: ["a"] });
+    });
+    const view = render(<TerminalWorkspace grant={GRANT} visible />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^pty/ })).toBeInTheDocument());
+    expect(listCalls()[0][2]).toEqual({});
+
+    relist(view);
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    expect(listCalls()[1][2]).toEqual({ sinceRev: 10 });
+    const dialog = await sessionsDialog();
+    expect(within(dialog).getByText("c")).toBeInTheDocument();
+    expect(within(dialog).queryByText("a")).toBeNull();
+  });
+
+  it("refetches the full list when the server does not know the cached rev", async () => {
+    const base = callToolMock.getMockImplementation()!;
+    let n = 0;
+    callToolMock.mockImplementation(async (grant, name, args, options) => {
+      if (name !== "terminal.list") return base(grant, name, args, options);
+      n += 1;
+      if (n === 1) return JSON.stringify({ items: first, rev: 10 });
+      if (n === 2) return JSON.stringify({ stale: true, rev: "10" });
+      return JSON.stringify({ items: [changed, added], rev: 11 });
+    });
+    const view = render(<TerminalWorkspace grant={GRANT} visible />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^pty/ })).toBeInTheDocument());
+    relist(view);
+    await waitFor(() => expect(listCalls()).toHaveLength(3));
+    expect(listCalls()[2][2]).toEqual({});
+    const dialog = await sessionsDialog();
+    expect(within(dialog).getByText("c")).toBeInTheDocument();
+  });
+
+  it("renders the same list after a delta as after the equivalent full list", async () => {
+    async function pickerAfter(second: string): Promise<string> {
+      const base = callToolMock.getMockImplementation()!;
+      let n = 0;
+      callToolMock.mockImplementation(async (grant, name, args, options) => {
+        if (name !== "terminal.list") return base(grant, name, args, options);
+        n += 1;
+        if (n === 1) return JSON.stringify({ items: first, rev: 10 });
+        if (n === 2) return second;
+        return JSON.stringify([]);
+      });
+      const before = listCalls().length;
+      const view = render(<TerminalWorkspace grant={GRANT} visible />);
+      await waitFor(() => expect(screen.getByRole("tab", { name: /^pty/ })).toBeInTheDocument());
+      relist(view);
+      await waitFor(() => expect(listCalls().length).toBeGreaterThanOrEqual(before + 2));
+      const dialog = await sessionsDialog();
+      const html = dialog.querySelector(".picker")!.innerHTML;
+      view.unmount();
+      return html;
+    }
+    const full = await pickerAfter(JSON.stringify({ items: [changed, added], rev: 11 }));
+    const delta = await pickerAfter(JSON.stringify({ rev: 11, items: [changed, added], removed: ["a"] }));
+    expect(delta).toBe(full);
+  });
+});
