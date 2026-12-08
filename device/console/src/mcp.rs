@@ -206,7 +206,7 @@ pub(crate) fn aggregate_initialize_result(devices: &[DeviceRef], version: &str) 
 /// that admits the argument, rather than being dropped from the surface.
 pub(crate) fn add_device_argument(result: &mut Value, devices: &[DeviceRef]) {
     let description = format!(
-        "The device to act on: an id, or a name unique in this token's scope ({}).",
+        "The device: an id or a unique name in this token's scope ({}).",
         device_list(devices)
     );
     let Some(tools) = result
