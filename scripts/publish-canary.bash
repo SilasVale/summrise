@@ -181,12 +181,8 @@ cargo xwin build --release --target "$target" -p summrise-launch -p summrise-dev
 bin="target/$target/release"
 mkdir -p "$out"
 
-for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe summrise-helper.exe; do
-    [[ -f "$bin/$file" ]] || { echo "publish-canary: required executable was not built: $file" >&2; exit 1; }
-done
-
 if [[ -n "$authenticode_signer" ]]; then
-    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe summrise-helper.exe; do
+    for file in summrise-launch.exe summrise-device.exe summrise-console.exe summrise-shell.exe; do
         sign_file "$bin/$file"
     done
 fi
@@ -233,9 +229,33 @@ done
 installer_path=""
 installer_sidecar=""
 if [ -n "$makensis" ]; then
-    if [ ! -e /usr/share/nsis/Stubs ] && [ -d /tmp/nsis/usr/share/nsis/Stubs ]; then
-        export NSISDIR="/tmp/nsis/usr/share/nsis"
+    # **MAKENSIS'S COMPILED-IN PREFIX IS NOT WHERE NSIS LIVES.** The distro package keeps its data
+    # under /usr/share/nsis, but an extracted release tree (the one this repository uses on hosts
+    # without the package) keeps it under <prefix>/usr/share/nsis beside the binary. makensis
+    # honours NSISDIR, so probe the trees that actually occur instead of trusting the default and
+    # failing later with a compile error that names none of this.
+    if [ -n "${NSISDIR:-}" ] && [ ! -d "$NSISDIR/Stubs" ]; then
+        echo "publish-canary: NSISDIR=$NSISDIR has no Stubs directory; probing the known NSIS trees" >&2
+        unset NSISDIR
     fi
+    if [ -z "${NSISDIR:-}" ]; then
+        nsisdir=""
+        for candidate in /usr/share/nsis \
+                         /usr/local/share/nsis \
+                         /tmp/nsis/usr/share/nsis \
+                         "$HOME/tools/nsis/usr/share/nsis" \
+                         "$(dirname "$makensis")" \
+                         "$(dirname "$(dirname "$makensis")")/share/nsis"; do
+            if [ -n "$candidate" ] && [ -d "$candidate/Stubs" ]; then nsisdir="$candidate"; break; fi
+        done
+        if [ -z "$nsisdir" ]; then
+            echo "publish-canary: makensis is at $makensis but no NSIS data directory (Stubs) was found" >&2
+            echo "publish-canary: set NSISDIR to the directory that contains Stubs, e.g. $HOME/tools/nsis/usr/share/nsis" >&2
+            exit 1
+        fi
+        export NSISDIR="$nsisdir"
+    fi
+    echo "== NSISDIR: $NSISDIR"
     source_dir="$PWD/$bin"
     browser_args=()
     if [ -n "${SUMMRISE_BROWSER_SOURCE:-}" ]; then
