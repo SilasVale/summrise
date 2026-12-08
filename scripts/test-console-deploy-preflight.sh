@@ -125,17 +125,24 @@ PY
 }
 
 start_console() { # start_console <mode>
-    PORT="$(free_port)"
-    : >"$WORK/requests"
-    FAKE_MODE="$1" FAKE_LOG="$WORK/requests" python3 "$WORK/fake-console.py" "$PORT" &
-    SERVER=$!
-    for _ in $(seq 1 100); do
-        if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
-            return 0
-        fi
-        sleep 0.05
+    # The port from free_port can be taken between the close and the bind, and the bind can be
+    # slow under load: retry with a fresh port instead of failing the deploy test for it.
+    local attempt
+    for attempt in 1 2 3; do
+        PORT="$(free_port)"
+        : >"$WORK/requests"
+        FAKE_MODE="$1" FAKE_LOG="$WORK/requests" python3 "$WORK/fake-console.py" "$PORT" &
+        SERVER=$!
+        for _ in $(seq 1 200); do
+            if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+                return 0
+            fi
+            kill -0 "$SERVER" 2>/dev/null || break
+            sleep 0.05
+        done
+        stop_console
     done
-    fail "the fake console did not start on :$PORT"
+    fail "the fake console did not start after 3 attempts (last port :$PORT)"
 }
 
 stop_console() {
@@ -206,5 +213,236 @@ expect "the consequence is stated" "cannot begin"
 [[ "$(grep -c '^POST ' "$WORK/requests")" -eq 0 ]] ||
     fail "the preflight asked the door while the console was down: $(cat "$WORK/requests")"
 stop_console
+
+# ── 4. THE PAGE DIRECTORY IS STAGED IN LOCKSTEP WITH THE BINARY (G1-G4) ───────────────────────
+STAGE="$ROOT/scripts/stage-console-deploy.bash"
+PAGE_HELPER="$ROOT/scripts/stage-console-page-dir.py"
+PAGE_TEMPLATE="$ROOT/scripts/deploy-console-page.ps1.template"
+bash -n "$STAGE" || fail "bash -n scripts/stage-console-deploy.bash"
+python3 - "$PAGE_HELPER" <<'PY' || fail "scripts/stage-console-page-dir.py does not compile"
+import sys
+compile(open(sys.argv[1]).read(), sys.argv[1], "exec")
+PY
+[ -f "$PAGE_TEMPLATE" ] || fail "scripts/deploy-console-page.ps1.template is missing"
+
+PAGE_WORK="$WORK/page"
+mkdir -p "$PAGE_WORK/dist" "$PAGE_WORK/mirror" "$PAGE_WORK/mirror2" "$PAGE_WORK/mirror-bad"
+python3 - "$PAGE_WORK" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+index = (b'<!doctype html><meta name="console-version" content="__CONSOLE_VERSION__">'
+         b'<meta name="ops-stream" content="__OPS_STREAM__">PAGE-BODY')
+icon = b'\x89PNG\r\n\x1a\nICON-BODY'
+(root / 'dist' / 'index.html').write_bytes(index)
+(root / 'icon.png').write_bytes(icon)
+(root / 'summrise-console-2.0.99.exe').write_bytes(b'MZ fake console 2.0.99\x00' + index + b'\x00' + icon + b'\x00')
+(root / 'stale-console-2.0.99.exe').write_bytes(b'MZ fake console 2.0.99\x00OLD-PAGE\x00' + icon + b'\x00')
+PY
+EXE="$PAGE_WORK/summrise-console-2.0.99.exe"
+
+render_deploy() { # render_deploy <out> <version> <sha>
+    sed -e "s|__VERSION__|$2|g" -e "s|__SHA256__|$3|g" \
+        -e "s|__BASE_URL__|http://127.0.0.1:18100|g" \
+        -e "s|__CONSOLE_ORIGIN__|http://127.0.0.1:7736|g" \
+        "$ROOT/scripts/deploy-console.cmd.template" > "$1"
+}
+
+FAKE_SHA="$(sha256sum "$EXE" | cut -d' ' -f1)"
+render_deploy "$PAGE_WORK/no-page.cmd" 2.0.99 "$FAKE_SHA"
+cp "$PAGE_WORK/no-page.cmd" "$PAGE_WORK/page.cmd"
+
+PAGE_META="$(python3 "$PAGE_HELPER" --exe "$EXE" --page-dir "$PAGE_WORK/dist" --icon "$PAGE_WORK/icon.png" \
+    --out "$PAGE_WORK/mirror" --version 2.0.99 --cmd "$PAGE_WORK/page.cmd" \
+    --base-url http://127.0.0.1:18100 --console-origin http://127.0.0.1:7736 2>"$PAGE_WORK/helper.err")" ||
+    fail "the page staging helper refused a matching page and exe: $(cat "$PAGE_WORK/helper.err")"
+grep -q '^PAGE_ZIP=console-page-2.0.99.zip$' <<<"$PAGE_META" || fail "the helper did not report the page zip: $PAGE_META"
+grep -q '^PAGE_MANIFEST_SHA256=[0-9a-f]\{64\}$' <<<"$PAGE_META" || fail "the helper did not report a manifest hash: $PAGE_META"
+grep -q '^PAGE_PS1_SHA256=[0-9a-f]\{64\}$' <<<"$PAGE_META" || fail "the helper did not report a PowerShell hash: $PAGE_META"
+
+cat >"$PAGE_WORK/assert.py" <<'PY'
+import hashlib, json, pathlib, sys, zipfile
+
+work = pathlib.Path(sys.argv[1])
+exe = pathlib.Path(sys.argv[2])
+mirror = work / "mirror"
+
+
+def sha(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+manifest = json.loads((mirror / "deploy-console-2.0.99.manifest.json").read_text())
+assert manifest["exe"]["sha256"] == sha(exe), "the manifest does not carry the exe hash"
+assert manifest["page"]["files"]["index.html"] == sha(work / "dist" / "index.html")
+assert manifest["page"]["files"]["icon.png"] == sha(work / "icon.png")
+
+archive = zipfile.ZipFile(mirror / manifest["page"]["zip"])
+assert sorted(archive.namelist()) == ["icon.png", "index.html"], archive.namelist()
+assert archive.read("index.html") == (work / "dist" / "index.html").read_bytes()
+assert archive.read("icon.png") == (work / "icon.png").read_bytes()
+
+ps1 = (mirror / "deploy-console-page-2.0.99.ps1").read_text()
+for token in ("__VERSION__", "__MANIFEST_SHA256__", "__ZIP_SHA256__", "__EXE_SHA256__", "__CONSOLE_DATA__"):
+    assert token not in ps1, token
+assert "$Version = '2.0.99'" in ps1
+for guard in ("icacls", "Move-Item", "Save-Record", "AreAccessRulesProtected", "planned"):
+    assert guard in ps1, guard
+
+planned = json.loads((mirror / "planned-deploy-2.0.99.json").read_text())
+assert planned["planned"] is True and planned["exe_sha256"] == sha(exe)
+
+base = (work / "no-page.cmd").read_text()
+cmd = (work / "page.cmd").read_text()
+for marker in ("PAGE_PS1", "PLANNED DEPLOY RECORD", "PAGE DIRECTORY", ":pagefail"):
+    assert marker in cmd, marker
+for marker in ("PAGE_PS1", "PAGE DIRECTORY", "pagefail"):
+    assert marker not in base, marker
+assert cmd.index("PLANNED DEPLOY RECORD") < cmd.index("echo === STOP ===")
+assert cmd.index("echo === HEALTH ===") < cmd.index("echo === PAGE DIRECTORY ===")
+
+
+def subsequence(small, big):
+    it = iter(big)
+    return all(any(item == candidate for candidate in it) for item in small)
+
+
+assert subsequence(base.splitlines(), cmd.splitlines()), "the page steps changed the binary deploy"
+PY
+python3 "$PAGE_WORK/assert.py" "$PAGE_WORK" "$EXE" || fail "the staged page artifacts do not match the manifest"
+
+# Determinism: the same page and exe stage to the same bytes.
+python3 "$PAGE_HELPER" --exe "$EXE" --page-dir "$PAGE_WORK/dist" --icon "$PAGE_WORK/icon.png" \
+    --out "$PAGE_WORK/mirror2" --version 2.0.99 >/dev/null 2>&1 || fail "the second page staging failed"
+cmp "$PAGE_WORK/mirror/console-page-2.0.99.zip" "$PAGE_WORK/mirror2/console-page-2.0.99.zip" ||
+    fail "the page bundle is not deterministic"
+cmp "$PAGE_WORK/mirror/deploy-console-2.0.99.manifest.json" "$PAGE_WORK/mirror2/deploy-console-2.0.99.manifest.json" ||
+    fail "the page manifest is not deterministic"
+
+# G1 refuses a page that is not the one embedded in the binary.
+set +e
+python3 "$PAGE_HELPER" --exe "$PAGE_WORK/stale-console-2.0.99.exe" --page-dir "$PAGE_WORK/dist" \
+    --icon "$PAGE_WORK/icon.png" --out "$PAGE_WORK/mirror-bad" --version 2.0.99 \
+    >/dev/null 2>"$PAGE_WORK/mismatch.err"
+MISMATCH_STATUS=$?
+set -e
+[ "$MISMATCH_STATUS" -eq 2 ] || fail "a page from another build exited $MISMATCH_STATUS, not 2"
+grep -q "different builds" "$PAGE_WORK/mismatch.err" || fail "the lockstep mismatch was not named: $(cat "$PAGE_WORK/mismatch.err")"
+[ ! -f "$PAGE_WORK/mirror-bad/deploy-console-2.0.99.manifest.json" ] || fail "a mismatched page was staged anyway"
+
+# A page directory without index.html is refused by name.
+mkdir -p "$PAGE_WORK/empty-dist" "$PAGE_WORK/mirror-missing"
+set +e
+python3 "$PAGE_HELPER" --exe "$EXE" --page-dir "$PAGE_WORK/empty-dist" --icon "$PAGE_WORK/icon.png" \
+    --out "$PAGE_WORK/mirror-missing" --version 2.0.99 >/dev/null 2>"$PAGE_WORK/missing.err"
+MISSING_STATUS=$?
+set -e
+[ "$MISSING_STATUS" -eq 2 ] || fail "a page directory without index.html exited $MISSING_STATUS, not 2"
+grep -q "no index.html" "$PAGE_WORK/missing.err" || fail "the missing page was not named: $(cat "$PAGE_WORK/missing.err")"
+
+# An already-annotated deploy cmd is refused instead of being annotated twice.
+set +e
+python3 "$PAGE_HELPER" --exe "$EXE" --page-dir "$PAGE_WORK/dist" --icon "$PAGE_WORK/icon.png" \
+    --out "$PAGE_WORK/mirror" --version 2.0.99 --cmd "$PAGE_WORK/page.cmd" \
+    >/dev/null 2>"$PAGE_WORK/double.err"
+DOUBLE_STATUS=$?
+set -e
+[ "$DOUBLE_STATUS" -eq 2 ] || fail "annotating the deploy cmd twice exited $DOUBLE_STATUS, not 2"
+grep -q "already carries the page deploy steps" "$PAGE_WORK/double.err" ||
+    fail "the double annotation was not named: $(cat "$PAGE_WORK/double.err")"
+
+# ── 5. THE STAGE SCRIPT: THE NO-PAGE CMD IS BYTE-IDENTICAL, --page-dir IS WIRED ───────────────
+FAKE="$WORK/fake-repo"
+mkdir -p "$FAKE/scripts" "$FAKE/device/console/web/dist" "$FAKE/device/console/assets" "$FAKE/bin" \
+    "$WORK/mirror-a" "$WORK/mirror-b" "$WORK/mirror-c"
+cp "$ROOT/scripts/stage-console-deploy.bash" "$ROOT/scripts/build-web.sh" \
+    "$ROOT/scripts/real-device-check.ps1" "$ROOT/scripts/deploy-console.cmd.template" \
+    "$ROOT/scripts/stage-console-page-dir.py" "$ROOT/scripts/deploy-console-page.ps1.template" "$FAKE/scripts/"
+cp "$ROOT/device/console/web/dist/index.html" "$FAKE/device/console/web/dist/"
+cp "$ROOT/device/console/assets/icon.png" "$FAKE/device/console/assets/"
+cat >"$FAKE/bin/cargo" <<'SH'
+#!/usr/bin/env bash
+# A stand-in for `cargo xwin build`: it writes the console exe the stage script expects, with the
+# page embedded like include_str! does. FAKE_STALE_PAGE embeds a page from another build.
+target=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --target) target="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+[ -n "$target" ] || exit 1
+mkdir -p "device/target/$target/release"
+{
+    printf 'MZ fake console %s\n' "${SUMMRISE_BUILD_VERSION:-0.0.0}"
+    if [ "${FAKE_STALE_PAGE:-0}" = 1 ]; then printf 'OLD-PAGE'; else cat device/console/web/dist/index.html; fi
+    cat device/console/assets/icon.png
+} > "device/target/$target/release/summrise-console.exe"
+SH
+cat >"$FAKE/bin/cargo-xwin" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+cat >"$FAKE/bin/npm" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+cat >"$FAKE/bin/node" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$FAKE/bin/cargo" "$FAKE/bin/cargo-xwin" "$FAKE/bin/npm" "$FAKE/bin/node"
+printf 'device/target/\n' >"$FAKE/.gitignore"
+git -C "$FAKE" init -q
+git -C "$FAKE" add -A
+git -C "$FAKE" -c user.email=test@example.invalid -c user.name=test commit -qm "fake staging repo"
+
+run_stage() { # run_stage <mirror> [extra args...]
+    local mirror="$1"
+    shift
+    PATH="$FAKE/bin:$PATH" bash "$FAKE/scripts/stage-console-deploy.bash" 2.0.99 \
+        --mirror-dir "$mirror" --console-origin http://127.0.0.1:7736 \
+        --base-url http://127.0.0.1:18100 "$@"
+}
+
+run_stage "$WORK/mirror-a" >"$WORK/stage-a.out" 2>&1 || fail "the no-page staging failed: $(cat "$WORK/stage-a.out")"
+EXE_SHA="$(sha256sum "$FAKE/device/target/x86_64-pc-windows-msvc/release/summrise-console.exe" | cut -d' ' -f1)"
+render_deploy "$WORK/expected-no-page.cmd" 2.0.99 "$EXE_SHA"
+cmp "$WORK/expected-no-page.cmd" "$WORK/mirror-a/deploy-console-2.0.99.cmd" ||
+    fail "the no-page deploy cmd is not byte-identical to the template render"
+[ ! -e "$WORK/mirror-a/console-page-2.0.99.zip" ] || fail "the no-page staging published a page bundle"
+
+run_stage "$WORK/mirror-b" --page-dir device/console/web/dist >"$WORK/stage-b.out" 2>&1 ||
+    fail "the page-dir staging failed: $(cat "$WORK/stage-b.out")"
+for artifact in console-page-2.0.99.zip deploy-console-2.0.99.manifest.json \
+    deploy-console-page-2.0.99.ps1 planned-deploy-2.0.99.json; do
+    [ -f "$WORK/mirror-b/$artifact" ] || fail "the page-dir staging did not publish $artifact"
+done
+STOP_LINE="$(grep -n 'echo === STOP ===' "$WORK/mirror-b/deploy-console-2.0.99.cmd" | cut -d: -f1)"
+PLAN_LINE="$(grep -n 'PLANNED DEPLOY RECORD' "$WORK/mirror-b/deploy-console-2.0.99.cmd" | cut -d: -f1)"
+HEALTH_LINE="$(grep -n 'echo === HEALTH ===' "$WORK/mirror-b/deploy-console-2.0.99.cmd" | cut -d: -f1)"
+PAGE_LINE="$(grep -n 'echo === PAGE DIRECTORY ===' "$WORK/mirror-b/deploy-console-2.0.99.cmd" | cut -d: -f1)"
+[ -n "$STOP_LINE" ] && [ -n "$PLAN_LINE" ] && [ -n "$HEALTH_LINE" ] && [ -n "$PAGE_LINE" ] ||
+    fail "the page-dir deploy cmd is missing a page, planned-record or health step"
+[ "$PLAN_LINE" -lt "$STOP_LINE" ] || fail "the planned-deploy record is written after the restart"
+[ "$HEALTH_LINE" -lt "$PAGE_LINE" ] || fail "the page swap runs before the binary's health check"
+
+export FAKE_STALE_PAGE=1
+set +e
+run_stage "$WORK/mirror-c" --page-dir device/console/web/dist >"$WORK/stage-c.out" 2>&1
+STALE_STATUS=$?
+set -e
+unset FAKE_STALE_PAGE
+[ "$STALE_STATUS" -ne 0 ] || fail "a stale page was staged with the binary"
+grep -q "different builds" "$WORK/stage-c.out" || fail "the stale page was not named: $(cat "$WORK/stage-c.out")"
+[ ! -f "$WORK/mirror-c/deploy-console-2.0.99.cmd" ] || fail "a deploy cmd was published for a mismatched page"
+
+# A bad --page-dir is refused before the build, not after it.
+mkdir -p "$WORK/mirror-d"
+set +e
+run_stage "$WORK/mirror-d" --page-dir "$WORK/no-such-page" >"$WORK/stage-d.out" 2>&1
+BAD_DIR_STATUS=$?
+set -e
+[ "$BAD_DIR_STATUS" -eq 2 ] || fail "a missing --page-dir exited $BAD_DIR_STATUS, not 2"
+grep -q "not a directory" "$WORK/stage-d.out" || fail "the missing page dir was not named: $(cat "$WORK/stage-d.out")"
 
 echo "CONSOLE_DEPLOY_PREFLIGHT_TEST_OK"
