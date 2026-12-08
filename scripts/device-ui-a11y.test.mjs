@@ -8,6 +8,49 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// A LISTED PAGE TARGET IS NOT YET A USABLE BROWSER. The port file is written before the HTTP
+// endpoint accepts connections, and on a loaded runner the endpoint can refuse or reset them for
+// tens of seconds. F05's `DevTools list fetch failed` was exactly that after 30 s, and nothing in
+// the report could tell it apart from a broken browser. The endpoint's own readiness answer is
+// /json/version: ask that first and only then the target list, and record every failed attempt so
+// the timeout carries a stable CDP_TARGET_UNAVAILABLE signature plus its last exact reason.
+function describeFetchError(error) {
+  const cause = error?.cause?.code || error?.cause?.errors?.[0]?.code;
+  return `${error?.name || 'Error'}: ${error?.message || String(error)}${cause ? ` (${cause})` : ''}`;
+}
+
+async function waitForPageTarget({
+  port, deadlineMs = 30000, fetchImpl = fetch, now = Date.now, sleep = delay,
+  requestTimeoutMs = 5000, abort = () => null,
+}) {
+  const started = now();
+  let attempts = 0;
+  let lastError = null;
+  while (now() - started < deadlineMs) {
+    attempts += 1;
+    try {
+      const version = await fetchImpl(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(requestTimeoutMs) });
+      if (!version.ok) throw new Error(`/json/version answered HTTP ${version.status}`);
+      await version.json();
+      const listed = await (await fetchImpl(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(requestTimeoutMs) })).json();
+      const targets = Array.isArray(listed) ? listed : [];
+      const target = targets.find(item => item.type === 'page' && item.webSocketDebuggerUrl);
+      if (target) return { target, attempts, elapsedMs: now() - started };
+      lastError = `no page target with a websocket url (${targets.length} targets listed)`;
+    } catch (error) {
+      lastError = describeFetchError(error);
+    }
+    const stopped = abort();
+    if (stopped) { lastError = stopped; break; }
+    await sleep(Math.min(250 * attempts, 1000));
+  }
+  const elapsedMs = now() - started;
+  const error = new Error(`CDP_TARGET_UNAVAILABLE attempts=${attempts} elapsed_ms=${elapsedMs} port=${port} last=${lastError}`);
+  error.code = 'CDP_TARGET_UNAVAILABLE';
+  error.diagnostics = { port, attempts, elapsedMs, lastError };
+  throw error;
+}
+
 // Actual Chromium and a data URL exercise serialized capture, without a server or product fixture.
 // The owned output root is supplied by the caller; temporary profiles are retained for inspection.
 async function captureInChrome(markup, { loopback = false, expression = `(${audit.captureDeviceUiSnapshot.toString()})()` } = {}) {
@@ -16,7 +59,12 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
   assert.ok(chrome, 'Chromium is required for serialized DOM capture regression');
   const profile = mkdtempSync(join(process.env.DEVICE_UI_A11Y_TEST_OUT || tmpdir(), 'a11y-capture-'));
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;color:#000;background:#fff;font:13px sans-serif} .secondary,footer{font-size:12px} .secondary *{font-size:inherit}</style></head><body>${markup}</body></html>`;
-  const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-zygote', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+  // stderr is kept (a bounded tail) rather than discarded: a CDP timeout with no browser log is
+  // what made F05 unattributable. The pipe is drained on every chunk so Chrome never blocks on it.
+  const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-zygote', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderrTail = '';
+  browser.stderr.setEncoding('utf8');
+  browser.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000); });
   const exited = new Promise(resolve => browser.once('exit', resolve));
   let socket, server;
   try {
@@ -35,23 +83,18 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
     const port = Number(readFileSync(portFile, 'utf8').split('\n')[0]);
     // THE PORT FILE IS WRITTEN BEFORE THE HTTP ENDPOINT ACCEPTS, AND THE FIRST LIST CAN COME BACK
     // WITHOUT A PAGE TARGET OR FAIL MID-FETCH ON A LOADED RUNNER. Both are the browser still
-    // coming up, not a broken browser. Retry with bounded backoff up to a deadline, then fail
-    // with one diagnostic instead of leaking a bare `fetch failed` into the test report.
-    const deadline = Date.now() + 30000;
-    let targets = [], listError = null;
-    for (let attempt = 0; Date.now() < deadline; attempt++) {
-      try {
-        const listed = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })).json();
-        targets = Array.isArray(listed) ? listed : [];
-        if (targets.some(t => t.type === 'page')) { listError = null; break; }
-        listError = 'list contained no page target';
-      } catch {
-        listError = 'DevTools list fetch failed';
-      }
-      await delay(Math.min(250 * (attempt + 1), 1000));
+    // coming up, not a broken browser: waitForPageTarget keeps the bounded retry, witnesses
+    // /json/version before trusting the list, and names the exact reason on failure. A browser
+    // that exited stops the wait instead of burning the whole budget.
+    let target;
+    try {
+      ({ target } = await waitForPageTarget({
+        port,
+        abort: () => browser.exitCode === null ? null : `Chromium exited with code ${browser.exitCode}`,
+      }));
+    } catch (error) {
+      assert.fail(`${error.message} chrome_exit=${browser.exitCode ?? 'running'} stderr_tail=${JSON.stringify(stderrTail.slice(-2000))}`);
     }
-    const target = targets.find(t => t.type === 'page');
-    assert.ok(target, `Chromium must expose its owned page target (${listError || 'DevTools list deadline exceeded'})`);
     // Attaching is the other loaded-runner flake: a socket can open late or error once before the
     // DevTools endpoint settles. Bound the attempts, back off, and keep the final error specific.
     for (let attempt = 0; !socket; attempt++) {
@@ -108,6 +151,13 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
   } finally {
     socket?.close(); browser.kill();
     await Promise.race([exited, delay(3000, undefined, { ref: false })]);
+    // A browser that ignored SIGTERM would outlive the run and poison the next case: escalate
+    // once, still bounded, and only after the graceful attempt had its full window.
+    if (browser.exitCode === null) {
+      browser.kill('SIGKILL');
+      await Promise.race([exited, delay(1000, undefined, { ref: false })]);
+    }
+    browser.stderr.destroy();
     if (server) {
       server.closeAllConnections();
       await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -700,4 +750,60 @@ test('hidden, transparent and closed-menu content stays out of hit-area evidence
   assert.ok(result.snap.hitAreas.every(area => area.hitTested && area.hittable),
     'the two painted controls are both reachable after measurement');
   t.diagnostic(JSON.stringify({ total: result.total, painted: result.painted, measured: result.snap.hitAreas.length }));
+});
+
+test('the CDP target witness retries a late endpoint and accepts only a usable page target', async () => {
+  let lists = 0;
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url === '/json/version') { response.end('{"Browser":"Chromium"}'); return; }
+    lists += 1;
+    // The endpoint answers before the page is usable: an empty list first, then a page with no
+    // transport, and only then the page target the capture can attach to.
+    if (lists === 1) response.end('[]');
+    else if (lists === 2) response.end(JSON.stringify([{ type: 'page' }]));
+    else response.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/1' }]));
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  try {
+    const result = await waitForPageTarget({ port: server.address().port, deadlineMs: 5000, sleep: () => delay(5) });
+    assert.equal(result.attempts, 3, 'two unusable answers were retried, not accepted');
+    assert.equal(result.target.webSocketDebuggerUrl, 'ws://127.0.0.1/devtools/page/1');
+    assert.ok(result.elapsedMs < 5000);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('the CDP target witness fails with a named bounded reason instead of a bare timeout', async () => {
+  // A fake clock keeps the assertion about the bounded retry independent of host load: each
+  // failed attempt advances time by its backoff, so the deadline is exhausted deterministically.
+  let clock = 0;
+  const error = await waitForPageTarget({
+    port: 43210,
+    deadlineMs: 600,
+    requestTimeoutMs: 100,
+    now: () => clock,
+    sleep: async ms => { clock += ms; },
+    fetchImpl: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); },
+  }).then(() => null, failure => failure);
+  assert.equal(error.code, 'CDP_TARGET_UNAVAILABLE');
+  assert.match(error.message, /^CDP_TARGET_UNAVAILABLE attempts=\d+ elapsed_ms=\d+ port=43210 last=TypeError: fetch failed \(ECONNREFUSED\)$/);
+  assert.equal(error.diagnostics.attempts, 2, 'the witness retried once before the deadline');
+  assert.equal(error.diagnostics.elapsedMs, 750, 'elapsed time is the observed retry budget');
+});
+
+test('the CDP target witness stops at once when the browser is gone', async () => {
+  let clock = 0;
+  const error = await waitForPageTarget({
+    port: 43210,
+    deadlineMs: 30000,
+    now: () => clock,
+    sleep: async ms => { clock += ms; },
+    fetchImpl: async () => { throw new TypeError('fetch failed'); },
+    abort: () => 'Chromium exited with code 1',
+  }).then(() => null, failure => failure);
+  assert.match(error.message, /last=Chromium exited with code 1$/);
+  assert.equal(error.diagnostics.elapsedMs, 0, 'a dead browser does not burn the 30 s budget');
 });
