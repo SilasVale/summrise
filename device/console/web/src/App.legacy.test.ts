@@ -32,6 +32,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "dae93214e88f508da74fc169830bcbc4c14922e8714b6f6b172c1b6b58ccbefb",
     why: "R37 workspace admin: the Access page mounts WorkspaceAdmin - 834d6069",
   },
+  {
+    sha: "fe4a38a4488d13a910687f836e38d0f4eb0bc9204e926d711c018090f664527d",
+    why: "R36 a11y S3 (#198) rebased over R37 workspace admin (#202): named breadcrumb navigation + WorkspaceAdmin on Access - cc210cc6",
+  },
 ];
 
 describe("flag-off legacy page", () => {
