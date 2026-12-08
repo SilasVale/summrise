@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 
+use crate::assertion::{self, DeviceScope, MintRequest};
 use crate::audit::{self, Absence, Audit, Caller};
 use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
@@ -56,7 +57,8 @@ use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri, ServiceUriError, UriScheme,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
+    ServiceUriError, UriScheme,
 };
 
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
@@ -163,6 +165,9 @@ struct Inner {
     /// `SUMMRISE_P3_PRINCIPALS=1`. Off keeps today's single-admin session: the new routes answer
     /// 404 and no join can mint a lesser session. The members field stays an ignored additive row.
     p3_principals: bool,
+    /// `SUMMRISE_C1_ASSERTIONS=1`: the console mints portable principal assertions on
+    /// [`assertion::MINT_PATH`]. Off registers no route at all, so the surface is exactly today's.
+    c1_assertions: bool,
     channels: ChannelRegistry,
     audit: Audit,
     denials: Denials,
@@ -268,6 +273,8 @@ impl Console {
         let joins = JoinCodes::load(&config.data)?;
         let p3_principals =
             std::env::var_os("SUMMRISE_P3_PRINCIPALS").is_some_and(|value| value == "1");
+        let c1_assertions =
+            std::env::var_os("SUMMRISE_C1_ASSERTIONS").is_some_and(|value| value == "1");
         // One clock for the console and the channel registry: the audit's lines, timestamped here,
         // are what the fleet subtracts, so the registry must not read the wall clock itself.
         let now: Now = Arc::new(now);
@@ -297,6 +304,7 @@ impl Console {
                 codes: Mutex::new(codes),
                 joins: Mutex::new(joins),
                 p3_principals,
+                c1_assertions,
                 channels: ChannelRegistry::recording(audit.clone(), now.clone()),
                 audit,
                 denials: Denials::new(&config.data),
@@ -403,7 +411,7 @@ impl Console {
             .iter()
             .all(|route| ops::is_ops_path(route.path)));
         let page = self.inner.page.clone();
-        let control: Router = Router::new()
+        let mut control: Router<AppState> = Router::new()
             .route("/health", get(health))
             .route("/auth", post(authenticate))
             // The one `/next` route that survives: `--login-link` prints a URL whose `code`
@@ -532,9 +540,15 @@ impl Console {
             .route("/ops/replay", get(ops::replay::handle))
             .route("/ops/frames/pack", get(ops::frames_pack::handle))
             .route("/ops/health", get(ops::health::handle))
-            .route("/ops/takeover", post(ops::takeover::handle))
-            .fallback(not_found)
-            .with_state(self.inner.clone());
+            .route("/ops/takeover", post(ops::takeover::handle));
+        // C1-2: the mint is mounted only under its flag - flag off is today's router, not a
+        // registered route that answers 404. The path is the module's constant because the
+        // route-document guard scans this file for literals and a gated route must not be
+        // documented as an always-on row (C1-7 owns that row).
+        if self.inner.c1_assertions {
+            control = control.route(assertion::MINT_PATH, post(mint_assertion));
+        }
+        let control: Router = control.fallback(not_found).with_state(self.inner.clone());
         control
             .merge(summrise_console_page::router(page))
             // The page holds no credential and cannot authenticate anyone. The operator gate belongs
@@ -1601,6 +1615,151 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             }
         }
     }
+}
+
+/// The verified caller of the C1 mint: a live session, or a permanent API token.
+///
+/// Dual-read, one credential. A session - the cookie or a bearer session token - is the principal
+/// it names. An `srm_` bearer is its token record: its tool list is the assertion's `services`
+/// ceiling, its role claim the role, and its device scope the most the assertion may address. The
+/// two are never combined; one request presents one authority.
+pub(crate) struct MintCaller {
+    caller: assertion::Caller,
+}
+
+#[axum::async_trait]
+impl axum::extract::FromRequestParts<AppState> for MintCaller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(token) = crate::mcp::bearer_value(&parts.headers) {
+            if token.starts_with(crate::tokens::TOKEN_PREFIX) {
+                // The same one decision the MCP doors make about a token bearer: unknown,
+                // expired, stale-epoch and member tokens are all refused here too.
+                let record = match live_token(state, token) {
+                    Ok(record) => record,
+                    Err(TokenRefusal::Unauthenticated(detail)) => {
+                        return Err(state
+                            .refuse_as(None, ApiError::unauthorized(), detail)
+                            .await)
+                    }
+                    Err(_) => {
+                        return Err(state
+                            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
+                            .await)
+                    }
+                };
+                let services = match assertion::services_from_tools(&record.tools) {
+                    Ok(services) => services,
+                    Err(refusal) => {
+                        return Err(state
+                            .deny(None, ApiError::bad_request(refusal.code()))
+                            .await)
+                    }
+                };
+                let device_scope = match &record.device_ids {
+                    Some(ids) => DeviceScope::Devices(ids.clone()),
+                    None => DeviceScope::Device(record.device_id.clone()),
+                };
+                return Ok(MintCaller {
+                    caller: assertion::Caller {
+                        principal: Principal {
+                            workspace: state.workspace_id(),
+                            // A token row stores no principal id: it is a workspace-level
+                            // capability, so it carries the owner id the edge identities use.
+                            principal: PrincipalId::OWNER,
+                            // A row from before roles carried no claim and kept today's power;
+                            // the assertion gives it the narrowest role that may call a service,
+                            // never an admin the record did not say.
+                            role: record.role.unwrap_or(Role::Operator),
+                        },
+                        services: Some(services),
+                        allow_destructive: record.allow_destructive,
+                        device_scope: Some(device_scope),
+                        credential_expires_at_ms: record.expires_at_ms,
+                    },
+                });
+            }
+        }
+        if let Some(session) = state.session_from(&parts.headers) {
+            return Ok(MintCaller {
+                caller: assertion::Caller {
+                    principal: Principal {
+                        workspace: session.workspace,
+                        role: session.role,
+                        principal: session.principal,
+                    },
+                    services: None,
+                    allow_destructive: false,
+                    device_scope: None,
+                    credential_expires_at_ms: Some(session.expires_at_ms),
+                },
+            });
+        }
+        let route = parts
+            .extensions
+            .get::<MatchedPath>()
+            .map(|matched| matched.as_str().to_owned());
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(address)| address.ip());
+        Err(state
+            .refuse_attributed(
+                &parts.headers,
+                route.as_deref().unwrap_or("unknown"),
+                peer,
+                None,
+                ApiError::unauthorized(),
+                "unauthorized",
+            )
+            .await)
+    }
+}
+
+/// `POST /principal/assertion`: one root-signed assertion for the verified caller.
+///
+/// Mounted only under `SUMMRISE_C1_ASSERTIONS`. The response is the envelope; the client keeps its
+/// holder key and builds the proofs. One `auth` audit row names the via and the role label - never
+/// the principal id, the holder key or the assertion, which is not persisted anywhere.
+async fn mint_assertion(
+    State(app): State<AppState>,
+    MintCaller { caller }: MintCaller,
+    Json(request): Json<MintRequest>,
+) -> Result<Json<AssertionEnvelope>, ApiError> {
+    let workspace = app.workspace();
+    let minted = match assertion::mint(&app.grant_key, &caller, &request, &workspace, (app.now)()) {
+        Ok(minted) => minted,
+        Err(refusal) => {
+            let error = if refusal.is_forbidden() {
+                ApiError::forbidden(refusal.code())
+            } else {
+                ApiError::bad_request(refusal.code())
+            };
+            return Err(app.deny(None, error).await);
+        }
+    };
+    let _ = app
+        .audit
+        .append(&audit::Entry {
+            ts_ms: (app.now)(),
+            kind: "auth",
+            device_id: None,
+            status: StatusCode::OK.as_u16(),
+            detail: Some("assertion"),
+            tool: None,
+            token_id: None,
+            caller: None,
+            trace: None,
+            txn: None,
+            machine_seq: None,
+            actor: Some(caller.principal.role.as_str()),
+        })
+        .await;
+    Ok(Json(minted.envelope))
 }
 
 /// A refusal the console renders as `{"error": "<code>"}`, plus an optional sentence a page can
