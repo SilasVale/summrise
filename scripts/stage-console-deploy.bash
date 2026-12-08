@@ -7,7 +7,7 @@
 #   scripts/stage-console-deploy.bash 2.0.31 --console-origin http://127.0.0.1:7736 \
 #       --installer-base https://console.saisi.online/installers/releases \
 #       --installer-sha256 119382e869476451846e3c05ee6e2ccf7c2d66209df4ada7e662ca1563f4fb5f
-#   scripts/stage-console-deploy.bash 2.0.48 --page-dir device/console/web/dist \
+#   scripts/stage-console-deploy.bash 2.0.49 --page-dir device/console/web/dist \
 #       --console-origin http://127.0.0.1:7736
 #
 # --console-origin (or SUMMRISE_CONSOLE_ORIGIN) must match the existing Console's --bind/--port.

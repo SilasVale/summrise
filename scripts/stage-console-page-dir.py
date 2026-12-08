@@ -19,7 +19,7 @@ G4 record:     a planned-deploy marker is written on the mirror, and the host-si
 Usage (normally called by scripts/stage-console-deploy.bash):
 
     scripts/stage-console-page-dir.py --exe <staged.exe> --page-dir device/console/web/dist \
-        --out /tmp/canary-mirror --version 2.0.48 --cmd /tmp/canary-mirror/deploy-console-2.0.48.cmd \
+        --out /tmp/canary-mirror --version 2.0.49 --cmd /tmp/canary-mirror/deploy-console-2.0.49.cmd \
         --base-url http://100.85.163.159:18100 --console-origin http://127.0.0.1:7736
 
 It prints KEY=value lines for the caller and a human summary on stderr. Exit 2 is a refusal: a
