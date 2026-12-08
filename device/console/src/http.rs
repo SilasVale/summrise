@@ -331,6 +331,60 @@ impl Console {
         })
     }
 
+    /// Resolve one service question in this console's own workspace, for a verified allow-list.
+    ///
+    /// A library seam for the P4 router role: no route is mounted and no `/mcp/all` answer changes.
+    /// The workspace, its epoch and the caller's epoch come from verified console state, never from
+    /// the request, so a caller cannot name another workspace or replay a revoked credential.
+    pub fn resolve_service(
+        &self,
+        request: &summrise_protocol::ResolveRequest,
+        allowed: &[String],
+        credential_epoch: u64,
+    ) -> Result<summrise_protocol::ResolveReply, crate::router::ResolveRefusal> {
+        if request.wrong_door() {
+            return Err(crate::router::ResolveRefusal::WrongDoor);
+        }
+        let (workspace, workspace_epoch) = {
+            let workspace = lock(&self.inner.workspace);
+            (workspace.id, workspace.grant_epoch)
+        };
+        let devices: Vec<crate::router::ResolveDevice> = lock(&self.inner.devices)
+            .list_for(&workspace)
+            .into_iter()
+            .map(|device| crate::router::ResolveDevice {
+                id: device.id,
+                name: device.name,
+            })
+            .collect();
+        // A token may only reach machines that are both in this workspace and on its allow-list.
+        let allowed: Vec<String> = allowed
+            .iter()
+            .filter(|id| devices.iter().any(|device| &device.id == *id))
+            .cloned()
+            .collect();
+        let name = match request {
+            summrise_protocol::ResolveRequest::V1(request) => request.service.name.as_str(),
+            summrise_protocol::ResolveRequest::Legacy(Value::String(value)) => value.as_str(),
+            summrise_protocol::ResolveRequest::Legacy(_) => "",
+        };
+        // A legacy bare value may be an arbitrary device label, not a ServiceName (ADR §1).
+        // Only a valid service spelling consults the directory; the id/name paths stay verbatim.
+        let holders = summrise_protocol::ServiceName::parse(name)
+            .map(|name| self.inner.channels.route_service(&workspace, &name))
+            .unwrap_or_default();
+        crate::router::resolve(
+            request,
+            &crate::router::ResolveScope {
+                workspace_epoch,
+                credential_epoch,
+                allowed: &allowed,
+                devices: &devices,
+            },
+            &holders,
+        )
+    }
+
     /// Build the router. It carries no socket and no runtime: the caller decides where it listens.
     ///
     /// Two roles, one router. The control routes below hold the keys; the page role was built at
