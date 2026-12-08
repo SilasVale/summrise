@@ -28,6 +28,13 @@
 //! the peer believed it could be reached when it registered. A stale or
 //! hostile candidate costs a failed handshake, never a connection to the
 //! wrong machine.
+//!
+//! **The address book carries addresses and nothing else.** A registration
+//! publishes where a peer can be reached; service names and workspace facts
+//! are the console directory's, and are never published here. A candidate is
+//! a transport kind and an address, not a capability, and `peer_id` names a
+//! key, not an owner: no field in a registration could say what a peer offers
+//! or whose it is.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1099,6 +1106,47 @@ mod tests {
             .expect("the parsed registration still verifies");
     }
 
+    /// **THE ADDRESS BOOK CARRIES ADDRESSES AND NOTHING ELSE.** A registration is a peer id, its
+    /// candidates and their stamps. A service name or a workspace fact belongs to the console
+    /// directory; if one ever appeared here the rendezvous would be a second directory, and every
+    /// broker would learn what a peer offers and whose it is.
+    #[test]
+    fn the_registration_shape_carries_no_service_or_workspace_fact() {
+        let registration = registration_with_candidates();
+        let signed = String::from_utf8(registration.signed_message())
+            .expect("the signed message is the ASCII the format builds");
+
+        let value = serde_json::to_value(&registration).expect("a registration is JSON");
+        let mut keys = value
+            .as_object()
+            .expect("a registration is a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["candidates", "issued_at_ms", "peer_id", "sig", "ttl_ms"],
+            "the registration's wire shape is exactly the address facts"
+        );
+
+        // The type says the same thing: a sixth fact would not compile here.
+        let Registration {
+            peer_id: _,
+            candidates: _,
+            issued_at_ms: _,
+            ttl_ms: _,
+            sig: _,
+        } = registration.clone();
+
+        for absent in ["mcp://", "panel://", "workspace", "service"] {
+            assert!(
+                !signed.contains(absent),
+                "the signed message must not carry {absent:?}: {signed:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_connect_request_signed_message_is_exactly_the_documented_bytes() {
         let request = ConnectRequest {
@@ -1221,7 +1269,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_then_lookup_round_trips_the_candidates_in_order() {
+    async fn a_lookup_answers_addresses_by_peer_id() {
         let broker = spawn_broker().await;
         let identity = Identity::generate();
         let candidates = vec![
@@ -1240,6 +1288,48 @@ mod tests {
             .expect("the registration is fresh");
 
         assert_eq!(answer, candidates);
+
+        // The wire answer is the candidates and their stamp: no name, no owner, no service.
+        let (status, body) = request(
+            &broker,
+            "GET",
+            &format!("/lookup/{}?now_ms=1000", identity.public_hex()),
+            None,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("the broker answers a lookup");
+        assert_eq!(status, 200);
+        let answer: serde_json::Value =
+            serde_json::from_slice(&body).expect("the lookup answer is JSON");
+        let answer = answer
+            .as_object()
+            .expect("the lookup answer is a JSON object");
+        let mut keys = answer.keys().map(String::as_str).collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["candidates", "issued_at_ms"],
+            "the lookup answer is addresses and their stamp only"
+        );
+        for absent in ["peer_id", "owner", "name", "names", "services", "workspace"] {
+            assert!(
+                !answer.contains_key(absent),
+                "the lookup answer must not carry {absent:?}"
+            );
+        }
+        let mut candidate_keys = answer["candidates"][0]
+            .as_object()
+            .expect("a candidate is a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        candidate_keys.sort_unstable();
+        assert_eq!(
+            candidate_keys,
+            ["addr", "kind", "seen_at_ms"],
+            "a candidate is an address fact only"
+        );
     }
 
     /// **THE BROKER'S CLOCK IS THE ONE THAT AGES A REGISTRATION.** This test used to assert the
