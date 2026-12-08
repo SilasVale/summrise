@@ -38,6 +38,31 @@ The console has four global destinations and a workspace for the selected machin
 from Overview, Device and the account menu. The account menu holds the console version, the console
 URL, the docs link, Tokens and sign out.
 
+Behind the page, the console owns one local workspace - the tenancy unit that owns its devices,
+tokens and sessions. `workspace.json` persists its id and name, a principal count, explicit device
+grants and an optional policy. The policy is `Open` (the single-owner default: a same-workspace
+member may call every service) or `Strict` (the multi-principal default: a call needs an explicit
+grant); the profile in force is an admin's explicit choice when set, else one principal is Open and
+more than one is Strict, and a cross-workspace target is refused under both. The aggregate MCP door
+checks the profile after resolving the target and refuses `-32001` with a `workspace_policy_denied`
+audit row; the admin-only policy and grant setters write `workspace.policy` and `workspace.grant`
+rows (#192).
+
+A device announces the services it offers on its channel: its status frame carries an optional,
+versioned registration of at most 64 validated names. The console keeps them in an in-memory
+directory keyed by workspace and device id, bounded to 64 names per device and 4096 in total, and
+drops a row once the channel is no longer online - a registration is the device's whole claim, so a
+reconnect that offers less keeps nothing old (#185, #189). A service name resolves the aggregate MCP
+`device` argument inside one workspace only: exact device id first, then a unique device name, then
+a unique service; several machines offering the name are refused as ambiguous rather than guessed,
+and the token's allow-list narrows the matches first (#190). The fleet list and the page's device
+picker draw the same names under each machine (#191).
+
+The page is its own role. `summrise-console-page` serves the committed `dist/index.html` and icon by
+default; `SUMMRISE_CONSOLE_PAGE_DIR` points it at a runtime directory instead, stamped with the same
+version and ops mode. A UI change deploys without rebuilding or restarting the console, and an
+unreadable configured directory is an error at request time, never a silent fallback (#178).
+
 ## The MCP interface
 
 The console carries one MCP endpoint per device (`/mcp/<device-id>`) and one aggregate endpoint
@@ -48,19 +73,19 @@ forwarding the console shapes the interface:
 
 - The aggregate route injects the `device` argument into every tool schema and marks it optional
   only when the token reaches exactly one registered machine; an omitted value defaults to that
-  machine, and zero or several refuse with `-32602` naming the candidates.
+  machine, and zero or several refuse with `-32602` naming the candidates (#173).
 - `tools/list` on either route may be trimmed with `params.capability` / `params.capabilities`
   (a tool's group is its name before the first dot). The console answers the filter before the
-  grant allow-list, and an unknown group is a `-32602` naming the advertised groups.
+  grant allow-list, and an unknown group is a `-32602` naming the advertised groups (#182).
 - The aggregate list advertises a stable flattened alias beside each dotted tool name
   (`runs_exec` beside `runs.exec`). A call naming the alias is rewritten only when the credential
   does not permit the name exactly and exactly one permitted tool flattens to it; the device
-  accepts the alias too, and the audit keeps the real name.
+  accepts the alias too, and the audit keeps the real name (#177).
 - A client's bare `runs.exec` (no `session`, no `txn`) rides a one-shot session-bound transaction
   the console opens and ends under the caller's grant; the answer carries `txn`, `session` and
-  `auto: true`.
+  `auto: true` (#176).
 - A `txn_ended` refusal carries `next` (`error.data.next`, or `structuredContent.next` for a
-  tool-level error) naming `txn.begin` as the next call.
+  tool-level error) naming `txn.begin` as the next call (#175).
 
 ## Repository layout
 
