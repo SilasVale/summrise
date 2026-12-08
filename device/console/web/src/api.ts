@@ -760,7 +760,18 @@ export const api = {
   // The console's own identity and age. `uptime_s` is the one moment that lets the Machine tab date
   // its missing machine facts by when this process started (the facts live in this process's
   // memory), rather than claiming a device never sent them.
-  health: () => call<{ version: string; devices: number; uptime_s?: number }>("/health"),
+  //
+  // `features` is what the page may rely on, as versioned capability numbers: a page reads the
+  // capability it knows and ignores the rest, and absence means the console predates it, so the
+  // page takes its older path. `service_uri: 1` = the aggregate `device` argument accepts
+  // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3).
+  health: () =>
+    call<{
+      version: string;
+      devices: number;
+      uptime_s?: number;
+      features?: { service_uri?: number };
+    }>("/health"),
   // The static registry, with each tool's destructive flag. The console reads it for the grant
   // form: the fleet scope has no selected machine, so this is the only catalogue it can count.
   tools: () => call<ToolInfo[]>("/tools"),

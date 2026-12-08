@@ -71,7 +71,10 @@ export function DevicePicker({
       return;
     }
     setRefusal(null);
-    onChoose(service);
+    // The v1 namespace spelling: a service is named `mcp://<name>` (ADR `arch-a3-namespace-design.md`
+    // N3). The page parses it back for display; a console that does not advertise the capability is
+    // handed the bare name instead, decided where the selection is used.
+    onChoose(`mcp://${service}`);
   };
 
   const fleet = fleetRead ?? { state: "ready" as const };

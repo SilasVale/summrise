@@ -14,6 +14,14 @@ import {
 import { copyText } from "./copy";
 import { lastHeardMs, shortId } from "./format";
 import { retrySentence } from "./logic";
+import {
+  doorRefusal,
+  isServiceUri,
+  parseServiceUri,
+  serviceNameOf,
+  serviceUriSentence,
+  type ServiceUriError
+} from "./service-uri";
 import { recordVitals, type VitalsSample } from "./vitals";
 import { AUDIT_WINDOW, AuditTable, type AuditScope } from "./AuditTable";
 import { type AuditRange, type RangeFacts } from "./auditTime";
@@ -503,6 +511,12 @@ export function App() {
   const [grantStale, setGrantStale] = useState(false);
   const [consoleVersion, setConsoleVersion] = useState<string | null>(null);
   /**
+   * Whether this console advertises the service-URI capability (`/health`'s
+   * `features.service_uri`). Until it answers, the page takes the older path: a service
+   * selection is handed up as the bare name, which every console has always accepted.
+   */
+  const [serviceUriCapability, setServiceUriCapability] = useState(false);
+  /**
    * **A TAB FROM BEFORE THE DEPLOY IS TOLD SO (the hundred-and-ninety-ninth list).** Measured: three console-originated refusals in one
    * audit window (`monitor.add`, `memory.list`, `monitor.status`), all from a page whose build had already been fixed. The page's own
    * stamped version against `/health`'s answer is enough — no second read, no new poll.
@@ -534,22 +548,49 @@ export function App() {
   const [accessNote, setAccessNote] = useState<string | null>(null);
   const phone = useMediaQuery("(max-width: 639px)");
   /**
-   * The selection is a device argument: a machine id, or a service name the picker offered.
+   * The selection as the page reads it: a machine id or bare service name, or a v1 namespace
+   * address (`mcp://<service>`), read by the shared parser.
+   *
+   * A `://` value is an address attempt, never a bare name (ADR `arch-a3-namespace-design.md`
+   * D9): an unknown scheme, a reserved part or the wrong door is a refusal the page states, and
+   * the authority is not looked up as a machine. A value without the marker is the legacy
+   * argument, byte for byte (D11).
+   */
+  const selectionRead = selected === null ? null : parseServiceUri(selected);
+  const selectionUri = selectionRead !== null && isServiceUri(selectionRead) ? selectionRead : null;
+  const selectionError: ServiceUriError | null =
+    selectionRead === null
+      ? null
+      : isServiceUri(selectionRead)
+        ? doorRefusal(selectionRead, "device")
+        : selectionRead;
+  const selectionRefused = selectionError !== null;
+  /** The service name (or bare argument) the selection resolves; null when the page refuses it. */
+  const selectionName =
+    selectionRead === null ? selected : selectionUri !== null && !selectionRefused ? selectionUri.name : null;
+  /**
+   * The selection is a device argument: a machine id, a service name, or their v1 address.
    *
    * A service name resolves only when ONE machine in the fleet offers it. Two holders are the
    * console's `AmbiguousService` refusal, so the page keeps no chosen machine rather than guessing
    * one; the picker states the refusal and the Activity notice names it. A name no machine offers
-   * falls through to the stale-selection fallback below.
+   * falls through to the stale-selection fallback below. An address's authority is a service,
+   * never a machine id, even when it is spelled like one (ADR D4).
    */
-  const chosenById = devices.find((device) => device.id === selected) ?? null;
+  const chosenById =
+    selectionRead === null && selectionName !== null
+      ? devices.find((device) => device.id === selectionName) ?? null
+      : null;
   const serviceHolders =
-    selected === null ? [] : devices.filter((device) => device.services?.includes(selected));
+    selectionName === null
+      ? []
+      : devices.filter((device) => device.services?.includes(selectionName));
   const chosen = chosenById ?? (serviceHolders.length === 1 ? serviceHolders[0] : null);
   // The grant keys on this id, not on `chosen`: /fleet answers with new objects each poll, and the
   // grant must keep its identity across them (only a machine change or Reconnect renews it).
   const chosenId = chosen?.id ?? null;
   const selectionAmbiguous =
-    selected !== null && chosenById === null && serviceHolders.length > 1;
+    selectionName !== null && chosenById === null && serviceHolders.length > 1;
   /**
    * A selected id the fleet answered without is not a machine: it is a stale bookmark, or one the
    * fleet row's Remove ended. Home and Device already fall back (the fleet page, the picker) by
@@ -562,25 +603,31 @@ export function App() {
    * service name is not gone while a machine still registers it (ambiguity is its own state).
    */
   const selectedGone =
-    selected !== null &&
+    selectionName !== null &&
+    !selectionRefused &&
     fleetRead.state === "ready" &&
     chosenById === null &&
     serviceHolders.length === 0;
   // The selection Activity may act on: a machine id, never a service name (a service resolves to
   // its one holder, and an ambiguous name is no selection). A gone id is no selection either.
   const activeDevice =
-    selectedGone || selectionAmbiguous ? null : chosenId ?? selected;
+    selectedGone || selectionAmbiguous || selectionRefused
+      ? null
+      : chosenId ?? (selectionRead === null ? selected : null);
   // Selection and authority reach every workspace in the same render. Fleet polls keep the
   // same grant object; only a machine change or an explicit Reconnect renews its identity.
   // A service selection reaches `/mcp` as its one holder's id: the operator route resolves machine
   // ids only, so the page resolves the service itself rather than sending a name the route would
   // answer as an unknown device. An ambiguous name has no grant at all.
+  // A URI is not a device id: without a resolved holder there is no grant, where a bare argument
+  // keeps its old fallback (the id itself, which the grant's own guard then checks).
+  const grantDevice = chosenId ?? (selectionRead === null ? selected : null);
   const grant = useMemo<Grant | null>(
     () =>
-      selected === null || selectionAmbiguous
+      selected === null || selectionAmbiguous || selectionRefused || grantDevice === null
         ? null
-        : { deviceId: chosenId ?? selected, envelope: null },
-    [selected, chosenId, selectionAmbiguous, grantGeneration]
+        : { deviceId: grantDevice, envelope: null },
+    [selected, grantDevice, selectionAmbiguous, selectionRefused, grantGeneration]
   );
   // The scope defaults to the chosen machine and follows it while it stays implicit; the timeline
   // shows the same device the table is applying, so neither view can silently disagree. No machine
@@ -1010,6 +1057,7 @@ export function App() {
       const health = await api.health();
       if (owner !== activitySession.current) return;
       setConsoleVersion(health.version);
+      setServiceUriCapability(health.features?.service_uri === 1);
       if (typeof health.uptime_s === "number" && Number.isFinite(health.uptime_s)) {
         setConsoleStartedAt(Date.now() - health.uptime_s * 1000);
       }
@@ -1099,10 +1147,16 @@ export function App() {
     window.history.replaceState(null, "", SIGN_IN_HASH);
   };
 
-  /** Pick a machine (or All machines) and remember the choice, staying on the current destination. */
+  /**
+   * Pick a machine (or All machines) and remember the choice, staying on the current destination.
+   *
+   * A service address is remembered as the address only when this console advertises the
+   * capability; an older console is handed the bare name it has always accepted (ADR N3).
+   */
   const choose = (id: string | null) => {
-    setSelected(id);
-    storeSelectedDevice(id);
+    const next = id !== null && !serviceUriCapability ? (serviceNameOf(id) ?? id) : id;
+    setSelected(next);
+    storeSelectedDevice(next);
   };
 
   const go = (next: Page) => {
@@ -1662,7 +1716,7 @@ export function App() {
         </div>
       )}
 
-      {failures.length > 0 && (
+      {(failures.length > 0 || selectionError !== null) && (
         // **BELOW THE TOPBAR, IN THE SHELL'S OWN ROW (audit-44 F3).** The stack used to float at
         // the window's top and covered the machine switcher exactly when the console was reporting
         // a failure. It now occupies the `alerts` grid row between the header and the page, so the
@@ -1673,6 +1727,17 @@ export function App() {
         // the technical cause in the title (audit-38 F2). A repeat of the same action replaces its
         // entry instead of stacking another banner.
         <div className="alert-stack">
+          {selectionError !== null && (
+            // A `://` selection the page refuses: an unknown scheme, a malformed address, or a
+            // scheme at the wrong door. It is stated once and bounded, and its only action is to
+            // clear the selection - the address is never looked up as a machine (ADR D9/D7).
+            <div className="alert-banner" role="alert">
+              <span>{serviceUriSentence(selectionError, "device")}</span>
+              <button type="button" onClick={() => choose(null)}>
+                Clear the selection
+              </button>
+            </div>
+          )}
           {failures.map((failure) => (
             <div className="alert-banner" role="alert" key={failure.key}>
               <span title={failure.detail}>{failure.sentence}</span>

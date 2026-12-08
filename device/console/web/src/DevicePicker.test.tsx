@@ -122,9 +122,10 @@ describe("DevicePicker", () => {
     ).toBeInTheDocument();
   });
 
-  it("chooses a service by name, so the device argument is the service", () => {
+  it("chooses a service as its mcp:// address, not a device id it resolved itself", () => {
     // The console routes an aggregate `device` argument that names a service to its one holder;
-    // the picker therefore hands the NAME up, not a device id it resolved itself.
+    // the picker therefore hands the service up, spelled as the v1 namespace address (ADR
+    // `arch-a3-namespace-design.md` N3), not a device id it resolved itself.
     const onChoose = vi.fn();
     render(
       <DevicePicker
@@ -134,7 +135,7 @@ describe("DevicePicker", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Choose service files on Alpha" }));
-    expect(onChoose).toHaveBeenCalledWith("files");
+    expect(onChoose).toHaveBeenCalledWith("mcp://files");
   });
 
   it("says nothing for a machine with no services", () => {
