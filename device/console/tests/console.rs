@@ -6,7 +6,7 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
@@ -17758,4 +17758,444 @@ async fn a_router_resolve_refuses_a_stale_epoch_and_dual_reads_a_bare_name() {
         .resolve_service(&legacy, std::slice::from_ref(&a), 0)
         .expect("a bare id without an epoch is the legacy dual-read");
     assert_eq!(reply.device.as_deref(), Some(a.as_str()));
+}
+
+// --------------------------------------------------------------------------------------------
+// P4-3: the aggregate door consumes the router behind SUMMRISE_P4_ROUTER.
+// --------------------------------------------------------------------------------------------
+
+/// `SUMMRISE_P4_ROUTER` is process-wide and read per request, so every test in this section holds
+/// this lock for its whole fixture lifetime and clears the flag on drop. The routed door answers
+/// what the inline arm answered (except the one deliberate `OutOfScope` row), so a test that meets
+/// the flag set still sees today's behavior.
+static ROUTER_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct RouterEnv {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl RouterEnv {
+    /// Flip the flag between requests: the door reads it per call, never at load.
+    fn set(&self, on: bool) {
+        if on {
+            std::env::set_var("SUMMRISE_P4_ROUTER", "1");
+        } else {
+            std::env::remove_var("SUMMRISE_P4_ROUTER");
+        }
+    }
+}
+
+impl Drop for RouterEnv {
+    fn drop(&mut self) {
+        std::env::remove_var("SUMMRISE_P4_ROUTER");
+    }
+}
+
+fn router_env() -> RouterEnv {
+    let lock = ROUTER_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::env::remove_var("SUMMRISE_P4_ROUTER");
+    RouterEnv { _lock: lock }
+}
+
+/// One request's answer and the audit rows it wrote. `ts_ms` is the only field that differs
+/// between two runs of the same request, so it is dropped before comparing.
+async fn answered(fixture: &Fixture, request: Request<Body>) -> ((StatusCode, Value), Vec<Value>) {
+    let before = audit_lines(fixture).len();
+    let (status, body) = send(fixture.app(), request).await;
+    let rows = audit_lines(fixture)[before..]
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            row.as_object_mut().expect("an audit row").remove("ts_ms");
+            row
+        })
+        .collect();
+    ((status, body), rows)
+}
+
+/// **THE FLAG OFF IS TODAY'S DOOR.** Every URI answer the inline arm can give is captured with the
+/// flag off, then the same request is replayed with the flag on: the body and the audit row must
+/// match exactly. The one deliberate difference (§3: `OutOfScope` keeps the unknown wire answer but
+/// its row names the scope) belongs to the routing test below.
+#[tokio::test]
+async fn the_flag_off_door_is_byte_identical_to_today() {
+    let env = router_env();
+    let fixture = Fixture::new("router-door-flag-off");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xf1)).await;
+    let (b, _tb, mut db) = connected_device(&fixture, &server, &signing_key(0xf2)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    register_services(&mut db, &["files"]).await;
+    wait_for_services(&fixture, &session, &b, Some(&["files"])).await;
+    // Sorted ids: the inline arm lists candidates in token order, the router in id order, so a
+    // sorted token makes the two orders the same and the comparison is about the answer.
+    let mut ids = vec![a.clone(), b.clone()];
+    ids.sort();
+    let (_, token) = aggregate_token_for(&fixture, &session, &ids, &["files.read"]).await;
+    // The token's scope is the ambiguity; this one reaches only A, so the profile decides it.
+    let (_, single) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+    // Strict with no grant: the one resolved device is refused by the workspace profile.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let request = |label: &str, id: u64| match label {
+        "ambiguous" => aggregate_call(&token, id, "mcp://files"),
+        "unknown" => aggregate_call(&token, id, "mcp://terminal"),
+        "panel" => aggregate_call(&token, id, &format!("panel://{a}")),
+        "malformed" => aggregate_call(&token, id, "mcp://"),
+        "id-is-not-a-service" => aggregate_call(&token, id, &format!("mcp://{a}")),
+        "policy-denied" => aggregate_call(&single, id, "mcp://files"),
+        other => panic!("unknown case {other}"),
+    };
+    let labels = [
+        "ambiguous",
+        "unknown",
+        "panel",
+        "malformed",
+        "id-is-not-a-service",
+        "policy-denied",
+    ];
+
+    env.set(false);
+    let mut off = Vec::new();
+    for (index, label) in labels.iter().enumerate() {
+        off.push((
+            *label,
+            answered(&fixture, request(label, 40 + index as u64)).await,
+        ));
+    }
+
+    env.set(true);
+    for (label, expected) in off {
+        let index = labels
+            .iter()
+            .position(|candidate| candidate == &label)
+            .expect("a known label");
+        let actual = answered(&fixture, request(label, 40 + index as u64)).await;
+        assert_eq!(
+            expected, actual,
+            "{label}: the flag must not change this answer or its row"
+        );
+    }
+}
+
+/// **A URI ARGUMENT IS THE V1 REQUEST THE DOOR BUILDS.** With the flag on, a parsed `mcp://`
+/// argument drives `route()` exactly once: the holder is forwarded to, a holder outside the token
+/// keeps the unknown wire answer but names the scope in the operator's row, and caller-supplied
+/// JSON is never read as the resolve target.
+#[tokio::test]
+async fn a_resolve_request_v1_drives_the_aggregate_door() {
+    let env = router_env();
+    env.set(true);
+    let fixture = Fixture::new("router-door-routes");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xf3)).await;
+    let (b, _tb, mut db) = connected_device(&fixture, &server, &signing_key(0xf4)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    register_services(&mut db, &["terminal"]).await;
+    wait_for_services(&fixture, &session, &b, Some(&["terminal"])).await;
+    let (_, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+
+    // One holder in scope: routed to it, and the argument is stripped before forwarding.
+    let http = send(fixture.app(), aggregate_call(&token, 51, "mcp://files"));
+    let device_side = async {
+        let frame = next_json(&mut da).await;
+        assert!(
+            frame["mcp"]["params"]["arguments"].get("device").is_none(),
+            "the device never sees the argument: {frame}"
+        );
+        answer(
+            &mut da,
+            &frame,
+            json!({"content": [{"type": "text", "text": "ok"}]}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // B holds `terminal` but the token does not reach it. The inline arm would say unknown; the
+    // router knows the holder exists in this workspace, so only the operator's row differs.
+    let (status, body) = send(fixture.app(), aggregate_call(&token, 52, "mcp://terminal")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!(-32602));
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unknown device")),
+        "{body}"
+    );
+    assert!(
+        !body.to_string().contains(&b),
+        "an out-of-scope holder is never named on the wire: {body}"
+    );
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("denied")
+            && line["device_id"] == json!("mcp://terminal")
+            && line["detail"] == json!("device_not_permitted")),
+        "the operator's row names the scope: {audit:?}"
+    );
+
+    // The request is built at the door: a caller-supplied `service` member is forwarded to the
+    // device as an ordinary argument, never read as the resolve target.
+    let http = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 53, "method": "tools/call",
+                "params": {
+                    "name": "files.read",
+                    "arguments": {
+                        "device": "mcp://files",
+                        "service": {"v": 1, "scheme": "mcp", "name": "terminal"}
+                    }
+                }
+            }),
+        ),
+    );
+    let device_side = async {
+        let frame = next_json(&mut da).await;
+        assert_eq!(
+            frame["mcp"]["params"]["arguments"]["service"]["name"],
+            json!("terminal"),
+            "the caller's member is data, not a route: {frame}"
+        );
+        answer(
+            &mut da,
+            &frame,
+            json!({"content": [{"type": "text", "text": "ok"}]}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// **A ROUTER REFUSAL IS ONE CONSOLE ROW AND NO DEVICE CALL.** The ambiguous service is decided
+/// before any forward: the audit gains exactly one denial, and neither device receives a frame.
+#[tokio::test]
+async fn a_router_refusal_writes_one_console_row_and_no_device_row() {
+    let env = router_env();
+    env.set(true);
+    let fixture = Fixture::new("router-door-refusal-rows");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xf5)).await;
+    let (b, _tb, mut db) = connected_device(&fixture, &server, &signing_key(0xf6)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    register_services(&mut db, &["files"]).await;
+    wait_for_services(&fixture, &session, &b, Some(&["files"])).await;
+    let (_, token) =
+        aggregate_token_for(&fixture, &session, &[a.clone(), b.clone()], &["files.read"]).await;
+
+    let before = audit_lines(&fixture).len();
+    let (status, body) = send(fixture.app(), aggregate_call(&token, 61, "mcp://files")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!(-32001));
+
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "exactly one console row: {rows:?}");
+    assert_eq!(rows[0]["kind"], json!("denied"));
+    assert_eq!(rows[0]["detail"], json!("device_not_permitted"));
+    assert_eq!(rows[0]["device_id"], json!("mcp://files"));
+
+    for (label, socket) in [("a", &mut da), ("b", &mut db)] {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), next_json(socket))
+                .await
+                .is_err(),
+            "the refusal reaches no device ({label})"
+        );
+    }
+
+    // The workspace profile refuses the one device the allow-list left: still one row, no call.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, single) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+    let before = audit_lines(&fixture).len();
+    let (status, body) = send(fixture.app(), aggregate_call(&single, 62, "mcp://files")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!(-32001));
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "exactly one console row: {rows:?}");
+    assert_eq!(rows[0]["detail"], json!("workspace_policy_denied"));
+    assert_eq!(rows[0]["device_id"], json!(a));
+    for (label, socket) in [("a", &mut da), ("b", &mut db)] {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), next_json(socket))
+                .await
+                .is_err(),
+            "the policy refusal reaches no device ({label})"
+        );
+    }
+}
+
+/// **ONE POLICY PASS, ONE CALL RECORD.** The router already asked the profile; the door's routed
+/// arm forwards without asking again. The door-level evidence is one audit row and one device
+/// frame; route's own single `permits` call is pinned by `router.rs`'s unit test.
+#[tokio::test]
+async fn a_resolved_call_reaches_the_device_with_one_policy_pass_and_one_call_record() {
+    let env = router_env();
+    env.set(true);
+    let fixture = Fixture::new("router-door-resolved");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xf7)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+
+    let before = audit_lines(&fixture).len();
+    let http = send(fixture.app(), aggregate_call(&token, 71, "mcp://files"));
+    let device_side = async {
+        let frame = next_json(&mut da).await;
+        answer(
+            &mut da,
+            &frame,
+            json!({"content": [{"type": "text", "text": "ok"}]}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "one call record: {rows:?}");
+    assert_eq!(rows[0]["kind"], json!("mcp"));
+    assert_eq!(rows[0]["device_id"], json!(a));
+    assert_eq!(rows[0]["token_id"], json!(token_id));
+
+    // Only transaction bookkeeping may follow; a second `tools/call` would be a second call.
+    let second_call = tokio::time::timeout(Duration::from_millis(250), async {
+        loop {
+            let frame = next_json_raw(&mut da).await;
+            if frame_tool(&frame) == Some("tools/call") {
+                return frame;
+            }
+        }
+    })
+    .await;
+    assert!(
+        second_call.is_err(),
+        "the call was forwarded once, not twice"
+    );
+}
+
+/// **THE STANDARD DOOR STAYS ID-ONLY.** `/mcp/:id` serves the machine id in the path; a service
+/// name held by that same machine is not an id, so the directory is never consulted for it.
+#[tokio::test]
+async fn a_standard_mcp_door_never_reads_the_directory() {
+    let env = router_env();
+    env.set(true);
+    let fixture = Fixture::new("router-door-standard");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xf8)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    let (status, created) = fixture
+        .create_token(&session, &a, "standard", &["files.read"], false)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let token = created["token"].as_str().expect("the token").to_owned();
+
+    // The id door serves the machine id in the path.
+    let (status, body) = send(fixture.app(), post_token(&a, &token, ping_request())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The service name that machine holds is still not an id: no directory read on this door.
+    let (status, body) = send(fixture.app(), post_token("files", &token, ping_request())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], json!("unknown_device"));
+}
+
+/// **THE ROUTER IS A `tools/call` COMPONENT.** `/fleet` (the picker's data) and the aggregate
+/// `initialize` answer are the same with the flag off and on.
+#[tokio::test]
+async fn the_fleet_and_picker_answers_are_unchanged() {
+    let env = router_env();
+    let fixture = Fixture::new("router-door-fleet");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xf9)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    let (_, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+    let initialize = || {
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"}
+                }
+            }),
+        )
+    };
+    let read = || async {
+        let (status, fleet) = send(fixture.app(), get("/fleet", Some(&session))).await;
+        assert_eq!(status, StatusCode::OK, "{fleet}");
+        let (status, answer) = send(fixture.app(), initialize()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        (fleet, answer)
+    };
+
+    env.set(false);
+    let off = read().await;
+    env.set(true);
+    let on = read().await;
+    assert_eq!(off, on, "the flag changes neither the fleet nor the picker");
+    assert!(
+        on.1["result"]["serverInfo"]["name"].is_string(),
+        "the aggregate still initializes: {}",
+        on.1
+    );
 }
