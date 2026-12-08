@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, MatchedPath, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -40,7 +40,7 @@ use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
 };
 use crate::connections;
-use crate::denials::Denials;
+use crate::denials::{CredentialFacts, Denials};
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
 use crate::hex;
@@ -1143,21 +1143,61 @@ impl Inner {
         error: ApiError,
         detail: &'static str,
     ) -> ApiError {
+        self.record_denial(device_id, error, detail, None).await
+    }
+
+    /// [`Self::refuse_as`] with the denial log's attribution filled in: the route, the peer, and
+    /// a one-way fingerprint of the presented credential.
+    ///
+    /// The header is read again here, on the failure path only, exactly as
+    /// [`crate::mcp::bearer_problem`] already does. The presented value is hashed and dropped:
+    /// only eight hex characters of the digest and a length class reach the line.
+    async fn refuse_attributed(
+        &self,
+        headers: &HeaderMap,
+        route: &str,
+        peer: Option<IpAddr>,
+        device_id: Option<&str>,
+        error: ApiError,
+        detail: &'static str,
+    ) -> ApiError {
+        let presented = crate::mcp::bearer_value(headers);
+        let facts = CredentialFacts {
+            credential_fp: presented.map(|value| crate::tokens::hash_token(value)[..8].to_owned()),
+            credential_len: presented.map(|value| crate::denials::length_class(value.len())),
+            route: route.to_owned(),
+            source: peer.map(|address| address.to_string()),
+        };
+        self.record_denial(device_id, error, detail, Some(&facts))
+            .await
+    }
+
+    /// The one writer both refusal helpers share.
+    async fn record_denial(
+        &self,
+        device_id: Option<&str>,
+        error: ApiError,
+        detail: &'static str,
+        credential: Option<&CredentialFacts>,
+    ) -> ApiError {
         self.denials
-            .append(&audit::Entry {
-                ts_ms: (self.now)(),
-                kind: "denied",
-                device_id,
-                status: error.status.as_u16(),
-                detail: Some(detail),
-                tool: None,
-                token_id: None,
-                caller: None,
-                trace: None,
-                txn: None,
-                machine_seq: None,
-                actor: None,
-            })
+            .append_attributed(
+                &audit::Entry {
+                    ts_ms: (self.now)(),
+                    kind: "denied",
+                    device_id,
+                    status: error.status.as_u16(),
+                    detail: Some(detail),
+                    tool: None,
+                    token_id: None,
+                    caller: None,
+                    trace: None,
+                    txn: None,
+                    machine_seq: None,
+                    actor: None,
+                },
+                credential,
+            )
             .await;
         error
     }
@@ -1446,7 +1486,22 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             .map(|ConnectInfo(address)| address.ip());
         match state.operator_from(&parts.headers, peer) {
             Some(_) => Ok(OperatorSession),
-            None => Err(state.refuse(None, ApiError::unauthorized()).await),
+            None => {
+                let route = parts
+                    .extensions
+                    .get::<MatchedPath>()
+                    .map(|matched| matched.as_str().to_owned());
+                Err(state
+                    .refuse_attributed(
+                        &parts.headers,
+                        route.as_deref().unwrap_or("unknown"),
+                        peer,
+                        None,
+                        ApiError::unauthorized(),
+                        "unauthorized",
+                    )
+                    .await)
+            }
         }
     }
 }
@@ -1816,7 +1871,10 @@ async fn ops_capability_gate(
                     "missing heartbeat bearer",
                 )
             };
-            return app.refuse_as(None, error, detail).await.into_response();
+            return app
+                .refuse_attributed(&parts.headers, "/ops/heartbeat", peer, None, error, detail)
+                .await
+                .into_response();
         };
         ops::Viewer {
             id: operator.label(),
@@ -1835,8 +1893,20 @@ async fn ops_capability_gate(
         // An unauthenticated caller must never be able to rotate the operator's audit history:
         // the refusal goes to the rate-limited, capped denial log, never to `audit.jsonl`
         // (F-D; `audit.rs` and `denials.rs` state the same boundary).
-        app.refuse_as(None, ApiError::unauthorized(), "unauthorized")
-            .await;
+        // The matched route, not `path`: that string is the caller's and unbounded.
+        let route = parts
+            .extensions
+            .get::<MatchedPath>()
+            .map(|matched| matched.as_str().to_owned());
+        app.refuse_attributed(
+            &parts.headers,
+            route.as_deref().unwrap_or("unknown"),
+            peer,
+            None,
+            ApiError::unauthorized(),
+            "unauthorized",
+        )
+        .await;
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized" })),
@@ -5094,7 +5164,12 @@ fn invalid_bearer(door: &str, reason: &str) -> ApiError {
 /// detail the refusal names. A wrong, foreign or revoked credential is not distinguished on the
 /// wire; a live token of the other kind is, because the caller already proved that credential and
 /// needs to know the door it opens.
-async fn refuse_token(app: &AppState, refusal: TokenRefusal) -> Response {
+async fn refuse_token(
+    app: &AppState,
+    refusal: TokenRefusal,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> Response {
     let (detail, error) = match refusal {
         TokenRefusal::Unauthenticated(detail) => {
             let reason = match detail {
@@ -5132,7 +5207,9 @@ async fn refuse_token(app: &AppState, refusal: TokenRefusal) -> Response {
             ),
         ),
     };
-    app.refuse_as(None, error, detail).await.into_response()
+    app.refuse_attributed(headers, "/mcp/all", peer, None, error, detail)
+        .await
+        .into_response()
 }
 
 /// The scope one token request is answered with, and the record that authenticated it.
@@ -5871,6 +5948,10 @@ async fn standard_mcp(
 ) -> Response {
     let audit_id = audit_device_id(&device_id);
     let (parts, body) = request.into_parts();
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
     let headers = parts.headers;
 
     if !crate::mcp::content_type_is_json(&headers) {
@@ -5892,7 +5973,18 @@ async fn standard_mcp(
     let Some(bearer) = crate::mcp::bearer_from_headers(&headers) else {
         let problem = crate::mcp::bearer_problem(&headers);
         let error = bearer_unauthorized(&door, problem, "the device token (srm_…)");
-        return app.refuse(audit_id.as_deref(), error).await.into_response();
+        let detail = error.code;
+        return app
+            .refuse_attributed(
+                &headers,
+                "/mcp/:id",
+                peer,
+                audit_id.as_deref(),
+                error,
+                detail,
+            )
+            .await
+            .into_response();
     };
     // Two bearer types, one grant from here on: a presented envelope is verified exactly as before,
     // and a token mints an envelope with the token's scope. A token failure is a
@@ -5905,7 +5997,18 @@ async fn standard_mcp(
     let (bearer_auth, token_id) = match bearer {
         crate::mcp::BearerKind::Grant(grant) => {
             if let Err(error) = verify_presented(&app, &device_id, &grant) {
-                return app.refuse(audit_id.as_deref(), error).await.into_response();
+                let detail = error.code;
+                return app
+                    .refuse_attributed(
+                        &headers,
+                        "/mcp/:id",
+                        peer,
+                        audit_id.as_deref(),
+                        error,
+                        detail,
+                    )
+                    .await
+                    .into_response();
             }
             (BearerAuth::Grant(grant), None)
         }
@@ -5930,13 +6033,23 @@ async fn standard_mcp(
                         ),
                     };
                     return app
-                        .refuse_as(audit_id.as_deref(), invalid_bearer(&door, &reason), detail)
+                        .refuse_attributed(
+                            &headers,
+                            "/mcp/:id",
+                            peer,
+                            audit_id.as_deref(),
+                            invalid_bearer(&door, &reason),
+                            detail,
+                        )
                         .await
                         .into_response();
                 }
                 Err(_) => {
                     return app
-                        .refuse_as(
+                        .refuse_attributed(
+                            &headers,
+                            "/mcp/:id",
+                            peer,
                             audit_id.as_deref(),
                             invalid_bearer(
                                 &door,
@@ -6010,7 +6123,10 @@ async fn standard_mcp(
                     // `live_token` already succeeded, so this arm is unreachable in the current
                     // split; it still names the door rather than falling back to a bare 401.
                     return app
-                        .refuse_as(
+                        .refuse_attributed(
+                            &headers,
+                            "/mcp/:id",
+                            peer,
                             audit_id.as_deref(),
                             invalid_bearer(
                                 &door,
@@ -6043,8 +6159,17 @@ async fn standard_mcp(
             crate::mcp::grant_from_headers_for(&devices, &headers, &app.principal().workspace).err()
         };
         if let Some(McpWorkspaceDenied::WorkspaceDenied(code)) = grant_denied {
+            let error = ApiError::forbidden(code);
+            let detail = error.code;
             return app
-                .refuse(audit_id.as_deref(), ApiError::forbidden(code))
+                .refuse_attributed(
+                    &headers,
+                    "/mcp/:id",
+                    peer,
+                    audit_id.as_deref(),
+                    error,
+                    detail,
+                )
                 .await
                 .into_response();
         }
@@ -6384,6 +6509,10 @@ fn fleet_devices(app: &AppState) -> Vec<DeviceRef> {
 /// per-device grant. The device never sees the token.
 async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Request) -> Response {
     let (parts, body) = request.into_parts();
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
     let headers = parts.headers;
 
     if !crate::mcp::content_type_is_json(&headers) {
@@ -6404,13 +6533,20 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
     let Some(bearer) = crate::mcp::bearer_from_headers(&headers) else {
         let problem = crate::mcp::bearer_problem(&headers);
         let error = bearer_unauthorized("/mcp/all", problem, "a fleet token (srm_…)");
-        return app.refuse(None, error).await.into_response();
+        let detail = error.code;
+        return app
+            .refuse_attributed(&headers, "/mcp/all", peer, None, error, detail)
+            .await
+            .into_response();
     };
     let token = match bearer {
         crate::mcp::BearerKind::Token(token) => token,
         crate::mcp::BearerKind::Grant(_) => {
             return app
-                .refuse_as(
+                .refuse_attributed(
+                    &headers,
+                    "/mcp/all",
+                    peer,
                     None,
                     invalid_bearer(
                         "/mcp/all",
@@ -6424,10 +6560,16 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
     };
     let record = match live_token(&app, &token) {
         Ok(record) => record,
-        Err(refusal) => return refuse_token(&app, refusal).await,
+        Err(refusal) => return refuse_token(&app, refusal, &headers, peer).await,
     };
     let Some(allowed) = record.device_ids.clone() else {
-        return refuse_token(&app, TokenRefusal::WrongDoor(token_door(&record))).await;
+        return refuse_token(
+            &app,
+            TokenRefusal::WrongDoor(token_door(&record)),
+            &headers,
+            peer,
+        )
+        .await;
     };
 
     // The token is authenticated, so this buffer can only be filled by a caller who proved one.
@@ -6511,7 +6653,7 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
             }
             let granted = match mint_aggregate_scope_from(&app, &device_id, &record) {
                 Ok(granted) => granted,
-                Err(refusal) => return refuse_token(&app, refusal).await,
+                Err(refusal) => return refuse_token(&app, refusal, &headers, peer).await,
             };
             let auth = RequestAuth::Token(&granted.scope);
             match proxy_reply(
@@ -6640,7 +6782,7 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                     }
                     let granted = match mint_aggregate_scope_from(&app, device_id, &record) {
                         Ok(granted) => granted,
-                        Err(refusal) => return refuse_token(&app, refusal).await,
+                        Err(refusal) => return refuse_token(&app, refusal, &headers, peer).await,
                     };
                     let auth = RequestAuth::Token(&granted.scope);
                     forward(
@@ -10992,6 +11134,153 @@ mod ops_http_tests {
             "the denial log keeps at most one window's lines: {denials:?}"
         );
         assert!(denials.iter().all(|line| line["kind"] == json!("denied")));
+    }
+
+    /// One MCP request, with the peer address axum's connect-info service would insert.
+    fn mcp_request(
+        uri: &str,
+        authorization: Option<&str>,
+        peer: Option<SocketAddr>,
+    ) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("accept", "application/json");
+        if let Some(value) = authorization {
+            builder = builder.header("authorization", value);
+        }
+        let mut request = builder
+            .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+            .expect("the request builds");
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
+        request
+    }
+
+    /// The peer address a test request comes from.
+    fn peer() -> SocketAddr {
+        SocketAddr::from(([203, 0, 113, 7], 40_000))
+    }
+
+    /// **A REFUSED BEARER IS ATTRIBUTABLE AND NEVER STORED.**
+    ///
+    /// The denial row carries a truncated hash of the presented value, its length class, the
+    /// route and the peer, so an operator can match a stale client against the token store. It
+    /// carries neither the value nor a prefix of it: the hash is one-way and the length is a
+    /// class, so the line cannot be replayed as the credential.
+    #[tokio::test]
+    async fn a_refused_bearer_is_fingerprinted_without_storing_it() {
+        let console = real_console();
+        let presented = format!("srm_{}", "11".repeat(32));
+        let response = console
+            .router()
+            .oneshot(mcp_request(
+                "/mcp/all",
+                Some(&format!("Bearer {presented}")),
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let denials = record_lines(&console, "denials");
+        let line = denials.last().expect("the refusal is a denial line");
+        assert_eq!(line["kind"], json!("denied"));
+        assert_eq!(line["status"], json!(401));
+        assert_eq!(line["detail"], json!("unknown_api_token"));
+        let expected = &crate::tokens::hash_token(&presented)[..8];
+        assert_eq!(line["credential_fp"], json!(expected));
+        assert_eq!(line["credential_len"], json!("64-127"));
+        assert_eq!(line["route"], json!("/mcp/all"));
+        assert_eq!(line["source"], json!("203.0.113.7"));
+        let text = line.to_string();
+        assert!(
+            !text.contains(&presented),
+            "the token is never stored: {line}"
+        );
+        assert!(
+            !text.contains(&presented[4..12]),
+            "not even a token prefix beyond the public `srm_` convention: {line}"
+        );
+        assert!(
+            line["detail"].as_str().expect("a detail").len() <= 200,
+            "the detail stays bounded: {line}"
+        );
+    }
+
+    /// The per-device door names its own route template, not the caller's path segment.
+    #[tokio::test]
+    async fn a_refused_bearer_on_a_device_door_names_that_route() {
+        let console = real_console();
+        let presented = format!("srm_{}", "22".repeat(32));
+        let response = console
+            .router()
+            .oneshot(mcp_request(
+                &format!("/mcp/{}", "ab".repeat(32)),
+                Some(&format!("Bearer {presented}")),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let denials = record_lines(&console, "denials");
+        let line = denials.last().expect("the refusal is a denial line");
+        assert_eq!(line["route"], json!("/mcp/:id"));
+        assert_eq!(
+            line["credential_fp"],
+            json!(&crate::tokens::hash_token(&presented)[..8])
+        );
+        assert!(
+            line.get("source").is_none(),
+            "no peer is recorded when axum gave none: {line}"
+        );
+    }
+
+    /// A refusal with no credential still names where it came from: the route and the peer are
+    /// the only attribution there is, and neither is caller-chosen.
+    #[tokio::test]
+    async fn a_refusal_without_a_bearer_still_names_the_route_and_source() {
+        let console = real_console();
+        let response = console
+            .router()
+            .oneshot(mcp_request("/mcp/all", None, Some(peer())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let denials = record_lines(&console, "denials");
+        let line = denials.last().expect("the refusal is a denial line");
+        assert_eq!(line["route"], json!("/mcp/all"));
+        assert_eq!(line["source"], json!("203.0.113.7"));
+        assert!(
+            line.get("credential_fp").is_none() && line.get("credential_len").is_none(),
+            "there was no credential to fingerprint: {line}"
+        );
+    }
+
+    /// The operator gate attributes a refusal on an ordinary route by its matched route, so the
+    /// source of the 401s that never carried a credential is not lost either. The ops gate does
+    /// the same for an ops path it refuses before dispatch.
+    #[tokio::test]
+    async fn an_operator_route_refusal_names_its_route_and_source() {
+        let console = real_console();
+        for uri in ["/tokens", "/ops/query"] {
+            let mut request = Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .expect("the request builds");
+            request.extensions_mut().insert(ConnectInfo(peer()));
+            let response = console.router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+
+            let denials = record_lines(&console, "denials");
+            let line = denials.last().expect("the refusal is a denial line");
+            assert_eq!(line["route"], json!(uri), "{uri}");
+            assert_eq!(line["source"], json!("203.0.113.7"), "{uri}");
+        }
     }
 
     /// A `txn_ended` JSON-RPC error gains a structured next step and keeps its own fields.

@@ -10108,6 +10108,102 @@ async fn a_refused_bearer_names_the_door_and_the_challenge() {
     assert!(message.contains("fleet token"), "{message}");
 }
 
+/// **A REFUSED BEARER IS ATTRIBUTABLE, AND A VALID TOKEN IS STILL NAMED BY ID.**
+///
+/// The denial line carries a one-way fingerprint of the presented value, its length class, the
+/// route and the peer, never the value. The fingerprint is stable for one credential and differs
+/// for another, which is what lets an operator match a line to the token store. The valid token's
+/// refused call stays in the operator's audit, named by its record id, exactly as before.
+#[tokio::test]
+async fn a_denial_is_fingerprinted_and_a_valid_token_is_still_named_by_id() {
+    let fixture = Fixture::new("denial-attribution");
+    let session = fixture.authenticate().await;
+    let (device_id, _) = fixture.register(&signing_key(0xc4)).await;
+    let (token_id, token) =
+        aggregate_token_for(&fixture, &session, &[device_id], &["files.read"]).await;
+    let peer = Ipv4Addr::new(203, 0, 113, 7);
+
+    let bogus = format!("srm_{}", "11".repeat(32));
+    let (status, _) = send(
+        fixture.app(),
+        from_peer(aggregate_request(&bogus, ping_request()), peer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let denials = denial_lines(&fixture);
+    let line = denials.last().expect("the refusal is a denial line");
+    assert_eq!(line["kind"], json!("denied"));
+    assert_eq!(line["status"], json!(401));
+    assert_eq!(line["detail"], json!("unknown_api_token"));
+    assert_eq!(line["route"], json!("/mcp/all"));
+    assert_eq!(line["source"], json!("203.0.113.7"));
+    assert_eq!(line["credential_len"], json!("64-127"));
+    let fingerprint = line["credential_fp"]
+        .as_str()
+        .expect("a fingerprint for a presented credential")
+        .to_owned();
+    assert_eq!(fingerprint.len(), 8);
+    assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(
+        !line.to_string().contains(&bogus),
+        "the token is never stored: {line}"
+    );
+
+    let newest_fingerprint = || -> String {
+        denial_lines(&fixture)
+            .last()
+            .and_then(|line| line["credential_fp"].as_str().map(str::to_owned))
+            .expect("the newest denial carries a fingerprint")
+    };
+    // The same credential fingerprints the same; a different one does not.
+    let (status, _) = send(
+        fixture.app(),
+        from_peer(aggregate_request(&bogus, ping_request()), peer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        newest_fingerprint(),
+        fingerprint,
+        "the same credential fingerprints the same"
+    );
+    let other = format!("srm_{}", "22".repeat(32));
+    let (status, _) = send(
+        fixture.app(),
+        from_peer(aggregate_request(&other, ping_request()), peer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_ne!(
+        newest_fingerprint(),
+        fingerprint,
+        "a different credential fingerprints differently"
+    );
+
+    // The valid token's call that failed authorization is still the audit's, by record id.
+    let (status, _) = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "files.read",
+                    "arguments": { "device": "deadbeef" },
+                },
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["token_id"] == json!(token_id)),
+        "the valid token is still named by id: {audit:?}"
+    );
+}
+
 /// A valid token at a machine that does not exist names the missing machine; it is not blamed on
 /// another machine's door, because minting a new token would not help.
 #[tokio::test]

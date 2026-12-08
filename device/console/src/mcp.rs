@@ -86,7 +86,10 @@ pub(crate) fn bearer_from_headers(headers: &HeaderMap) -> Option<BearerKind> {
 }
 
 /// The credential in `Authorization: Bearer …`, parsed once for both bearer types.
-fn bearer_value(headers: &HeaderMap) -> Option<&str> {
+///
+/// The denial log reads it again on the failure path only (see [`bearer_problem`]): the accepted
+/// path never calls this twice.
+pub(crate) fn bearer_value(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {

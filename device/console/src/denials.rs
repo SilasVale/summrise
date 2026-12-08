@@ -20,6 +20,7 @@
 
 use std::path::Path;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::audit::Entry;
@@ -36,6 +37,54 @@ pub(crate) const DENIAL_WINDOW_MS: u64 = 60_000;
 
 /// The current file's name under the data directory.
 const DENIALS_FILE: &str = "denials.jsonl";
+
+/// The presented credential's length as a coarse class.
+///
+/// A class separates the shapes an operator cares about (no value at all, a short secret, a
+/// token-shaped one, a long grant envelope) without recording an exact count. The exact length
+/// is not a secret, but it is also not a fact this log needs.
+pub(crate) fn length_class(len: usize) -> &'static str {
+    match len {
+        0 => "0",
+        1..=15 => "1-15",
+        16..=31 => "16-31",
+        32..=63 => "32-63",
+        64..=127 => "64-127",
+        128..=255 => "128-255",
+        _ => "256+",
+    }
+}
+
+/// What a refusal can say about the caller beyond the audit [`Entry`]: facts derived from the
+/// presented credential and the connection, never the credential itself.
+///
+/// The fingerprint is the first eight hex characters of SHA-256 over the whole presented value.
+/// It is one-way, and 32 bits is enough to match a line against the token store (which hashes the
+/// same way) without being a secret anyone could replay. The length is a class, not a count.
+#[derive(Serialize)]
+pub(crate) struct CredentialFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credential_fp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credential_len: Option<&'static str>,
+    /// The route template the refusal was written on, never the caller's path segment.
+    pub(crate) route: String,
+    /// The peer address the console saw. It comes from the connection, not from a header.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
+}
+
+/// One denial line: the audit [`Entry`]'s shape plus the attribution the audit does not carry.
+///
+/// Both halves are flattened, so an old reader sees the same keys it always saw and a new line is
+/// the same object with extra optional keys.
+#[derive(Serialize)]
+pub(crate) struct DenialLine<'a> {
+    #[serde(flatten)]
+    pub(crate) entry: &'a Entry<'a>,
+    #[serde(flatten)]
+    pub(crate) credential: Option<&'a CredentialFacts>,
+}
 
 /// The denial log and the window its writer is counting in.
 pub(crate) struct Denials {
@@ -64,30 +113,37 @@ impl Denials {
         }
     }
 
-    /// Record one refusal, or count it as suppressed when the current window is full.
+    /// Record one refusal with the attribution a bearer door could derive, if any.
     ///
     /// A refusal that arrives after the window ends first writes the previous window's summary, so
     /// the suppressed count is never silently lost while the console keeps receiving traffic.
-    pub(crate) async fn append(&self, entry: &Entry<'_>) {
+    pub(crate) async fn append_attributed(
+        &self,
+        entry: &Entry<'_>,
+        credential: Option<&CredentialFacts>,
+    ) {
         let mut window = self.window.lock().await;
 
         if entry.ts_ms.saturating_sub(window.start_ms) >= DENIAL_WINDOW_MS {
             if window.suppressed > 0 {
                 let detail = format!("suppressed {}", window.suppressed);
                 self.file
-                    .append(&Entry {
-                        ts_ms: entry.ts_ms,
-                        kind: "denied",
-                        device_id: None,
-                        status: 429,
-                        detail: Some(detail.as_str()),
-                        tool: None,
-                        token_id: None,
-                        caller: None,
-                        trace: None,
-                        txn: None,
-                        machine_seq: None,
-                        actor: None,
+                    .append(&DenialLine {
+                        entry: &Entry {
+                            ts_ms: entry.ts_ms,
+                            kind: "denied",
+                            device_id: None,
+                            status: 429,
+                            detail: Some(detail.as_str()),
+                            tool: None,
+                            token_id: None,
+                            caller: None,
+                            trace: None,
+                            txn: None,
+                            machine_seq: None,
+                            actor: None,
+                        },
+                        credential: None,
                     })
                     .await;
             }
@@ -100,7 +156,7 @@ impl Denials {
 
         if window.written < DENIALS_PER_WINDOW {
             window.written += 1;
-            self.file.append(entry).await;
+            self.file.append(&DenialLine { entry, credential }).await;
         } else {
             window.suppressed += 1;
         }
