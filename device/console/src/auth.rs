@@ -16,7 +16,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::hex;
-use crate::workspace::{Workspace, WorkspaceId};
+use crate::workspace::{Role, Workspace, WorkspaceId};
 
 /// How long a session token is valid.
 ///
@@ -41,6 +41,9 @@ pub(crate) struct Session {
     /// The workspace this session was minted for. A cookie from another workspace is not a
     /// credential here, even though its hash and csrf are well formed.
     pub(crate) workspace: WorkspaceId,
+    /// The role this session acts with in that workspace. A session is a principal, so the role
+    /// travels with it; the routes that need more than authentication ask this field.
+    pub(crate) role: Role,
 }
 
 /// A fresh session token from the OS CSPRNG.
@@ -79,7 +82,7 @@ pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::Workspace;
+    use crate::workspace::{Role, Workspace};
     use serde_json::{json, Value};
     use std::fs;
     use std::path::PathBuf;
@@ -231,6 +234,51 @@ mod tests {
         fs::remove_dir_all(&data).ok();
     }
 
+    /// A session row written before roles existed reads as the admin the one session always was,
+    /// and a role written now is persisted by its wire name and read back.
+    #[test]
+    fn a_session_without_a_role_reads_as_admin_and_a_role_round_trips() {
+        let data = tempdir("role");
+        let local = Workspace::fixture(7);
+        write_rows(
+            &data,
+            &[json!({
+                "token_hash": hex::encode(&[0x11; 32]),
+                "csrf": hex::encode(&[0x22; 32]),
+                "expires_at_ms": 9_000u64,
+                "workspace": local.id.as_hex(),
+            })],
+        );
+
+        let legacy = load_sessions_for(&data, 1_000, &local.id);
+        assert_eq!(legacy.len(), 1, "the legacy row is a session");
+        assert_eq!(
+            legacy[0].role,
+            Role::Admin,
+            "an absent role is today's admin session, never a downgrade"
+        );
+
+        let operator = Session {
+            role: Role::Operator,
+            ..legacy[0].clone()
+        };
+        save_sessions(&data, &[operator]).expect("the session is saved");
+        let stored: Value =
+            serde_json::from_slice(&fs::read(sessions_path(&data)).expect("the session file"))
+                .expect("valid JSON");
+        assert_eq!(
+            stored[0]["role"],
+            json!("operator"),
+            "the role is persisted by name"
+        );
+        assert_eq!(
+            load_sessions_for(&data, 1_000, &local.id)[0].role,
+            Role::Operator,
+            "and read back"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
     /// A login code is bound to the workspace that wrote it: A spends it, a replay and B fail.
     #[test]
     fn a_login_code_is_spent_in_its_workspace_only() {
@@ -312,6 +360,17 @@ struct StoredSession {
     /// Missing in files written before sessions had owners; adopted at load time.
     #[serde(default)]
     workspace: Option<String>,
+    /// Missing in files written before roles existed. The console had exactly one session and it
+    /// was the workspace's admin, so an absent role reads as admin: the same rolling-upgrade rule
+    /// a token row without a role claim follows, and it never turns an existing session into a
+    /// lesser one on upgrade.
+    #[serde(default = "legacy_session_role")]
+    role: Role,
+}
+
+/// The role of a session row written before roles existed: the admin the one session always was.
+fn legacy_session_role() -> Role {
+    Role::Admin
 }
 
 /// Read the sessions a previous run left for `workspace`, dropping anything malformed, expired or
@@ -354,6 +413,7 @@ pub(crate) fn load_sessions_for(data: &Path, now_ms: u64, workspace: &WorkspaceI
                 csrf: hex::decode_32(&row.csrf)?,
                 expires_at_ms: row.expires_at_ms,
                 workspace: *workspace,
+                role: row.role,
             })
         })
         .filter(|session| session.expires_at_ms > now_ms)
@@ -386,6 +446,7 @@ pub(crate) fn save_sessions(data: &Path, sessions: &[Session]) -> std::io::Resul
             csrf: hex::encode(&session.csrf),
             expires_at_ms: session.expires_at_ms,
             workspace: Some(session.workspace.as_hex()),
+            role: session.role,
         })
         .collect();
     save_stored_sessions(data, &rows)

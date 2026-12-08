@@ -316,6 +316,22 @@ impl Fixture {
         self.reload();
     }
 
+    /// Rewrite every session row's role and reload: the session token stays valid, only the
+    /// authority it carries changes. It writes the same private file the console writes.
+    fn set_session_role(&mut self, role: &str) {
+        let path = self._dir.join("data").join("sessions.json");
+        let mut rows: Vec<Value> =
+            serde_json::from_slice(&fs::read(&path).expect("the session file")).expect("JSON");
+        for row in &mut rows {
+            row["role"] = json!(role);
+        }
+        write_private(
+            &path,
+            serde_json::to_string(&rows).expect("the rows serialize"),
+        );
+        self.reload();
+    }
+
     fn registry_path(&self) -> PathBuf {
         self._dir.join("data").join("devices.json")
     }
@@ -1314,6 +1330,68 @@ async fn an_admin_sets_the_policy_and_the_change_is_persisted_and_audited() {
         row["detail"],
         json!("workspace_policy open -> strict; grants=0")
     );
+}
+
+#[tokio::test]
+async fn an_operator_session_calls_a_service_but_cannot_administer() {
+    let mut fixture = Fixture::new("operator-role");
+    let session = fixture.authenticate().await;
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+
+    // The same session, demoted: the token on disk is unchanged, only its role is.
+    fixture.set_session_role("operator");
+
+    for (path, body) in [
+        ("/workspace/policy", json!({ "policy": "strict" })),
+        (
+            "/tokens",
+            json!({
+                "name": "an-operator-token",
+                "device_id": device_id,
+                "tools": ["files.read"],
+                "allow_destructive": false,
+            }),
+        ),
+    ] {
+        let (status, refusal) = send(fixture.app(), post_json_bearer(path, &session, body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refusal}");
+        assert_eq!(
+            refusal["error"],
+            json!("workspace_policy_denied"),
+            "{path}: an operator does not administer"
+        );
+    }
+
+    // A service call is the operator's job: asking the console to sign a grant is allowed.
+    let (status, granted) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/grants",
+            &session,
+            json!({ "device_id": device_id, "tools": ["files.read"], "expires_in_s": 60 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an operator may call: {granted}");
+    assert_eq!(granted["grant"]["device_id"], json!(device_id));
+
+    // A member is below the service rung: the same call is refused and audited.
+    fixture.set_session_role("member");
+    let (status, refusal) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/grants",
+            &session,
+            json!({ "device_id": device_id, "tools": ["files.read"], "expires_in_s": 60 }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a member may not call: {refusal}"
+    );
+    assert_eq!(refusal["error"], json!("operator_required"));
 }
 
 #[tokio::test]
