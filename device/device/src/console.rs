@@ -39,11 +39,31 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use crate::config::{Config, CONSOLE_TOKEN_FLAG, CONSOLE_URL_FLAG};
+use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
+use crate::node::Node;
 use crate::remote::{self, RemoteFrame};
 
 /// How long one connect attempt may take before it is a failure to retry.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The environment variable that turns the node identity check on.
+///
+/// It is read directly, the `SUMMRISE_OPS_STREAM` precedent in `http.rs`: there is no `Config`
+/// field, so the flag itself is the rollback - unset it, or deploy the prior signed binary.
+const NODE_ENV: &str = "SUMMRISE_NODE";
+
+/// Whether the node identity check is on: only the literal `"1"`.
+///
+/// No trimming and no case folding: unset, empty, `0`, `true`, `on` and any other spelling are
+/// off, so no off-path byte can change behaviour.
+fn node_check_enabled() -> bool {
+    node_check_from(std::env::var(NODE_ENV).ok().as_deref())
+}
+
+fn node_check_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
 
 /// The placeholder that ships when no console grant key was configured at build time.
 ///
@@ -94,6 +114,26 @@ pub(crate) enum ConsoleError {
         /// The read-back's refusal.
         detail: String,
     },
+    /// `SUMMRISE_NODE=1`: the node's own identity could not be read to compare with the channel.
+    NodeIdentity {
+        /// The id the console channel's token file names.
+        channel_id: String,
+        /// The token file that named it.
+        channel_file: PathBuf,
+        /// The node view's refusal: no identity, an unusable one, or a non-node id.
+        source: crate::node::NodeError,
+    },
+    /// `SUMMRISE_NODE=1`: the console channel's id and this node's id are different keys.
+    IdentityMismatch {
+        /// The id the console channel's token file names.
+        channel_id: String,
+        /// The token file that named it.
+        channel_file: PathBuf,
+        /// The id this device's identity names.
+        node_id: String,
+        /// The identity file that named it.
+        identity_file: PathBuf,
+    },
 }
 
 impl std::fmt::Display for ConsoleError {
@@ -133,6 +173,30 @@ impl std::fmt::Display for ConsoleError {
                 f,
                 "{CONSOLE_TOKEN_FLAG}: refusing {}: {detail}",
                 path.display()
+            ),
+            ConsoleError::NodeIdentity {
+                channel_id,
+                channel_file,
+                source,
+            } => write!(
+                f,
+                "{CONSOLE_TOKEN_FLAG}: {NODE_ENV}=1: the console channel {} names {channel_id}, \
+                 but this device has no usable node identity: {source}. The channel and the mesh \
+                 must present one id; unset {NODE_ENV} to skip the check.",
+                channel_file.display()
+            ),
+            ConsoleError::IdentityMismatch {
+                channel_id,
+                channel_file,
+                node_id,
+                identity_file,
+            } => write!(
+                f,
+                "{CONSOLE_TOKEN_FLAG}: {NODE_ENV}=1: the console channel {} names {channel_id}, \
+                 but this device's identity {} is {node_id}. A grant names one device, so the \
+                 channel and the mesh must present one id; unset {NODE_ENV} to skip the check.",
+                channel_file.display(),
+                identity_file.display()
             ),
         }
     }
@@ -206,6 +270,25 @@ impl ConsoleEndpoint {
                 path: token_file.clone(),
                 expected: "the registration response ({\"id\",\"token\"}) or `<id> <token>`",
             })?;
+        // The identity consistency check, off unless SUMMRISE_NODE=1 (the flag is the rollback).
+        // A grant names one device: the console channel and the mesh must present that same key.
+        // Enrollment writes both from one identity, but a restore, a copy or a re-mint can leave
+        // them disagreeing - and then a grant could name a device the channel is not.
+        if node_check_enabled() {
+            let node = Node::from_config(config).map_err(|source| ConsoleError::NodeIdentity {
+                channel_id: device_id.clone(),
+                channel_file: token_file.clone(),
+                source,
+            })?;
+            if !node.id().names_channel(&device_id) {
+                return Err(ConsoleError::IdentityMismatch {
+                    channel_id: device_id,
+                    channel_file: token_file.clone(),
+                    node_id: node.id().to_string(),
+                    identity_file: config.data.join(identity::IDENTITY_FILE),
+                });
+            }
+        }
         // The release the launcher started us with, not the crate version: a rebuilt binary keeps
         // CARGO_PKG_VERSION at 0.1.0, while the operator knows this machine by the release the
         // launcher chose.
@@ -1993,6 +2076,11 @@ mod tests {
 
     #[test]
     fn the_endpoint_loads_the_registration_file_and_builds_the_channel_url() {
+        // The node identity check below reads a process-wide env var; hold the same lock so this
+        // test always observes the unset environment it assumes.
+        let _lock = NODE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = TempDir::new("console-enrollment");
         let token_file = dir.join("console.json");
         fs::write(
@@ -2055,6 +2143,267 @@ mod tests {
         assert!(
             matches!(ConsoleEndpoint::from_config(&config), Ok(None)),
             "no console facts means the feature is off, not an error"
+        );
+    }
+
+    // ---- P2-2: the node identity check (SUMMRISE_NODE=1) ----
+
+    /// The env gate is process-wide; the tests that flip it hold this lock for the whole window,
+    /// and [`NodeEnvGuard`] clears it on drop so a failed assertion cannot leak it into later
+    /// tests. The lock is released after the guard (field order), so the clear happens inside it.
+    static NODE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct NodeEnvGuard;
+
+    impl Drop for NodeEnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var(NODE_ENV);
+        }
+    }
+
+    /// One test's hold on the process-wide env gate: the guard clears the variable, then the lock
+    /// is released.
+    struct NodeEnv {
+        _guard: NodeEnvGuard,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Serialize the env gate and set it for one test's window: `Some(value)` sets it, `None`
+    /// removes it.
+    fn node_env(value: Option<&str>) -> NodeEnv {
+        let lock = NODE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match value {
+            Some(value) => std::env::set_var(NODE_ENV, value),
+            None => std::env::remove_var(NODE_ENV),
+        }
+        NodeEnv {
+            _guard: NodeEnvGuard,
+            _lock: lock,
+        }
+    }
+
+    /// A console link fixture: a token file naming the node's own id (or [`device_id`] when there
+    /// is no identity), and an identity in `<data>` when `mint` is true. Returns the kept temp
+    /// directory, the config, and the minted node id. Rewrite the token file to name another id.
+    fn node_link(label: &str, mint: bool) -> (TempDir, Config, Option<String>) {
+        let dir = TempDir::new(label);
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        let node_id = mint.then(|| {
+            crate::identity::load_or_mint(&data)
+                .expect("the fixture identity is minted")
+                .public_hex()
+        });
+        write_token_file(&dir, node_id.as_deref().unwrap_or(&device_id()));
+        let config = Config {
+            install: dir.join("install"),
+            data,
+            port: 0,
+            token_file: dir.join("token"),
+            files_root: dir.join("workspace"),
+            files_shared_root: None,
+            release_version: None,
+            release_sha: None,
+            release_channel: None,
+            supervised: false,
+            console_url: Some("https://console.example.test".to_owned()),
+            console_token_file: Some(dir.join("console-token.json")),
+            console_allow_plaintext: true,
+            mesh_broker: None,
+            mesh_relay: None,
+            mesh_stun: None,
+        };
+        (dir, config, node_id)
+    }
+
+    /// Write the registration file the console hands out: the channel id and a token.
+    fn write_token_file(dir: &TempDir, channel_id: &str) {
+        let token_file = dir.join("console-token.json");
+        fs::write(
+            &token_file,
+            serde_json::json!({"id": channel_id, "token": token()}).to_string(),
+        )
+        .expect("the registration file is written");
+        #[cfg(windows)]
+        summrise_winsec::protect_file(&token_file)
+            .expect("the fixture token file is protected the way enrollment writes it");
+    }
+
+    #[test]
+    fn the_channel_and_the_mesh_use_one_id_when_the_node_check_is_on() {
+        let _env = node_env(Some("1"));
+        let (_dir, config, node_id) = node_link("node-check-same", true);
+        let node_id = node_id.expect("the fixture minted an identity");
+
+        let endpoint = ConsoleEndpoint::from_config(&config)
+            .expect("the channel and the node present one id")
+            .expect("the console link is configured");
+        assert_eq!(
+            endpoint.device_id, node_id,
+            "the channel id is the node's own id"
+        );
+    }
+
+    #[test]
+    fn a_mismatched_identity_is_refused_when_the_node_check_is_on() {
+        let _env = node_env(Some("1"));
+        let (dir, config, node_id) = node_link("node-check-mismatch", true);
+        let node_id = node_id.expect("the fixture minted an identity");
+        let channel_id = "ab".repeat(32);
+        write_token_file(&dir, &channel_id);
+
+        let error = ConsoleEndpoint::from_config(&config).expect_err("two ids are refused");
+        let token_file = config
+            .console_token_file
+            .clone()
+            .expect("the fixture configured a token file");
+        let identity_file = config.data.join(crate::identity::IDENTITY_FILE);
+        match &error {
+            ConsoleError::IdentityMismatch {
+                channel_id: named_channel,
+                channel_file,
+                node_id: named_node,
+                identity_file: named_identity,
+            } => {
+                assert_eq!(named_channel, &channel_id);
+                assert_eq!(channel_file, &token_file);
+                assert_eq!(named_node, &node_id);
+                assert_eq!(named_identity, &identity_file);
+            }
+            other => panic!("expected IdentityMismatch, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains(&channel_id),
+            "the refusal names the channel id: {message}"
+        );
+        assert!(
+            message.contains(&node_id),
+            "the refusal names the node id: {message}"
+        );
+        assert!(
+            message.contains(&token_file.display().to_string()),
+            "the refusal names the token file: {message}"
+        );
+        assert!(
+            message.contains(&identity_file.display().to_string()),
+            "the refusal names the identity file: {message}"
+        );
+        assert!(
+            !config.data.join("events.jsonl").exists(),
+            "a startup refusal writes no audit row"
+        );
+    }
+
+    #[test]
+    fn a_missing_identity_is_refused_when_the_node_check_is_on() {
+        let _env = node_env(Some("1"));
+        let (_dir, config, node_id) = node_link("node-check-missing", false);
+        assert!(node_id.is_none(), "the fixture minted nothing");
+        let identity_file = config.data.join(crate::identity::IDENTITY_FILE);
+        let token_file = config
+            .console_token_file
+            .clone()
+            .expect("the fixture configured a token file");
+
+        let error = ConsoleEndpoint::from_config(&config).expect_err("no identity is refused");
+        match &error {
+            ConsoleError::NodeIdentity {
+                channel_id,
+                channel_file,
+                source,
+            } => {
+                assert_eq!(channel_id, &device_id());
+                assert_eq!(channel_file, &token_file);
+                assert!(
+                    matches!(source, crate::node::NodeError::NoIdentity { path } if path == &identity_file),
+                    "the source is the missing identity: {source}"
+                );
+            }
+            other => panic!("expected NodeIdentity, got {other:?}"),
+        }
+        assert!(
+            !identity_file.exists(),
+            "the check reads the identity, it never mints one"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains(&device_id()),
+            "the refusal names the channel id: {message}"
+        );
+        assert!(
+            message.contains(&token_file.display().to_string()),
+            "the refusal names the token file: {message}"
+        );
+        assert!(
+            message.contains(&identity_file.display().to_string()),
+            "the refusal names the identity file: {message}"
+        );
+    }
+
+    #[test]
+    fn the_check_is_off_by_default() {
+        let _env = node_env(None);
+        let (dir, config, node_id) = node_link("node-check-off", true);
+        assert!(node_id.is_some(), "the fixture minted an identity");
+        let channel_id = "ab".repeat(32);
+        write_token_file(&dir, &channel_id);
+
+        let endpoint = ConsoleEndpoint::from_config(&config)
+            .expect("with the check off, today's behavior is kept")
+            .expect("the console link is configured");
+        assert_eq!(
+            endpoint.device_id, channel_id,
+            "the channel id is used as before"
+        );
+
+        // Only the literal "1" turns the check on: no trimming, no case folding.
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("on"),
+            Some(" 1"),
+            Some("1 "),
+        ] {
+            assert!(!node_check_from(value), "{value:?} is not the literal 1");
+        }
+        assert!(node_check_from(Some("1")));
+    }
+
+    #[test]
+    fn the_refusal_names_no_secret() {
+        let _env = node_env(Some("1"));
+        let (dir, config, _node_id) = node_link("node-check-secret", true);
+        write_token_file(&dir, &"ab".repeat(32));
+        let seed = fs::read_to_string(config.data.join(crate::identity::IDENTITY_FILE))
+            .expect("the fixture identity is readable")
+            .trim()
+            .to_owned();
+        assert_eq!(seed.len(), 64, "the identity file holds the seed in hex");
+
+        let error = ConsoleEndpoint::from_config(&config).expect_err("two ids are refused");
+        let message = error.to_string();
+        assert!(
+            !message.contains(&token()),
+            "the channel token must not be in the message: {message}"
+        );
+        assert!(
+            !message.contains(&seed),
+            "the identity seed must not be in the message: {message}"
+        );
+        // Debug is what a panic or a log line would print, so it is held to the same rule.
+        let debug = format!("{error:?}");
+        assert!(
+            !debug.contains(&token()),
+            "the channel token must not be in the debug form: {debug}"
+        );
+        assert!(
+            !debug.contains(&seed),
+            "the identity seed must not be in the debug form: {debug}"
         );
     }
 
