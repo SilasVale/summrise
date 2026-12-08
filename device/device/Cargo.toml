@@ -39,7 +39,7 @@ portable-pty = { path = "../vendor/portable-pty" }
 # The SSH backend. `ring` is the crypto backend and nothing else is enabled: no RSA, no SFTP,
 # no agent forwarding. The version matches the Windows agent's client, so both ends of the fleet
 # exercise the same russh line.
-russh = { version = "0.55", default-features = false, features = ["ring"] }
+russh = { version = "0.65", default-features = false, features = ["ring"] }
 # The serial backend. Default features are off: the default set is `libudev`, which would make the
 # Linux build depend on a system shared library to enumerate ports. This capability never enumerates
 # or guesses — the caller names the path — so udev's list is not needed. The requirement matches the
