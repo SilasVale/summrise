@@ -17619,3 +17619,143 @@ fn every_registered_route_path_is_documented() {
     );
     assert_eq!(registered.len(), 58, "60 method+path pairs over 58 paths");
 }
+
+/// **ROUTER WIRE, NOT A NEW DOOR.** The resolver is a library seam: it reads the caller's
+/// workspace, never a workspace named in the request, and never names anything outside it.
+#[tokio::test]
+async fn a_router_resolve_answers_only_inside_the_callers_workspace() {
+    use summrise_console::router::ResolveRefusal;
+    use summrise_protocol::{
+        Resolution, ResolveRequest, ResolveRequestV1, ServiceName, ServiceRef, UriScheme,
+    };
+
+    let mut fixture = Fixture::new("router-foreign");
+    let (a, ta) = fixture.register(&signing_key(0xeb)).await;
+
+    // A foreign row, as an external registry edit would write it: it carries a name and a token
+    // hash, but the console's workspace no longer owns it.
+    let path = fixture.config.data.join("devices.json");
+    let mut rows: Vec<Value> =
+        serde_json::from_slice(&fs::read(&path).expect("the registry is readable"))
+            .expect("the registry is JSON");
+    let foreign = "f0".repeat(16);
+    let foreign_id = "bb".repeat(32);
+    rows.push(json!({
+        "id": foreign_id,
+        "public_key": foreign_id.clone(),
+        "name": "foreign-only",
+        "registered_at_ms": START_MS,
+        "last_seen_ms": START_MS,
+        "owner": foreign,
+        "token_hash": "00".repeat(32)
+    }));
+    fs::write(
+        &path,
+        serde_json::to_vec(&rows).expect("the registry serializes"),
+    )
+    .expect("the registry is writable");
+    fixture.console = fixture.restart();
+
+    // Register `files` on A's live channel: foreign rows never populate this directory.
+    let server = TestServer::start(&fixture.console).await;
+    let mut da = open_channel(&server, &a, &ta)
+        .await
+        .expect("the device channel");
+    let first = tokio::time::timeout(Duration::from_secs(2), da.next())
+        .await
+        .expect("the channel subscribes to the journal")
+        .expect("the socket stays open")
+        .expect("a websocket message");
+    assert!(
+        matches!(&first, WsMessage::Text(text) if text.as_str().contains("\"events\"")),
+        "the first frame is the journal subscription: {first:?}"
+    );
+    register_services(&mut da, &["files"]).await;
+    let session = fixture.authenticate().await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+
+    let request = |service: &str| {
+        ResolveRequest::V1(ResolveRequestV1::new(ServiceRef::new(
+            UriScheme::Mcp,
+            ServiceName::parse(service).expect("a service name"),
+        )))
+    };
+    let allowed = [a.clone(), foreign_id.clone()];
+    let reply = fixture
+        .console
+        .resolve_service(&request("files"), &allowed, 1)
+        .expect("the local holder resolves");
+    assert_eq!(reply.resolution, Resolution::Resolved);
+    assert_eq!(reply.device.as_deref(), Some(a.as_str()));
+    assert_eq!(reply.holders.len(), 1, "the foreign row is not a holder");
+    assert!(reply.holders[0].online);
+
+    let reply = fixture
+        .console
+        .resolve_service(&request("foreign-only"), &allowed, 1)
+        .expect("a name only the foreign workspace holds is unknown here");
+    assert_eq!(reply.resolution, Resolution::Unknown);
+    let rendered = serde_json::to_string(&reply).expect("the reply serializes");
+    assert!(
+        !rendered.contains(&foreign_id),
+        "no foreign machine is named"
+    );
+    assert!(
+        !rendered.contains(&foreign),
+        "no foreign workspace is named"
+    );
+    assert!(
+        !rendered.contains("foreign-only"),
+        "no foreign label is named"
+    );
+    assert_eq!(
+        fixture
+            .console
+            .resolve_service(&request("files"), &allowed, 2)
+            .expect_err("a future credential epoch is refused"),
+        ResolveRefusal::StaleEpoch
+    );
+}
+
+/// The legacy bare-name read survives for one release: no version, no epoch claim, today's path.
+#[tokio::test]
+async fn a_router_resolve_refuses_a_stale_epoch_and_dual_reads_a_bare_name() {
+    use summrise_console::router::ResolveRefusal;
+    use summrise_protocol::{ResolveRequest, ServiceName, ServiceRef, UriScheme};
+
+    let mut fixture = Fixture::new("router-epoch");
+    let (a, _ta) = fixture.register(&signing_key(0xec)).await;
+
+    let path = fixture.config.data.join("workspace.json");
+    let mut workspace: Value =
+        serde_json::from_slice(&fs::read(&path).expect("the workspace is readable"))
+            .expect("the workspace is JSON");
+    workspace["grant_epoch"] = json!(2);
+    fs::write(
+        &path,
+        serde_json::to_vec(&workspace).expect("the workspace serializes"),
+    )
+    .expect("the workspace is writable");
+    fixture.console = fixture.restart();
+
+    let request = ResolveRequest::V1(summrise_protocol::ResolveRequestV1::new(ServiceRef::new(
+        UriScheme::Mcp,
+        ServiceName::parse("files").expect("a service name"),
+    )));
+    assert_eq!(
+        fixture
+            .console
+            .resolve_service(&request, std::slice::from_ref(&a), 1)
+            .expect_err("a credential minted at the old epoch is stale"),
+        ResolveRefusal::StaleEpoch
+    );
+
+    // A bare string is the pre-version spelling of the same device id; epoch 0 is no claim.
+    let legacy: ResolveRequest =
+        serde_json::from_value(json!(a.clone())).expect("a bare legacy request");
+    let reply = fixture
+        .console
+        .resolve_service(&legacy, std::slice::from_ref(&a), 0)
+        .expect("a bare id without an epoch is the legacy dual-read");
+    assert_eq!(reply.device.as_deref(), Some(a.as_str()));
+}
