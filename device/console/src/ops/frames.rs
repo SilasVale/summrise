@@ -2722,21 +2722,20 @@ mod tests {
                 break message;
             }
         };
-        assert_eq!(refusal["control"], json!("target"));
-        assert_eq!(refusal["applied"], json!(false));
-        assert_eq!(refusal["reason"], json!("target_switch_rate_limited"));
-        assert_eq!(refusal["next"]["action"], json!("wait_and_retry"));
+        // The whole refusal is compared, not its fields one by one: a client acts on this exact
+        // shape, so an extra key in the ack or inside `next` (and any changed value) must fail.
         assert_eq!(
-            refusal["next"]["retry_after_ms"],
-            json!(SWITCH_MIN_INTERVAL.as_millis() as u64)
-        );
-        assert!(
-            refusal["next"]["hint"]
-                .as_str()
-                .expect("a hint")
-                .chars()
-                .count()
-                <= crate::mcp::NEXT_HINT_MAX_CHARS
+            refusal,
+            json!({
+                "control": "target",
+                "applied": false,
+                "reason": "target_switch_rate_limited",
+                "next": {
+                    "action": "wait_and_retry",
+                    "hint": "a target switch may start a new cast on the device; wait a second and send the same switch again",
+                    "retry_after_ms": SWITCH_MIN_INTERVAL.as_millis() as u64,
+                },
+            })
         );
 
         // ...it neither dials the new target nor replaces the subscription...

@@ -341,6 +341,16 @@ overwritten, and any other answer is byte-identical:
  "hint":"the transaction this call rode has ended; begin a new one with txn.begin, then retry the call"}
 ```
 
+`action` and `hint` are always present; a key the fix needs joins them. `tool` and `reason` are in
+the example above. `retry_after_ms` is on a rate-limited in-band target switch: the milliseconds
+to wait before sending the same switch again (one switch per second, so `1000` today). The whole
+refusal, exact:
+
+```json
+{"control":"target","applied":false,"reason":"target_switch_rate_limited",
+ "next":{"action":"wait_and_retry","hint":"a target switch may start a new cast on the device; wait a second and send the same switch again","retry_after_ms":1000}}
+```
+
 ## Older devices
 
 A device running a build without the plugin host advertises no `plugins.*` tools. The endpoint, the
