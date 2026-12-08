@@ -743,6 +743,67 @@ async fn an_a_code_cannot_enroll_a_b_device_and_replay_fails() {
     );
 }
 
+/// The channel's one credential check is (workspace, id): a device token minted in B is refused
+/// at A's channel route exactly like an unknown one, and neither the answer nor the denial row
+/// names a workspace.
+#[tokio::test]
+async fn a_device_token_from_another_workspace_is_refused_at_the_channel() {
+    let a = Fixture::new("channel-a");
+    let b = Fixture::new("channel-b");
+    let (_a_id, a_token) = a.register(&signing_key(DEVICE_A_KEY)).await;
+    let (b_id, b_token) = b.register(&signing_key(DEVICE_B_KEY)).await;
+
+    let a_server = TestServer::start(&a.console).await;
+    let error = try_open_channel(&a_server, &b_id, &b_token)
+        .await
+        .expect_err("B's device token is refused at A's channel");
+    let (status, text) = http_refusal(&error);
+    assert_eq!(status, 401, "a foreign credential: {text}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).expect("a JSON refusal"),
+        json!({ "error": "unauthorized" }),
+        "the refusal is the bare wire code: {text}"
+    );
+    let a_hex = a.workspace_hex();
+    let b_hex = b.workspace_hex();
+    for secret in [
+        a_hex.as_str(),
+        b_hex.as_str(),
+        a_token.as_str(),
+        b_token.as_str(),
+    ] {
+        assert!(
+            !text.contains(secret),
+            "the refusal names nothing it did not own ({secret}): {text}"
+        );
+    }
+    assert!(text.len() <= 64, "the refusal text is bounded: {text}");
+
+    // The denial row keeps the door's code and the presented id, never a workspace.
+    let session = a.authenticate().await;
+    let (status, denials) = send(a.app(), get_bearer("/denials?limit=50", &session)).await;
+    assert_eq!(status, StatusCode::OK, "the denial log reads: {denials}");
+    let denial = denials
+        .as_array()
+        .expect("an array")
+        .iter()
+        .find(|row| row["detail"] == json!("bad_device_token") && row["device_id"] == json!(b_id))
+        .expect("the refused channel is one denial line");
+    assert_eq!(denial["kind"], json!("denied"));
+    assert_eq!(denial["status"], json!(401));
+    let row = denial.to_string();
+    for workspace in [a_hex.as_str(), b_hex.as_str()] {
+        assert!(
+            !row.contains(workspace),
+            "the denial row names no workspace ({workspace}): {row}"
+        );
+    }
+
+    // The A-path twin at B: the same token opens the channel of the workspace that minted it.
+    let b_server = TestServer::start(&b.console).await;
+    let _admitted = open_channel(&b_server, &b_id, &b_token).await;
+}
+
 #[tokio::test]
 async fn an_a_token_cannot_call_b_mcp() {
     let a = Fixture::new("token-a");
