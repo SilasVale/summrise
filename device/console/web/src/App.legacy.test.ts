@@ -1,7 +1,13 @@
-// Flag-off preservation guard: the legacy return subtree is byte-identical to base 80a132e7,
-// rebaselined once by the round-21 one-noun sweep (device -> machine copy only).
-// The hash covers the whole tail from the legacy shell return to EOF, so no copy or helper drift
-// can pass silently. The flag gate's own behaviour is covered by opsFlag/OpsWorkspace live tests.
+// Flag-off preservation guard: the legacy return subtree may only be one of the tails accepted
+// below, and every accepted tail names the commit that justifies it. The hash covers the whole
+// tail from the legacy shell return to EOF, so no copy or helper drift can pass silently.
+//
+// R40 replaced the single pinned hash with this ledger: R36 a11y S3 (the breadcrumb becomes a
+// named navigation landmark) and R37 workspace admin (WorkspaceAdmin mounts on the Access page)
+// each changed the legacy page on purpose, and one constant turned both PRs red and made them
+// fight over one line. Adding an entry is the deliberate act a rebaseline requires; prune an
+// entry once its tail is no longer reachable from main.
+// The flag gate's own behaviour is covered by opsFlag/OpsWorkspace live tests.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,14 +16,34 @@ import { describe, expect, it } from "vitest";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MARKER = '  return (\n    <div className="shell workspace-frame"';
-const BASE_SHA = "4a27b7e44f9cc4503152c92ba50e0e8d5afba5464293d1d8d3931aa66d9585a4";
+
+// Each tail is the sha256 of App.tsx from MARKER to EOF. Keep the list ordered oldest first and
+// put the commit that justifies a new tail in `why`, not just a PR number.
+const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
+  {
+    sha: "4a27b7e44f9cc4503152c92ba50e0e8d5afba5464293d1d8d3931aa66d9585a4",
+    why: "C6 base, rebaselined by the round-21 one-noun sweep (device -> machine copy only)",
+  },
+  {
+    sha: "9f04a64d4c4a3a9e0ef53a7b156127710d9eabf92b90bd32c52c896ec3fbfb62",
+    why: "R36 a11y S3: the breadcrumb is a named navigation landmark (role=navigation) - 090ab56c",
+  },
+  {
+    sha: "dae93214e88f508da74fc169830bcbc4c14922e8714b6f6b172c1b6b58ccbefb",
+    why: "R37 workspace admin: the Access page mounts WorkspaceAdmin - 834d6069",
+  },
+];
 
 describe("flag-off legacy page", () => {
-  it("keeps the legacy return subtree byte-identical to the C6 base", () => {
+  it("keeps the legacy return subtree on a reviewed tail", () => {
     const source = readFileSync(path.join(here, "App.tsx"), "utf8");
     const at = source.indexOf(MARKER);
     expect(at, "the legacy shell return still exists").toBeGreaterThan(0);
     const hash = createHash("sha256").update(source.slice(at)).digest("hex");
-    expect(hash).toBe(BASE_SHA);
+    const accepted = ACCEPTED_TAILS.find((tail) => tail.sha === hash);
+    expect(
+      accepted,
+      `the legacy subtree changed to ${hash}; if the change is intended, add it to ACCEPTED_TAILS with the commit that justifies it`,
+    ).toBeDefined();
   });
 });
