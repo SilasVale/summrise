@@ -121,7 +121,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   --helper: #6e6e73;
   --accent: #1d1d1f;
   --line: #ececf0;
-  --control-line: #8e8e93;
+  --control-line: #8b8b90;
   --sidebar: #ffffff;
   --sidebar-ink: #1d1d1f;
   --sidebar-secondary: #6e6e73;
