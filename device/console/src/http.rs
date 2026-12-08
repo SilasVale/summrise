@@ -6092,6 +6092,25 @@ async fn standard_mcp(
             .await
             .into_response();
     }
+    // The workspace profile is the second authorization rule, after the credential admitted this
+    // device: `open` admits a same-workspace member, `strict` needs an explicit workspace grant,
+    // and the token's own allow-list narrows both. Cross-workspace is refused above under both.
+    if !app.workspace().permits_device(&device_id) {
+        app.record_facts(AuditFacts {
+            kind: "denied",
+            device_id: audit_id.as_deref(),
+            status: StatusCode::FORBIDDEN,
+            detail: Some("workspace_policy_denied"),
+            tool: None,
+            token_id: token_id.as_deref(),
+            caller: Some(Caller::Client),
+            trace: None,
+            txn: None,
+            machine_seq: None,
+        })
+        .await;
+        return ApiError::forbidden("workspace_policy_denied").into_response();
+    }
 
     // The grant is verified, so this buffer can only be filled by a caller who proved a credential.
     let bytes = match axum::body::to_bytes(body, MAX_STANDARD_MCP_BODY_BYTES).await {

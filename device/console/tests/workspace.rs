@@ -361,6 +361,19 @@ impl Fixture {
         assert_eq!(status, StatusCode::CREATED, "create token: {created}");
         created["token"].as_str().expect("the plaintext").to_owned()
     }
+
+    /// A permanent token for one device, the credential an AI client presents on `/mcp/:id`.
+    async fn create_device_token(&self, session: &str, device_id: &str) -> String {
+        let body = json!({
+            "name": "standard",
+            "device_id": device_id,
+            "tools": ["files.read"],
+            "allow_destructive": false,
+        });
+        let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create token: {created}");
+        created["token"].as_str().expect("the plaintext").to_owned()
+    }
 }
 
 fn write_private(path: &Path, body: String) {
@@ -603,6 +616,66 @@ async fn an_a_token_cannot_call_b_mcp() {
     let serialized = body.to_string();
     assert!(!serialized.contains(&token), "the token never crosses");
     assert!(!serialized.contains(&a_id), "A's device never crosses");
+}
+
+/// The workspace profile is enforced on the standard door too, not only on `/mcp/all`: `open`
+/// admits a device token at its own device, `strict` refuses it until the workspace records a
+/// grant for that device.
+#[tokio::test]
+async fn the_workspace_profile_is_enforced_on_the_standard_mcp_door() {
+    let fixture = Fixture::new("mcp-id-policy");
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let session = fixture.authenticate().await;
+    let token = fixture.create_device_token(&session, &device_id).await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let door = format!("/mcp/{device_id}");
+
+    // Open is the single-owner default: the device token reaches its own device.
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+    assert_eq!(status, StatusCode::OK, "open admits: {body}");
+    assert_eq!(body["result"], json!({}), "open's answer is the device's");
+
+    // Strict is the multi-principal profile: with no workspace grant the same call is refused.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+    assert_eq!(body["error"], json!("workspace_policy_denied"));
+    assert!(
+        body["result"].is_null(),
+        "nothing reached the device: {body}"
+    );
+    assert!(
+        audit_lines(&fixture)
+            .await
+            .iter()
+            .any(|row| row["kind"] == json!("denied")
+                && row["detail"] == json!("workspace_policy_denied")),
+        "the refusal is audited"
+    );
+
+    // The explicit grant is what strict admits: the same call succeeds once it is recorded.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/grants",
+            &session,
+            json!({ "device_id": device_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+    let (status, body) = send(fixture.app(), post_json_bearer(&door, &token, ping)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "strict admits a granted device: {body}"
+    );
+    assert_eq!(body["result"], json!({}));
 }
 
 #[tokio::test]
