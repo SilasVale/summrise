@@ -47,6 +47,7 @@ import { parseSurfaceHash, surfaceHash } from "./surface-link";
 import { pageVersion } from "./consoleVersion";
 import { ScreenPage } from "./ScreenPage";
 import { MemoryPage } from "./MemoryPage";
+import { WorkspaceAdmin } from "./WorkspaceAdmin";
 import { SystemPage } from "./SystemPage";
 import { HomePage, type FleetRead } from "./HomePage";
 import { OverviewPage } from "./OverviewPage";
@@ -1776,6 +1777,7 @@ export function App() {
         {page === "access" && (
           <div className="page access-page">
             <PageHeading title="Access" description="Connect your clients and manage the credentials they use." kicker="Workspace" />
+            <WorkspaceAdmin devices={devices} />
             <ConnectSheet key={chosen?.id ?? "fleet"} presentation="page" device={chosen} devices={devices} onClose={() => go("home")} />
           </div>
         )}

@@ -436,5 +436,32 @@ describe("the endpoints", () => {
     expect(init.method).toBeUndefined();
     expect(headers(init)).toEqual({});
   });
-});
 
+  it("workspace GETs /workspace and parses the profile, principals and grants", async () => {
+    const served = {
+      id: "a".repeat(64),
+      name: "Acme",
+      policy: "strict",
+      principals: 2,
+      granted: ["b".repeat(64)]
+    };
+    fetchMock.mockResolvedValue(answer({ json: served }));
+    await expect(api.workspace()).resolves.toEqual(served);
+    const { path, init } = lastRequest();
+    expect(path).toBe("/workspace");
+    expect(init.method).toBeUndefined();
+  });
+
+  it("setWorkspacePolicy POSTs exactly the policy name", async () => {
+    const init = await request(() => api.setWorkspacePolicy("strict"), "/workspace/policy", "POST");
+    expect(headers(init)["content-type"]).toBe("application/json");
+    expect(init.body).toBe(JSON.stringify({ policy: "strict" }));
+  });
+
+  it("grantWorkspaceDevice POSTs exactly the device id", async () => {
+    const id = "c".repeat(64);
+    const init = await request(() => api.grantWorkspaceDevice(id), "/workspace/grants", "POST");
+    expect(headers(init)["content-type"]).toBe("application/json");
+    expect(init.body).toBe(JSON.stringify({ device_id: id }));
+  });
+});
