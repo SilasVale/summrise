@@ -301,6 +301,19 @@ impl Record {
         Ok((oldest, newest))
     }
 
+    /// The retained rows' JSON bytes: the quantity [`Record::open`]'s budget caps.
+    ///
+    /// The file on disk is larger than this by SQLite's row framing, page headers and free pages,
+    /// so a file can sit above its budget while the rows it holds are inside it. A caller that
+    /// states a size against the budget states this number, not the file's.
+    pub fn stored_bytes(&self) -> u64 {
+        self.meta("bytes")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// One meta value.
     pub fn meta(&self, key: &str) -> io::Result<Option<String>> {
         let conn = self.lock();
@@ -519,6 +532,18 @@ mod tests {
         assert_eq!(record.last_seq(), 10);
         assert!(record.oldest_seq() > 1);
         assert!(record.oldest_seq() < 10);
+        let newest = record.newest(1).unwrap();
+        let newest = newest[0].json.len() as u64;
+        assert!(
+            record.stored_bytes() <= 400,
+            "the budget caps the stored bytes: {}",
+            record.stored_bytes()
+        );
+        assert!(
+            record.stored_bytes() >= newest,
+            "the newest row is retained and counted: {} < {newest}",
+            record.stored_bytes()
+        );
     }
 
     #[test]

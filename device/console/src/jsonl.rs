@@ -82,7 +82,10 @@ impl JsonLines {
     /// What this reader is reading, and how far back it goes.
     pub(crate) async fn source(&self) -> SourceFacts {
         let _reading = self.append.lock().await;
-        let bytes = std::fs::metadata(&self.db).ok().map(|meta| meta.len());
+        // The record's stored JSON bytes, not the file's length: the budget caps the rows, and
+        // SQLite's page overhead puts the file above it. A field named beside `max_bytes` states
+        // the quantity that budget governs.
+        let bytes = Some(self.record.stored_bytes());
         let (oldest, newest) = self.record.span().unwrap_or((None, None));
         SourceFacts {
             file: Some(file_name_of(&self.db)),
