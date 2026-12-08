@@ -18,9 +18,20 @@ export function EvidenceInspector({
   const sheet = useMediaQuery("(max-width: 1023px)");
   const close = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (selectedKey !== null) close.current?.focus({ preventScroll: true });
+    if (selectedKey === null) return;
+    // Below 1024 px this is a modal; a modal that forgets its trigger drops focus on <body> when it
+    // closes. Remember where focus came from and hand it back on cleanup.
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    close.current?.focus({ preventScroll: true });
+    return () => {
+      const target = opener.current;
+      opener.current = null;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
   }, [selectedKey, sheet]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {

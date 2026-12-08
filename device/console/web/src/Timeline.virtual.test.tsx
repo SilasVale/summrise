@@ -1,7 +1,7 @@
 // Variable-height virtualization with a stubbed layout engine: jsdom has no real geometry, so the
 // test supplies measured heights and asserts the window is derived from them (not row_count * 28).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { Timeline } from "./Timeline";
 import { groupOpsEvents } from "./opsMerge";
 import { makeOpsEvent } from "./opsFixture";
@@ -33,6 +33,15 @@ afterEach(() => {
 });
 
 describe("Timeline — measured variable-height windows", () => {
+  it("exposes the keyboard scroller as a named group, not an unnamed tab stop", () => {
+    // round18/a11y-static-audit.md S2 #1: `aria-label` on a generic div is ignored, so the tab stop
+    // announced nothing. The group role gives the instruction a voice.
+    const { container } = render(<Timeline rows={rows} expandedIds={new Set()} />);
+    const scroller = container.querySelector(".ops-timeline-scroll") as HTMLElement;
+    expect(scroller).toHaveAttribute("role", "group");
+    expect(screen.getByRole("group", { name: "Timeline rows; use arrow keys to move" })).toBe(scroller);
+  });
+
   it("prints the real step count and names the cap only when it was hit (O8)", () => {
     const { container, unmount } = render(
       <Timeline rows={rows} expandedIds={new Set()} counts={{ sessions: 1, txns: 1, calls: 20, steps: 20 }} />);
