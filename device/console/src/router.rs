@@ -3,9 +3,18 @@
 //! This is a library seam (P4's router role stays dormant), not a new HTTP door: `/mcp/all` keeps
 //! its own resolution and is unchanged. The wire types live in `summrise_protocol::resolve` (P4-1);
 //! this module is their first caller and adds no parallel schema.
+//!
+//! P4-2 adds [`route`] on top of [`resolve`]: the same holders and allow-list, plus the workspace
+//! profile's one answer for the one device they leave, and a closed decision set the MCP door maps
+//! to its wire answer and its one console row. It is still pure - no I/O, no await, no audit, no
+//! grant, no second authorization pass - and [`ROUTER_FLAG`] (off by default) gates the door.
+
+use std::ffi::OsStr;
 
 use serde_json::Value;
-use summrise_protocol::{ResolveHolder, ResolveReply, ResolveRequest, ResolveWireError};
+use summrise_protocol::{
+    Resolution, ResolveHolder, ResolveReply, ResolveRequest, ResolveWireError,
+};
 
 /// One in-scope machine the caller may reach, as the registry sees it.
 #[derive(Clone, Debug)]
@@ -83,7 +92,12 @@ pub fn resolve(
             Target::Legacy(value)
         }
         ResolveRequest::V1(request) => {
-            if request.wrong_door() || !request.understood() {
+            // A future shape is refused whole as a wire error, never as a door decision: the
+            // taxonomy keeps a bad `v` distinct from `panel://` at the MCP router.
+            if !request.understood() || !request.service.understood() {
+                return Err(ResolveRefusal::Wire(ResolveWireError::UnsupportedVersion));
+            }
+            if request.wrong_door() {
                 return Err(ResolveRefusal::WrongDoor);
             }
             Target::Service
@@ -138,6 +152,124 @@ pub fn resolve(
             ResolveReply::resolved(&id, rows).map_err(ResolveRefusal::Wire)
         }
         _ => ResolveReply::ambiguous(rows).map_err(ResolveRefusal::Wire),
+    }
+}
+
+/// The flag that gates the MCP door's call into [`route`].
+///
+/// Off is the default: the door keeps its inline arm byte for byte (D7). P4-3 reads it.
+pub const ROUTER_FLAG: &str = "SUMMRISE_P4_ROUTER";
+
+/// Whether one flag value enables the router: exactly `1`, and nothing else.
+fn router_enabled(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
+/// Whether this process should route through [`route`].
+///
+/// The pure parse beside it is what the tests pin, without mutating the process env.
+pub fn enabled() -> bool {
+    router_enabled(std::env::var_os(ROUTER_FLAG).as_deref())
+}
+
+/// The facts one [`route`] reads. The door computes every one under its existing locks; the
+/// router adds no query of its own.
+pub struct RouteInput<'a> {
+    /// The parsed request, from the door's JSON.
+    pub request: &'a ResolveRequest,
+    /// The caller's verified context: workspace epoch, token allow-list, workspace devices.
+    pub scope: &'a ResolveScope<'a>,
+    /// Online holders of the service name in the caller's workspace (`route_service`): already
+    /// one workspace's rows, already stripped of offline ones.
+    pub holders: &'a [String],
+    /// The workspace profile's answer for one device id (`permits_device`). Called at most once.
+    pub permits: &'a dyn Fn(&str) -> bool,
+}
+
+/// What one [`route`] decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RouteDecision {
+    /// A bare name: not a v1 request, so the door keeps its inline path byte for byte (D4).
+    Legacy,
+    /// Exactly one in-scope online holder, admitted by the profile.
+    Resolved(ResolveReply),
+    /// More than one in-scope online holder: bounded and counted, never a guess.
+    Ambiguous(ResolveReply),
+    /// Nothing this token may route: also an offline holder and another workspace's name.
+    Unknown,
+    /// Holders exist in this workspace, but none the token reaches.
+    OutOfScope,
+    /// One device resolved and the workspace profile refused it.
+    PolicyDenied(ResolveReply),
+    /// Refused before a reply: a stale credential epoch, the wrong door, an unreadable wire.
+    Refused(ResolveRefusal),
+}
+
+impl RouteDecision {
+    /// The §2.2 value this decision writes in process, when it has one.
+    ///
+    /// It is never sent to a device and never audited: the door maps it to the existing answer
+    /// and the existing single console row.
+    pub fn reply(&self) -> Option<ResolveReply> {
+        match self {
+            RouteDecision::Legacy | RouteDecision::Refused(_) => None,
+            RouteDecision::Resolved(reply)
+            | RouteDecision::Ambiguous(reply)
+            | RouteDecision::PolicyDenied(reply) => Some(reply.clone()),
+            RouteDecision::Unknown | RouteDecision::OutOfScope => Some(ResolveReply::unknown()),
+        }
+    }
+}
+
+/// Decide one request from facts the door already computed: directory holders -> token
+/// allow-list -> workspace profile -> bounded route.
+///
+/// [`resolve`] answers the first two steps; this adds the profile's one answer for the one
+/// device they left, and classifies the answer for the door's single mapping site. A bare name
+/// is [`RouteDecision::Legacy`] without a lookup (dual-read, D4): the door's inline path owns it.
+pub fn route(input: RouteInput<'_>) -> RouteDecision {
+    if matches!(input.request, ResolveRequest::Legacy(_)) {
+        return RouteDecision::Legacy;
+    }
+    let reply = match resolve(input.request, input.scope, input.holders) {
+        Ok(reply) => reply,
+        Err(refusal) => return RouteDecision::Refused(refusal),
+    };
+    match reply.resolution {
+        Resolution::Resolved => {
+            let device = reply
+                .device
+                .clone()
+                .expect("a resolved reply names its device");
+            // One policy pass, and only after the allow-list left exactly one device.
+            if (input.permits)(&device) {
+                RouteDecision::Resolved(reply)
+            } else {
+                match ResolveReply::policy_denied(&device) {
+                    Ok(denied) => RouteDecision::PolicyDenied(denied),
+                    // The seam already validated this id; a malformed one is still refused whole.
+                    Err(error) => RouteDecision::Refused(ResolveRefusal::Wire(error)),
+                }
+            }
+        }
+        Resolution::Ambiguous => RouteDecision::Ambiguous(reply),
+        Resolution::Unknown => {
+            // The caller already knows its own token list, so telling it that existing holders
+            // are all outside it is not an oracle; a foreign-workspace name leaves no holder at
+            // all and stays plain unknown.
+            let out_of_scope = !input.holders.is_empty()
+                && !input
+                    .holders
+                    .iter()
+                    .any(|id| input.scope.allowed.contains(id));
+            if out_of_scope {
+                RouteDecision::OutOfScope
+            } else {
+                RouteDecision::Unknown
+            }
+        }
+        // The seam never writes this resolution; a reader still handles it.
+        Resolution::PolicyDenied => RouteDecision::PolicyDenied(reply),
     }
 }
 
@@ -300,5 +432,261 @@ mod tests {
             resolve(&request, &scope, std::slice::from_ref(&a)).expect_err("wrong door"),
             ResolveRefusal::WrongDoor
         );
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use std::cell::Cell;
+    use std::ffi::OsStr;
+
+    use serde_json::json;
+    use summrise_protocol::{
+        Resolution, ResolveReply, ResolveRequest, ResolveRequestV1, ResolveWireError, ServiceName,
+        ServiceRef, UriScheme,
+    };
+
+    use super::{
+        route, router_enabled, ResolveDevice, ResolveRefusal, ResolveScope, RouteDecision,
+        RouteInput, ROUTER_FLAG,
+    };
+
+    /// One 64-lowercase-hex device id, built from a repeated byte.
+    fn id(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    fn device(id: &str, name: Option<&str>) -> ResolveDevice {
+        ResolveDevice {
+            id: id.to_owned(),
+            name: name.map(str::to_owned),
+        }
+    }
+
+    fn v1(name: &str) -> ResolveRequest {
+        ResolveRequest::V1(ResolveRequestV1::new(ServiceRef::new(
+            UriScheme::Mcp,
+            ServiceName::parse(name).expect("a service name"),
+        )))
+    }
+
+    fn panel(name: &str) -> ResolveRequest {
+        ResolveRequest::V1(ResolveRequestV1::new(ServiceRef::new(
+            UriScheme::Panel,
+            ServiceName::parse(name).expect("a service name"),
+        )))
+    }
+
+    fn scope<'a>(allowed: &'a [String], devices: &'a [ResolveDevice]) -> ResolveScope<'a> {
+        ResolveScope {
+            workspace_epoch: 1,
+            credential_epoch: 1,
+            allowed,
+            devices,
+        }
+    }
+
+    fn route_v1(
+        request: &ResolveRequest,
+        scope: &ResolveScope<'_>,
+        holders: &[String],
+        permits: &dyn Fn(&str) -> bool,
+    ) -> RouteDecision {
+        route(RouteInput {
+            request,
+            scope,
+            holders,
+            permits,
+        })
+    }
+
+    #[test]
+    fn two_workspaces_with_the_same_name_never_see_each_other() {
+        let a = id(0xa1);
+        let b = id(0xb2);
+        let devices_a = [device(&a, Some("alpha"))];
+        let devices_b = [device(&b, Some("beta"))];
+        let allowed_a = [a.clone()];
+        let allowed_b = [b.clone()];
+        let request = v1("terminal");
+        // Each call gets one workspace's facts: the directory query is scoped to the caller's
+        // workspace, and this module has no workspace parameter that could widen it.
+        let RouteDecision::Resolved(reply_a) = route_v1(
+            &request,
+            &scope(&allowed_a, &devices_a),
+            std::slice::from_ref(&a),
+            &|_| true,
+        ) else {
+            panic!("a resolves");
+        };
+        let RouteDecision::Resolved(reply_b) = route_v1(
+            &request,
+            &scope(&allowed_b, &devices_b),
+            std::slice::from_ref(&b),
+            &|_| true,
+        ) else {
+            panic!("b resolves");
+        };
+        assert_eq!(reply_a.device.as_deref(), Some(a.as_str()));
+        assert_eq!(reply_b.device.as_deref(), Some(b.as_str()));
+        let rendered_a = serde_json::to_string(&reply_a).unwrap();
+        let rendered_b = serde_json::to_string(&reply_b).unwrap();
+        assert!(!rendered_a.contains(&b), "{rendered_a}");
+        assert!(!rendered_b.contains(&a), "{rendered_b}");
+    }
+
+    #[test]
+    fn an_offline_holder_is_dropped_and_reads_as_unknown() {
+        // `route_service` drops a holder whose channel is gone before calling the router, so an
+        // offline row arrives as no holder at all - and the answer must not hint it existed.
+        let a = id(0x11);
+        let devices = [device(&a, Some("offline-now"))];
+        let allowed = [a];
+        let request = v1("terminal");
+        let decision = route_v1(&request, &scope(&allowed, &devices), &[], &|_| true);
+        assert_eq!(decision, RouteDecision::Unknown);
+        assert_eq!(decision.reply(), Some(ResolveReply::unknown()));
+    }
+
+    #[test]
+    fn the_token_allow_list_narrows_the_holders() {
+        let a = id(0xa1);
+        let b = id(0xb2);
+        let devices = [device(&a, Some("alpha")), device(&b, Some("beta"))];
+        let allowed = [a.clone()];
+        let holders = [a.clone(), b];
+        let request = v1("terminal");
+        // Both are online holders; this token reaches only `a`, so the answer is not ambiguous.
+        let narrowed = route_v1(&request, &scope(&allowed, &devices), &holders, &|_| true);
+        let RouteDecision::Resolved(reply) = narrowed else {
+            panic!("the allow-list narrows to one");
+        };
+        assert_eq!(reply.device.as_deref(), Some(a.as_str()));
+        // None of the holders is in the token's list: out of scope, not unknown.
+        let out = route_v1(&request, &scope(&[], &[]), &holders, &|_| true);
+        assert_eq!(out, RouteDecision::OutOfScope);
+        assert_eq!(out.reply(), Some(ResolveReply::unknown()));
+    }
+
+    #[test]
+    fn more_than_one_holder_is_ambiguous_and_bounded() {
+        let allowed: Vec<String> = (1..=12).map(id).collect();
+        let devices: Vec<ResolveDevice> = allowed.iter().map(|id| device(id, None)).collect();
+        let request = v1("terminal");
+        let decision = route_v1(&request, &scope(&allowed, &devices), &allowed, &|_| true);
+        let RouteDecision::Ambiguous(reply) = decision else {
+            panic!("expected an ambiguity");
+        };
+        assert_eq!(reply.resolution, Resolution::Ambiguous);
+        assert_eq!(reply.holders.len(), 10);
+        assert!(reply.truncated);
+    }
+
+    #[test]
+    fn a_foreign_workspace_name_is_unknown_not_denied() {
+        // Another workspace's row is not in this call's directory view, so the name simply does
+        // not exist here: the same answer as a typo, never a denial that would confirm it
+        // exists somewhere else.
+        let a = id(0x21);
+        let devices = [device(&a, Some("mine"))];
+        let allowed = [a];
+        let request = v1("terminal");
+        let decision = route_v1(&request, &scope(&allowed, &devices), &[], &|_| true);
+        assert_eq!(decision, RouteDecision::Unknown);
+    }
+
+    #[test]
+    fn a_resolved_device_failing_the_profile_is_policy_denied() {
+        let a = id(0xa1);
+        let devices = [device(&a, None)];
+        let allowed = [a.clone()];
+        let request = v1("terminal");
+        let decision = route_v1(
+            &request,
+            &scope(&allowed, &devices),
+            std::slice::from_ref(&a),
+            &|_| false,
+        );
+        let RouteDecision::PolicyDenied(reply) = decision else {
+            panic!("the profile refuses the one device");
+        };
+        assert_eq!(reply.resolution, Resolution::PolicyDenied);
+        assert_eq!(reply.device.as_deref(), Some(a.as_str()));
+    }
+
+    #[test]
+    fn a_panel_service_ref_is_wrong_door_before_lookup() {
+        let a = id(0xa1);
+        let devices = [device(&a, None)];
+        let allowed = [a.clone()];
+        let request = panel("terminal");
+        let decision = route_v1(
+            &request,
+            &scope(&allowed, &devices),
+            // Facts that would resolve if the scheme were not checked first.
+            std::slice::from_ref(&a),
+            &|_| panic!("the wrong door must be refused before the profile is asked"),
+        );
+        assert_eq!(decision, RouteDecision::Refused(ResolveRefusal::WrongDoor));
+    }
+
+    #[test]
+    fn a_bare_name_still_takes_the_legacy_decision() {
+        let a = id(0xa1);
+        let devices = [device(&a, None)];
+        let allowed = [a.clone()];
+        let request = ResolveRequest::Legacy(json!("terminal"));
+        let decision = route_v1(
+            &request,
+            &scope(&allowed, &devices),
+            std::slice::from_ref(&a),
+            &|_| panic!("the legacy arm owns its own policy check"),
+        );
+        assert_eq!(decision, RouteDecision::Legacy);
+        assert_eq!(decision.reply(), None);
+    }
+
+    #[test]
+    fn the_decision_function_is_called_once_per_call() {
+        let a = id(0xa1);
+        let devices = [device(&a, None)];
+        let allowed = [a.clone()];
+        let request = v1("terminal");
+        let calls = Cell::new(0);
+        let permits = |_: &str| {
+            calls.set(calls.get() + 1);
+            true
+        };
+        let decision = route_v1(
+            &request,
+            &scope(&allowed, &devices),
+            std::slice::from_ref(&a),
+            &permits,
+        );
+        assert!(matches!(decision, RouteDecision::Resolved(_)));
+        assert_eq!(calls.get(), 1, "one policy pass, never a second one");
+    }
+
+    #[test]
+    fn a_future_version_is_refused_whole() {
+        let mut future = v1("terminal");
+        let ResolveRequest::V1(request) = &mut future else {
+            unreachable!()
+        };
+        request.v = 2;
+        let decision = route_v1(&future, &scope(&[], &[]), &[], &|_| true);
+        assert_eq!(
+            decision,
+            RouteDecision::Refused(ResolveRefusal::Wire(ResolveWireError::UnsupportedVersion))
+        );
+    }
+
+    #[test]
+    fn the_router_flag_is_off_unless_it_is_exactly_one() {
+        assert_eq!(ROUTER_FLAG, "SUMMRISE_P4_ROUTER");
+        assert!(!router_enabled(None));
+        assert!(!router_enabled(Some(OsStr::new("0"))));
+        assert!(!router_enabled(Some(OsStr::new("true"))));
+        assert!(router_enabled(Some(OsStr::new("1"))));
     }
 }
