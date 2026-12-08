@@ -562,7 +562,7 @@ export function FilesPage({
             </p>
           ) : null}
 
-          {actionNote && <p className="hint">{actionNote}</p>}
+          {actionNote && <p className="hint" role="status">{actionNote}</p>}
           {actionError && <p className="error" role="alert">{actionError}</p>}
 
           {(entries.length > 0 || up !== null) && (

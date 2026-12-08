@@ -54,12 +54,12 @@ describe("TypedCard — 10 server-derived variants", () => {
     expect(container.querySelector('a[data-link="evidence"]')).not.toBeNull();
   });
 
-  it("uses aria-selected/data-active-frame for the current frame, never aria-current", () => {
+  it("uses aria-pressed/data-active-frame for the current frame, never aria-current", () => {
     const event = makeOpsEvent("screenshot", { frame: { kind: "screenshot", id: "frame31", seq: 31, ts_ms: 0 } });
     const onOpenFrame = vi.fn();
     const { container } = render(<TypedCard event={event} onOpenFrame={onOpenFrame} activeFrameId="frame31" />);
     const link = container.querySelector(".ops-frame-link") as HTMLButtonElement;
-    expect(link).toHaveAttribute("aria-selected", "true");
+    expect(link).toHaveAttribute("aria-pressed", "true");
     expect(link).toHaveAttribute("data-active-frame", "true");
     expect(container.querySelector('[aria-current]')).toBeNull();
     link.click();

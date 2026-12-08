@@ -696,7 +696,7 @@ function SessionCard({
             : "opened at an unknown time"}
         </span>
       </p>
-      <p className="session-card-goal" aria-label="Session goal">
+      <p className="session-card-goal">
         <span className="session-card-label">Goal</span>
         {!goalKnown ? (
           // An older device's list row has no `goal` key at all. The card cannot tell that from a
