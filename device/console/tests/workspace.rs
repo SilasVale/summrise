@@ -824,3 +824,223 @@ async fn a_fake_device_admits_before_stream_and_journal_guards() {
     assert_eq!(body["error"], json!("workspace_audit_denied"));
     assert!(body["rows"].is_null(), "no B journal rows cross");
 }
+
+// --------------------------------------------------------------------------------------------
+// The workspace policy routes: one read for a member, two admin writes.
+// --------------------------------------------------------------------------------------------
+
+fn get(uri: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method("GET")
+        .body(Body::empty())
+        .expect("a request")
+}
+
+/// The workspace file as it stands on disk: an admin write is only real once it is here.
+fn stored_workspace(fixture: &Fixture) -> Value {
+    let raw = fs::read_to_string(fixture._dir.join("data").join("workspace.json"))
+        .expect("the workspace is persisted");
+    serde_json::from_str(&raw).expect("valid workspace JSON")
+}
+
+/// The authenticated audit lines, newest first, read through the route the page uses: the record
+/// is a database, not a text file, so the file on disk is not the audit's shape.
+async fn audit_lines(fixture: &Fixture) -> Vec<Value> {
+    let session = fixture.authenticate().await;
+    let (status, body) = send(fixture.app(), get_bearer("/audit?limit=200", &session)).await;
+    assert_eq!(status, StatusCode::OK, "the audit reads: {body}");
+    body.as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_workspace_read_answers_the_profile_principals_and_grants() {
+    let fixture = Fixture::new("policy-read");
+    let session = fixture.authenticate().await;
+    let (status, body) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+    assert_eq!(status, StatusCode::OK, "the member reads: {body}");
+    // One principal is the single-owner default, so the profile in force is open with no grants.
+    assert_eq!(body["policy"], json!("open"));
+    assert_eq!(body["principals"], json!(1));
+    assert_eq!(body["granted"], json!([]));
+    assert_eq!(body["id"], json!(fixture.workspace_hex()));
+}
+
+#[tokio::test]
+async fn only_a_session_reaches_the_workspace_routes_never_a_device_token() {
+    let fixture = Fixture::new("policy-no-token");
+    let (_, channel_token) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+
+    // A device token is not a workspace credential: it never widens what it may reach.
+    let (status, body) = send(fixture.app(), get_bearer("/workspace", &channel_token)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a device token reads nothing"
+    );
+    assert_eq!(body["error"], json!("unauthorized"));
+
+    let (status, body) = send(fixture.app(), get("/workspace")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "no session, no read");
+    assert_eq!(body["error"], json!("unauthorized"));
+}
+
+#[tokio::test]
+async fn an_admin_sets_the_policy_and_the_change_is_persisted_and_audited() {
+    let mut fixture = Fixture::new("policy-set");
+    let session = fixture.authenticate().await;
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin sets: {body}");
+    assert_eq!(body["policy"], json!("strict"));
+    assert_eq!(stored_workspace(&fixture)["policy"], json!("strict"));
+
+    // The new profile survives a reload and is what the read answers afterwards.
+    fixture.reload();
+    let session = fixture.authenticate().await;
+    let (_, body) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+    assert_eq!(body["policy"], json!("strict"));
+
+    let row = audit_lines(&fixture)
+        .await
+        .into_iter()
+        .rev()
+        .find(|row| row["kind"] == json!("workspace.policy"))
+        .expect("the change is audited");
+    assert_eq!(row["actor"], json!("session"));
+    assert_eq!(
+        row["detail"],
+        json!("workspace_policy open -> strict; grants=0")
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_policy_is_refused_audited_and_changes_nothing() {
+    let fixture = Fixture::new("policy-invalid");
+    let session = fixture.authenticate().await;
+    for bad in ["STRICT", "closed", ""] {
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/policy", &session, json!({ "policy": bad })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+        assert_eq!(body["error"], json!("invalid_policy"), "{bad:?}");
+    }
+    assert!(
+        stored_workspace(&fixture).get("policy").is_none(),
+        "nothing set"
+    );
+    let refusals = audit_lines(&fixture)
+        .await
+        .into_iter()
+        .filter(|row| row["kind"] == json!("denied") && row["detail"] == json!("invalid_policy"))
+        .count();
+    assert_eq!(refusals, 3, "every refusal is audited");
+}
+
+#[tokio::test]
+async fn a_grant_is_recorded_persisted_and_audited_once() {
+    let fixture = Fixture::new("policy-grant");
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let session = fixture.authenticate().await;
+    for _ in 0..2 {
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer(
+                "/workspace/grants",
+                &session,
+                json!({ "device_id": device_id }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the admin grants: {body}");
+        assert_eq!(body["granted"], json!([device_id]));
+    }
+    assert_eq!(stored_workspace(&fixture)["granted"], json!([device_id]));
+
+    // One row, not one per repeat: the second grant was already recorded.
+    let rows: Vec<Value> = audit_lines(&fixture)
+        .await
+        .into_iter()
+        .filter(|row| row["kind"] == json!("workspace.grant"))
+        .collect();
+    assert_eq!(rows.len(), 1, "the repeat wrote no second row");
+    assert_eq!(rows[0]["device_id"], json!(device_id));
+}
+
+#[tokio::test]
+async fn a_grant_beyond_the_cap_is_refused_and_audited() {
+    let mut fixture = Fixture::new("policy-cap");
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    // Fill the list directly: the cap is a property of the list, and 64 real registrations would
+    // only test the registry. 64 is MAX_WORKSPACE_GRANTS in http.rs.
+    let path = fixture._dir.join("data").join("workspace.json");
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("the workspace file"))
+            .expect("JSON");
+    stored["granted"] = json!((0..64)
+        .map(|index| format!("{index:064x}"))
+        .collect::<Vec<_>>());
+    write_private(&path, serde_json::to_string(&stored).expect("JSON"));
+    fixture.reload();
+
+    let session = fixture.authenticate().await;
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/grants",
+            &session,
+            json!({ "device_id": device_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the cap refuses: {body}");
+    assert_eq!(body["error"], json!("grant_limit_reached"));
+    assert_eq!(
+        stored_workspace(&fixture)["granted"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(
+        audit_lines(&fixture)
+            .await
+            .iter()
+            .any(|row| row["kind"] == json!("denied")
+                && row["detail"] == json!("grant_limit_reached"))
+    );
+}
+
+#[tokio::test]
+async fn a_grant_of_a_foreign_or_malformed_device_is_refused_without_content() {
+    let mut fixture = Fixture::new("policy-grant-foreign");
+    let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    let session = fixture.authenticate().await;
+
+    // A foreign id is refused by the shared ownership gate, naming no workspace and no device.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/grants", &session, json!({ "device_id": b_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a foreign device: {body}");
+    assert_eq!(body["error"], json!("workspace_device_denied"));
+    assert!(body.get("device").is_none());
+
+    // Anything that is not a canonical 32-byte hex id is refused before a lookup.
+    for bad in ["not-hex", "", &"zz".repeat(32)] {
+        let (status, body) = send(
+            fixture.app(),
+            post_json_bearer("/workspace/grants", &session, json!({ "device_id": bad })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+        assert_eq!(body["error"], json!("invalid_device_id"), "{bad:?}");
+    }
+    assert!(stored_workspace(&fixture).get("granted").is_none());
+}
