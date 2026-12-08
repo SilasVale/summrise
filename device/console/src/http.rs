@@ -47,8 +47,8 @@ use crate::hex;
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
 use crate::workspace::{
-    owns, Principal, Workspace, WorkspaceId, WS_AUDIT_DENIED, WS_CAPTURE_DENIED, WS_DEVICE_DENIED,
-    WS_STREAM_DENIED,
+    owns, PolicyError, Principal, Role, Workspace, WorkspaceId, WorkspacePolicy, WS_AUDIT_DENIED,
+    WS_CAPTURE_DENIED, WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::{Page, PageSource};
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
@@ -131,7 +131,14 @@ struct Inner {
     /// The one local workspace every verified credential is minted into. Loaded once at startup
     /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
     /// never selects it. This is the principal source for every server edge.
-    workspace: Workspace,
+    ///
+    /// Behind a lock because the profile and its grants are the one part of the workspace an
+    /// admin can change while the console runs; the id is never rewritten.
+    workspace: Mutex<Workspace>,
+    /// Serialises the two admin writes (`/workspace/policy`, `/workspace/grants`). The read state
+    /// above is a std lock taken briefly; this one is held across the persist + audit await, so two
+    /// changes cannot interleave their read-modify-write.
+    workspace_write: tokio::sync::Mutex<()>,
     sessions: Mutex<Vec<Session>>,
     devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
@@ -324,7 +331,8 @@ impl Console {
             inner: Arc::new(Inner {
                 operator_token,
                 grant_key,
-                workspace,
+                workspace: Mutex::new(workspace),
+                workspace_write: tokio::sync::Mutex::new(()),
                 sessions: Mutex::new(crate::auth::load_sessions(&config.data, (now)())),
                 devices: Mutex::new(devices),
                 tokens: Mutex::new(tokens),
@@ -430,6 +438,12 @@ impl Console {
             .route("/tokens", get(list_tokens).post(create_token))
             .route("/tokens/:id", axum::routing::delete(revoke_token))
             .route("/tokens/:id/rotate", post(rotate_token))
+            // The workspace's trust profile: one read for any member, two admin-only writes. The
+            // profile never widens a token's own allow-list; it narrows what a workspace member may
+            // reach (see the aggregate MCP door).
+            .route("/workspace", get(read_workspace))
+            .route("/workspace/policy", post(set_workspace_policy))
+            .route("/workspace/grants", post(grant_workspace_device))
             .route("/mcp", post(proxy_mcp))
             .route("/mcp/all", post(aggregate_mcp))
             .route("/mcp/:id", post(standard_mcp))
@@ -712,6 +726,19 @@ fn consent_detail(allow_destructive: bool) -> &'static str {
 type AppState = Arc<Inner>;
 
 impl Inner {
+    /// The local workspace as it stands now: the id is fixed, the profile and grants are not.
+    ///
+    /// The lock is held only for the clone, never across an await, so a caller may use the copy
+    /// freely and a writer is never blocked by a slow request.
+    fn workspace(&self) -> Workspace {
+        lock(&self.workspace).clone()
+    }
+
+    /// The one workspace id, copied out of the lock.
+    fn workspace_id(&self) -> WorkspaceId {
+        lock(&self.workspace).id
+    }
+
     /// The verified local principal for every server edge.
     ///
     /// Sessions, enrollment codes and device tokens are all minted into the one workspace persisted
@@ -720,7 +747,7 @@ impl Inner {
     fn principal(&self) -> Principal {
         // The verified session is the workspace's admin: it is the one credential that can change
         // the workspace profile. Token and device edges still only use the workspace id.
-        Principal::admin(self.workspace.id)
+        Principal::admin(self.workspace_id())
     }
 
     /// Resolve a caller-named device id against the principal's workspace.
@@ -738,7 +765,7 @@ impl Inner {
             owned(self, principal, &device.owner, code)?;
             return Ok(device.clone());
         }
-        if held_elsewhere(&self.data, &self.workspace, device_id) {
+        if held_elsewhere(&self.data, &self.workspace(), device_id) {
             return Err(ApiError::not_found(code));
         }
         Err(unknown_device(device_id))
@@ -780,7 +807,7 @@ fn owned(
     owner: &WorkspaceId,
     code: &'static str,
 ) -> Result<(), ApiError> {
-    if principal.workspace == app.workspace.id && owns(principal, owner) {
+    if principal.workspace == app.workspace_id() && owns(principal, owner) {
         Ok(())
     } else {
         Err(ApiError::forbidden(code))
@@ -918,7 +945,7 @@ impl Inner {
         let Some(token) = bearer_secret(headers) else {
             return false;
         };
-        lock(&self.devices).verify_token_for(device_id, &token, &self.workspace.id)
+        lock(&self.devices).verify_token_for(device_id, &token, &self.workspace_id())
     }
 
     /// Write one audit line for an action that succeeded.
@@ -3391,6 +3418,152 @@ struct CreatedToken {
 /// `GET /tokens`: the operator's tokens, newest first, without hashes or secrets.
 async fn list_tokens(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<TokenMeta>> {
     Json(lock(&app.tokens).list_for(&app.principal().workspace))
+}
+
+/// The grant list's bound. `workspace.json` is written whole on every change, so the list is capped
+/// rather than allowed to grow with whatever an operator types.
+const MAX_WORKSPACE_GRANTS: usize = 64;
+
+/// The workspace as the page reads it: the profile in force (an explicit choice or the
+/// principal-count default), the count it was computed from, and the explicit grants.
+#[derive(Serialize)]
+struct WorkspaceView {
+    id: String,
+    name: String,
+    policy: &'static str,
+    principals: usize,
+    granted: Vec<String>,
+}
+
+fn workspace_view(workspace: &Workspace) -> WorkspaceView {
+    WorkspaceView {
+        id: workspace.id.as_hex(),
+        name: workspace.name.clone(),
+        policy: workspace.effective_policy().as_str(),
+        principals: workspace.principals,
+        granted: workspace.granted.clone(),
+    }
+}
+
+/// The admin guard shared by the two workspace writes.
+///
+/// A member of this workspace and an admin of another one get the same audited refusal, and the
+/// wire never names the other workspace. Today the verified operator session is this workspace's
+/// admin, so this is the second line: the check lives beside the write, not only in the setter.
+fn may_administer(principal: &Principal, workspace: WorkspaceId) -> bool {
+    principal.role == Role::Admin && principal.workspace == workspace
+}
+
+async fn admin_principal(app: &AppState) -> Result<Principal, ApiError> {
+    let principal = app.principal();
+    if may_administer(&principal, app.workspace_id()) {
+        return Ok(principal);
+    }
+    Err(app
+        .deny(None, ApiError::forbidden("workspace_policy_denied"))
+        .await)
+}
+
+/// `GET /workspace`: any authenticated member of the workspace may read its profile and grants.
+async fn read_workspace(State(app): State<AppState>, _: OperatorSession) -> Json<WorkspaceView> {
+    Json(workspace_view(&app.workspace()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetPolicy {
+    policy: String,
+}
+
+/// `POST /workspace/policy`: an admin sets the profile explicitly. The stored value wins over the
+/// principal-count default from then on, so a workspace never silently flips profile.
+async fn set_workspace_policy(
+    State(app): State<AppState>,
+    _: OperatorSession,
+    Json(request): Json<SetPolicy>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    // Strict: the two stored names exactly, no case folding and no synonyms.
+    let policy = match request.policy.as_str() {
+        "open" => WorkspacePolicy::Open,
+        "strict" => WorkspacePolicy::Strict,
+        _ => {
+            return Err(app
+                .deny(None, ApiError::bad_request("invalid_policy"))
+                .await)
+        }
+    };
+    let principal = admin_principal(&app).await?;
+    // The write lock is held across the persist + audit await; the read state is locked only to
+    // clone it and only again to commit, so no lock is held across an await.
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .set_policy(&principal, policy, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(_)) => Err(app
+            .deny(None, ApiError::internal_code("workspace_persist_failed"))
+            .await),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantDevice {
+    device_id: String,
+}
+
+/// `POST /workspace/grants`: an admin records an explicit grant for one device of this workspace.
+/// Under `strict` that grant is what admits the device; under `open` it changes nothing yet.
+async fn grant_workspace_device(
+    State(app): State<AppState>,
+    _: OperatorSession,
+    Json(request): Json<GrantDevice>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    let principal = admin_principal(&app).await?;
+    // Strict: canonical lowercase 32-byte hex is the only form the audit may record.
+    let Some(device_id) = audit_device_id(&request.device_id) else {
+        return Err(app
+            .deny(None, ApiError::bad_request("invalid_device_id"))
+            .await);
+    };
+    // Only a device this workspace owns can be granted: a foreign id is refused with a bare wire
+    // code and no device content.
+    if let Err(error) = app.device_for(&principal, &device_id, WS_DEVICE_DENIED) {
+        return Err(app.deny(Some(&device_id), error).await);
+    }
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    if workspace.granted.len() >= MAX_WORKSPACE_GRANTS && !workspace.has_grant(&device_id) {
+        return Err(app
+            .deny(
+                Some(&device_id),
+                ApiError::bad_request("grant_limit_reached"),
+            )
+            .await);
+    }
+    match workspace
+        .grant_device(&principal, &device_id, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(_)) => Err(app
+            .deny(None, ApiError::internal_code("workspace_persist_failed"))
+            .await),
+    }
 }
 
 /// `POST /tokens`: mint one token for one device and a fixed tool set, permanent unless the
@@ -6408,7 +6581,10 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                     // own allow-list resolved this device: `open` admits a same-workspace member,
                     // `strict` needs an explicit workspace grant, and the token list narrows both.
                     let credential_allows = allowed.iter().any(|id| id == device_id);
-                    if !credential_allows || !app.workspace.permits_device(device_id) {
+                    // The profile is read under the workspace lock and copied out: no guard is
+                    // held across the refusal's audit await below.
+                    let workspace_allows = app.workspace().permits_device(device_id);
+                    if !credential_allows || !workspace_allows {
                         app.record_facts(AuditFacts {
                             kind: "denied",
                             device_id: audit_device_id(device_id).as_deref(),
@@ -8828,6 +9004,19 @@ fn system_now_ms() -> u64 {
 mod tests {
     use super::*;
 
+    /// The workspace write guard is a role AND a workspace check: a member of this workspace and
+    /// an admin of another are both refused. The verified session is this workspace's admin
+    /// today, so this is the layer that closes the door if a member credential ever reaches the
+    /// route; the HTTP-level twin covers the reachable refusals.
+    #[test]
+    fn only_an_admin_of_this_workspace_may_write_its_policy() {
+        let here = Workspace::fixture(0x11).id;
+        let elsewhere = Workspace::fixture(0x22).id;
+        assert!(may_administer(&Principal::admin(here), here));
+        assert!(!may_administer(&Principal::member(here), here));
+        assert!(!may_administer(&Principal::admin(elsewhere), here));
+    }
+
     /// **A TYPED PATH LANDS ON THE PAGE IT NAMES; AN API PATH STAYS A 404** (the hundred-and-forty-fourth list). Measured
     /// live 2026-11-12: `GET /activity` answered 404 with an empty body, because this console routes in the hash.
     #[tokio::test]
@@ -10111,7 +10300,7 @@ mod ops_http_tests {
     /// never enough to authenticate an ops request.
     async fn session_bearer(console: &Console) -> HeaderValue {
         let (_session, token) =
-            new_session(&console.inner, "token", &console.inner.workspace.id).await;
+            new_session(&console.inner, "token", &console.inner.workspace_id()).await;
         HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
     }
 
