@@ -4,6 +4,7 @@ description = "The Windows calls the safe crates cannot make: enumerate processe
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # Like `summrise-winsec`, this crate is `#![cfg(windows)]`: on any other target it compiles to an
 # empty library. That is the point — the safe crates (the device app, the launcher) are

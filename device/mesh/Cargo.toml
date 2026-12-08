@@ -4,6 +4,7 @@ description = "The device-to-device mesh: pinned QUIC identities, frames, and a 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 axum = "0.7"

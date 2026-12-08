@@ -4,6 +4,7 @@ description = "The tray icon and the window: one process, the system's WebView2,
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 default-run = "summrise-shell"
 
 [[bin]]

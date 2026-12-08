@@ -4,6 +4,7 @@ description = "The device's decisions as values: no I/O, no platform calls, no c
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 # The grant's second signature: the console signs, the device verifies offline. The dependency is

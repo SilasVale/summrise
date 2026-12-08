@@ -4,5 +4,6 @@ members = ["core", "protocol", "record", "bus", "launch", "plugin-host", "plugin
 
 [workspace.package]
 edition = "2021"
+license = "MIT"
 publish = false
 version = "0.1.0"

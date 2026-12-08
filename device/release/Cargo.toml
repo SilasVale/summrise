@@ -4,6 +4,7 @@ description = "The signed release document: one artifact, a policy signature and
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 ed25519-dalek = "2"
