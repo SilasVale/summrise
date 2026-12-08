@@ -639,6 +639,9 @@ impl PublishFixture {
             "out",
             "mirror",
             "home",
+            // A valid NSIS data directory: makensis in this fixture is a stub, but the publisher
+            // refuses to run one whose data directory it cannot find.
+            "nsis-data/Stubs",
         ] {
             fs::create_dir_all(dir.join(path)).unwrap();
         }
@@ -758,6 +761,7 @@ printf 'fixture unsigned setup' > "SummriseSetup-$version-$channel.exe"
                 format!("{}:/usr/bin:/bin", self.dir.join("tools").display()),
             )
             .env("HOME", self.dir.join("home"))
+            .env("NSISDIR", self.dir.join("nsis-data"))
             .env("BASH_ENV", self.dir.join("mask external nsis.bash"))
             .env("REAL_RELEASE_TOOL", tool())
             .env("FIXTURE_ROOT", &self.dir.0)
