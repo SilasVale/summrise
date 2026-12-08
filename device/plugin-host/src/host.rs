@@ -141,7 +141,8 @@ pub struct PluginToolView {
     /// MCP's `destructiveHint`, passed through as the plugin wrote it (absent means the MCP default,
     /// which is destructive); `destructive` is the fact computed with that default.
     pub destructive_hint: Option<bool>,
-    /// The destructive fact the device authorizes with.
+    /// The destructive fact as this view resolves it, for display. The device authorizes with the
+    /// advertised `destructive_hint` (absent means destructive), never with this field.
     pub destructive: bool,
     /// MCP's `idempotentHint`, passed through.
     pub idempotent: Option<bool>,
