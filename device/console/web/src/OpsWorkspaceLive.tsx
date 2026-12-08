@@ -21,6 +21,9 @@ export function OpsWorkspaceLive({
   const [state, setState] = useState<"reading" | "ready" | "unavailable">("reading");
   const [slice, setSlice] = useState<OpsQueryResponse>({});
   const [health, setHealth] = useState<OpsHealthResponse>({});
+  // O15: Retry must actually re-read. A counter is the whole retry path: the effects below are
+  // the reads, so a new attempt is a new dependency value, not a second copy of the request code.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -37,7 +40,7 @@ export function OpsWorkspaceLive({
         setState("unavailable");
       });
     return () => { current = false; };
-  }, [deviceId]);
+  }, [deviceId, attempt]);
 
   // The console's startup configuration is the only honest source of a frame target: the page
   // cannot pick one, and a failed read is no target rather than a guessed one.
@@ -47,7 +50,7 @@ export function OpsWorkspaceLive({
       .then((answer) => { if (current) setHealth(answer); })
       .catch(() => { if (current) setHealth({}); });
     return () => { current = false; };
-  }, []);
+  }, [attempt]);
 
   const takeover = useCallback(
     (request: OpsTakeoverRequest) => postOpsTakeover(request, true),
@@ -69,6 +72,7 @@ export function OpsWorkspaceLive({
       gaps={slice.gaps}
       sourceStates={slice.source_states}
       takeoverApi={takeover}
+      onRetry={() => setAttempt((count) => count + 1)}
     />
   );
 }
