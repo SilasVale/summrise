@@ -73,7 +73,13 @@ terminal while the transaction is working, then commit, or abort on failure. Abo
 non-success and undoes nothing. The `txn.begin`, `txn.commit` and `txn.abort` control tools are
 admitted independently of the capability allowlist; bootstrap and file tools still need scope.
 A client token or grant cannot use a device-scope `txn.begin` without `session` (`session_required`).
-Exempt reads such as `host.facts`, `runs.list` and `runs.get` take no extra `txn` argument.
+Beyond `terminal.create` (the bootstrap call) and the twenty exempt tools, a call needs a working
+transaction. The exempt tools take no extra `txn` argument: `txn.begin`, `txn.commit`, `txn.abort`,
+`terminal.list`, `terminal.goal`, `state.get`, `host.facts`, `browser.list`, `monitor.list`,
+`monitor.status`, `forward.list`, `plugins.list`, `plugins.inspect`, `runs.list`, `runs.get`,
+`runs.status`, `system.process_list`, `journal.get`, `journal.read` and `journal.day`. The
+exemption is not read-only: `txn.begin`, `txn.commit`, `txn.abort` and `terminal.goal` write
+records or claims.
 
 ## Permanent tokens
 
@@ -298,7 +304,7 @@ A group no tool names is a `-32602` error that lists the advertised groups, so a
 its next request without a second full list:
 
 ```
-invalid params: unknown capability `browser`; this endpoint advertises: file, host, memory, ...
+invalid params: unknown capability `foo`; this endpoint advertises: files, memory, terminal, browser, monitor, runs, system, host, screen, forward, state, journal, plugins, txn
 ```
 
 A malformed filter is refused rather than silently returning everything: ``invalid params:
@@ -306,6 +312,86 @@ A malformed filter is refused rather than silently returning everything: ``inval
 capability names``, or ``invalid params: `capabilities` must be an array of non-empty strings``.
 The filter is read only from a `tools/list`; a `tools/call` argument of the same name is the
 tool's own and is untouched.
+
+## The built-in catalogue
+
+The device's built-in surface is 57 tools in 14 capability groups, listed here in `tools/list`
+order. A running plugin adds its own `<namespace>.<tool>` entries to the same list; this table is
+the built-in registry (`device/core/src/registry.rs`), and a name outside it is not a built-in.
+
+| Tool | Capability | Required arguments | Transaction |
+|---|---|---|---|
+| `files.read` | files | `path` | required |
+| `files.write` | files | `path`, `content` | required |
+| `files.mkdir` | files | `path` | required |
+| `files.list` | files | `path` | required |
+| `memory.append` | memory | `text` | required |
+| `memory.update` | memory | `id`, `text`, `tags` | required |
+| `memory.delete` | memory | `id` | required |
+| `memory.search` | memory | `query` | required |
+| `memory.list` | memory | — | required |
+| `memory.export` | memory | — | required |
+| `terminal.create` | terminal | `kind` | bootstrap |
+| `terminal.write` | terminal | `id`, `data` | required |
+| `terminal.read` | terminal | `id` | required |
+| `terminal.resize` | terminal | `id`, `rows`, `cols` | required |
+| `terminal.close` | terminal | `id` | required |
+| `terminal.list` | terminal | — | exempt |
+| `terminal.goal` | terminal | `id`, `action` | exempt |
+| `terminal.screen` | terminal | `id` | required |
+| `browser.list` | browser | — | exempt |
+| `browser.open` | browser | `url` | required |
+| `browser.navigate` | browser | `target`, `url` | required |
+| `browser.eval` | browser | `target`, `expression` | required |
+| `browser.screenshot` | browser | `target` | required |
+| `browser.cast` | browser | `target` | required |
+| `browser.close` | browser | `target` | required |
+| `browser.shutdown` | browser | — | required |
+| `monitor.add` | monitor | `kind`, `host`, `port`, `interval_ms` | required |
+| `monitor.remove` | monitor | `id` | required |
+| `monitor.list` | monitor | — | exempt |
+| `monitor.probe` | monitor | `id` | required |
+| `monitor.status` | monitor | `id` | exempt |
+| `runs.exec` | runs | `command` | required |
+| `runs.list` | runs | — | exempt |
+| `runs.get` | runs | `id` | exempt |
+| `runs.status` | runs | `id` | exempt |
+| `system.process_list` | system | — | exempt |
+| `system.process_kill` | system | — | required |
+| `system.net_test` | system | `host`, `port` | required |
+| `host.facts` | host | — | exempt |
+| `host.restart` | host | — | required |
+| `screen.capture` | screen | — | required |
+| `forward.add` | forward | `name`, `listen`, `target`, `via`, `auth` | required |
+| `forward.remove` | forward | `name` | required |
+| `forward.list` | forward | — | exempt |
+| `state.get` | state | — | exempt |
+| `journal.get` | journal | `traces` | exempt |
+| `journal.read` | journal | `limit` | exempt |
+| `journal.day` | journal | `day_start_ms`, `day_end_ms` | exempt |
+| `plugins.list` | plugins | — | exempt |
+| `plugins.inspect` | plugins | `path` | exempt |
+| `plugins.add` | plugins | `path` | required |
+| `plugins.remove` | plugins | `namespace` | required |
+| `plugins.restart` | plugins | `namespace` | required |
+| `plugins.logs` | plugins | `namespace` | required |
+| `txn.begin` | txn | `purpose` | exempt |
+| `txn.commit` | txn | `txn` | exempt |
+| `txn.abort` | txn | `txn` | exempt |
+
+`required` means the call needs a working transaction (the gate refuses `txn_required`
+otherwise); `exempt` means it takes none, which is not a claim that it is read-only; `bootstrap`
+is the one call that creates a session and so cannot require a transaction. `terminal.create` is
+also destructive: the token's consent still covers creating a process. `system.process_kill`
+takes exactly one of `pid` or `name`; neither is schema-required, and the device refuses a call
+naming both or neither.
+
+On `/mcp/<device-id>` this is the list (plus plugin tools). On `/mcp/all` every entry gains a
+`device` argument, required unless the token reaches exactly one machine, and a flattened alias
+beside its dotted name (`runs_exec` beside `runs.exec`). `txn` is an optional schema property on
+the 36 `required` tools, but a call that names no session must carry it; the 20 `exempt` tools and
+`terminal.create` do not. `txn.begin`'s schema requires only `purpose`, yet a client credential
+must also pass `session` (see [Runs and transactions from a client](#runs-and-transactions-from-a-client)).
 
 ## Runs and transactions from a client
 
@@ -331,14 +417,21 @@ refused `txn_already_open`: the console returns that refusal as HTTP 502
 
 ### When a transaction has ended
 
-A refusal saying `txn_ended` carries a machine-readable next step beside its sentence, on every
-forwarded path. A JSON-RPC error gets it under `error.data.next`; a tool-level `isError` answer
-under `result.structuredContent.next`. Existing fields are kept, an existing `next` is not
-overwritten, and any other answer is byte-identical:
+A refusal saying `txn_ended` or `session_required` carries a machine-readable next step beside its
+sentence, on every forwarded path. A JSON-RPC error gets it under `error.data.next`; a tool-level
+`isError` answer under `result.structuredContent.next`. Existing fields are kept, an existing
+`next` is not overwritten, and any other answer is byte-identical:
 
 ```json
 {"action":"begin_txn","tool":"txn.begin","reason":"txn_ended",
  "hint":"the transaction this call rode has ended; begin a new one with txn.begin, then retry the call"}
+```
+
+For `session_required` the next step names the session to create:
+
+```json
+{"action":"create_session","tool":"terminal.create","reason":"session_required",
+ "hint":"this call must ride a session: create one with terminal.create, begin a transaction inside it, and pass that transaction on calls that name no session"}
 ```
 
 `action` and `hint` are always present; a key the fix needs joins them. `tool` and `reason` are in
@@ -442,6 +535,11 @@ A loopback or tunnel deployment without Access needs no dashboard step.
   device stays healthy and the plugin is not killed for a slow call.
 - The body cap is 8 MiB (the device's own `/mcp` cap); files are base64 and capped at 1 MiB.
 - `runs.exec` may block for its own timeout, up to ten minutes.
+- 57 built-in tools per device in main: 20 exempt from the transaction gate, 1 bootstrap
+  (`terminal.create`), 36 transaction-required; the aggregate list adds one flattened alias per
+  dotted name. An older deployed device may advertise fewer. UNVERIFIED: a 2.0.47 device seen
+  through one client advertised 55, without `runs.status` and `terminal.goal`; whether that is a
+  version boundary or token scope has not been verified.
 
 ## A quick check
 
