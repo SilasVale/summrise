@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -50,13 +50,15 @@ use crate::workspace::{
     owns, PolicyError, Principal, Role, Workspace, WorkspaceId, WorkspacePolicy, WS_AUDIT_DENIED,
     WS_CAPTURE_DENIED, WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
-use summrise_console_page::{Page, PageSource};
+use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
 mod ops;
+/// The page-host role's glue: the reads, the stamp and the `/events` gate.
+mod page_host;
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -194,51 +196,6 @@ struct Inner {
     ops_frames: Arc<ops::frames::FeedRegistry>,
 }
 
-/// The page role's reads, over the control role's own handles.
-///
-/// This is the whole surface the page crate is handed: the live index it follows, the calls still
-/// in flight, and the clock. It holds no decision and no credential — the gate, the registry and the
-/// signing key stay in this module.
-struct PageReads {
-    audit: Audit,
-    running: Arc<crate::running::Running>,
-    now: Now,
-    /// The workspace the page's event cursor is served for: a request never names it.
-    workspace: WorkspaceId,
-}
-
-impl PageSource for PageReads {
-    fn follow(&self) -> tokio::sync::broadcast::Receiver<Value> {
-        self.audit.follow()
-    }
-
-    /// The page's snapshot seam is synchronous by design, so this reads the record without awaiting.
-    /// It is the same read as `Audit::newest`.
-    fn newest(&self, limit: usize) -> Vec<Value> {
-        self.audit.newest_blocking(limit)
-    }
-
-    fn running(&self, now_ms: u64) -> Vec<Value> {
-        self.running.current(now_ms)
-    }
-
-    fn now_ms(&self) -> u64 {
-        (self.now)()
-    }
-
-    fn events_after(&self, device: &str, seq: u64) -> Vec<Value> {
-        // The page's cursor is owned by the local workspace, never adopted from the request.
-        // A foreign owner is refused with no event bytes (`WS_AUDIT_DENIED`).
-        self.audit
-            .events_after_for(device, seq, &self.workspace)
-            .unwrap_or_default()
-    }
-
-    fn sentence(&self, line: &Value) -> String {
-        crate::activity::line_sentence(line)
-    }
-}
-
 impl Console {
     /// Load the operator secret, the grant key, the registry and the outstanding codes, using the
     /// system clock.
@@ -302,30 +259,14 @@ impl Console {
         let audit = Audit::new(&config.data, audit_max_bytes);
         let running = Arc::new(crate::running::Running::new(RUNS_MAX_PROXY_WAIT));
 
-        // The page is stamped with this build's version before it is ever served (the hundred-and-ninety-ninth list).
-        // `Page::new` is the one stamp: the page crate fixes the claim before the first request.
-        // The ops rollout mode rides the same stamp: the page cannot read this process's environment.
         let ops_mode = ops::OpsMode::from_env();
-        // The page directory is an operator override: unset means the embedded build, exactly as
-        // before. It lets a UI change deploy without rebuilding or restarting this console.
-        let page_dir = std::env::var_os("SUMMRISE_CONSOLE_PAGE_DIR")
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from);
-        if let Some(dir) = &page_dir {
-            eprintln!("console page served from {}", dir.display());
-        }
-        let page = Arc::new(
-            Page::new(
-                Arc::new(PageReads {
-                    audit: audit.clone(),
-                    running: running.clone(),
-                    now: now.clone(),
-                    workspace: workspace.id,
-                }),
-                &config.version,
-                ops_mode.as_str(),
-            )
-            .with_page_dir(page_dir),
+        let page = page_host::build_page(
+            &config.version,
+            ops_mode.as_str(),
+            audit.clone(),
+            running.clone(),
+            now.clone(),
+            workspace.id,
         );
         Ok(Console {
             inner: Arc::new(Inner {
@@ -382,7 +323,8 @@ impl Console {
     /// Two roles, one router. The control routes below hold the keys; the page role was built at
     /// load from the only three handles it may hold (the audit, the calls in flight, the clock) and
     /// is mounted from [`summrise_console_page::router`]. Its one gated route, `/events`, is wrapped
-    /// here by [`page_operator_gate`]: only the control role can tell an operator from a stranger.
+    /// here by [`page_host::operator_gate`]: only the control role can tell an operator from a
+    /// stranger.
     pub fn router(&self) -> Router {
         // The table is the contract: every entry stays inside the namespace and is registered
         // below. A new `/ops/*` route must be added to both or this assertion catches the drift.
@@ -521,7 +463,7 @@ impl Console {
             // to this role's state, and it asks only the page route that needs it.
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
-                page_operator_gate,
+                page_host::operator_gate,
             ))
             .layer(axum::middleware::from_fn(no_store))
             .layer(axum::middleware::from_fn_with_state(
@@ -1812,33 +1754,6 @@ async fn login_link(
         session_cookie(&token, secure_request(&headers)),
     );
     response
-}
-
-/// The operator's gate over the page role's one authenticated route.
-///
-/// The page cannot authenticate a caller and holds no credential to try: [`summrise_console_page::router`]
-/// mounts `/events` without a check, and this layer — installed by the control router, where the
-/// identity lives — asks the same [`OperatorSession`] every other operator route asks, on that path
-/// only. The page and its assets stay public by design; the audit stream is not.
-///
-/// The request is rebuilt rather than cloned: `OperatorSession` reads the peer address out of the
-/// extensions, so the parts it inspected are the parts the handler receives.
-async fn page_operator_gate(
-    State(app): State<AppState>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    if request.uri().path() != "/events" {
-        return next.run(request).await;
-    }
-    let (mut parts, body) = request.into_parts();
-    match OperatorSession::from_request_parts(&mut parts, &app).await {
-        Ok(_) => {
-            next.run(axum::extract::Request::from_parts(parts, body))
-                .await
-        }
-        Err(refusal) => refusal.into_response(),
-    }
 }
 
 /// The capability layer over the ops namespace only.
