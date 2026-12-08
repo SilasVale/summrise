@@ -12,10 +12,10 @@
     "muted": "#69696e",
     "faint": "#69696e",
     "accent": "#1d1d1f",
-    "danger": "#a52a22",
+    "danger": "#c0392b",
     "semantic": ["ok", "warn", "danger", "focus"],
     "accentFamily": {
-      "hover": "#3a3a3c",
+      "hover": "#000000",
       "onSoft": "#1d1d1f",
       "washValue": "#f2f2f5"
     },

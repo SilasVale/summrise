@@ -701,18 +701,18 @@ body.local-workspace {
   --ink:#1d1d1f; --muted:#6e6e73; --faint:#6e6e73;
   --line:#ececf0; --line-soft:#ececf0; --line-strong:#8b8b90;
   /* Ink primary / white secondary buttons; neutral washes instead of terracotta. */
-  --accent:#1d1d1f; --accent-solid:#1d1d1f; --accent-hover:#3a3a3c;
+  --accent:#1d1d1f; --accent-solid:#1d1d1f; --accent-hover:#000000;
   --accent-fg:#ffffff; --accent-soft:#f2f2f5; --accent-on-soft:#1d1d1f;
   --sidebar-ink:#1d1d1f; --sidebar-muted:#6e6e73;
   --sidebar-selected:#ffffff; --sidebar-focus:#1d1d1f;
   /* Semantic status colours: the only non-ink accents on the page. */
-  --ok:#1a7138; --warn:#7d5800; --danger:#a52a22;
+  --ok:#1a7138; --warn:#7d5800; --danger:#c0392b;
   --focus-ring:#1d1d1f;
   /* One soft neutral ambient shadow, 20px cards and a white terminal. */
   --shadow:0 8px 30px rgba(17,17,26,.06), 0 2px 8px rgba(17,17,26,.04), inset 0 1px 0 rgba(255,255,255,.9);
   --shadow-pop:var(--shadow); --shadow-2:var(--shadow); --elev-2:var(--shadow);
   --radius:20px;
-  --term-canvas:#ffffff; --term-selection:rgba(29,29,31,.14);
+  --term-canvas:#ffffff; --term-selection:rgba(11,98,196,.14);
   --scrim:color-mix(in srgb, #1d1d1f 36%, transparent);
 }
 }
@@ -4823,7 +4823,7 @@ mod final_view_tests {
             ("--line-strong", "#8b8b90"),
             ("--accent", "#1d1d1f"),
             ("--accent-solid", "#1d1d1f"),
-            ("--accent-hover", "#3a3a3c"),
+            ("--accent-hover", "#000000"),
             ("--accent-fg", "#ffffff"),
             ("--accent-soft", "#f2f2f5"),
             ("--accent-on-soft", "#1d1d1f"),
@@ -4833,7 +4833,7 @@ mod final_view_tests {
             ("--sidebar-focus", "#1d1d1f"),
             ("--ok", "#1a7138"),
             ("--warn", "#7d5800"),
-            ("--danger", "#a52a22"),
+            ("--danger", "#c0392b"),
             ("--focus-ring", "#1d1d1f"),
             (
                 "--shadow",
@@ -4844,7 +4844,7 @@ mod final_view_tests {
             ("--elev-2", "var(--shadow)"),
             ("--radius", "20px"),
             ("--term-canvas", "#ffffff"),
-            ("--term-selection", "rgba(29,29,31,.14)"),
+            ("--term-selection", "rgba(11,98,196,.14)"),
             ("--scrim", "color-mix(in srgb, #1d1d1f 36%, transparent)"),
         ];
         assert_eq!(
@@ -4871,7 +4871,7 @@ mod final_view_tests {
             ("--faint", "#6e6e73"),
             ("--ok", "#1a7138"),
             ("--warn", "#7d5800"),
-            ("--danger", "#a52a22"),
+            ("--danger", "#c0392b"),
         ] {
             let ratio = contrast_ratio(value, "#ffffff");
             assert!(ratio >= 4.5, "{name} must reach AA on white: {ratio:.2}:1");
@@ -5007,9 +5007,9 @@ mod final_view_tests {
             .split('}')
             .next()
             .unwrap();
-        // Light is unchanged: the audit's source values are still what ships.
+        // Light keeps the S5 geometry; the terminal selection is the contract's blue ink.
         assert_eq!(declared(light, "--radius"), "20px");
-        assert_eq!(declared(light, "--term-selection"), "rgba(29,29,31,.14)");
+        assert_eq!(declared(light, "--term-selection"), "rgba(11,98,196,.14)");
         assert_eq!(declared(light, "--sidebar-focus"), "#1d1d1f");
         // Dark keeps the same geometry instead of A3's 10px --radius.
         assert_eq!(declared(dark, "--card-radius"), "var(--s5-card-radius)");

@@ -8,7 +8,7 @@
      3.03:1 on the --accent-soft wash the secondary button hovers on (WCAG 1.4.11 wants 3:1 for
      both). It is a neutral grey ink, not a fill, and #8e8e93 missed the wash at 2.92:1. */
   --s5-hairline-strong:#8b8b90;
-  --s5-text:#1d1d1f; --s5-ink:#1d1d1f; --s5-ink-hover:#3a3a3c;
+  --s5-text:#1d1d1f; --s5-ink:#1d1d1f; --s5-ink-hover:#000000;
   /* S5 AA: #6e6e73 is 5.07:1 on white but 4.41:1 on --surface-recessed (#efefef), where the
      segmented track and the evidence panel draw muted text. #69696e keeps the neutral hue and
      measures 4.75:1 there (4.63:1 on the hairline fill). */
@@ -17,7 +17,7 @@
   --s5-faint:#69696e;
   --s5-success:#1a8a4a; --s5-success-text:#1a7138; --s5-success-soft:#e7f5ec;
   --s5-warning:#b8801a; --s5-warning-text:#7d5800; --s5-warning-soft:#fdf3e0;
-  --s5-danger:#c0392b; --s5-danger-text:#a52a22; --s5-danger-soft:#fdecea;
+  --s5-danger:#c0392b; --s5-danger-text:#c0392b; --s5-danger-soft:#fdecea;
   --s5-term-bg:#ffffff; --s5-term-fg:#1d1d1f; --s5-term-muted:#6e6e73; --s5-term-border:#ececf0;
   --s5-term-green:#1a7f37; --s5-term-red:#c0392b; --s5-term-blue:#0b62c4; --s5-term-yellow:#8a5a00;
   --s5-term-magenta:#8331a0; --s5-term-cyan:#0e7490;
