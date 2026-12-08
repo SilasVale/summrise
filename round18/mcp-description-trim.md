@@ -67,3 +67,7 @@ so this is the bounded trim: 652 bytes, not a rewrite.
 ## Verification
 
 See the PR description for the exact commands and their output.
+
+## PR
+
+PR #209 (branch `p6/mcp-description-trim`, commit 47f91a2295b7): https://github.com/SilasVale/summrise/pull/209
