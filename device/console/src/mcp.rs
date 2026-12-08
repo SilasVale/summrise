@@ -649,6 +649,31 @@ pub(crate) fn jsonrpc_error_body(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+/// The longest `next.action` a refusal may carry.
+pub(crate) const NEXT_ACTION_MAX_CHARS: usize = 40;
+
+/// The longest `next.hint` a refusal may carry.
+pub(crate) const NEXT_HINT_MAX_CHARS: usize = 200;
+
+/// The bounded, machine-readable next step beside a refusal: `{ action, hint }`.
+///
+/// One shape for every refusal that can name a fix, so an agent acts on it without parsing
+/// English: `action` is a short stable verb phrase and `hint` is one sentence saying what to do.
+/// Both are capped ([`NEXT_ACTION_MAX_CHARS`], [`NEXT_HINT_MAX_CHARS`]): a refusal is copied into
+/// the answer and the console's memory, so nothing unbounded goes in. A caller adds a `tool` or
+/// `reason` key when it knows one, and never a secret: this object is part of the answer.
+pub(crate) fn next_step(action: &str, hint: &str) -> Value {
+    json!({
+        "action": bounded(action, NEXT_ACTION_MAX_CHARS),
+        "hint": bounded(hint, NEXT_HINT_MAX_CHARS),
+    })
+}
+
+/// `text` at most `max` characters, cut on a character boundary like every other console detail.
+fn bounded(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1385,5 +1410,31 @@ mod tests {
             Ok(())
         );
         assert_eq!(error_envelope, before);
+    }
+
+    /// A next step is one shape everywhere, and both fields are capped.
+    #[test]
+    fn a_next_step_is_bounded_and_keeps_its_shape() {
+        let step = next_step("create_session", "create a session first");
+        assert_eq!(step["action"], json!("create_session"));
+        assert_eq!(step["hint"], json!("create a session first"));
+
+        let long_action = "a".repeat(NEXT_ACTION_MAX_CHARS + 20);
+        let long_hint = "é".repeat(NEXT_HINT_MAX_CHARS + 20);
+        let step = next_step(&long_action, &long_hint);
+        assert_eq!(
+            step["action"].as_str().expect("an action").chars().count(),
+            NEXT_ACTION_MAX_CHARS
+        );
+        assert_eq!(
+            step["hint"].as_str().expect("a hint").chars().count(),
+            NEXT_HINT_MAX_CHARS
+        );
+        // A multibyte character is never split: the cap counts characters, not bytes.
+        assert!(step["hint"]
+            .as_str()
+            .expect("a hint")
+            .chars()
+            .all(|c| c == 'é'));
     }
 }

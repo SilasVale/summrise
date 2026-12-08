@@ -1617,11 +1617,18 @@ pub(crate) async fn serve_viewer_socket(
                             } else if last_switch
                                 .is_some_and(|at| at.elapsed() < SWITCH_MIN_INTERVAL)
                             {
-                                json!({
+                                let mut ack = json!({
                                     "control": "target",
                                     "applied": false,
                                     "reason": "target_switch_rate_limited",
-                                })
+                                    "next": crate::mcp::next_step(
+                                        "wait_and_retry",
+                                        "a target switch may start a new cast on the device; wait a second and send the same switch again",
+                                    ),
+                                });
+                                ack["next"]["retry_after_ms"] =
+                                    json!(SWITCH_MIN_INTERVAL.as_millis() as u64);
+                                ack
                             } else {
                                 match registry.bind_allowed(&target).await {
                                     Err(refusal) => json!({
@@ -2695,6 +2702,10 @@ mod tests {
         };
         assert_eq!(ack["applied"], true);
         assert_eq!(ack["target"], "t2");
+        assert!(
+            ack.get("next").is_none(),
+            "a switch that applied names no next step: {ack}"
+        );
         let switched_gen = ack["gen"].as_u64().expect("a generation");
 
         // A second switch inside the interval is refused with a code...
@@ -2711,13 +2722,21 @@ mod tests {
                 break message;
             }
         };
+        assert_eq!(refusal["control"], json!("target"));
+        assert_eq!(refusal["applied"], json!(false));
+        assert_eq!(refusal["reason"], json!("target_switch_rate_limited"));
+        assert_eq!(refusal["next"]["action"], json!("wait_and_retry"));
         assert_eq!(
-            refusal,
-            json!({
-                "control": "target",
-                "applied": false,
-                "reason": "target_switch_rate_limited",
-            })
+            refusal["next"]["retry_after_ms"],
+            json!(SWITCH_MIN_INTERVAL.as_millis() as u64)
+        );
+        assert!(
+            refusal["next"]["hint"]
+                .as_str()
+                .expect("a hint")
+                .chars()
+                .count()
+                <= crate::mcp::NEXT_HINT_MAX_CHARS
         );
 
         // ...it neither dials the new target nor replaces the subscription...

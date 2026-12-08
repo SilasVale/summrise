@@ -4843,26 +4843,37 @@ fn transaction_gone(reply: &Reply) -> bool {
     sentence.contains("txn_unknown") || sentence.contains("txn_ended")
 }
 
-/// Give a `txn_ended` refusal a machine-readable next step beside its sentence.
+/// Give a refusal a machine-readable next step beside its sentence.
 ///
-/// The record the call rode was ended (committed, aborted or reaped), so the call never ran and
-/// the only useful next action is a fresh `txn.begin`. The prose already says that; this adds the
-/// same fact as data a client can act on without parsing English: `error.data.next` on a JSON-RPC
-/// error, `result.structuredContent.next` on a tool-level `isError` answer. Any other answer is
+/// The refusal names a fix the client cannot read off the code alone: the transaction the call
+/// rode has ended (`txn_ended`), or the call must ride a session (`session_required`). The prose
+/// already says what to do; this adds the same fact as data a client can act on without parsing
+/// English: `error.data.next` on a JSON-RPC error, `result.structuredContent.next` on a tool-level
+/// `isError` answer. The object is [`crate::mcp::next_step`]'s bounded shape. Any other answer is
 /// left byte-identical, and an existing `next`/`structuredContent` field is never overwritten.
-fn add_txn_next_hint(reply: &mut Reply) {
+fn add_refusal_next_hint(reply: &mut Reply) {
     let Some(sentence) = begin_refusal(reply) else {
         return;
     };
-    if !sentence.contains("txn_ended") {
+    let mut next = if sentence.contains("txn_ended") {
+        let mut next = crate::mcp::next_step(
+            "begin_txn",
+            "the transaction this call rode has ended; begin a new one with txn.begin, then retry the call",
+        );
+        next["tool"] = json!("txn.begin");
+        next["reason"] = json!("txn_ended");
+        next
+    } else if sentence.contains("session_required") {
+        let mut next = crate::mcp::next_step(
+            "create_session",
+            "this call must ride a session: create one with terminal.create, begin a transaction inside it, and pass that transaction on calls that name no session",
+        );
+        next["tool"] = json!("terminal.create");
+        next["reason"] = json!("session_required");
+        next
+    } else {
         return;
-    }
-    let next = json!({
-        "action": "begin_txn",
-        "tool": "txn.begin",
-        "reason": "txn_ended",
-        "hint": "the transaction this call rode has ended; begin a new one with txn.begin, then retry the call",
-    });
+    };
     match reply {
         Reply::Error(error) => {
             let Some(inner) = error.get_mut("error") else {
@@ -4870,7 +4881,7 @@ fn add_txn_next_hint(reply: &mut Reply) {
             };
             match inner.get_mut("data") {
                 Some(Value::Object(data)) => {
-                    data.entry("next").or_insert(next);
+                    data.entry("next").or_insert(next.take());
                 }
                 Some(data) => *data = json!({ "next": next }),
                 None => inner["data"] = json!({ "next": next }),
@@ -4885,7 +4896,7 @@ fn add_txn_next_hint(reply: &mut Reply) {
             }
             match object.get_mut("structuredContent") {
                 Some(Value::Object(structured)) => {
-                    structured.entry("next").or_insert(next);
+                    structured.entry("next").or_insert(next.take());
                 }
                 Some(structured) => *structured = json!({ "next": next }),
                 None => {
@@ -5542,7 +5553,7 @@ async fn proxy_reply(
         // from the machine by its own sequence rather than guessed from two clocks.
         let machine_seq = answered.journal_seq;
         let mut reply = answered.reply;
-        add_txn_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply);
         // The implicit session and transaction are the caller's to read back: the result carries
         // their ids beside the run's own facts.
         if let Some(one) = &one_shot {
@@ -6250,6 +6261,42 @@ fn resolve_aggregate_device(
     }
 }
 
+/// The sentence and data an unresolved device argument is refused with.
+///
+/// The wire code stays the plan's one scope refusal, so the data always names the `device` value
+/// as sent. When the value was merely ambiguous the data also carries a bounded
+/// [`crate::mcp::next_step`]: that refusal is the caller's to fix with the machine id. Every other
+/// resolution keeps its answer byte-identical.
+fn device_resolution_refusal(requested: &str, resolution: &DeviceResolution) -> (String, Value) {
+    let message = match resolution {
+        DeviceResolution::Ambiguous => format!(
+            "device name {requested} is ambiguous: it matches more than one \
+             machine in this token's fleet; use the machine id instead"
+        ),
+        DeviceResolution::AmbiguousService(candidates) => format!(
+            "device {requested} is ambiguous: it names a service offered by more \
+             than one machine in this token's fleet: {}; use the machine id instead",
+            crate::mcp::device_list_bounded(candidates)
+        ),
+        _ => format!(
+            "device {requested} is not permitted by this token; it is not in the \
+             token's fleet. Mint a token that includes it, or call a machine the \
+             token lists"
+        ),
+    };
+    let mut data = json!({ "device": requested });
+    if matches!(
+        resolution,
+        DeviceResolution::Ambiguous | DeviceResolution::AmbiguousService(_)
+    ) {
+        data["next"] = crate::mcp::next_step(
+            "use_machine_id",
+            "the name matches more than one machine; retry with the machine id from the Machines page",
+        );
+    }
+    (message, data)
+}
+
 /// What an aggregate `tools/call` carried as `params.arguments.device`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AggregateDeviceArgument {
@@ -6677,29 +6724,8 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                         machine_seq: None,
                     })
                     .await;
-                    let message = match &resolution {
-                        DeviceResolution::Ambiguous => format!(
-                            "device name {requested} is ambiguous: it matches more than one \
-                             machine in this token's fleet; use the machine id instead"
-                        ),
-                        DeviceResolution::AmbiguousService(candidates) => format!(
-                            "device {requested} is ambiguous: it names a service offered by more \
-                             than one machine in this token's fleet: {}; use the machine id instead",
-                            crate::mcp::device_list_bounded(candidates)
-                        ),
-                        _ => format!(
-                            "device {requested} is not permitted by this token; it is not in the \
-                             token's fleet. Mint a token that includes it, or call a machine the \
-                             token lists"
-                        ),
-                    };
-                    jsonrpc_error(
-                        StatusCode::FORBIDDEN,
-                        id,
-                        -32001,
-                        &message,
-                        Some(json!({ "device": requested })),
-                    )
+                    let (message, data) = device_resolution_refusal(&requested, &resolution);
+                    jsonrpc_error(StatusCode::FORBIDDEN, id, -32001, &message, Some(data))
                 }
             }
         }
@@ -10962,7 +10988,7 @@ mod ops_http_tests {
                 "message": "runs.exec: txn_ended: that transaction has ended; begin a new one",
             },
         }));
-        add_txn_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply);
         let Reply::Error(error) = reply else {
             panic!("the reply stays an error");
         };
@@ -10980,7 +11006,7 @@ mod ops_http_tests {
             "isError": true,
             "structuredContent": { "txn": "txn-1" },
         }));
-        add_txn_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply);
         let Reply::Result(result) = reply else {
             panic!("the reply stays a result");
         };
@@ -10991,29 +11017,123 @@ mod ops_http_tests {
         );
     }
 
+    /// A `session_required` JSON-RPC error names the session step, bounded like every hint.
+    #[test]
+    fn a_session_required_error_names_the_session_step() {
+        let mut reply = Reply::Error(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "error": {
+                "code": -32000,
+                "message": "files.write: session_required: this call must ride a session",
+            },
+        }));
+        add_refusal_next_hint(&mut reply);
+        let Reply::Error(error) = reply else {
+            panic!("the reply stays an error");
+        };
+        assert_eq!(error["id"], json!(3));
+        let next = &error["error"]["data"]["next"];
+        assert_eq!(next["action"], json!("create_session"));
+        assert_eq!(next["tool"], json!("terminal.create"));
+        assert_eq!(next["reason"], json!("session_required"));
+        let hint = next["hint"].as_str().expect("a hint");
+        assert!(!hint.is_empty());
+        assert!(
+            hint.chars().count() <= crate::mcp::NEXT_HINT_MAX_CHARS,
+            "the hint stays bounded: {hint}"
+        );
+    }
+
+    /// A tool-level `session_required` refusal merges its hint into structuredContent.
+    #[test]
+    fn a_session_required_tool_refusal_merges_the_next_hint() {
+        let mut reply = Reply::Result(json!({
+            "content": [{ "type": "text", "text": "txn.begin: session_required: create one" }],
+            "isError": true,
+            "structuredContent": { "hint": "the device's own field" },
+        }));
+        add_refusal_next_hint(&mut reply);
+        let Reply::Result(result) = reply else {
+            panic!("the reply stays a result");
+        };
+        assert_eq!(
+            result["structuredContent"]["hint"],
+            json!("the device's own field"),
+            "a device field is never overwritten"
+        );
+        assert_eq!(
+            result["structuredContent"]["next"]["action"],
+            json!("create_session")
+        );
+    }
+
     /// Every other answer is left exactly as the device sent it.
     #[test]
     fn a_plain_refusal_is_not_given_a_next_hint() {
         let mut error = Reply::Error(json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "error": { "code": -32000, "message": "runs.exec: session_required: create a session" },
+            "error": { "code": -32000, "message": "runs.exec: txn_required: begin a transaction" },
         }));
-        add_txn_next_hint(&mut error);
+        add_refusal_next_hint(&mut error);
         let Reply::Error(error) = error else {
             panic!("the reply stays an error");
         };
-        assert!(error["error"].get("data").is_none(), "{error}");
+        assert!(
+            error["error"].get("data").is_none(),
+            "a refusal with no next step is unchanged: {error}"
+        );
 
         let mut result = Reply::Result(json!({
             "content": [{ "type": "text", "text": "ok" }],
             "isError": false,
         }));
-        add_txn_next_hint(&mut result);
+        add_refusal_next_hint(&mut result);
         let Reply::Result(result) = result else {
             panic!("the reply stays a result");
         };
-        assert!(result.get("structuredContent").is_none(), "{result}");
+        assert!(
+            result.get("structuredContent").is_none(),
+            "a success answer is unchanged: {result}"
+        );
+    }
+
+    /// An ambiguous device argument names the machine id as the next step; a scope refusal does not.
+    #[test]
+    fn an_ambiguous_device_refusal_carries_the_machine_id_step() {
+        let (message, data) = device_resolution_refusal("SAME", &DeviceResolution::Ambiguous);
+        assert!(message.contains("ambiguous"), "{message}");
+        assert_eq!(data["device"], json!("SAME"));
+        assert_eq!(data["next"]["action"], json!("use_machine_id"));
+        assert!(
+            data["next"]["hint"]
+                .as_str()
+                .expect("a hint")
+                .chars()
+                .count()
+                <= crate::mcp::NEXT_HINT_MAX_CHARS
+        );
+
+        let candidates = vec![
+            DeviceRef {
+                id: "a".to_owned(),
+                name: None,
+            },
+            DeviceRef {
+                id: "b".to_owned(),
+                name: None,
+            },
+        ];
+        let (message, data) =
+            device_resolution_refusal("files", &DeviceResolution::AmbiguousService(candidates));
+        assert!(message.contains("ambiguous"), "{message}");
+        assert_eq!(data["next"]["action"], json!("use_machine_id"));
+
+        // The scope refusal keeps its answer: same sentence shape, data with only the device.
+        let (message, data) = device_resolution_refusal("elsewhere", &DeviceResolution::OutOfScope);
+        assert!(message.contains("not permitted"), "{message}");
+        assert_eq!(data, json!({ "device": "elsewhere" }));
     }
 
     /// A bare `runs.exec` is the one-shot's case; every explicit value keeps the old path.
