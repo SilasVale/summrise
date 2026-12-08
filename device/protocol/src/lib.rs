@@ -17,8 +17,15 @@ pub mod service;
 
 pub mod enrollment;
 
+pub mod resolve;
+
 pub use enrollment::{
     Enrollment, EnrollmentEnvelope, EnrollmentError, EnrollmentV1, ENROLLMENT_VERSION,
+};
+
+pub use resolve::{
+    Resolution, ResolveHolder, ResolveReply, ResolveRequest, ResolveRequestV1, ResolveWireError,
+    MAX_RESOLVE_HOLDERS, RESOLVE_VERSION,
 };
 
 pub use service::{
