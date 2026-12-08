@@ -36,6 +36,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "fe4a38a4488d13a910687f836e38d0f4eb0bc9204e926d711c018090f664527d",
     why: "R36 a11y S3 (#198) rebased over R37 workspace admin (#202): named breadcrumb navigation + WorkspaceAdmin on Access - cc210cc6",
   },
+  {
+    sha: "21e8896a2aab540eaa1dfa23a4443bee9243ec6c7e310763e861f651b00731d3",
+    why: "R48 bundle: the terminal render site mounts the lazy terminal boundary - 97d89d60",
+  },
 ];
 
 describe("flag-off legacy page", () => {
