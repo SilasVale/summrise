@@ -13,6 +13,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use crate::audit::Audit;
 use crate::config::StartupError;
 
 /// The one file that holds the local workspace id.
@@ -64,6 +65,81 @@ impl fmt::Display for WorkspaceId {
 struct StoredWorkspace {
     id: String,
     name: String,
+    /// The profile an admin set explicitly. Absent means the principal-count default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy: Option<WorkspacePolicy>,
+    /// How many distinct principals have joined this workspace. One is the single-owner start.
+    #[serde(default = "one_principal")]
+    principals: usize,
+    /// Device ids an admin has explicitly granted to workspace members. Strict requires one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    granted: Vec<String>,
+}
+
+fn one_principal() -> usize {
+    1
+}
+
+/// The workspace's trust profile.
+///
+/// `Open` is the Tailscale-style single-owner default: every member of the workspace may call
+/// every service in it. `Strict` is the multi-principal default: a call needs an explicit grant
+/// recorded in the workspace. Cross-workspace calls are refused under both, and the calling
+/// credential's own allow-list narrows either profile - a profile never widens a token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkspacePolicy {
+    /// Same-workspace members are callable by default.
+    #[default]
+    Open,
+    /// Same-workspace members need an explicit grant.
+    Strict,
+}
+
+impl WorkspacePolicy {
+    /// The default profile for a workspace with `principals` principals.
+    ///
+    /// Computed at read time from the persisted principal count (never inferred from a request):
+    /// one principal is a single-owner workspace, so `Open`; more than one is `Strict`. An admin's
+    /// explicit choice is persisted and wins over this, so a workspace never silently changes
+    /// profile once someone has set one.
+    pub(crate) fn default_for(principals: usize) -> Self {
+        if principals <= 1 {
+            Self::Open
+        } else {
+            Self::Strict
+        }
+    }
+
+    /// Whether the profile admits a same-workspace call.
+    ///
+    /// `explicit_grant` is the workspace's recorded grant for the target, not the caller's claim.
+    /// A cross-workspace target is refused whatever the profile and whatever the grant.
+    pub(crate) fn permits(self, same_workspace: bool, explicit_grant: bool) -> bool {
+        same_workspace && (matches!(self, Self::Open) || explicit_grant)
+    }
+
+    /// The lowercase name stored on disk and written in an audit row.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Strict => "strict",
+        }
+    }
+}
+
+/// The one call decision, in the order the layers apply.
+///
+/// 1. the workspace boundary (`same_workspace`): tenancy is the outer rule in both profiles;
+/// 2. the workspace profile: `Open` needs nothing more, `Strict` needs an explicit grant;
+/// 3. the credential's own allow-list: it narrows in both profiles and can never widen one.
+pub(crate) fn permits_call(
+    policy: WorkspacePolicy,
+    same_workspace: bool,
+    explicit_grant: bool,
+    credential_allows: bool,
+) -> bool {
+    credential_allows && policy.permits(same_workspace, explicit_grant)
 }
 
 /// The operator's one local workspace: a stable id and a human label.
@@ -71,6 +147,14 @@ struct StoredWorkspace {
 pub(crate) struct Workspace {
     pub(crate) id: WorkspaceId,
     pub(crate) name: String,
+    /// The profile an admin set explicitly; `None` means [`Workspace::effective_policy`] computes
+    /// the default from [`Workspace::principals`].
+    pub(crate) policy: Option<WorkspacePolicy>,
+    /// How many distinct principals have joined. The file records it; this process never invents
+    /// a principal from a request header or body.
+    pub(crate) principals: usize,
+    /// Device ids an admin explicitly granted to workspace members.
+    pub(crate) granted: Vec<String>,
 }
 
 impl Workspace {
@@ -98,6 +182,9 @@ impl Workspace {
         let workspace = Workspace {
             id: WorkspaceId::mint(),
             name: "Local".to_owned(),
+            policy: None,
+            principals: 1,
+            granted: Vec::new(),
         };
         persist(&path, &workspace).map_err(|source| StartupError::Registry {
             path: path.clone(),
@@ -112,7 +199,32 @@ impl Workspace {
         Workspace {
             id: WorkspaceId([seed; 16]),
             name: format!("fixture-{seed}"),
+            policy: None,
+            principals: 1,
+            granted: Vec::new(),
         }
+    }
+
+    /// The profile in force: an admin's explicit choice, else the principal-count default.
+    pub(crate) fn effective_policy(&self) -> WorkspacePolicy {
+        self.policy
+            .unwrap_or_else(|| WorkspacePolicy::default_for(self.principals))
+    }
+
+    /// Whether the workspace records an explicit grant for `device_id`.
+    pub(crate) fn has_grant(&self, device_id: &str) -> bool {
+        self.granted.iter().any(|granted| granted == device_id)
+    }
+
+    /// Whether a call to `device_id` may proceed: the device is in this workspace (the caller
+    /// looked it up in the workspace-scoped registry) and the profile admits it.
+    pub(crate) fn permits_device(&self, device_id: &str) -> bool {
+        permits_call(
+            self.effective_policy(),
+            true,
+            self.has_grant(device_id),
+            true,
+        )
     }
 }
 
@@ -123,6 +235,9 @@ fn load_existing(path: &Path) -> Option<Workspace> {
     Some(Workspace {
         id: WorkspaceId::from_hex(&stored.id)?,
         name: stored.name,
+        policy: stored.policy,
+        principals: stored.principals.max(1),
+        granted: stored.granted,
     })
 }
 
@@ -133,6 +248,9 @@ fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
         &StoredWorkspace {
             id: workspace.id.as_hex(),
             name: workspace.name.clone(),
+            policy: workspace.policy,
+            principals: workspace.principals,
+            granted: workspace.granted.clone(),
         },
     )
 }
@@ -141,11 +259,175 @@ fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Principal {
     pub(crate) workspace: WorkspaceId,
+    /// The principal's role in that workspace: only an admin may change its policy.
+    pub(crate) role: Role,
+}
+
+/// A principal's role in one workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// A joined principal with no admin rights. Only the policy tests construct one today: the
+    /// console's one operator session is the admin, and a multi-principal join is the next slice.
+    #[allow(dead_code)]
+    Member,
+    Admin,
+}
+
+impl Principal {
+    /// The local operator session: the workspace's admin.
+    pub(crate) fn admin(workspace: WorkspaceId) -> Self {
+        Self {
+            workspace,
+            role: Role::Admin,
+        }
+    }
+
+    /// A joined principal with no admin rights.
+    #[allow(dead_code)] // the policy tests are the only member today; a join flow is the next slice
+    pub(crate) fn member(workspace: WorkspaceId) -> Self {
+        Self {
+            workspace,
+            role: Role::Member,
+        }
+    }
+
+    /// The audit `actor`: the verified credential class, never a request-supplied name.
+    pub(crate) fn label(&self) -> &'static str {
+        match self.role {
+            Role::Admin => "session",
+            Role::Member => "member",
+        }
+    }
 }
 
 /// The one ownership check shared by every server entry.
 pub(crate) fn owns(principal: &Principal, owner: &WorkspaceId) -> bool {
     principal.workspace == *owner
+}
+
+/// One recorded profile change, with everything the audit row names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PolicyChange {
+    pub(crate) actor: &'static str,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) from: WorkspacePolicy,
+    pub(crate) to: WorkspacePolicy,
+}
+
+impl PolicyChange {
+    /// The audit `detail`: the old and new profile, plus the grant count the change left behind.
+    pub(crate) fn detail(&self, grants: usize) -> String {
+        format!(
+            "workspace_policy {} -> {}; grants={grants}",
+            self.from.as_str(),
+            self.to.as_str()
+        )
+    }
+}
+
+/// Why a policy change was refused.
+#[derive(Debug)]
+pub(crate) enum PolicyError {
+    /// The caller is not an admin of this workspace.
+    NotAdmin,
+    /// The new profile could not be persisted, so it is not in force.
+    #[allow(dead_code)] // the route that reports this refusal is the next slice
+    Persist(std::io::Error),
+}
+
+impl Workspace {
+    /// Admin-only: set the workspace profile, persist it with the workspace, and write the audit
+    /// row naming the actor, the workspace and the old -> new profile.
+    ///
+    /// The in-memory field changes only after the file write succeeds: a profile that cannot be
+    /// persisted is not in force, so the caller's `Err` is the whole effect. The route that exposes
+    /// this to a session is the next slice; the library-level setter is what the policy tests and
+    /// the console's own workspace page will call.
+    #[allow(dead_code)] // the HTTP route over this setter is the next slice
+    pub(crate) async fn set_policy(
+        &mut self,
+        principal: &Principal,
+        policy: WorkspacePolicy,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<PolicyChange, PolicyError> {
+        if principal.role != Role::Admin || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        let from = self.effective_policy();
+        let previous = self.policy;
+        self.policy = Some(policy);
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.policy = previous;
+            return Err(PolicyError::Persist(source));
+        }
+        let change = PolicyChange {
+            actor: principal.label(),
+            workspace: self.id,
+            from,
+            to: policy,
+        };
+        let detail = change.detail(self.granted.len());
+        audit
+            .append(&crate::audit::Entry {
+                ts_ms: now_ms,
+                kind: "workspace.policy",
+                device_id: None,
+                status: 200,
+                detail: Some(&detail),
+                tool: None,
+                token_id: None,
+                caller: None,
+                trace: None,
+                txn: None,
+                machine_seq: None,
+                actor: Some(change.actor),
+            })
+            .await;
+        Ok(change)
+    }
+
+    /// Admin-only: record an explicit grant for one device, persist it, and write the audit row.
+    #[allow(dead_code)] // the HTTP route over this setter is the next slice
+    pub(crate) async fn grant_device(
+        &mut self,
+        principal: &Principal,
+        device_id: &str,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<bool, PolicyError> {
+        if principal.role != Role::Admin || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        if self.has_grant(device_id) {
+            return Ok(false);
+        }
+        self.granted.push(device_id.to_owned());
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.granted.pop();
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!("workspace_grant added; grants={}", self.granted.len());
+        audit
+            .append(&crate::audit::Entry {
+                ts_ms: now_ms,
+                kind: "workspace.grant",
+                device_id: Some(device_id),
+                status: 200,
+                detail: Some(&detail),
+                tool: None,
+                token_id: None,
+                caller: None,
+                trace: None,
+                txn: None,
+                machine_seq: None,
+                actor: Some(principal.label()),
+            })
+            .await;
+        Ok(true)
+    }
 }
 
 /// Wire codes for a cross-workspace refusal. A refusal never names the other workspace's id.
@@ -269,16 +551,219 @@ mod tests {
         assert_ne!(a.id, b.id, "different seeds make different workspaces");
         assert_eq!(Workspace::fixture(1).id, a.id, "a fixture is deterministic");
 
-        assert!(owns(&Principal { workspace: a.id }, &a.id), "A owns A");
-        assert!(owns(&Principal { workspace: b.id }, &b.id), "B owns B");
+        assert!(owns(&Principal::admin(a.id), &a.id), "A owns A");
+        assert!(owns(&Principal::admin(b.id), &b.id), "B owns B");
+        assert!(!owns(&Principal::admin(a.id), &b.id), "A never owns B");
+        assert!(!owns(&Principal::admin(b.id), &a.id), "B never owns A");
+    }
+
+    #[test]
+    fn the_default_profile_follows_the_principal_count() {
+        assert_eq!(
+            WorkspacePolicy::default_for(1),
+            WorkspacePolicy::Open,
+            "a single-owner workspace is open"
+        );
+        assert_eq!(
+            WorkspacePolicy::default_for(2),
+            WorkspacePolicy::Strict,
+            "a workspace with a second principal is strict"
+        );
+        assert_eq!(
+            WorkspacePolicy::default_for(0),
+            WorkspacePolicy::Open,
+            "an empty workspace has no second principal to protect"
+        );
+    }
+
+    #[test]
+    fn an_explicit_profile_wins_over_the_principal_default() {
+        let mut workspace = Workspace::fixture(1);
+        assert_eq!(
+            workspace.effective_policy(),
+            WorkspacePolicy::Open,
+            "one principal defaults to open"
+        );
+        workspace.principals = 2;
+        assert_eq!(
+            workspace.effective_policy(),
+            WorkspacePolicy::Strict,
+            "two principals default to strict"
+        );
+        workspace.policy = Some(WorkspacePolicy::Open);
+        assert_eq!(
+            workspace.effective_policy(),
+            WorkspacePolicy::Open,
+            "an admin's explicit choice is not overridden by the count"
+        );
+    }
+
+    #[test]
+    fn open_admits_a_same_workspace_member_and_strict_needs_a_grant() {
         assert!(
-            !owns(&Principal { workspace: a.id }, &b.id),
-            "A never owns B"
+            WorkspacePolicy::Open.permits(true, false),
+            "open: same workspace, no grant needed"
         );
         assert!(
-            !owns(&Principal { workspace: b.id }, &a.id),
-            "B never owns A"
+            !WorkspacePolicy::Strict.permits(true, false),
+            "strict: same workspace is not enough without a grant"
         );
+        assert!(
+            WorkspacePolicy::Strict.permits(true, true),
+            "strict: an explicit grant admits the call"
+        );
+    }
+
+    #[test]
+    fn cross_workspace_is_refused_in_both_profiles_even_with_a_grant() {
+        for policy in [WorkspacePolicy::Open, WorkspacePolicy::Strict] {
+            assert!(
+                !policy.permits(false, false),
+                "{policy:?}: another workspace is never admitted"
+            );
+            assert!(
+                !policy.permits(false, true),
+                "{policy:?}: a grant does not cross the workspace boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn the_token_allow_list_narrows_both_profiles_and_never_widens_one() {
+        for policy in [WorkspacePolicy::Open, WorkspacePolicy::Strict] {
+            assert!(
+                !permits_call(policy, true, true, false),
+                "{policy:?}: a target outside the token's own list is refused"
+            );
+            assert!(
+                permits_call(policy, true, true, true),
+                "{policy:?}: the token list cannot add a rule, only remove targets"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grant_is_admin_only_and_makes_strict_admit_the_device() {
+        let data = tempdir("grant");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        workspace.principals = 2;
+        assert!(
+            !workspace.permits_device("dev-1"),
+            "strict without a grant refuses"
+        );
+        assert!(!workspace.has_grant("dev-1"), "nothing is granted yet");
+
+        let member = Principal::member(workspace.id);
+        assert!(
+            matches!(
+                block_on(workspace.grant_device(&member, "dev-1", &data, 1, &audit(&data))),
+                Err(PolicyError::NotAdmin)
+            ),
+            "a member cannot grant"
+        );
+
+        let admin = Principal::admin(workspace.id);
+        let audit = audit(&data);
+        let added = block_on(workspace.grant_device(&admin, "dev-1", &data, 2, &audit))
+            .expect("an admin grants");
+        assert!(added, "the first grant is a change");
+        assert!(workspace.has_grant("dev-1"));
+        assert!(
+            workspace.permits_device("dev-1"),
+            "strict with a grant admits the device"
+        );
+        assert!(
+            !workspace.permits_device("dev-2"),
+            "the grant names one device, not every device"
+        );
+        assert!(
+            !block_on(workspace.grant_device(&admin, "dev-1", &data, 3, &audit)).expect("repeat"),
+            "a repeated grant is not a second change"
+        );
+
+        let reloaded = Workspace::local(&data).expect("reload");
+        assert!(
+            reloaded.has_grant("dev-1"),
+            "the grant is stored with the workspace"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn only_an_admin_may_set_the_policy_and_the_change_is_audited() {
+        let data = tempdir("policy");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        let audit = audit(&data);
+
+        let member = Principal::member(workspace.id);
+        assert!(
+            matches!(
+                block_on(workspace.set_policy(&member, WorkspacePolicy::Strict, &data, 10, &audit)),
+                Err(PolicyError::NotAdmin)
+            ),
+            "a member cannot change the profile"
+        );
+        assert_eq!(
+            workspace.effective_policy(),
+            WorkspacePolicy::Open,
+            "a refused change changes nothing"
+        );
+
+        let foreign_admin = Principal::admin(Workspace::fixture(9).id);
+        assert!(
+            matches!(
+                block_on(workspace.set_policy(
+                    &foreign_admin,
+                    WorkspacePolicy::Strict,
+                    &data,
+                    11,
+                    &audit
+                )),
+                Err(PolicyError::NotAdmin)
+            ),
+            "an admin of another workspace is not an admin here"
+        );
+
+        let admin = Principal::admin(workspace.id);
+        let change =
+            block_on(workspace.set_policy(&admin, WorkspacePolicy::Strict, &data, 12, &audit))
+                .expect("an admin sets the profile");
+        assert_eq!(change.from, WorkspacePolicy::Open);
+        assert_eq!(change.to, WorkspacePolicy::Strict);
+        assert_eq!(change.actor, "session");
+        assert_eq!(change.workspace, workspace.id);
+        assert_eq!(workspace.effective_policy(), WorkspacePolicy::Strict);
+
+        let reloaded = Workspace::local(&data).expect("reload");
+        assert_eq!(
+            reloaded.effective_policy(),
+            WorkspacePolicy::Strict,
+            "the profile is stored with the workspace"
+        );
+
+        let last = block_on(audit.newest(10))
+            .into_iter()
+            .next()
+            .expect("one audit row");
+        assert_eq!(last["kind"], "workspace.policy");
+        assert_eq!(last["actor"], "session");
+        assert_eq!(
+            last["detail"], "workspace_policy open -> strict; grants=0",
+            "the row names the old and new profile"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    /// A bare runtime for the async setters: the console's tests already depend on tokio.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime")
+            .block_on(future)
+    }
+
+    fn audit(data: &Path) -> Audit {
+        Audit::new(data, 1 << 20)
     }
 
     #[test]

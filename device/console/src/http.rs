@@ -718,9 +718,9 @@ impl Inner {
     /// in `<data>/workspace.json`; that id is therefore the workspace behind a verified credential.
     /// It is never read from a request body, a header or a self-reported email.
     fn principal(&self) -> Principal {
-        Principal {
-            workspace: self.workspace.id,
-        }
+        // The verified session is the workspace's admin: it is the one credential that can change
+        // the workspace profile. Token and device edges still only use the workspace id.
+        Principal::admin(self.workspace.id)
     }
 
     /// Resolve a caller-named device id against the principal's workspace.
@@ -6403,6 +6403,35 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                             )
                             .await
                             .into_response();
+                    }
+                    // The workspace profile is the second authorization rule, after the token's
+                    // own allow-list resolved this device: `open` admits a same-workspace member,
+                    // `strict` needs an explicit workspace grant, and the token list narrows both.
+                    let credential_allows = allowed.iter().any(|id| id == device_id);
+                    if !credential_allows || !app.workspace.permits_device(device_id) {
+                        app.record_facts(AuditFacts {
+                            kind: "denied",
+                            device_id: audit_device_id(device_id).as_deref(),
+                            status: StatusCode::FORBIDDEN,
+                            detail: Some("workspace_policy_denied"),
+                            tool: None,
+                            token_id: Some(&record.id),
+                            caller: Some(Caller::Client),
+                            trace: None,
+                            txn: None,
+                            machine_seq: None,
+                        })
+                        .await;
+                        return jsonrpc_error(
+                            StatusCode::FORBIDDEN,
+                            id,
+                            -32001,
+                            &format!(
+                                "device {device_id} is not permitted by this workspace's policy; \
+                                 an admin can grant it on the workspace page"
+                            ),
+                            Some(json!({ "device": device_id })),
+                        );
                     }
                     let granted = match mint_aggregate_scope_from(&app, device_id, &record) {
                         Ok(granted) => granted,
