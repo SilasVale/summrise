@@ -4,7 +4,7 @@ Access page wiring for the workspace policy routes from PR #193 (`GET /workspace
 `POST /workspace/policy`, `POST /workspace/grants`), on `origin/main` `d4caa990`.
 
 - Worktree: `.superpowers/worktrees/r37-workspace-admin`, branch `feat/r37-workspace-admin`.
-- PR: (filled after opening) · merge sha: (filled after CI)
+- PR: #202 (https://github.com/SilasVale/summrise/pull/202) · merge sha: (filled after CI)
 
 ## What changed
 
