@@ -15,6 +15,12 @@ pub use summrise_core::grant::GrantEnvelope;
 
 pub mod service;
 
+pub mod enrollment;
+
+pub use enrollment::{
+    Enrollment, EnrollmentEnvelope, EnrollmentError, EnrollmentV1, ENROLLMENT_VERSION,
+};
+
 pub use service::{
     ServiceName, ServiceNameError, ServiceRef, ServiceRegistration, ServiceUri, ServiceUriError,
     UriScheme, MAX_SERVICES_PER_REGISTRATION, MAX_SERVICE_NAME_LEN, SERVICE_REF_VERSION,
