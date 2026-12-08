@@ -57,6 +57,31 @@ fn a_frame_without_control_is_the_legacy_shape() {
 }
 
 #[test]
+fn an_old_device_ignores_the_new_member() {
+    let legacy = fixture("call_token.json");
+    let parsed: Frame = serde_json::from_value(legacy.clone()).expect("an old frame parses");
+    assert!(parsed.principal.is_none(), "no member means no credential");
+    assert_eq!(
+        serde_json::to_value(parsed).expect("serializes"),
+        legacy,
+        "an old frame serializes byte-for-byte as before"
+    );
+
+    let mut carried = legacy.clone();
+    carried["principal"] = serde_json::json!({
+        "assertion": assertion_fixture(),
+        "proof": proof_fixture(),
+    });
+    let parsed: Frame = serde_json::from_value(carried.clone()).expect("the member parses");
+    assert!(parsed.principal.is_some());
+    assert_eq!(
+        serde_json::to_value(parsed).expect("serializes"),
+        carried,
+        "the whole credential rides on one frame member"
+    );
+}
+
+#[test]
 fn a_control_state_v1_round_trips_and_revalidates() {
     let value = fixture("control_state_v1.json");
     assert_eq!(round_trip::<Frame>(&value), value);

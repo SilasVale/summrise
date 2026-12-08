@@ -69,6 +69,12 @@ pub struct Frame {
     /// The console's permanent-token scope, when the frame carries one instead of a grant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<TokenScope>,
+    /// The portable principal credential, when the caller carries one instead of a grant or token.
+    ///
+    /// Additive: an old device ignores the member, and this build ignores it when verification is
+    /// off. At most one of `principal`, `grant` and `token` may be present on one frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal: Option<PrincipalCredential>,
     /// The `trace.call` the console minted for this exchange.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
@@ -88,6 +94,7 @@ impl Frame {
             unsubscribe: None,
             grant: None,
             token: None,
+            principal: None,
             trace: None,
             control: None,
         }
@@ -103,6 +110,7 @@ impl Frame {
             unsubscribe: None,
             grant: None,
             token: None,
+            principal: None,
             trace: None,
             control: None,
         }
@@ -118,6 +126,7 @@ impl Frame {
             unsubscribe: None,
             grant: None,
             token: None,
+            principal: None,
             trace: None,
             control: None,
         }
@@ -133,6 +142,7 @@ impl Frame {
             unsubscribe: Some(Unsubscribe { sub }),
             grant: None,
             token: None,
+            principal: None,
             trace: None,
             control: None,
         }

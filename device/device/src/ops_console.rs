@@ -14,12 +14,20 @@
 
 use axum::http::HeaderMap;
 use ed25519_dalek::VerifyingKey;
+use serde_json::Value;
 use summrise_core::grant::{self, GrantEnvelope, CLOCK_SKEW_MS};
+use summrise_protocol::{PrincipalCredential, MAX_CREDENTIAL_BYTES};
 
 use crate::remote::NonceLog;
 
 /// The header the console's grant travels in, on the `/ops/frames` upgrade request.
 pub(crate) use summrise_core::grant::CONSOLE_GRANT_HEADER;
+
+/// The header that carries the C1 credential on `/ops/frames` and the panel grant door.
+pub(crate) const PRINCIPAL_CREDENTIAL_HEADER: &str = "x-summrise-principal-credential";
+
+/// The same wire bound as a frame's credential: one value, at most 8192 bytes.
+pub(crate) const MAX_CREDENTIAL_HEADER_BYTES: usize = MAX_CREDENTIAL_BYTES;
 
 /// The largest grant header the device reads. The console's envelope is a few hundred bytes; the
 /// bound keeps an unauthenticated caller from making the device parse an arbitrarily large string.
@@ -39,6 +47,10 @@ pub(crate) struct ConsoleAuth {
     /// The grant nonces this device has already admitted, shared with the MCP service so one
     /// consent is one use whichever transport presented it.
     pub(crate) nonces: NonceLog,
+    /// `SUMMRISE_C1_VERIFY=1`: read the principal header instead of ignoring it.
+    pub(crate) c1_verify: bool,
+    /// The holder proofs admitted here, shared with the MCP and mesh doors.
+    pub(crate) principal_replay: crate::principal::ReplayLog,
 }
 
 /// Why a console grant was refused. Closed set: the names may be audited, the header never is.
@@ -62,18 +74,81 @@ pub(crate) enum Refusal {
     Replay,
     /// The grant predates the epoch this device pinned from a signed control fact.
     StaleEpoch,
+    /// The principal credential was refused; only its closed code may escape.
+    PrincipalDenied(&'static str),
 }
 
-/// Verify the grant on one `/ops/frames` request, or say why not.
-///
-/// The order is [`crate::remote::admit`]'s: the signature first, because nothing in the grant is
-/// believed before the bytes are the console's; then the device it names; then its expiry; then the
-/// tool; and last the nonce, which is only meaningful once the grant is authentic and live.
+/// What one header door admitted: the legacy grant, or a verified principal.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Legacy,
+    Principal(crate::principal::AdmittedPrincipal),
+}
+
+/// Verify the grant on one `/ops/frames` request, or say why not. Flag off is today's path.
+#[cfg(test)]
 pub(crate) fn authorize(
     headers: &HeaderMap,
     auth: &ConsoleAuth,
     now_ms: u64,
 ) -> Result<(), Refusal> {
+    authorize_with_principal(headers, auth, now_ms, None).map(|_| ())
+}
+
+/// The C1 dual-read: one authority per request, assertion first, then today's grant header.
+///
+/// The order is [`crate::remote::admit`]'s: the signature first, because nothing in the grant is
+/// believed before the bytes are the console's; then the device it names; then its expiry; then the
+/// tool; and last the nonce, which is only meaningful once the grant is authentic and live.
+pub(crate) fn authorize_with_principal(
+    headers: &HeaderMap,
+    auth: &ConsoleAuth,
+    now_ms: u64,
+    principal: Option<&crate::remote::PrincipalDoor<'_>>,
+) -> Result<Admission, Refusal> {
+    let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
+    if let Some(value) = values.next() {
+        if values.next().is_some() {
+            return Err(Refusal::PrincipalDenied("malformed"));
+        }
+        let (Some(door), true) = (principal, auth.c1_verify) else {
+            return authorize_legacy(headers, auth, now_ms).map(|()| Admission::Legacy);
+        };
+        if headers.contains_key(CONSOLE_GRANT_HEADER) {
+            return Err(Refusal::PrincipalDenied("malformed"));
+        }
+        let text = value
+            .to_str()
+            .map_err(|_| Refusal::PrincipalDenied("malformed"))?;
+        if text.len() > MAX_CREDENTIAL_HEADER_BYTES {
+            return Err(Refusal::PrincipalDenied("malformed"));
+        }
+        let body: Value =
+            serde_json::from_str(text).map_err(|_| Refusal::PrincipalDenied("malformed"))?;
+        let credential = PrincipalCredential::from_value(&body)
+            .map_err(|error| Refusal::PrincipalDenied(error_code(error)))?;
+        let admitted = crate::remote::admit_principal(&credential, door, now_ms as i64).map_err(
+            |refusal| match refusal {
+                crate::remote::GrantRefusal::PrincipalDenied(code) => {
+                    Refusal::PrincipalDenied(code)
+                }
+                _ => Refusal::PrincipalDenied("malformed"),
+            },
+        )?;
+        return Ok(Admission::Principal(admitted));
+    }
+    authorize_legacy(headers, auth, now_ms).map(|()| Admission::Legacy)
+}
+
+fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
+    use summrise_protocol::PrincipalWireError;
+    match error {
+        PrincipalWireError::UnsupportedVersion => "unsupported_version",
+        _ => "malformed",
+    }
+}
+
+fn authorize_legacy(headers: &HeaderMap, auth: &ConsoleAuth, now_ms: u64) -> Result<(), Refusal> {
     let mut values = headers.get_all(CONSOLE_GRANT_HEADER).iter();
     let Some(value) = values.next() else {
         return Err(Refusal::NoGrant);
@@ -193,6 +268,8 @@ mod tests {
             device_id: Some(device_id()),
             key: Some(key().verifying_key()),
             nonces: NonceLog::new(),
+            c1_verify: false,
+            principal_replay: crate::principal::ReplayLog::new(),
         }
     }
 
@@ -367,5 +444,152 @@ mod tests {
         let refusal = Refusal::StaleEpoch;
         assert!(!format!("{refusal:?}").contains("abab"));
         assert!(!format!("{refusal:?}").contains('3'));
+    }
+
+    // ---- C1-4: the ops/panel header door (RED first) ----
+
+    fn principal_headers(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            value.parse().expect("a valid header value"),
+        );
+        headers
+    }
+
+    fn principal_auth() -> ConsoleAuth {
+        ConsoleAuth {
+            c1_verify: true,
+            ..auth()
+        }
+    }
+
+    fn principal_door<'a>(
+        target: &'a str,
+        replay: &'a crate::principal::ReplayLog,
+    ) -> crate::remote::PrincipalDoor<'a> {
+        crate::remote::PrincipalDoor {
+            target,
+            pin: Some(crate::node::WorkspacePin::from_credential(
+                &"07".repeat(16),
+                1,
+            )),
+            replay,
+            root_key: Some(SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+        }
+    }
+
+    fn principal_text(role: summrise_protocol::Role, target: &str) -> String {
+        serde_json::to_string(&crate::remote::tests::signed_principal(target, role, None))
+            .expect("a credential value")
+    }
+
+    #[test]
+    fn the_ops_door_accepts_one_assertion_header_and_refuses_two_or_an_oversized_one() {
+        let target = format!("ops:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let text = principal_text(summrise_protocol::Role::Admin, &target);
+
+        assert!(matches!(
+            authorize_with_principal(
+                &principal_headers(&text),
+                &principal_auth(),
+                NOW,
+                Some(&door)
+            ),
+            Ok(Admission::Principal(_))
+        ));
+
+        let mut repeated = principal_headers(&text);
+        repeated.append(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            text.parse().expect("a second header value"),
+        );
+        assert_eq!(
+            authorize_with_principal(&repeated, &principal_auth(), NOW, Some(&door)),
+            Err(Refusal::PrincipalDenied("malformed"))
+        );
+
+        let oversized = format!("{text}{}", " ".repeat(MAX_CREDENTIAL_HEADER_BYTES + 1));
+        assert_eq!(
+            authorize_with_principal(
+                &principal_headers(&oversized),
+                &principal_auth(),
+                NOW,
+                Some(&door),
+            ),
+            Err(Refusal::PrincipalDenied("malformed"))
+        );
+    }
+
+    #[test]
+    fn a_member_is_refused_at_the_admin_door_and_a_grant_cannot_ride_along() {
+        let target = format!("ops:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let member = principal_text(summrise_protocol::Role::Member, &target);
+        // A fresh replay log isolates the role check from the proof already spent above.
+        let member_replay = crate::principal::ReplayLog::new();
+        let member_door = principal_door(&target, &member_replay);
+        assert_eq!(
+            authorize_with_principal(
+                &principal_headers(&member),
+                &principal_auth(),
+                NOW,
+                Some(&member_door)
+            ),
+            Err(Refusal::PrincipalDenied("role_denied"))
+        );
+
+        let mut both = principal_headers(&member);
+        both.insert(
+            CONSOLE_GRANT_HEADER,
+            valid().parse().expect("a grant value"),
+        );
+        assert_eq!(
+            authorize_with_principal(&both, &principal_auth(), NOW, Some(&door)),
+            Err(Refusal::PrincipalDenied("malformed"))
+        );
+    }
+
+    #[test]
+    fn with_verification_off_the_header_is_ignored_exactly_as_before() {
+        let target = format!("ops:{}", device_id());
+        let text = principal_text(summrise_protocol::Role::Admin, &target);
+        assert_eq!(
+            authorize_with_principal(&principal_headers(&text), &auth(), NOW, None),
+            Err(Refusal::NoGrant),
+            "a build that predates C1 still needs its grant header"
+        );
+    }
+
+    #[test]
+    fn the_panel_door_dual_reads_assertion_then_the_panel_token() {
+        let target = format!("panel:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let admin = principal_text(summrise_protocol::Role::Admin, &target);
+        assert!(matches!(
+            authorize_with_principal(
+                &principal_headers(&admin),
+                &principal_auth(),
+                NOW,
+                Some(&door)
+            ),
+            Ok(Admission::Principal(_))
+        ));
+        let member = principal_text(summrise_protocol::Role::Member, &target);
+        let member_replay = crate::principal::ReplayLog::new();
+        let member_door = principal_door(&target, &member_replay);
+        assert_eq!(
+            authorize_with_principal(
+                &principal_headers(&member),
+                &principal_auth(),
+                NOW,
+                Some(&member_door)
+            ),
+            Err(Refusal::PrincipalDenied("role_denied"))
+        );
     }
 }

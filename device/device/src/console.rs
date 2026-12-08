@@ -1294,23 +1294,26 @@ fn spawn_follow(
             .and_then(|mcp| mcp.get("id"))
             .cloned()
             .unwrap_or(Value::Null);
-        let admitted = match remote::admit(
+        let target = format!("mcp:{}", endpoint.device_id);
+        let principal = remote::PrincipalDoor {
+            target: &target,
+            pin: crate::node::current_pin(),
+            replay: server.principal_replay(),
+            root_key: key,
+        };
+        let admitted = match remote::admit_with_principal(
             &frame,
             &endpoint.device_id,
             key.as_ref(),
             crate::http::now_ms(),
             remote::Transport::Console,
             server.nonces(),
+            server.c1_verify().then_some(&principal),
         ) {
             Ok(admitted) => admitted,
             Err(refusal) => {
                 server
-                    .audit_refused(
-                        "terminal.read",
-                        refusal.error_kind(),
-                        Arrival::Console,
-                        None,
-                    )
+                    .audit_refused("terminal.read", refusal.detail(), Arrival::Console, None)
                     .await;
                 let error = json!({
                     "id": id,
@@ -1335,6 +1338,11 @@ fn spawn_follow(
                 token_id: &scope.token_id,
                 scopes: &scope.scopes,
                 allow_destructive: scope.allow_destructive,
+                arrival: Arrival::Console,
+                trace: frame.trace.as_deref(),
+            },
+            remote::Admitted::Principal(principal) => Caller::Principal {
+                principal,
                 arrival: Arrival::Console,
                 trace: frame.trace.as_deref(),
             },
@@ -1656,20 +1664,28 @@ async fn handle_frame(
         .and_then(remote::requested_tool)
         .map(str::to_owned);
 
-    let admitted = match remote::admit(
+    let target = format!("mcp:{}", endpoint.device_id);
+    let principal_door = remote::PrincipalDoor {
+        target: &target,
+        pin: crate::node::current_pin(),
+        replay: server.principal_replay(),
+        root_key: key.copied(),
+    };
+    let admitted = match remote::admit_with_principal(
         &frame,
         &endpoint.device_id,
         key,
         crate::http::now_ms(),
         remote::Transport::Console,
         server.nonces(),
+        server.c1_verify().then_some(&principal_door),
     ) {
         Ok(admitted) => admitted,
         Err(refusal) => {
             server
                 .audit_refused(
                     tool.as_deref().unwrap_or("(unknown)"),
-                    refusal.error_kind(),
+                    refusal.detail(),
                     Arrival::Console,
                     None,
                 )
@@ -1696,6 +1712,11 @@ async fn handle_frame(
             token_id: &scope.token_id,
             scopes: &scope.scopes,
             allow_destructive: scope.allow_destructive,
+            arrival: Arrival::Console,
+            trace: frame.trace.as_deref(),
+        },
+        remote::Admitted::Principal(principal) => Caller::Principal {
+            principal,
             arrival: Arrival::Console,
             trace: frame.trace.as_deref(),
         },
@@ -4488,6 +4509,7 @@ mod tests {
             unsubscribe: None,
             grant: None,
             token: None,
+            principal: None,
             trace: None,
             control: Some(body),
         }

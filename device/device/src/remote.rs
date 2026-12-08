@@ -14,7 +14,9 @@
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
 
-pub(crate) use summrise_protocol::{Frame as RemoteFrame, GrantEnvelope, TokenScope};
+pub(crate) use summrise_protocol::{
+    Frame as RemoteFrame, GrantEnvelope, PrincipalCredential, TokenScope, MAX_CREDENTIAL_BYTES,
+};
 
 use summrise_core::grant::{self, CLOCK_SKEW_MS};
 
@@ -23,6 +25,12 @@ use summrise_core::grant::{self, CLOCK_SKEW_MS};
 /// It is the console's own code for "not authorized", and the mesh answers the same one: the
 /// caller's fix is the same either way — a grant that names this device and covers the tool.
 pub(crate) const GRANT_REFUSAL_CODE: i32 = -32001;
+
+/// The documented device flag. `1` reads `x-summrise-principal-credential` and the frame member;
+/// anything else leaves today's byte-for-byte path in place.
+pub(crate) fn c1_verify_enabled() -> bool {
+    std::env::var_os("SUMMRISE_C1_VERIFY").is_some_and(|value| value == "1")
+}
 
 /// Why a frame was refused before the request could run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +50,8 @@ pub(crate) enum GrantRefusal {
     Replay,
     /// The grant predates the epoch this device pinned from a signed control fact.
     StaleEpoch,
+    /// The principal credential was refused; the closed code is the only detail that may escape.
+    PrincipalDenied(&'static str),
 }
 
 impl GrantRefusal {
@@ -55,6 +65,15 @@ impl GrantRefusal {
             GrantRefusal::ToolNotCovered => "tool_not_covered",
             GrantRefusal::Replay => "replay",
             GrantRefusal::StaleEpoch => "stale_epoch",
+            GrantRefusal::PrincipalDenied(_) => "principal_denied",
+        }
+    }
+
+    /// The closed detail an audit row may carry: the principal code when there is one.
+    pub(crate) fn detail(self) -> &'static str {
+        match self {
+            GrantRefusal::PrincipalDenied(code) => code,
+            other => other.error_kind(),
         }
     }
 
@@ -68,6 +87,7 @@ impl GrantRefusal {
             GrantRefusal::ToolNotCovered => "tool not permitted by grant",
             GrantRefusal::Replay => "this console grant has already been used on this device",
             GrantRefusal::StaleEpoch => "the console grant predates this device's current epoch",
+            GrantRefusal::PrincipalDenied(_) => "the principal credential was refused",
         }
     }
 }
@@ -81,6 +101,8 @@ impl GrantRefusal {
 pub(crate) enum Admitted<'a> {
     Grant(&'a GrantEnvelope),
     Token(&'a TokenScope),
+    /// A verified portable principal, owned because the verifier builds a fresh admission.
+    Principal(crate::principal::AdmittedPrincipal),
 }
 
 impl PartialEq for Admitted<'_> {
@@ -90,9 +112,79 @@ impl PartialEq for Admitted<'_> {
             (Admitted::Token(a), Admitted::Token(b)) => {
                 a.token_id == b.token_id && a.scopes == b.scopes
             }
+            (Admitted::Principal(a), Admitted::Principal(b)) => a == b,
             _ => false,
         }
     }
+}
+
+/// The caller-injected facts the C1 verifier needs at a frame door.
+///
+/// The flag is the caller's `Option`: `None` means this build ignores the additive member, exactly
+/// as a device that predates it would. Nothing here reads a clock or a global pin: a copy of P3-4's
+/// pin is passed in, and only the caller may raise it with the signed epoch outcome.
+#[derive(Clone)]
+pub(crate) struct PrincipalDoor<'a> {
+    /// The proof's target: `mcp:<64 hex>` for every MCP frame.
+    pub(crate) target: &'a str,
+    /// A copy of the device's pinned workspace and epoch floor.
+    pub(crate) pin: Option<crate::node::WorkspacePin>,
+    /// The single-use holder-proof log, shared across transports.
+    pub(crate) replay: &'a crate::principal::ReplayLog,
+    /// The workspace root key; without it no assertion can be believed.
+    pub(crate) root_key: Option<VerifyingKey>,
+}
+
+/// Whether the signed role may use this door. Services are for operators and admins; the two
+/// administrative doors need an admin, and a page door accepts an operator or an admin.
+pub(crate) fn role_permitted(role: &summrise_protocol::Role, target: &str) -> bool {
+    use summrise_protocol::Role;
+    match target.split_once(':').map(|(door, _)| door) {
+        Some("ops") | Some("panel") => matches!(role, Role::Admin),
+        Some("mcp") | Some("service") | Some("page") => {
+            matches!(role, Role::Operator | Role::Admin)
+        }
+        _ => false,
+    }
+}
+
+/// Verify one principal credential and hand its admission back to the one authorization pass.
+pub(crate) fn admit_principal(
+    credential: &PrincipalCredential,
+    door: &PrincipalDoor<'_>,
+    now_ms: i64,
+) -> Result<crate::principal::AdmittedPrincipal, GrantRefusal> {
+    let bytes = serde_json::to_string(credential)
+        .map_err(|_| GrantRefusal::PrincipalDenied("malformed"))?
+        .len();
+    if bytes > MAX_CREDENTIAL_BYTES {
+        return Err(GrantRefusal::PrincipalDenied("malformed"));
+    }
+    let now = now_ms.max(0) as u64;
+    let pin = door
+        .pin
+        .as_ref()
+        .ok_or(GrantRefusal::PrincipalDenied("unpinned"))?;
+    let admitted = crate::principal::verify_with_key(
+        credential,
+        crate::principal::AssertionContext {
+            workspace_pin: Some((pin.workspace(), pin.grant_epoch())),
+            target: door.target,
+            now_ms: now,
+        },
+        door.replay,
+        door.root_key.as_ref(),
+    )
+    .map_err(|refusal| GrantRefusal::PrincipalDenied(refusal.code()))?;
+    if !role_permitted(&admitted.role, door.target) {
+        return Err(GrantRefusal::PrincipalDenied("role_denied"));
+    }
+    // A higher signed epoch is a fact the root signed, so the caller may raise its own floor. The
+    // verifier only reports the outcome; P3-4's pin API remains the only writer.
+    if let crate::principal::EpochOutcome::Raised(epoch) = admitted.epoch_outcome {
+        crate::node::raise_pin(pin.workspace(), epoch);
+    }
+    Ok(admitted)
 }
 
 /// How many admitted nonces are remembered. One entry is 16 bytes plus a string, and the log is
@@ -149,6 +241,8 @@ pub(crate) enum Transport {
     Mesh,
 }
 
+/// The legacy entry point, kept for the byte-identical tests; production calls the C1 form.
+#[cfg(test)]
 pub(crate) fn admit<'a>(
     frame: &'a RemoteFrame,
     device_id: &str,
@@ -157,6 +251,31 @@ pub(crate) fn admit<'a>(
     transport: Transport,
     nonces: &NonceLog,
 ) -> Result<Admitted<'a>, GrantRefusal> {
+    admit_with_principal(frame, device_id, key, now_ms, transport, nonces, None)
+}
+
+/// The same one admission, with the optional C1 door facts.
+///
+/// With `principal: None` (flag off, or a build that predates C1) the member is ignored and the
+/// legacy token/grant path is byte-identical. With facts present, exactly one authority is read:
+/// two authorities in one frame are `Malformed`, never first-wins, and a signed assertion is
+/// admitted on both transports because it proves possession of a holder key, not channel trust.
+pub(crate) fn admit_with_principal<'a>(
+    frame: &'a RemoteFrame,
+    device_id: &str,
+    key: Option<&VerifyingKey>,
+    now_ms: i64,
+    transport: Transport,
+    nonces: &NonceLog,
+    principal: Option<&PrincipalDoor<'_>>,
+) -> Result<Admitted<'a>, GrantRefusal> {
+    if let (Some(credential), Some(door)) = (frame.principal.as_ref(), principal) {
+        if frame.grant.is_some() || frame.token.is_some() {
+            return Err(GrantRefusal::PrincipalDenied("malformed"));
+        }
+        let admitted = admit_principal(credential, door, now_ms)?;
+        return Ok(Admitted::Principal(admitted));
+    }
     if let Some(scope) = frame.token.as_ref() {
         if transport != Transport::Console {
             return Err(GrantRefusal::NoGrant);
@@ -253,7 +372,7 @@ pub(crate) fn jsonrpc_error(id: Value, code: i32, message: &str) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
 
@@ -328,6 +447,7 @@ mod tests {
             events: None,
             grant,
             token: None,
+            principal: None,
             trace: None,
             control: None,
         }
@@ -369,6 +489,7 @@ mod tests {
             events: None,
             grant: None,
             token: Some(scope),
+            principal: None,
             trace: None,
             control: None,
         };
@@ -404,6 +525,7 @@ mod tests {
                 expires_at_ms: None,
                 claims: None,
             }),
+            principal: None,
             trace: None,
             control: None,
         };
@@ -424,6 +546,7 @@ mod tests {
             events: None,
             grant: None,
             token: Some(narrowed),
+            principal: None,
             trace: None,
             control: None,
         };
@@ -458,6 +581,7 @@ mod tests {
             events: None,
             grant: None,
             token: Some(scope.clone()),
+            principal: None,
             trace: None,
             control: None,
         };
@@ -571,6 +695,7 @@ mod tests {
             events: None,
             grant: None,
             token: Some(scope),
+            principal: None,
             trace: None,
             control: None,
         };
@@ -826,5 +951,300 @@ mod tests {
                 "{refusal:?} needs a sentence"
             );
         }
+    }
+
+    // ---- C1-4: the principal credential at the real frame door (RED first) ----
+
+    use summrise_protocol::{
+        AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, PrincipalCredential,
+        ProofEnvelope, Role, ServiceName, ASSERTION_VERSION, PROOF_VERSION,
+    };
+
+    const ROOT_SEED: [u8; 32] = [0x44; 32];
+    const HOLDER_SEED: [u8; 32] = [0x55; 32];
+    const DOOR_NOW: u64 = 1_700_000_000_000;
+
+    fn workspace() -> String {
+        "07".repeat(16)
+    }
+
+    fn principal_signing() -> SigningKey {
+        SigningKey::from_bytes(&HOLDER_SEED)
+    }
+
+    fn principal_root() -> SigningKey {
+        SigningKey::from_bytes(&ROOT_SEED)
+    }
+
+    /// A root-signed operator assertion with a holder proof for one target, as C1-3 verifies it.
+    pub(crate) fn signed_principal(
+        target: &str,
+        role: Role,
+        services: Option<Vec<ServiceName>>,
+    ) -> PrincipalCredential {
+        signed_principal_at(target, role, services, DOOR_NOW)
+    }
+
+    /// The same credential at an injected clock, for doors that read the process clock.
+    pub(crate) fn signed_principal_at(
+        target: &str,
+        role: Role,
+        services: Option<Vec<ServiceName>>,
+        now: u64,
+    ) -> PrincipalCredential {
+        let root = principal_root();
+        let holder = principal_signing();
+        let audience = target
+            .strip_prefix("mcp:")
+            .or_else(|| target.strip_prefix("ops:"))
+            .map(|id| Audience::Device(id.to_owned()))
+            .unwrap_or(Audience::Workspace);
+        let claims = PrincipalAssertion {
+            v: ASSERTION_VERSION,
+            workspace: workspace(),
+            principal: "00".repeat(16),
+            role,
+            services,
+            grant_epoch: 1,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            audience,
+            policy: Policy::Open,
+            holder: hex(holder.verifying_key().as_bytes()),
+            allow_destructive: false,
+            nonce: "aa".repeat(16),
+        };
+        let root_sig = hex(&root.sign(claims.canonical_message().as_bytes()).to_bytes());
+        let mut body = HolderProof {
+            v: PROOF_VERSION,
+            assertion_hash: String::new(),
+            nonce: "bb".repeat(16),
+            issued_at_ms: now,
+            target: target.to_owned(),
+            request_hash: "cc".repeat(32),
+        };
+        body.assertion_hash = crate::principal::assertion_hash(&claims, &root_sig);
+        let holder_sig = hex(&holder.sign(body.canonical_message().as_bytes()).to_bytes());
+        PrincipalCredential {
+            assertion: AssertionEnvelope {
+                assertion: claims,
+                signature: root_sig,
+            },
+            proof: ProofEnvelope {
+                proof: body,
+                signature: holder_sig,
+            },
+        }
+    }
+
+    pub(crate) fn principal_door<'a>(
+        target: &'a str,
+        pin: &'a crate::node::WorkspacePin,
+        replay: &'a crate::principal::ReplayLog,
+    ) -> crate::remote::PrincipalDoor<'a> {
+        crate::remote::PrincipalDoor {
+            target,
+            pin: Some(pin.clone()),
+            replay,
+            root_key: Some(principal_root().verifying_key()),
+        }
+    }
+
+    fn door_frame(mcp: Value, credential: Option<PrincipalCredential>) -> RemoteFrame {
+        RemoteFrame {
+            id: 7,
+            mcp: Some(mcp),
+            subscribe: None,
+            unsubscribe: None,
+            events: None,
+            grant: None,
+            token: None,
+            principal: credential,
+            trace: None,
+            control: None,
+        }
+    }
+
+    fn pinned_workspace() -> crate::node::WorkspacePin {
+        crate::node::WorkspacePin::from_credential(&workspace(), 1)
+    }
+
+    #[test]
+    fn a_frame_with_both_a_grant_and_an_assertion_is_refused_as_malformed() {
+        let target = format!("mcp:{}", device_id());
+        let mut frame = door_frame(
+            call("state.get"),
+            Some(signed_principal(&target, Role::Operator, None)),
+        );
+        frame.grant = Some(grant_for(
+            &device_id(),
+            &["state.get"],
+            now_ms() as u64 + 60_000,
+        ));
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &pin, &replay);
+
+        assert_eq!(
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                now_ms(),
+                Transport::Console,
+                &NonceLog::new(),
+                Some(&door),
+            ),
+            Err(GrantRefusal::PrincipalDenied("malformed")),
+            "two authorities in one frame are never read twice or first-wins"
+        );
+    }
+
+    #[test]
+    fn a_legacy_frame_is_admitted_exactly_as_before_with_the_flag_on() {
+        let grant = grant_for(&device_id(), &["state.get"], now_ms() as u64 + 60_000);
+        let mut frame = remote_frame(call("state.get"), Some(grant.clone()));
+        frame.principal = None;
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+
+        assert_eq!(
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                now_ms(),
+                Transport::Console,
+                &NonceLog::new(),
+                Some(&door),
+            ),
+            Ok(Admitted::Grant(&grant))
+        );
+    }
+
+    #[test]
+    fn a_token_scope_on_the_mesh_is_still_refused_and_an_assertion_is_not() {
+        let scope = TokenScope {
+            token_id: "operator".to_owned(),
+            device_id: device_id(),
+            scopes: vec!["*".to_owned()],
+            allow_destructive: true,
+            expires_at_ms: None,
+            claims: None,
+        };
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let mut token_frame = door_frame(call("state.get"), None);
+        token_frame.token = Some(scope);
+        assert_eq!(
+            admit_with_principal(
+                &token_frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                DOOR_NOW as i64,
+                Transport::Mesh,
+                &NonceLog::new(),
+                Some(&door),
+            ),
+            Err(GrantRefusal::NoGrant),
+            "an unsigned token scope is still console-only"
+        );
+
+        let credential = signed_principal(&target, Role::Operator, None);
+        let frame = door_frame(call("state.get"), Some(credential));
+        let admitted = admit_with_principal(
+            &frame,
+            &device_id(),
+            Some(&signing().verifying_key()),
+            DOOR_NOW as i64,
+            Transport::Mesh,
+            &NonceLog::new(),
+            Some(&door),
+        )
+        .expect("a signed assertion is self-authenticating on the mesh");
+        assert!(matches!(admitted, Admitted::Principal(_)));
+    }
+
+    #[test]
+    fn an_assertion_is_admitted_once_and_a_replay_is_refused_once() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let frame = door_frame(
+            call("state.get"),
+            Some(signed_principal(&target, Role::Operator, None)),
+        );
+        let admit = || {
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                DOOR_NOW as i64,
+                Transport::Console,
+                &NonceLog::new(),
+                Some(&door),
+            )
+        };
+        assert!(matches!(admit(), Ok(Admitted::Principal(_))));
+        assert_eq!(admit(), Err(GrantRefusal::PrincipalDenied("replay")));
+    }
+
+    #[test]
+    fn a_member_is_refused_at_the_admin_door_even_with_a_signed_assertion() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("ops:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let frame = door_frame(
+            call("state.get"),
+            Some(signed_principal(&target, Role::Member, None)),
+        );
+        assert_eq!(
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                DOOR_NOW as i64,
+                Transport::Console,
+                &NonceLog::new(),
+                Some(&door),
+            ),
+            Err(GrantRefusal::PrincipalDenied("role_denied"))
+        );
+    }
+
+    #[test]
+    fn a_frame_without_verification_ignores_the_new_member() {
+        let mut frame = remote_frame(
+            call("state.get"),
+            Some(grant_for(
+                &device_id(),
+                &["state.get"],
+                now_ms() as u64 + 60_000,
+            )),
+        );
+        frame.principal = Some(signed_principal(
+            &format!("mcp:{}", device_id()),
+            Role::Operator,
+            None,
+        ));
+        assert_eq!(
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                now_ms(),
+                Transport::Console,
+                &NonceLog::new(),
+                None,
+            ),
+            Ok(Admitted::Grant(frame.grant.as_ref().expect("the grant"))),
+            "flag off: an old device sees only the grant it understands"
+        );
     }
 }

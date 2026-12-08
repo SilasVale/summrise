@@ -99,6 +99,10 @@ pub(crate) struct DeviceServer {
     audit: Arc<Audit>,
     txns: Arc<TxnRegistry>,
     nonces: crate::remote::NonceLog,
+    /// Single-use holder proofs, shared with the ops/panel doors.
+    principal_replay: crate::principal::ReplayLog,
+    /// `SUMMRISE_C1_VERIFY=1`: the new frame member is read; off, it is ignored like an old device.
+    c1_verify: bool,
     supervised: bool,
     restart: restart::Hook,
     update_check: Option<Arc<crate::update_check::UpdateChecker>>,
@@ -157,6 +161,12 @@ pub(crate) enum Caller<'a> {
         token_id: &'a str,
         scopes: &'a [String],
         allow_destructive: bool,
+        arrival: Arrival,
+        trace: Option<&'a str>,
+    },
+    /// A verified portable principal; the id is used only for the `Ctx` subject, never in audit.
+    Principal {
+        principal: &'a crate::principal::AdmittedPrincipal,
         arrival: Arrival,
         trace: Option<&'a str>,
     },
@@ -225,6 +235,13 @@ impl<'a> Caller<'a> {
                     }
                 }
             }
+            Caller::Principal { arrival, .. } => Holder {
+                kind: match arrival {
+                    Arrival::Mesh => HolderKind::Mesh,
+                    Arrival::Loopback | Arrival::Panel | Arrival::Console => HolderKind::Grant,
+                },
+                token_id: None,
+            },
         }
     }
 
@@ -234,6 +251,7 @@ impl<'a> Caller<'a> {
             Caller::Owner => Arrival::Loopback,
             Caller::Granted { arrival, .. } => arrival,
             Caller::Console { arrival, .. } => arrival,
+            Caller::Principal { arrival, .. } => arrival,
         }
     }
 
@@ -243,6 +261,7 @@ impl<'a> Caller<'a> {
             Caller::Owner => None,
             Caller::Granted { peer, .. } => peer,
             Caller::Console { .. } => None,
+            Caller::Principal { .. } => None,
         }
     }
 
@@ -252,6 +271,7 @@ impl<'a> Caller<'a> {
             Caller::Owner => None,
             Caller::Granted { trace, .. } => trace,
             Caller::Console { trace, .. } => trace,
+            Caller::Principal { trace, .. } => trace,
         }
     }
 
@@ -264,6 +284,9 @@ impl<'a> Caller<'a> {
                 Some(serde_json::json!({ "door": arrival.as_str() }))
             }
             Caller::Console { token_id, .. } => Some(serde_json::json!({ "token": token_id })),
+            Caller::Principal { arrival, .. } => {
+                Some(serde_json::json!({ "door": arrival.as_str() }))
+            }
         }
     }
 }
@@ -273,6 +296,7 @@ fn token_id_of(caller: Caller<'_>) -> Option<&str> {
     match caller {
         Caller::Console { token_id, .. } => Some(token_id),
         Caller::Owner | Caller::Granted { .. } => None,
+        Caller::Principal { .. } => None,
     }
 }
 
@@ -345,6 +369,7 @@ pub(crate) fn service_with_terminal(
         boot,
         Arc::new(Baselines::new()),
         crate::remote::NonceLog::new(),
+        crate::principal::ReplayLog::new(),
     )
 }
 
@@ -363,6 +388,7 @@ pub(crate) fn service_with_terminal_and_baselines(
     boot: &str,
     baselines: Arc<Baselines>,
     nonces: crate::remote::NonceLog,
+    principal_replay: crate::principal::ReplayLog,
 ) -> ServiceWithRegistries {
     let server = DeviceServer::new_with_plugins(config, limits, plugins)
         .with_txn_boot(boot)
@@ -371,7 +397,8 @@ pub(crate) fn service_with_terminal_and_baselines(
         .with_update_check(update_check)
         .with_bus(bus.clone())
         .with_baselines(baselines)
-        .with_nonces(nonces);
+        .with_nonces(nonces)
+        .with_principal_replay(principal_replay);
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
@@ -625,6 +652,8 @@ impl DeviceServer {
             audit,
             txns: Arc::new(TxnRegistry::new("test")),
             nonces: crate::remote::NonceLog::new(),
+            principal_replay: crate::principal::ReplayLog::new(),
+            c1_verify: crate::remote::c1_verify_enabled(),
             supervised: config.supervised,
             restart: restart::none(),
             update_check: None,
@@ -681,6 +710,32 @@ impl DeviceServer {
     /// The grant nonces this device has admitted.
     pub(crate) fn nonces(&self) -> &crate::remote::NonceLog {
         &self.nonces
+    }
+
+    /// The one replay log shared by the MCP, mesh, ops and panel doors.
+    pub(crate) fn principal_replay(&self) -> &crate::principal::ReplayLog {
+        &self.principal_replay
+    }
+
+    /// Share the process's one holder-proof replay log across every door.
+    pub(crate) fn with_principal_replay(
+        mut self,
+        replay: crate::principal::ReplayLog,
+    ) -> DeviceServer {
+        self.principal_replay = replay;
+        self
+    }
+
+    /// Whether this build carries the principal credential at the real doors.
+    pub(crate) fn c1_verify(&self) -> bool {
+        self.c1_verify
+    }
+
+    /// Test-only override of `SUMMRISE_C1_VERIFY` (the process reads the env at construction).
+    #[cfg(test)]
+    pub(crate) fn with_c1_verify(mut self, enabled: bool) -> DeviceServer {
+        self.c1_verify = enabled;
+        self
     }
 
     /// Share the process's one audit with the panel, so a session the operator opens from the page
@@ -1112,6 +1167,13 @@ impl DeviceServer {
                 expires_at_ms: i64::MAX,
                 auto_for_destructive: allow_destructive,
             }),
+            // The verification pass already checked the signed facts. One synthesized grant feeds
+            // the same `authorize` rules 2-4 every other credential uses; there is no second gate.
+            Caller::Principal { principal, .. } => Some(summrise_core::Grant {
+                tool_patterns: vec!["*".to_owned()],
+                expires_at_ms: i64::try_from(principal.expires_at_ms).unwrap_or(i64::MAX),
+                auto_for_destructive: principal.allow_destructive,
+            }),
         };
         let context = match caller {
             Caller::Owner => Ctx {
@@ -1140,6 +1202,25 @@ impl DeviceServer {
                 subject: Subject::Key {
                     id: (*token_id).to_owned(),
                     scopes: scopes.to_vec(),
+                },
+                grant: policy.as_ref(),
+                transport: arrival.transport(),
+                approval: ApprovalState::NotRequired,
+                now_ms: now_ms.saturating_sub(CLOCK_SKEW_MS),
+            },
+            Caller::Principal { principal, .. } => Ctx {
+                subject: Subject::Key {
+                    id: principal.principal.clone(),
+                    scopes: principal
+                        .services
+                        .as_ref()
+                        .map(|services| {
+                            services
+                                .iter()
+                                .map(|service| service.as_str().to_owned())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 },
                 grant: policy.as_ref(),
                 transport: arrival.transport(),
@@ -1198,6 +1279,10 @@ impl DeviceServer {
                     Caller::Console { .. } => format!(
                         "{prompt}; this token did not consent to destructive tools, so mark it \
                          allow_destructive"
+                    ),
+                    Caller::Principal { .. } => format!(
+                        "{prompt}; this assertion did not consent to destructive tools, so mint \
+                         one with allow_destructive=true"
                     ),
                     Caller::Owner => prompt,
                 };
@@ -3993,6 +4078,69 @@ mod tests {
                 "{label}: the audit names the same door: {written:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
+        let (server, config, bus, _dir) = journaled_server("mcp-principal-one-pair");
+        let server = server.with_c1_verify(true);
+        assert!(server.c1_verify(), "the door carries the documented flag");
+        let target = format!("mcp:{}", "ab".repeat(32));
+        let pin = crate::node::WorkspacePin::from_credential(&"07".repeat(16), 1);
+        let door = crate::remote::PrincipalDoor {
+            target: &target,
+            pin: Some(pin),
+            replay: server.principal_replay(),
+            root_key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+        };
+        let now = crate::http::now_ms().max(0) as u64;
+        let credential = crate::remote::tests::signed_principal_at(
+            &target,
+            summrise_protocol::Role::Operator,
+            None,
+            now,
+        );
+        let admitted = crate::remote::admit_principal(&credential, &door, now as i64)
+            .expect("a signed principal is admitted once");
+        let caller = Caller::Principal {
+            principal: &admitted,
+            arrival: super::Arrival::Console,
+            trace: Some("principal-1"),
+        };
+
+        let journal_before = journal_of(&bus).len();
+        let audit_before = audit_lines_of(&config).len();
+        let answer = server
+            .dispatch(Call {
+                tool: "state.get",
+                arguments: serde_json::Map::new(),
+                caller,
+            })
+            .await;
+        assert!(answer.outcome.is_ok(), "the allowed call runs");
+        assert!(answer.journal_seq.is_some(), "the call has one row");
+
+        let journal = journal_of(&bus);
+        let calls = journal[journal_before..]
+            .iter()
+            .filter(|event| event.kind.starts_with("call."))
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), 2, "one journal pair, not two: {calls:?}");
+        assert_eq!(calls[0].kind, "call.started");
+        assert_eq!(calls[1].kind, "call.finished");
+        assert_eq!(calls[0].trace, Some(json!({ "call": "principal-1" })));
+
+        let written = &audit_lines_of(&config)[audit_before..];
+        assert_eq!(written.len(), 2, "one audit pair, not two: {written:?}");
+        assert_eq!(written[0]["event"], "begin");
+        assert_eq!(written[0]["decision"], "allow");
+        assert_eq!(written[1]["event"], "end");
+        assert_eq!(written[0]["id"], written[1]["id"]);
+        assert_eq!(written[0]["transport"], "console");
+        assert!(
+            serde_json::to_string(written).is_ok_and(|text| !text.contains("07070707")),
+            "the audit names no principal id"
+        );
     }
 
     #[tokio::test]
