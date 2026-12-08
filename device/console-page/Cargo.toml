@@ -4,6 +4,7 @@ description = "The console's page role: the built page, its assets, and the live
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 axum = "0.7"

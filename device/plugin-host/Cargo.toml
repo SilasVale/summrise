@@ -4,6 +4,7 @@ description = "The supervised plugin subsystem: one MCP child per plugin, one li
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # The scripted launcher the host's tests and the app's MCP tests both drive. It is a feature rather
 # than `#[cfg(test)]` because a dependency's `cfg(test)` is not the app's: the device's test build

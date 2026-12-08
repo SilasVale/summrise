@@ -9,7 +9,7 @@
     "test": "node --test test/*.mjs",
     "typecheck": "tsc --noEmit"
   },
-  "license": "Apache-2.0",
+  "license": "MIT",
   "devDependencies": {
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",

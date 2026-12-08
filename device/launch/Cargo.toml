@@ -4,6 +4,7 @@ description = "The only process that writes the app binary: verify, restore, sup
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 ed25519-dalek = "2"

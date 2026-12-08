@@ -4,6 +4,7 @@ description = "The DACL the device's files live under on Windows: protect a file
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # The whole crate is `#![cfg(windows)]`: on any other target it compiles to an empty library, which
 # is the point — there is no Unix code here pretending to check an ACL.

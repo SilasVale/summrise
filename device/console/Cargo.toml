@@ -4,6 +4,7 @@ description = "The operator-side console: operator auth, the device registry, an
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 # The page role is its own crate: this console implements its read-only seam and mounts its

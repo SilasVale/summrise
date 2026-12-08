@@ -3,6 +3,7 @@ name = "console-logic"
 version = "0.0.0"
 edition = "2021"
 publish = false
+license = "MIT"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
