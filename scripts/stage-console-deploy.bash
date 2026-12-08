@@ -7,9 +7,17 @@
 #   scripts/stage-console-deploy.bash 2.0.31 --console-origin http://127.0.0.1:7736 \
 #       --installer-base https://console.saisi.online/installers/releases \
 #       --installer-sha256 119382e869476451846e3c05ee6e2ccf7c2d66209df4ada7e662ca1563f4fb5f
+#   scripts/stage-console-deploy.bash 2.0.48 --page-dir device/console/web/dist \
+#       --console-origin http://127.0.0.1:7736
 #
 # --console-origin (or SUMMRISE_CONSOLE_ORIGIN) must match the existing Console's --bind/--port.
 # The legacy default is http://127.0.0.1:19000 and warns; staging never changes run-console.cmd.
+#
+# Page-directory staging is OPT IN: with --page-dir the page is staged in lockstep with the exe
+# (one manifest carries both hashes; the page must be the one embedded in that exe), the deploy
+# cmd also swaps the page directory, and the generated PowerShell enforces the ACL, the atomic
+# swap and the planned-deploy record (G1-G4 in docs/console-deploy.md). Without --page-dir the
+# deploy is exactly the embedded-page one it was before.
 #
 # Installer staging is OPT IN: without --installer-base/--installer-url it warns and skips, so an
 # existing console deploy is unchanged. --installer-base derives
@@ -48,6 +56,7 @@ installer_url=""
 installer_sha256=""
 allow_insecure_installer_url=0
 console_data='C:\SummriseConsole'
+page_dir=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -69,6 +78,9 @@ while [ $# -gt 0 ]; do
         --console-data)
             [ $# -ge 2 ] || { echo "stage-console-deploy: --console-data needs a value" >&2; exit 2; }
             console_data="${2%/}"; shift 2 ;;
+        --page-dir)
+            [ $# -ge 2 ] || { echo "stage-console-deploy: --page-dir needs a value" >&2; exit 2; }
+            page_dir="$2"; shift 2 ;;
         --target) target="$2"; shift 2 ;;
         --previous)
             # Accepted since 0.3.13 but never documented or read: silently ignoring it could stage
@@ -81,7 +93,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$version" ] || { echo "usage: scripts/stage-console-deploy.bash <version> [--mirror-dir DIR] [--base-url URL] [--console-origin http://HOST:PORT] [--installer-base URL|--installer-url URL] [--installer-sha256 HEX] [--allow-insecure-installer-url] [--console-data DIR]" >&2; exit 2; }
+[ -n "$version" ] || { echo "usage: scripts/stage-console-deploy.bash <version> [--mirror-dir DIR] [--base-url URL] [--console-origin http://HOST:PORT] [--page-dir DIR] [--installer-base URL|--installer-url URL] [--installer-sha256 HEX] [--allow-insecure-installer-url] [--console-data DIR]" >&2; exit 2; }
 case "$version" in
     *[!0-9.]* | "") echo "stage-console-deploy: version must be digits and dots: $version" >&2; exit 2 ;;
 esac
@@ -139,6 +151,10 @@ if [ -n "$installer_base" ] && [ -n "$installer_url" ]; then
     echo "stage-console-deploy: --installer-base and --installer-url are mutually exclusive" >&2
     exit 2
 fi
+if [ -n "$page_dir" ]; then
+    [ -d "$page_dir" ] || { echo "stage-console-deploy: --page-dir is not a directory: $page_dir" >&2; exit 2; }
+    [ -f "$page_dir/index.html" ] || { echo "stage-console-deploy: --page-dir has no index.html: $page_dir" >&2; exit 2; }
+fi
 if [ -z "$console_origin_explicit" ]; then
     echo "stage-console-deploy: using legacy Console origin $console_origin; pass --console-origin matching the existing --bind/--port" >&2
 fi
@@ -188,11 +204,33 @@ cp "$exe" "$staged"
 # same script that was tested with this tree instead of relying on a copy from an earlier session.
 cp scripts/real-device-check.ps1 "$mirror_dir/real-device-check.ps1"
 
+# Page-directory staging is opt-in and lockstep: the helper stages the page with the exe above,
+# writes one manifest with both hashes, extends the deploy cmd with the page swap, and refuses a
+# page that is not the one embedded in the exe. Without --page-dir none of this runs.
+declare -A page=()
+deploy_target="$deploy"
+if [ -n "$page_dir" ]; then
+    # The cmd is rendered to a temporary name and published only after the page was staged and
+    # verified: a refused page must not leave a runnable binary-only cmd on the mirror.
+    deploy_target="$deploy.tmp"
+fi
 sed -e "s|__VERSION__|$version|g" \
     -e "s|__SHA256__|$sha|g" \
     -e "s|__BASE_URL__|$base_url|g" \
     -e "s|__CONSOLE_ORIGIN__|$console_origin|g" \
-    scripts/deploy-console.cmd.template > "$deploy"
+    scripts/deploy-console.cmd.template > "$deploy_target"
+if [ -n "$page_dir" ]; then
+    page_meta="$(python3 scripts/stage-console-page-dir.py \
+        --exe "$staged" --page-dir "$page_dir" --out "$mirror_dir" --version "$version" \
+        --cmd "$deploy_target" --base-url "$base_url" --console-origin "$console_origin" \
+        --console-data "$console_data")" || { rm -f "$deploy_target"; exit 2; }
+    while IFS='=' read -r key value; do
+        case "$key" in
+            PAGE_*) page["$key"]="$value" ;;
+        esac
+    done <<< "$page_meta"
+    mv "$deploy_target" "$deploy"
+fi
 
 # 2.0.31 shipped a new console binary while /installer still served 0.3.291: neither this script nor
 # the runbook staged the setup into the console's --data directory. Installer staging is opt-in, but
@@ -327,6 +365,12 @@ fi
 if [ -n "$installer_stage" ]; then
     echo "  $installer_stage"
 fi
+if [ -n "$page_dir" ]; then
+    echo "  $mirror_dir/${page[PAGE_ZIP]}  ($(stat -c%s "$mirror_dir/${page[PAGE_ZIP]}") bytes, sha256 ${page[PAGE_ZIP_SHA256]})"
+    echo "  $mirror_dir/${page[PAGE_MANIFEST]}  (sha256 ${page[PAGE_MANIFEST_SHA256]})"
+    echo "  $mirror_dir/${page[PAGE_PS1]}  (sha256 ${page[PAGE_PS1_SHA256]})"
+    echo "  $mirror_dir/${page[PAGE_PLANNED_RECORD]}  (planned-deploy record the soak can read)"
+fi
 echo
 echo "run on the console host (DESKTOP-9VH92BJ, task SummriseConsole):"
 echo "  powershell -NoProfile -Command \"Invoke-WebRequest -UseBasicParsing $base_url/deploy-console-$version.cmd -OutFile C:\\Windows\\Temp\\deploy.cmd; cmd /c C:\\Windows\\Temp\\deploy.cmd\""
@@ -334,6 +378,12 @@ if [ -n "$installer_stage" ]; then
     echo
     echo "then stage the setup on the same host (no console restart needed):"
     echo "  curl.exe -f -sS -o C:\\Windows\\Temp\\stage-installer.cmd $base_url/stage-installer-$version.cmd && cmd /c C:\\Windows\\Temp\\stage-installer.cmd"
+fi
+if [ -n "$page_dir" ]; then
+    echo
+    echo "the deploy cmd also swaps the page directory (no restart of its own); after it succeeds:"
+    echo "  add: set SUMMRISE_CONSOLE_PAGE_DIR=$console_data\\page   to $console_data\\run-console.cmd"
+    echo "  then restart the task once (detached) and verify GET / carries the version meta"
 fi
 echo
 echo "rollback, if the health line does not say $version:"

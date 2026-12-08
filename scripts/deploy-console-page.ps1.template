@@ -1,0 +1,263 @@
+# Staged by scripts/stage-console-page-dir.py for __VERSION__. Do not edit the mirror copy: its
+# digest is pinned in the deploy cmd, and the deploy verifies it before running this file.
+#
+# The console page directory deploy (A1) with the G1-G4 guardrails:
+#   G1 lockstep   the pinned manifest hash must match, and the manifest's exe hash must match the
+#                 running console binary before any page is touched.
+#   G2 ACL        the page directory is SYSTEM/Administrators-only, inheritance removed, verified.
+#   G3 atomicity  the bundle is extracted to a temp directory, every file hash-verified, then the
+#                 live directory is swapped with Move-Item - a half-written page is never served.
+#   G4 record     a planned-deploy record is written before the swap and completed after it, so a
+#                 soak can attribute the change instead of scoring it as an incident.
+$ErrorActionPreference = 'Stop'
+$Version = '__VERSION__'
+$BaseUrl = '__BASE_URL__'
+$ConsoleOrigin = '__CONSOLE_ORIGIN__'
+$DataDir = '__CONSOLE_DATA__'
+$ManifestName = '__MANIFEST__'
+$ManifestSha = '__MANIFEST_SHA256__'
+$ZipName = '__ZIP__'
+$ZipSha = '__ZIP_SHA256__'
+$IndexSha = '__INDEX_SHA256__'
+$IconSha = '__ICON_SHA256__'
+$ExeSha = '__EXE_SHA256__'
+
+$Page = Join-Path $DataDir 'page'
+$Records = Join-Path $DataDir 'deploys'
+$TempRoot = if ($env:TEMP) { $env:TEMP } else { Join-Path $env:WINDIR 'Temp' }
+$Work = Join-Path $TempRoot "summrise-page-$Version"
+$ManifestPath = Join-Path $Work $ManifestName
+$ZipPath = Join-Path $Work $ZipName
+$Incoming = Join-Path $DataDir "page.incoming-$Version"
+$Stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssfffZ')
+$Backup = "$($Page).bak-$Stamp"
+$Failed = "$($Page).failed-$Stamp"
+$RecordPath = Join-Path $Records "page-$Version.json"
+$Started = (Get-Date).ToUniversalTime().ToString('o')
+$HadPage = $false
+
+function Sha256([string]$Path) {
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Say([string]$Message) {
+    $line = (Get-Date).ToUniversalTime().ToString('o') + ' ' + $Message
+    Write-Host $line
+    try {
+        New-Item -ItemType Directory -Force -Path $Records | Out-Null
+        Add-Content -LiteralPath (Join-Path $Records 'deploy.log') -Value $line
+    } catch { }
+}
+
+function Save-Record([string]$Outcome) {
+    $record = [ordered]@{
+        version = $Version
+        kind = 'console-page'
+        planned = $true
+        started_utc = $Started
+        updated_utc = (Get-Date).ToUniversalTime().ToString('o')
+        outcome = $Outcome
+        exe_sha256 = $ExeSha
+        page_zip_sha256 = $ZipSha
+    }
+    try {
+        New-Item -ItemType Directory -Force -Path $Records | Out-Null
+        $record | ConvertTo-Json -Compress | Set-Content -LiteralPath $RecordPath
+    } catch { }
+}
+
+function Abort([string]$Message) {
+    Say ('ABORT ' + $Message)
+    Save-Record 'failed'
+    Write-Error ('the page directory deploy aborted: ' + $Message) -ErrorAction Continue
+    exit 2
+}
+
+# G2: THE PAGE DECIDES WHAT THE OPERATOR SEES, so only SYSTEM (which runs the console) and
+# Administrators may write it. SIDs, not names: a localized Windows spells the groups differently.
+# The ACL is rewritten per item rather than with `icacls /grant ... /T`: an inherit-only
+# `(OI)(CI)` ACE on a file grants it nothing, which would lock even SYSTEM out of the page.
+function Set-PageAcl([string]$Path) {
+    $Allowed = @(
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    )
+    $Items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force)
+    foreach ($Item in $Items) {
+        $Acl = Get-Acl -LiteralPath $Item.FullName
+        $Acl.SetAccessRuleProtection($true, $false)
+        foreach ($Rule in @($Acl.Access)) { $Acl.RemoveAccessRuleAll($Rule) }
+        if ($Item.PSIsContainer) {
+            $Inheritance = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        } else {
+            $Inheritance = [System.Security.AccessControl.InheritanceFlags]::None
+        }
+        foreach ($Sid in $Allowed) {
+            $Acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
+                $Sid, [System.Security.AccessControl.FileSystemRights]::FullControl, $Inheritance,
+                [System.Security.AccessControl.PropagationFlags]::None,
+                [System.Security.AccessControl.AccessControlType]::Allow)))
+        }
+        Set-Acl -LiteralPath $Item.FullName -AclObject $Acl
+    }
+    $null = & icacls $Path /setowner '*S-1-5-18' /T /C /Q
+    if ($LASTEXITCODE -ne 0) { Abort "icacls could not set the owner on $Path" }
+    foreach ($Item in $Items) {
+        $Acl = Get-Acl -LiteralPath $Item.FullName
+        if (-not $Acl.AreAccessRulesProtected) { Abort "the ACL on $($Item.FullName) still inherits" }
+        foreach ($Rule in $Acl.Access) {
+            if ($Rule.AccessControlType -ne 'Allow') { Abort "the ACL on $($Item.FullName) has a deny rule" }
+            $Sid = $Rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+            if (@('S-1-5-18', 'S-1-5-32-544') -notcontains $Sid) { Abort "the ACL on $($Item.FullName) grants $Sid" }
+        }
+    }
+}
+
+# The page directory's ACL is worthless if the directory above it can be deleted or replaced by a
+# non-privileged user (FILE_DELETE_CHILD). Check the data directory for foreign write access too.
+function Assert-NoForeignWrite([string]$Path) {
+    $Acl = Get-Acl -LiteralPath $Path
+    $Allowed = @('S-1-5-18', 'S-1-5-32-544')
+    $Write = [System.Security.AccessControl.FileSystemRights]::Write -bor
+        [System.Security.AccessControl.FileSystemRights]::Modify -bor
+        [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions
+    foreach ($Rule in $Acl.Access) {
+        if ($Rule.AccessControlType -ne 'Allow') { continue }
+        if (($Rule.FileSystemRights -band $Write) -eq 0) { continue }
+        $Sid = $Rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($Allowed -notcontains $Sid) {
+            Abort "the console data directory $Path lets $Sid write, delete or re-own entries; the page ACL alone cannot protect the page"
+        }
+    }
+}
+
+function Restore-Page([string]$Why) {
+    Say ('ROLLBACK ' + $Why)
+    if (Test-Path -LiteralPath $Page) { Move-Item -LiteralPath $Page -Destination $Failed -Force }
+    if ($HadPage -and (Test-Path -LiteralPath $Backup)) {
+        Move-Item -LiteralPath $Backup -Destination $Page -Force
+        Say 'the previous page directory was restored'
+        Save-Record 'rolled-back'
+        exit 3
+    }
+    # No previous page: restoring "nothing" would turn a bad page into a missing one (HTTP 500).
+    # Keep the hash-verified files and make the operator decide.
+    Say 'no previous page directory exists; the new files were kept for inspection, remove the env line or fix the page'
+    Save-Record 'failed'
+    exit 3
+}
+
+New-Item -ItemType Directory -Force -Path $Records | Out-Null
+Save-Record 'in-progress'
+Say "begin version=$Version exe=$ExeSha"
+
+# ── G1: the manifest, pinned by hash, and the binary it claims ─────────────────────────────────
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$ManifestName" -OutFile $ManifestPath -TimeoutSec 30
+} catch {
+    Abort "could not download $ManifestName from $BaseUrl : $($_.Exception.Message)"
+}
+if ((Sha256 $ManifestPath) -ne $ManifestSha) { Abort 'the manifest does not match its pinned hash' }
+try {
+    $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+} catch {
+    Abort "the manifest is not JSON: $($_.Exception.Message)"
+}
+if ($Manifest.version -ne $Version) { Abort "the manifest is for version $($Manifest.version), not $Version" }
+if ($Manifest.exe.sha256 -ne $ExeSha) { Abort 'the manifest names a different console binary hash' }
+if ($Manifest.page.zip -ne $ZipName -or $Manifest.page.zip_sha256 -ne $ZipSha) { Abort 'the manifest names a different page bundle' }
+$Expected = @{
+    'index.html' = $Manifest.page.files.'index.html'
+    'icon.png' = $Manifest.page.files.'icon.png'
+}
+if ($Expected['index.html'] -ne $IndexSha -or $Expected['icon.png'] -ne $IconSha) {
+    Abort 'the manifest page hashes do not match the pinned ones'
+}
+$LiveExe = Join-Path $DataDir 'summrise-console.exe'
+if (-not (Test-Path -LiteralPath $LiveExe)) { Abort "there is no console binary at $LiveExe" }
+$LiveExeSha = Sha256 $LiveExe
+if ($LiveExeSha -ne $Manifest.exe.sha256) {
+    Abort "the page belongs to $($Manifest.exe.sha256) but the console binary is $LiveExeSha; stage the page with the binary's own build"
+}
+Say "the page manifest matches the console binary: $LiveExeSha"
+
+# ── G3: download, verify, extract to a temp directory ──────────────────────────────────────────
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$ZipName" -OutFile $ZipPath -TimeoutSec 60
+} catch {
+    Abort "could not download $ZipName from $BaseUrl : $($_.Exception.Message)"
+}
+if ((Sha256 $ZipPath) -ne $Manifest.page.zip_sha256) { Abort 'the page bundle does not match the manifest' }
+if (Test-Path -LiteralPath $Incoming) { Remove-Item -LiteralPath $Incoming -Recurse -Force }
+try {
+    Expand-Archive -LiteralPath $ZipPath -DestinationPath $Incoming -Force
+} catch {
+    Abort "could not extract $ZipName : $($_.Exception.Message)"
+}
+$Seen = @{}
+foreach ($File in Get-ChildItem -LiteralPath $Incoming -Recurse -File) {
+    if (-not $Expected.ContainsKey($File.Name)) { Abort "the page bundle carries an unexpected file $($File.Name)" }
+    if ($Seen.ContainsKey($File.Name)) { Abort "the page bundle carries $($File.Name) twice" }
+    $Seen[$File.Name] = Sha256 $File.FullName
+}
+foreach ($Name in $Expected.Keys) {
+    if (-not $Seen.ContainsKey($Name)) { Abort "the page bundle is missing $Name" }
+    if ($Seen[$Name] -ne $Expected[$Name]) { Abort "$Name does not match the manifest" }
+}
+Say 'the extracted page matches the manifest file by file'
+
+# ── G2: the ACL on the new directory, before it becomes the live one ───────────────────────────
+Set-PageAcl $Incoming
+Assert-NoForeignWrite $DataDir
+Say 'the incoming page directory is SYSTEM/Administrators-only'
+
+# ── G3: the swap ──────────────────────────────────────────────────────────────────────────────
+$HadPage = Test-Path -LiteralPath $Page
+if ($HadPage) {
+    try {
+        Move-Item -LiteralPath $Page -Destination $Backup -ErrorAction Stop
+    } catch {
+        Abort "could not move the live page directory aside: $($_.Exception.Message)"
+    }
+}
+try {
+    Move-Item -LiteralPath $Incoming -Destination $Page -ErrorAction Stop
+} catch {
+    if ($HadPage -and (Test-Path -LiteralPath $Backup)) {
+        Move-Item -LiteralPath $Backup -Destination $Page -Force
+        Say 'the swap failed; the previous page directory was restored'
+    }
+    Abort "the page swap failed: $($_.Exception.Message)"
+}
+foreach ($Name in $Expected.Keys) {
+    if ((Sha256 (Join-Path $Page $Name)) -ne $Expected[$Name]) { Restore-Page "the swapped page's $Name does not hash-verify" }
+}
+Say "the live page directory was swapped in atomically (previous kept at $Backup)"
+
+# ── Verify the served page, when the directory is actually enabled ────────────────────────────
+$RunScript = Join-Path $DataDir 'run-console.cmd'
+$Enabled = (Test-Path -LiteralPath $RunScript) -and ((Get-Content -LiteralPath $RunScript -Raw) -match 'SUMMRISE_CONSOLE_PAGE_DIR')
+if ($Enabled) {
+    try {
+        $Response = Invoke-WebRequest -UseBasicParsing -Uri "$ConsoleOrigin/" -TimeoutSec 10
+    } catch {
+        Restore-Page "GET $ConsoleOrigin/ failed: $($_.Exception.Message)"
+    }
+    if ($Response.StatusCode -ne 200) { Restore-Page "GET $ConsoleOrigin/ answered $($Response.StatusCode)" }
+    $Meta = '<meta name="console-version" content="' + $Version + '"'
+    if (-not $Response.Content.Contains($Meta)) {
+        Restore-Page "the served page does not carry $Meta"
+    }
+    Say "the served page carries $Meta from $ConsoleOrigin/"
+} else {
+    Say 'the page directory is not enabled in run-console.cmd; verified the files only (add the env line, then restart)'
+}
+
+Save-Record 'ok'
+Say "PAGE_DEPLOY_OK version=$Version exe=$ExeSha"
+exit 0
