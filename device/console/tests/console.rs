@@ -7912,6 +7912,241 @@ async fn an_aggregate_call_without_a_device_is_refused_when_several_are_in_scope
     );
 }
 
+/// **A REGISTERED DEVICE OUTSIDE THE TOKEN IS STILL OUTSIDE THE TOKEN.** The second device is
+/// registered (so it is in the console's fleet, not a typo) but the token names only the first:
+/// the call is the scope refusal, not a 404, and the in-scope device is not reached either.
+#[tokio::test]
+async fn an_aggregate_call_to_a_second_registered_device_outside_the_scope_is_forbidden() {
+    let fixture = Fixture::new("aggregate-second-out-of-scope");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xd2)).await;
+    let (b, _tb) = fixture.register(&signing_key(0xd3)).await;
+    let session = fixture.authenticate().await;
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+
+    let (status, body) = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "C:\\x", "device": b.clone()}}
+            }),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!(-32001), "{body}");
+    let message = body["error"]["message"].as_str().expect("a reason");
+    assert!(message.contains("not permitted by this token"), "{message}");
+    assert_eq!(body["error"]["data"]["device"], json!(b));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), next_json(&mut da))
+            .await
+            .is_err(),
+        "the in-scope device must not be reached by a call that named another"
+    );
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("denied")
+            && line["device_id"] == json!(b)
+            && line["detail"] == json!("device_not_permitted")
+            && line["token_id"] == json!(token_id)),
+        "{audit:?}"
+    );
+}
+
+/// **A MALFORMED `device` IS THE INVALID-PARAMS REFUSAL, NOT A DEFAULT.** An empty string and a
+/// number are present-but-not-a-device-name: the console refuses them with the same -32602 it has
+/// always used, and never falls back to the only device in scope.
+#[tokio::test]
+async fn an_aggregate_call_with_a_malformed_device_argument_is_refused() {
+    let fixture = Fixture::new("aggregate-malformed-device");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xd4)).await;
+    let session = fixture.authenticate().await;
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+
+    for (id, device) in [(22, json!("")), (23, json!(7))] {
+        let (status, body) = send(
+            fixture.app(),
+            aggregate_request(
+                &token,
+                json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {"name": "files.read", "arguments": {"path": "C:\\x", "device": device}}
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+        let message = body["error"]["message"].as_str().expect("a reason");
+        assert!(
+            message.contains("requires params.arguments.device"),
+            "{message}"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), next_json(&mut da))
+            .await
+            .is_err(),
+        "a malformed device argument is never replaced by the only device in scope"
+    );
+    let audit = audit_lines(&fixture);
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|line| line["kind"] == json!("denied")
+                && line["detail"] == json!("missing_device")
+                && line["token_id"] == json!(token_id))
+            .count(),
+        2,
+        "{audit:?}"
+    );
+}
+
+/// **`arguments: null` IS AN OMITTED `arguments`.** JSON null is how some clients spell "no
+/// arguments": it defaults to the only device in scope, and the forwarded request keeps the null
+/// the caller sent (the console removes only a `device` it found).
+#[tokio::test]
+async fn an_aggregate_call_with_null_arguments_defaults_to_the_only_device() {
+    let fixture = Fixture::new("aggregate-null-arguments");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0xd5)).await;
+    let session = fixture.authenticate().await;
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+
+    let http = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 24, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": null}
+            }),
+        ),
+    );
+    let device_side = async {
+        let frame = next_json(&mut da).await;
+        assert!(frame["mcp"]["params"]["arguments"].is_null(), "{frame}");
+        answer(
+            &mut da,
+            &frame,
+            json!({"jsonrpc": "2.0", "id": 24, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("mcp")
+            && line["device_id"] == json!(a)
+            && line["token_id"] == json!(token_id)),
+        "{audit:?}"
+    );
+}
+
+/// **THE DEFAULT IS THE REGISTERED COUNT, NOT THE TOKEN'S LIST LENGTH.** A token that names two
+/// devices, only one of which is registered here, is the one-device case: omission reaches A.
+/// No HTTP route can leave that state behind (creation validates every id and removal revokes the
+/// token: `an_aggregate_token_validates_every_device_in_its_scope`,
+/// `removing_a_device_revokes_the_aggregate_tokens_that_list_it`), so the second row is retired on
+/// disk between restarts, exactly as an external registry edit would.
+#[tokio::test]
+async fn an_aggregate_call_defaults_to_the_only_registered_of_two_allowed_devices() {
+    let mut fixture = Fixture::new("aggregate-allowed-two-registered-one");
+    let session = fixture.authenticate().await;
+    let (a, ta) = fixture.register(&signing_key(0xd6)).await;
+    let (b, _tb) = fixture.register(&signing_key(0xd7)).await;
+    let (token_id, token) =
+        aggregate_token_for(&fixture, &session, &[a.clone(), b.clone()], &["files.read"]).await;
+
+    let path = fixture.config.data.join("devices.json");
+    let rows: Vec<Value> =
+        serde_json::from_slice(&fs::read(&path).expect("the registry is readable"))
+            .expect("the registry is JSON");
+    let kept: Vec<Value> = rows
+        .into_iter()
+        .filter(|row| row["id"] != json!(b))
+        .collect();
+    assert_eq!(kept.len(), 1, "one device row is retired");
+    fs::write(
+        &path,
+        serde_json::to_vec(&kept).expect("the registry serializes"),
+    )
+    .expect("the registry is writable");
+    let restarted = fixture.restart();
+    fixture.console = restarted;
+
+    let server = TestServer::start(&fixture.console).await;
+    let mut device = open_channel(&server, &a, &ta)
+        .await
+        .expect("the device channel");
+    tokio::task::yield_now().await;
+    let first = tokio::time::timeout(Duration::from_secs(2), device.next())
+        .await
+        .expect("the channel subscribes to the journal")
+        .expect("the socket stays open")
+        .expect("a websocket message");
+    assert!(
+        matches!(&first, WsMessage::Text(text) if text.as_str().contains("\"events\"")),
+        "the first frame is the journal subscription: {first:?}"
+    );
+
+    let http = send(
+        fixture.app(),
+        aggregate_request(
+            &token,
+            json!({
+                "jsonrpc": "2.0", "id": 25, "method": "tools/call",
+                "params": {"name": "files.read", "arguments": {"path": "C:\\x"}}
+            }),
+        ),
+    );
+    let device_side = async {
+        let frame = next_json(&mut device).await;
+        assert_eq!(frame["mcp"]["params"]["arguments"]["path"], json!("C:\\x"));
+        answer(
+            &mut device,
+            &frame,
+            json!({"jsonrpc": "2.0", "id": 25, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let audit = audit_lines(&fixture);
+    assert!(
+        audit.iter().any(|line| line["kind"] == json!("mcp")
+            && line["device_id"] == json!(a)
+            && line["token_id"] == json!(token_id)),
+        "{audit:?}"
+    );
+}
+
 /// **A READ'S WAIT IS THE CLIENT'S WAIT.** A `terminal.read` long poll with a legal `wait_ms` must
 /// not be cut by the console's general `/mcp` bound: the device spends its own wait and the client
 /// sees that answer. The fixture's general bound is 300 ms, well under the 1.5 s wait this call
