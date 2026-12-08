@@ -5259,7 +5259,13 @@ fn transaction_gone(reply: &Reply) -> bool {
 /// English: `error.data.next` on a JSON-RPC error, `result.structuredContent.next` on a tool-level
 /// `isError` answer. The object is [`crate::mcp::next_step`]'s bounded shape. Any other answer is
 /// left byte-identical, and an existing `next`/`structuredContent` field is never overwritten.
-fn add_refusal_next_hint(reply: &mut Reply) {
+///
+/// For `session_required` the step also carries the exact first call — `next.call` with the tool,
+/// the device that refused, and the arguments — so an agent does not have to guess the device or
+/// turn prose into a call. The hint remains a declaration of what the caller must do: the caller
+/// still makes that call under its own credential and the device still gates it. Nothing here
+/// creates a session, opens a transaction, or admits a call the device would refuse.
+fn add_refusal_next_hint(reply: &mut Reply, device_id: &str) {
     let Some(sentence) = begin_refusal(reply) else {
         return;
     };
@@ -5274,10 +5280,18 @@ fn add_refusal_next_hint(reply: &mut Reply) {
     } else if sentence.contains("session_required") {
         let mut next = crate::mcp::next_step(
             "create_session",
-            "this call must ride a session: create one with terminal.create, begin a transaction inside it, and pass that transaction on calls that name no session",
+            &format!(
+                "call terminal.create {{device: {device_id}, kind: pty}}; \
+                 then txn.begin {{session, purpose}}; pass txn on this call"
+            ),
         );
         next["tool"] = json!("terminal.create");
         next["reason"] = json!("session_required");
+        next["call"] = json!({
+            "tool": "terminal.create",
+            "device": device_id,
+            "arguments": { "kind": "pty" },
+        });
         next
     } else {
         return;
@@ -5989,7 +6003,7 @@ async fn proxy_reply(
         // from the machine by its own sequence rather than guessed from two clocks.
         let machine_seq = answered.journal_seq;
         let mut reply = answered.reply;
-        add_refusal_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply, device_id);
         // The implicit session and transaction are the caller's to read back: the result carries
         // their ids beside the run's own facts.
         if let Some(one) = &one_shot {
@@ -12188,7 +12202,7 @@ mod ops_http_tests {
                 "message": "runs.exec: txn_ended: that transaction has ended; begin a new one",
             },
         }));
-        add_refusal_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply, REFUSING_DEVICE);
         let Reply::Error(error) = reply else {
             panic!("the reply stays an error");
         };
@@ -12206,7 +12220,7 @@ mod ops_http_tests {
             "isError": true,
             "structuredContent": { "txn": "txn-1" },
         }));
-        add_refusal_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply, REFUSING_DEVICE);
         let Reply::Result(result) = reply else {
             panic!("the reply stays a result");
         };
@@ -12228,7 +12242,7 @@ mod ops_http_tests {
                 "message": "files.write: session_required: this call must ride a session",
             },
         }));
-        add_refusal_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply, REFUSING_DEVICE);
         let Reply::Error(error) = reply else {
             panic!("the reply stays an error");
         };
@@ -12253,7 +12267,7 @@ mod ops_http_tests {
             "isError": true,
             "structuredContent": { "hint": "the device's own field" },
         }));
-        add_refusal_next_hint(&mut reply);
+        add_refusal_next_hint(&mut reply, REFUSING_DEVICE);
         let Reply::Result(result) = reply else {
             panic!("the reply stays a result");
         };
@@ -12268,6 +12282,65 @@ mod ops_http_tests {
         );
     }
 
+    /// The full machine id the refusal came from: the value a caller passes as `device`.
+    const REFUSING_DEVICE: &str =
+        "4c718d6e44c83388c7e07bd0d811fa0b7cf22e2fced85d35d0021dd26b11f687";
+
+    /// The top denial must hand the caller the exact recovery call: which tool, on which device,
+    /// with which arguments, rather than an English instruction the agent has to reconstruct.
+    #[test]
+    fn a_session_required_hint_carries_the_exact_next_call_on_the_refusing_device() {
+        let mut reply = Reply::Error(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "error": {
+                "code": -32000,
+                "message": "files.list: session_required: this call must ride a session",
+            },
+        }));
+        add_refusal_next_hint(&mut reply, REFUSING_DEVICE);
+        let Reply::Error(error) = reply else {
+            panic!("the reply stays an error");
+        };
+        assert_eq!(
+            error["error"]["message"],
+            json!("files.list: session_required: this call must ride a session"),
+            "the hint is additive; the device's refusal is untouched"
+        );
+        let next = &error["error"]["data"]["next"];
+        assert_eq!(next["action"], json!("create_session"));
+        assert_eq!(next["reason"], json!("session_required"));
+        assert_eq!(next["call"]["tool"], json!("terminal.create"));
+        assert_eq!(next["call"]["device"], json!(REFUSING_DEVICE));
+        assert_eq!(next["call"]["arguments"]["kind"], json!("pty"));
+        let hint = next["hint"].as_str().expect("a hint");
+        assert!(
+            hint.contains("terminal.create"),
+            "the prose names the next tool: {hint}"
+        );
+        assert!(
+            hint.chars().count() <= crate::mcp::NEXT_HINT_MAX_CHARS,
+            "the hint stays bounded: {hint}"
+        );
+    }
+
+    /// A tool-level `session_required` refusal carries the same exact call under structuredContent.
+    #[test]
+    fn a_session_required_tool_refusal_carries_the_exact_next_call() {
+        let mut reply = Reply::Result(json!({
+            "content": [{ "type": "text", "text": "host.facts: session_required: create one" }],
+            "isError": true,
+        }));
+        add_refusal_next_hint(&mut reply, REFUSING_DEVICE);
+        let Reply::Result(result) = reply else {
+            panic!("the reply stays a result");
+        };
+        let next = &result["structuredContent"]["next"];
+        assert_eq!(next["call"]["tool"], json!("terminal.create"));
+        assert_eq!(next["call"]["device"], json!(REFUSING_DEVICE));
+        assert_eq!(next["call"]["arguments"]["kind"], json!("pty"));
+    }
+
     /// Every other answer is left exactly as the device sent it.
     #[test]
     fn a_plain_refusal_is_not_given_a_next_hint() {
@@ -12276,7 +12349,7 @@ mod ops_http_tests {
             "id": 1,
             "error": { "code": -32000, "message": "runs.exec: txn_required: begin a transaction" },
         }));
-        add_refusal_next_hint(&mut error);
+        add_refusal_next_hint(&mut error, REFUSING_DEVICE);
         let Reply::Error(error) = error else {
             panic!("the reply stays an error");
         };
@@ -12289,7 +12362,7 @@ mod ops_http_tests {
             "content": [{ "type": "text", "text": "ok" }],
             "isError": false,
         }));
-        add_refusal_next_hint(&mut result);
+        add_refusal_next_hint(&mut result, REFUSING_DEVICE);
         let Reply::Result(result) = result else {
             panic!("the reply stays a result");
         };
