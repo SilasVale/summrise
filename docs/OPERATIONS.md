@@ -114,6 +114,76 @@ and `console-token.json` under the data directory. The running app builds its co
 The machine appears online in **Machines** when the channel is up. Choosing it opens **Device →
 Overview**.
 
+## The audit log and its rotation
+
+The console's audit is **one record, not a set of rotated files**: `<data>/audit.db` (SQLite,
+through `summrise-record`), one row per authenticated action, with `audit.db-wal` and
+`audit.db-shm` beside it while the console runs.
+
+**The cap.** `max_bytes` is the retention budget on the rows' JSON payload bytes: 8 MiB
+(`AUDIT_MAX_BYTES` in `device/console/src/audit.rs`). Every append inserts the row and prunes the
+oldest rows until the payload fits, in the same transaction, always keeping the newest row. A flood
+therefore shortens the history but never splits it across files a reader has to stitch together.
+That is what "rotation" means now: pruning under a cap, not renaming a file.
+
+**Retained files.** Exactly one record. `rotations` is always `0` and `rotated` is omitted. The
+pre-record files `<data>/audit.jsonl` and its one rotated generation `<data>/audit.1.jsonl` are
+imported once at first open (the rotated generation first, then the current file, keeping each
+line's moment), marked in the record's `meta` as `jsonl_import`, and left on disk untouched. A
+record that already has rows skips the import.
+
+**Sequence monotonicity.** Rows are identified by `seq`, assigned inside the insert transaction as
+`MAX(seq)+1`: never reused, not even by a second connection. Pruning deletes only the oldest rows,
+so `oldest_seq` and `last_seq` only rise, and the surviving rows keep their order. A gap at the
+front (`oldest_seq > 1`) is retention, not loss. Every read — `/audit`, `/audit/day`,
+`/audit/export`, the live activity stream — is by `seq`, newest first; a day read whose early lines
+were pruned reports `since` instead of passing a partial day off as the whole day.
+
+**What `/audit/source` reports.** `GET /audit/source` needs an operator session and is read-only
+(it writes no audit row). It answers one JSON object:
+
+| Field | Meaning |
+|---|---|
+| `file` | `audit.db`, the record the audit reads |
+| `bytes` | the file's on-disk size now (omitted when it cannot be read) |
+| `oldest_ts_ms` / `newest_ts_ms` | the span of the retained rows (omitted on an empty record) |
+| `max_bytes` | the retention budget |
+| `rotations` | always `0` in the record build (kept for the page's shape) |
+| `rotated` | omitted in the record build |
+
+The read-only check, on the console host:
+
+```bash
+# exchange the operator token for a session, then read the source facts
+curl -s -X POST http://127.0.0.1:19000/auth -H 'content-type: application/json' \
+  -d "{\"token\":\"$(cat operator.token)\"}" | jq -r .token > session
+curl -s http://127.0.0.1:19000/audit/source -H "Authorization: Bearer $(cat session)"
+```
+
+Behind Cloudflare Access the browser's session works instead:
+`curl -s -b 'summrise_session=…' http://127.0.0.1:19000/audit/source`.
+
+**Expected steady state.** `rotations: 0`; `newest_ts_ms` at the last authenticated action;
+`oldest_ts_ms` at the earliest retained row, moving forward whenever pruning runs; `bytes` may sit
+above `max_bytes` with nothing stuck, because the budget counts row payloads while `bytes` counts
+the whole SQLite file (pages, indexes, free pages left by deletes, and WAL). Judge retention by the
+payload budget, not by the file size.
+
+**How a stuck rotation looks.** `bytes > max_bytes` with `rotations: 0` was the JSONL build's
+signature of a rotation that never ran: the current file had passed its cap and no rotated
+generation existed. In the record build `rotations` is always `0`, so that pair alone proves
+nothing. Sample `/audit/source` twice, minutes apart, while the console is serving calls:
+
+- healthy: `newest_ts_ms` advances, and `oldest_ts_ms` advances too once the budget is full (or
+  `bytes` stays bounded while it does not);
+- stuck: `newest_ts_ms` keeps advancing, `oldest_ts_ms` does not move, and `bytes` grows across
+  samples.
+
+On a stuck sample, keep both answers and the sizes of `audit.db` and `audit.db-wal`, then restart
+the console ([console-deploy.md](console-deploy.md) has the start and rollback commands). Never
+delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
+part of it.
+
 ## Cutting a release
 
 1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>
