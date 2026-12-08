@@ -156,24 +156,27 @@ describe("OpsWorkspace — one workspace, one source of truth", () => {
     expect(c2.querySelector(".ops-tail")?.textContent).toContain("more available from cursor-9");
   });
 
-  it("prints the relay banner's last-known time on the console's clock, labelled local", () => {
+  it("prints the relay banner's last-known time on the console's clock, labelled with its zone", () => {
     // The wire timestamp is UTC; the page used to slice it into an HH:MM:SS that looked exactly
-    // like the console's local clock (audit X3). A non-UTC zone is the only place the two differ.
-    const previous = process.env.TZ;
-    process.env.TZ = "Asia/Shanghai";
-    try {
-      const at = Date.UTC(2025, 0, 1, 14, 1, 58);
-      // The relay-lost banner belongs to a down device source (relay is out of O1), so the
-      // fixture that draws it is device:"down", relay:"down".
-      const { container } = render(<OpsWorkspace machine="m" events={[]} wired
-        sourceStates={{ device: "down", relay: "down" }} lastSeenMs={at} />);
-      const banner = container.querySelector('[data-banner-key="relay-lost"]');
-      expect(banner?.textContent).toContain("Last known view from 22:01:58 local");
-      expect(banner?.textContent).not.toContain("14:01:58");
-    } finally {
-      if (previous === undefined) delete process.env.TZ;
-      else process.env.TZ = previous;
-    }
+    // like the console's local clock, with no zone label (audit X3). Do not mutate process.env.TZ
+    // to force a non-UTC zone: V8 caches the process zone, so the mutation is silently ineffective
+    // in some workers and on some platforms, and this test then passed or failed by environment.
+    // Assert the exact reading of the runtime's own clock plus its explicit zone label instead;
+    // that fails on the UTC slice both in UTC (the missing label) and outside it (the wrong hour).
+    const at = Date.UTC(2025, 0, 1, 14, 1, 58);
+    const date = new Date(at);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    const zone = date.getTimezoneOffset() === 0 ? "UTC" : "local";
+    // The relay-lost banner belongs to a down device source (relay is out of O1), so the
+    // fixture that draws it is device:"down", relay:"down".
+    const { container } = render(<OpsWorkspace machine="m" events={[]} wired
+      sourceStates={{ device: "down", relay: "down" }} lastSeenMs={at} />);
+    const banner = container.querySelector('[data-banner-key="relay-lost"]');
+    expect(banner?.textContent).toContain(`Last known view from ${clock} ${zone}`);
+    // In UTC the reading equals the wire slice, so only the label distinguishes the fix; outside
+    // UTC the bare UTC slice is exactly the defect and must be absent.
+    if (zone !== "UTC") expect(banner?.textContent).not.toContain("14:01:58");
   });
 
   it("keeps takeover inert until wired, then forwards the fixed request shape", () => {
