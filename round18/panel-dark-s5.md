@@ -61,7 +61,6 @@ Acceptance (`device/` workspace):
 
 ## PR / merge
 
-**Blocked - no PR/merge sha.** `git push` to `origin` failed: `github.com:443` is unreachable
-from this host (`curl https://github.com` times out; `api.github.com` answers 200, but pushing
-needs github.com and there is no `gh` CLI here). The branch `feat/r36-panel-dark-s5` with the
-commit stays in the worktree; push/PR/merge must be done where github.com is reachable.
+- PR #203 https://github.com/SilasVale/summrise/pull/203 - all five checks green
+  (landing, macOS smoke, console web, Windows lifecycle, device core), squash-merged.
+- Merge sha `cacbc3dacc6fc1189300c4538a1e902127658fc1` on `main`.
