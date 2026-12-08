@@ -36,7 +36,7 @@ use crate::auth::{constant_time_eq, random_32};
 use crate::config::{self, StartupError};
 use crate::hex;
 use crate::store;
-use crate::workspace::{Workspace, WorkspaceId, WS_TOKEN_DENIED};
+use crate::workspace::{Role, Workspace, WorkspaceId, WS_TOKEN_DENIED};
 
 /// At most this many tokens may exist at once.
 pub(crate) const MAX_TOKENS: usize = 64;
@@ -137,6 +137,11 @@ pub struct Token {
     /// refused once the workspace has moved past it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_epoch: Option<u64>,
+    /// The role this bearer acts under. Absent on a row written before roles existed: it keeps
+    /// today's behavior (admitted as before), never read as a downgrade or a refusal. A row that
+    /// carries a role is held to it - a member token may not call a service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<Role>,
 }
 
 impl Token {
@@ -163,6 +168,7 @@ impl Token {
             device_ids: self.device_ids.clone(),
             tools: self.tools.clone(),
             allow_destructive: self.allow_destructive,
+            role: self.role,
             created_at_ms: self.created_at_ms,
             expires_at_ms: self.expires_at_ms,
             last_used_ms: self.last_used_ms,
@@ -184,6 +190,10 @@ pub struct TokenMeta {
     pub device_ids: Option<Vec<String>>,
     pub tools: Vec<String>,
     pub allow_destructive: bool,
+    /// The role claim of the record this mints. `None` is the legacy shape a test or an old
+    /// caller produces: the record carries no claim and is admitted exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<Role>,
     pub created_at_ms: u64,
     /// When the token stops being a credential, in Unix milliseconds; absent means it never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +227,9 @@ pub(crate) struct Draft {
     /// The workspace's grant epoch at mint time. `None` is the legacy shape a test or an old
     /// caller produces: the record then carries no epoch and is admitted as before.
     pub(crate) grant_epoch: Option<u64>,
+    /// The role claim of the record this mints. `None` is the legacy shape a test or an old
+    /// caller produces: the record carries no claim and is admitted exactly as before.
+    pub(crate) role: Option<Role>,
 }
 
 /// The facts a token's identity shares with its replacement: everything except the secret, id,
@@ -229,6 +242,7 @@ struct Scope {
     tools: Vec<String>,
     allow_destructive: bool,
     grant_epoch: Option<u64>,
+    role: Option<Role>,
 }
 
 /// Build one new record for `scope`: a fresh id and `srm_` secret, the given expiry and creation
@@ -254,6 +268,7 @@ fn issue(
         device_ids: scope.device_ids,
         tools: scope.tools,
         allow_destructive: scope.allow_destructive,
+        role: scope.role,
         created_at_ms: now_ms,
         expires_at_ms,
         last_used_ms: None,
@@ -497,6 +512,7 @@ impl Tokens {
             tools: draft.tools,
             allow_destructive: draft.allow_destructive,
             grant_epoch: draft.grant_epoch,
+            role: draft.role,
         };
         let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
         let meta = token.meta();
@@ -561,6 +577,9 @@ impl Tokens {
             // A rotation replaces the secret, not the authority: a stale record stays stale until
             // the operator mints a new token at the current epoch.
             grant_epoch: old.grant_epoch,
+            // A rotation replaces the secret, not the authority: the role claim travels with
+            // the scope, exactly as the tools and destructive consent do.
+            role: old.role,
         };
         let expires_at_ms = lifetime.map(|duration| now_ms.saturating_add(duration));
         let (token, plaintext) = issue(scope, expires_at_ms, now_ms, workspace);
@@ -938,6 +957,7 @@ mod tests {
             allow_destructive: false,
             expires_in_s: None,
             grant_epoch: None,
+            role: None,
         }
     }
 
@@ -2062,6 +2082,7 @@ mod tests {
             allow_destructive: false,
             expires_in_s: None,
             grant_epoch: None,
+            role: None,
         }
     }
 
@@ -2786,6 +2807,79 @@ mod tests {
                 .grant_epoch,
             None,
             "an absent epoch is read as legacy, never as stale"
+        );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A role claim is stored with the record and survives rotation; a row written before roles
+    /// existed has no claim and keeps today's behavior (it is admitted, not read as a downgrade).
+    #[test]
+    fn a_token_carries_its_role_claim_and_a_legacy_row_still_loads() {
+        let data = tempdir("role");
+        let mut tokens = Tokens::load(&data).expect("an empty store loads");
+        let a = Workspace::fixture(1);
+        let mut drafted = draft("operator-token", &device_id(), &["files.read"]);
+        drafted.role = Some(Role::Operator);
+        let (meta, plaintext) = tokens
+            .create_for(drafted, |_| true, 1_000, &a.id)
+            .expect("a token is minted");
+        let hash = hash_token(&plaintext);
+
+        assert_eq!(
+            meta.role,
+            Some(Role::Operator),
+            "the public facts carry the claim"
+        );
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash, &a.id)
+                .expect("the token is stored")
+                .role,
+            Some(Role::Operator)
+        );
+        let path = data.join("tokens.json");
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).expect("the file")).expect("JSON");
+        assert_eq!(
+            saved[0]["role"],
+            serde_json::json!("operator"),
+            "the claim is stored by its wire name"
+        );
+
+        // Rotation replaces the secret, not the authority: the claim travels with the scope.
+        let (rotated_meta, rotated_secret) = tokens
+            .rotate_for(&meta.id, 2_000, &a.id)
+            .expect("rotation")
+            .expect("a record");
+        assert_eq!(rotated_meta.role, Some(Role::Operator));
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_token(&rotated_secret), &a.id)
+                .expect("the replacement is stored")
+                .role,
+            Some(Role::Operator)
+        );
+
+        // The same row as a console released before roles wrote it: no field at all.
+        let mut rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).expect("the file")).expect("JSON");
+        rows[0].as_object_mut().expect("an object").remove("role");
+        std::fs::write(&path, serde_json::to_vec(&rows).expect("legacy JSON"))
+            .expect("the legacy file is written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("the fixture is private");
+        }
+        let tokens = Tokens::load(&data).expect("the legacy file loads");
+        assert_eq!(
+            tokens
+                .find_by_hash_for(&hash_token(&rotated_secret), &a.id)
+                .expect("the legacy row is still a credential")
+                .role,
+            None,
+            "an absent claim is read as legacy, never as a downgrade"
         );
         std::fs::remove_dir_all(&data).ok();
     }

@@ -807,6 +807,7 @@ impl Inner {
                 Some(Operator {
                     email: claims.email,
                     via: "access",
+                    role: Role::Admin,
                 }),
                 AccessReport {
                     configured: true,
@@ -836,13 +837,11 @@ impl Inner {
         // BOTH WAYS IN, ONE SESSION STORE. The header is what an API client presents; the cookie is
         // what the page has, because a page that has to hold its own token in JavaScript loses it on
         // every reload and asks the operator for a 64-character secret again.
-        if self.session_valid(headers) || cookie_session(self, headers).is_some() {
-            return Some(Operator {
-                email: None,
-                via: "session",
-            });
-        }
-        None
+        self.session_from(headers).map(|session| Operator {
+            email: None,
+            via: "session",
+            role: session.role,
+        })
     }
 
     /// The operator the reverse proxy named, when it is the proxy that is asking.
@@ -862,25 +861,26 @@ impl Inner {
         Some(Operator {
             email: Some(login.to_owned()),
             via: "proxy",
+            role: Role::Admin,
         })
     }
 
-    /// Whether the request carries a live session token, compared over bytes in constant time.
-    fn session_valid(&self, headers: &HeaderMap) -> bool {
-        let Some(presented) = bearer_secret(headers) else {
-            return false;
-        };
-
-        let now = (self.now)();
-        let presented = hash_of(&presented);
-        let sessions = lock(&self.sessions);
-        let mut matched = false;
-        for session in sessions.iter() {
-            let token_matches = constant_time_eq(&presented, &session.token_hash);
-            let live = now < session.expires_at_ms;
-            matched |= token_matches && live;
+    /// The live session this request presents, from the bearer header or the cookie.
+    ///
+    /// The session carries its workspace and its role, so resolving it once is what lets a route
+    /// ask a role question without a second lookup (and a second place to disagree).
+    fn session_from(&self, headers: &HeaderMap) -> Option<Session> {
+        if let Some(presented) = bearer_secret(headers) {
+            let now = (self.now)();
+            let presented = hash_of(&presented);
+            let sessions = lock(&self.sessions);
+            if let Some(session) = sessions.iter().find(|session| {
+                constant_time_eq(&presented, &session.token_hash) && now < session.expires_at_ms
+            }) {
+                return Some(session.clone());
+            }
         }
-        matched
+        cookie_session(self, headers)
     }
 
     /// Whether this request presents the device token issued at registration.
@@ -1446,6 +1446,9 @@ pub(crate) struct Operator {
     email: Option<String>,
     /// `"access"` or `"session"`, for the probe and the audit.
     via: &'static str,
+    /// The role the verified identity acts with: the session's stored role, or admin for the
+    /// edge/proxy identities that are the operator itself.
+    pub(crate) role: Role,
 }
 
 impl Operator {
@@ -1469,7 +1472,11 @@ impl Operator {
 
 /// An operator session, as an extractor: every route that takes this argument is authenticated
 /// before its body is read.
-pub(crate) struct OperatorSession;
+pub(crate) struct OperatorSession {
+    /// The verified principal behind the credential: the workspace it belongs to and the role it
+    /// acts with. Authentication happened in the extractor; a route that needs more asks this.
+    pub(crate) principal: Principal,
+}
 
 #[axum::async_trait]
 impl axum::extract::FromRequestParts<AppState> for OperatorSession {
@@ -1486,7 +1493,12 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(address)| address.ip());
         match state.operator_from(&parts.headers, peer) {
-            Some(_) => Ok(OperatorSession),
+            Some(operator) => Ok(OperatorSession {
+                principal: Principal {
+                    workspace: state.workspace_id(),
+                    role: operator.role,
+                },
+            }),
             None => {
                 let route = parts
                     .extensions
@@ -2333,9 +2345,10 @@ async fn session_probe(
     // A page session travels in the cookie, and the probe can be asked with one: `identity` reads
     // the bearer, so the cookie is the fallback that makes `via: "session"` mean what it says.
     let operator = operator.or_else(|| {
-        cookie_session(&app, &headers).map(|_| Operator {
+        cookie_session(&app, &headers).map(|session| Operator {
             email: None,
             via: "session",
+            role: session.role,
         })
     });
     match operator {
@@ -2490,6 +2503,9 @@ async fn new_session(
         expires_at_ms: now.saturating_add(SESSION_LIFETIME_MS),
         csrf: random_32(),
         workspace: *workspace,
+        // The operator token and the login code are the workspace owner's way in: the session
+        // they buy is the admin session. A join flow that mints lesser sessions sets this field.
+        role: Role::Admin,
     };
     {
         let mut sessions = lock(&app.sessions);
@@ -2783,10 +2799,13 @@ impl Drop for StreamSlot {
 /// reconnect after a dropped connection replays only what was missed and never duplicates a byte.
 async fn terminal_stream(
     State(app): State<AppState>,
-    _: OperatorSession,
+    session: OperatorSession,
     Path((device_id, session_id)): Path<(String, String)>,
     Query(query): Query<TerminalStreamQuery>,
 ) -> Response {
+    if let Err(error) = require_operator(&app, &session.principal).await {
+        return error.into_response();
+    }
     let Some(session_id) = as_session_id(&session_id) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -3329,9 +3348,10 @@ struct CreateGrant {
 /// `POST /grants`: the operator asks the console to sign what a request may do on one device.
 async fn create_grant(
     State(app): State<AppState>,
-    _: OperatorSession,
+    session: OperatorSession,
     Json(request): Json<CreateGrant>,
 ) -> Result<Json<GrantEnvelope>, ApiError> {
+    require_operator(&app, &session.principal).await?;
     let device_id = audit_device_id(&request.device_id);
     if let Err(error) = app.device_for(&app.principal(), &request.device_id, WS_DEVICE_DENIED) {
         return Err(app.deny(device_id.as_deref(), error).await);
@@ -3435,22 +3455,30 @@ fn workspace_view(workspace: &Workspace) -> WorkspaceView {
 /// The admin guard shared by the two workspace writes.
 ///
 /// A member of this workspace and an admin of another one get the same audited refusal, and the
-/// wire never names the other workspace. Today the verified operator session is this workspace's
-/// admin, so this is the second line: the check lives beside the write, not only in the setter.
+/// wire never names the other workspace. A session's role is the first line and this is the second:
+/// the check lives beside the write, not only in the setter.
 fn may_administer(principal: &Principal, workspace: WorkspaceId) -> bool {
-    principal.role == Role::Admin && principal.workspace == workspace
+    principal.role.may_administer() && principal.workspace == workspace
 }
 
-async fn admin_principal(app: &AppState) -> Result<Principal, ApiError> {
-    let principal = app.principal();
+/// The service-call guard: a member may read the console but may not invoke a device service.
+///
+/// The spec gives an operator "may call the services it is granted"; the admin's extra power is
+/// over members, tokens and policy, not over tools. The workspace line is the same one the admin
+/// guard draws: a foreign principal gets no service either.
+fn may_call_services(principal: &Principal, workspace: WorkspaceId) -> bool {
+    principal.role.may_call_services() && principal.workspace == workspace
+}
+
+async fn admin_principal(app: &AppState, session: &OperatorSession) -> Result<Principal, ApiError> {
+    let principal = session.principal;
     require_admin(app, &principal).await?;
     Ok(principal)
 }
 
 /// The admin guard for one principal: the write's second line beside the setter's own check.
 ///
-/// `Inner::principal` is this workspace's admin today, so no HTTP request reaches the refusal
-/// yet; a member session is the next join. The refusal is still real code, and
+/// A member or operator session now reaches the refusal, and
 /// `a_non_admin_workspace_write_is_refused_and_audited` drives it against a real console and a
 /// real audit, so this is not a predicate no caller can fail.
 async fn require_admin(app: &AppState, principal: &Principal) -> Result<(), ApiError> {
@@ -3459,6 +3487,19 @@ async fn require_admin(app: &AppState, principal: &Principal) -> Result<(), ApiE
     }
     Err(app
         .deny(None, ApiError::forbidden("workspace_policy_denied"))
+        .await)
+}
+
+/// The service guard for one principal: an operator or admin of this workspace may call.
+///
+/// A member is authenticated but read-only, so the refusal is audited like the admin guard's: the
+/// role, not the credential, is the fact a review needs.
+async fn require_operator(app: &AppState, principal: &Principal) -> Result<(), ApiError> {
+    if may_call_services(principal, app.workspace_id()) {
+        return Ok(());
+    }
+    Err(app
+        .deny(None, ApiError::forbidden("operator_required"))
         .await)
 }
 
@@ -3477,7 +3518,7 @@ struct SetPolicy {
 /// principal-count default from then on, so a workspace never silently flips profile.
 async fn set_workspace_policy(
     State(app): State<AppState>,
-    _: OperatorSession,
+    session: OperatorSession,
     Json(request): Json<SetPolicy>,
 ) -> Result<Json<WorkspaceView>, ApiError> {
     // Strict: the two stored names exactly, no case folding and no synonyms.
@@ -3490,7 +3531,7 @@ async fn set_workspace_policy(
                 .await)
         }
     };
-    let principal = admin_principal(&app).await?;
+    let principal = admin_principal(&app, &session).await?;
     // The write lock is held across the persist + audit await; the read state is locked only to
     // clone it and only again to commit, so no lock is held across an await.
     let _write = app.workspace_write.lock().await;
@@ -3525,10 +3566,10 @@ struct GrantDevice {
 /// Under `strict` that grant is what admits the device; under `open` it changes nothing yet.
 async fn grant_workspace_device(
     State(app): State<AppState>,
-    _: OperatorSession,
+    session: OperatorSession,
     Json(request): Json<GrantDevice>,
 ) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app).await?;
+    let principal = admin_principal(&app, &session).await?;
     // Strict: canonical lowercase 32-byte hex is the only form the audit may record.
     let Some(device_id) = audit_device_id(&request.device_id) else {
         return Err(app
@@ -3578,9 +3619,10 @@ async fn grant_workspace_device(
 /// the token.
 async fn create_token(
     State(app): State<AppState>,
-    _: OperatorSession,
+    session: OperatorSession,
     Json(request): Json<CreateToken>,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
+    let principal = admin_principal(&app, &session).await?;
     // The failure audit names the requested device when the request named one; an aggregate token
     // names none, so its refusal is a scope fact, not a device fact.
     let audit_id = request.device_id.as_deref().and_then(audit_device_id);
@@ -3606,7 +3648,6 @@ async fn create_token(
     };
     // Resolve the registry before taking the token lock: the closure must not hold a second lock.
     // Only devices owned by the verified principal may be named in a minted token.
-    let principal = app.principal();
     let known: std::collections::BTreeSet<String> = lock(&app.devices)
         .list_for(&principal.workspace)
         .into_iter()
@@ -3695,6 +3736,9 @@ async fn create_token(
             // The record remembers the epoch it was minted under, so a later revocation can
             // refuse it even before its own expiry.
             grant_epoch: Some(grant_epoch),
+            // The claim is the minter's verified role, never a request field: a token cannot
+            // claim a role the session that minted it does not hold.
+            role: Some(principal.role),
         },
         |id| known.contains(id),
         (app.now)(),
@@ -3745,10 +3789,11 @@ async fn create_token(
 async fn rotate_token(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    _: OperatorSession,
+    session: OperatorSession,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
+    let principal = admin_principal(&app, &session).await?;
     let rotated = lock(&app.tokens)
-        .rotate_for(&id, (app.now)(), &app.principal().workspace)
+        .rotate_for(&id, (app.now)(), &principal.workspace)
         .map_err(|error| match error {
             TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
             _ => ApiError::internal(),
@@ -3782,10 +3827,11 @@ async fn rotate_token(
 async fn revoke_token(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    _: OperatorSession,
+    session: OperatorSession,
 ) -> Result<StatusCode, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
     let removed = lock(&app.tokens)
-        .revoke_for_owner(&id, &app.principal().workspace)
+        .revoke_for_owner(&id, &principal.workspace)
         .map_err(|error| match error {
             TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
             _ => ApiError::internal(),
@@ -5181,6 +5227,9 @@ async fn refuse_token(
                     "the bearer token is stale: the workspace's grants were rotated after it \
                      was minted; mint a new fleet token for /mcp/all"
                 }
+                "member_api_token" => {
+                    "this token's role is read-only; mint a fleet token with the operator role"
+                }
                 _ => {
                     "the bearer token is not one this console issued, or it was revoked; mint a \
                      new fleet token for /mcp/all"
@@ -5246,6 +5295,11 @@ fn live_token(app: &AppState, token: &str) -> Result<Token, TokenRefusal> {
         .is_some_and(|epoch| epoch != app.workspace().grant_epoch)
     {
         return Err(TokenRefusal::Unauthenticated("stale_epoch"));
+    }
+    // The role claim is this bearer's ceiling: a member token is read-only and may not call a
+    // service. An absent claim is a row written before roles existed and keeps today's behavior.
+    if record.role == Some(Role::Member) {
+        return Err(TokenRefusal::Unauthenticated("member_api_token"));
     }
     Ok(record)
 }
@@ -5871,9 +5925,12 @@ async fn forward(
 /// to the denial log instead.
 async fn proxy_mcp(
     State(app): State<AppState>,
-    _: OperatorSession,
+    session: OperatorSession,
     Json(body): Json<McpProxy>,
 ) -> Response {
+    if let Err(error) = require_operator(&app, &session.principal).await {
+        return error.into_response();
+    }
     let audit_id = audit_device_id(&body.device_id);
 
     if let Err(error) = ensure_registered(&app, &body.device_id) {
@@ -6027,6 +6084,10 @@ async fn standard_mcp(
                         "stale_epoch" => format!(
                             "the bearer token is stale: the workspace's grants were rotated after \
                              it was minted; mint a new one for {door}"
+                        ),
+                        "member_api_token" => format!(
+                            "this token's role is read-only; mint a token with the operator role \
+                             for {door}"
                         ),
                         _ => format!(
                             "the bearer token is not one this console issued, or it was revoked; \
@@ -9283,10 +9344,8 @@ mod tests {
     use super::*;
 
     /// The workspace write guard is a role AND a workspace check, driven through the real guard
-    /// and the real audit: a member of this workspace and an admin of another are both refused
-    /// `workspace_policy_denied`, and each refusal is a `denied` audit row. `Inner::principal` is
-    /// this workspace's admin today, so this is the layer that closes the door when a member
-    /// credential reaches the route.
+    /// and the real audit: a member or operator of this workspace and an admin of another are all
+    /// refused `workspace_policy_denied`, and each refusal is a `denied` audit row.
     #[tokio::test]
     async fn a_non_admin_workspace_write_is_refused_and_audited() {
         let console = super::ops_http_tests::real_console();
@@ -9300,7 +9359,9 @@ mod tests {
 
         for principal in [
             Principal::member(here),
+            Principal::operator(here),
             Principal::admin(Workspace::fixture(0x22).id),
+            Principal::operator(Workspace::fixture(0x22).id),
         ] {
             let refusal = require_admin(&app, &principal)
                 .await
@@ -9309,11 +9370,126 @@ mod tests {
             assert_eq!(refusal.status, StatusCode::FORBIDDEN);
         }
 
+        let rows = app.audit.newest(4).await;
+        assert_eq!(rows.len(), 4, "one denied row per refusal: {rows:?}");
+        for row in rows {
+            assert_eq!(row["kind"], "denied");
+            assert_eq!(row["detail"], "workspace_policy_denied");
+        }
+    }
+
+    /// The service guard is the lower rung: an operator may call, a member may not, and a foreign
+    /// operator is refused by workspace first. Its refusal is audited like the admin guard's.
+    #[tokio::test]
+    async fn an_operator_calls_services_but_a_member_is_refused_and_audited() {
+        let console = super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+
+        for principal in [Principal::operator(here), Principal::admin(here)] {
+            assert!(
+                require_operator(&app, &principal).await.is_ok(),
+                "{principal:?} may call"
+            );
+        }
+        for principal in [
+            Principal::member(here),
+            Principal::operator(Workspace::fixture(0x22).id),
+        ] {
+            let refusal = require_operator(&app, &principal)
+                .await
+                .expect_err("a member and a foreign operator may not call");
+            assert_eq!(refusal.code, "operator_required");
+            assert_eq!(refusal.status, StatusCode::FORBIDDEN);
+        }
+
         let rows = app.audit.newest(2).await;
         assert_eq!(rows.len(), 2, "one denied row per refusal: {rows:?}");
         for row in rows {
             assert_eq!(row["kind"], "denied");
-            assert_eq!(row["detail"], "workspace_policy_denied");
+            assert_eq!(row["detail"], "operator_required");
+        }
+    }
+
+    /// A token's role claim is its ceiling at the MCP door: a member token is refused with its own
+    /// detail, while operator, admin and legacy (no claim) tokens are admitted as before.
+    #[tokio::test]
+    async fn a_member_token_cannot_call_a_service_but_operator_and_legacy_tokens_can() {
+        use crate::tokens::{Draft, TokenScope};
+
+        let console = super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+        let mint = |role: Option<Role>| {
+            let draft = Draft {
+                name: "door".to_owned(),
+                scope: TokenScope::Device("ab".repeat(32)),
+                tools: vec!["files.read".to_owned()],
+                advertised_tools: std::collections::BTreeSet::new(),
+                allow_destructive: false,
+                expires_in_s: None,
+                grant_epoch: None,
+                role,
+            };
+            lock(&app.tokens)
+                .create_for(draft, |_| true, 1_000, &here)
+                .expect("a token is minted")
+                .1
+        };
+
+        let member = mint(Some(Role::Member));
+        assert!(
+            matches!(
+                live_token(&app, &member),
+                Err(TokenRefusal::Unauthenticated("member_api_token"))
+            ),
+            "a member token may not call a service"
+        );
+
+        for secret in [
+            mint(Some(Role::Operator)),
+            mint(Some(Role::Admin)),
+            mint(None),
+        ] {
+            assert!(
+                live_token(&app, &secret).is_ok(),
+                "an operator, admin or legacy token calls"
+            );
+        }
+    }
+
+    /// A session's stored role is what its verified principal carries: no route can widen it.
+    #[tokio::test]
+    async fn a_session_role_reaches_the_principal() {
+        let console = super::ops_http_tests::real_console();
+        let app = console.inner.clone();
+        let here = app.workspace_id();
+        let secret = [0x5a; 32];
+        let headers: HeaderMap = [(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", hex::encode(&secret)))
+                .expect("a header value"),
+        )]
+        .into_iter()
+        .collect();
+
+        for role in [Role::Member, Role::Operator, Role::Admin] {
+            {
+                let mut sessions = lock(&app.sessions);
+                sessions.clear();
+                sessions.push(Session {
+                    token_hash: hash_of(&secret),
+                    expires_at_ms: 2_000,
+                    csrf: [0; 32],
+                    workspace: here,
+                    role,
+                });
+            }
+            assert_eq!(
+                app.operator_from(&headers, None).expect("a session").role,
+                role,
+                "the session's role is the principal's role"
+            );
         }
     }
 
