@@ -1640,6 +1640,38 @@ mod tests {
         }
     }
 
+    /// Poll the audit log until `matched` accepts one line, or fail at `cap`.
+    ///
+    /// The audit line for a decision is appended before its answer is queued, so it is the
+    /// event that says the decision was made. `cap` is a deadlock guard, not a latency
+    /// assertion: a loaded runner may take seconds to schedule the frame, and the panic names
+    /// how long was actually waited plus the audit tail, so a cap regression is
+    /// distinguishable from a slow host.
+    async fn wait_for_audit(
+        config: &Config,
+        cap: Duration,
+        what: &str,
+        mut matched: impl FnMut(&Value) -> bool,
+    ) -> Value {
+        let started = std::time::Instant::now();
+        tokio::time::timeout(cap, async {
+            loop {
+                if let Some(line) = audit_lines(config).into_iter().find(|line| matched(line)) {
+                    return line;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            let tail: Vec<Value> = audit_lines(config).into_iter().rev().take(6).collect();
+            panic!(
+                "{what} was not audited within {cap:?} (waited {:?}); audit tail: {tail:?}",
+                started.elapsed()
+            )
+        })
+    }
+
     /// One connection the fake console accepted, with the handshake facts the device sent.
     struct Connection {
         uri: String,
@@ -2188,7 +2220,7 @@ mod tests {
     /// while the first still runs.
     #[tokio::test]
     async fn a_slow_call_does_not_hold_the_channel() {
-        let (server, _config, _dir) = fixture("console-concurrent");
+        let (server, config, _dir) = fixture("console-concurrent");
         // The run is the frame's work, and a grant works inside a session: the frame rides that
         // session's transaction on the call, which names no session of its own.
         let txn = begin_frame_session(&server).await;
@@ -2199,6 +2231,13 @@ mod tests {
             Some(signing().verifying_key()),
         );
         let mut connection = console.next().await;
+
+        // The fixture may already have audited calls of its own; only a call id that is new
+        // after the two frames below can be this test's fast call.
+        let audited_before: Vec<u64> = audit_lines(&config)
+            .iter()
+            .filter_map(|line| line["id"].as_u64())
+            .collect();
 
         // Four seconds, whichever platform: long enough that a serial channel cannot answer the
         // second frame before the first ends, short enough for a test suite.
@@ -2234,12 +2273,45 @@ mod tests {
         )
         .await;
 
-        let answer =
-            tokio::time::timeout(Duration::from_secs(3), next_frame(&mut connection.socket))
-                .await
-                .expect("the device answers the second call while the first is still running");
+        // The fast call is synchronised on its audit lines, not on a wall clock: the begin line
+        // names the call id and the end line is appended before the answer is queued. The caps
+        // are deadlock guards, not latency assertions (the sibling busy test states the same
+        // rule). A serialized channel is still caught: the first frame read below would then be
+        // the slow answer, not the fast one.
+        const DECISION_CAP: Duration = Duration::from_secs(60);
+        const ANSWER_CAP: Duration = Duration::from_secs(30);
+        let fast = wait_for_audit(
+            &config,
+            DECISION_CAP,
+            "the fast call's begin line",
+            |line| {
+                line["event"] == "begin"
+                    && line["tool"] == "state.get"
+                    && line["id"]
+                        .as_u64()
+                        .is_some_and(|id| !audited_before.contains(&id))
+            },
+        )
+        .await;
+        let fast_id = fast["id"].clone();
+        wait_for_audit(&config, DECISION_CAP, "the fast call's end line", |line| {
+            line["event"] == "end" && line["id"] == fast_id
+        })
+        .await;
+
+        let answer = tokio::time::timeout(ANSWER_CAP, next_frame(&mut connection.socket))
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the fast answer was not on the socket within {ANSWER_CAP:?} after its audit end"
+                )
+            });
         assert_eq!(answer["id"], 8, "the fast call answers first: {answer}");
-        let slow_answer = next_frame(&mut connection.socket).await;
+        let slow_answer = tokio::time::timeout(ANSWER_CAP, next_frame(&mut connection.socket))
+            .await
+            .unwrap_or_else(|_| {
+                panic!("the slow answer was not on the socket within {ANSWER_CAP:?} after the fast one")
+            });
         assert_eq!(
             slow_answer["id"], 7,
             "the slow call answers when it ends: {slow_answer}"
