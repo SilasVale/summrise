@@ -39,7 +39,7 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
-use super::super::AppState;
+use super::super::{unknown_device, ApiError, AppState, LinkRefusal, WS_DEVICE_DENIED};
 use super::capability::{self, Refusal};
 use super::{is_ops_path, not_implemented, OpsMode, Viewer};
 
@@ -967,6 +967,10 @@ pub(crate) enum FeedError {
     Signing,
     /// The configured upstream did not complete the WebSocket handshake.
     Handshake,
+    /// A `mcp://` device at the panel door: the scheme belongs to the service door.
+    WrongDoor,
+    /// The configured device is neither a bare id nor `panel://<64-hex id>`.
+    MalformedDevice,
 }
 
 impl FeedError {
@@ -981,6 +985,8 @@ impl FeedError {
             Self::Refused => "device_refused_credential",
             Self::Signing => "console_grant_signing_failed",
             Self::Handshake => "upstream_unreachable",
+            Self::WrongDoor => "wrong_door",
+            Self::MalformedDevice => "invalid_service_uri",
         }
     }
 
@@ -1004,6 +1010,12 @@ impl FeedError {
             }
             Self::Signing => "the console could not sign a frame grant",
             Self::Handshake => "the configured upstream did not accept the handshake",
+            Self::WrongDoor => {
+                "mcp:// addresses an MCP service; pass panel:// or a device id"
+            }
+            Self::MalformedDevice => {
+                "a panel address names one device id: 64 lowercase hex characters"
+            }
         }
     }
 }
@@ -1122,6 +1134,11 @@ impl FrameFeedSettings {
         self.upstream.as_deref().filter(|url| !url.is_empty())
     }
 
+    /// The device the relay was started with, in either spelling (bare id or `panel://<id>`).
+    pub(crate) fn configured_device(&self) -> Option<&str> {
+        self.device.as_deref().filter(|device| !device.is_empty())
+    }
+
     /// The CDP target named by the configured upstream's `target` query, if it names one.
     ///
     /// The console dials exactly one fixed URL, so this is the only target it can honestly show a
@@ -1163,7 +1180,16 @@ impl FrameFeedSettings {
             return Err(FeedError::UpstreamNotAllowed);
         }
         let token = self.token.as_deref().filter(|token| !token.is_empty());
-        let device = self.device.as_deref().filter(|device| !device.is_empty());
+        // A URI is a door spelling, not a new wire fact: the grant always names the bare id.
+        let device = match self.configured_device() {
+            Some(value) => Some(crate::config::panel_device(value).map_err(
+                |error| match error {
+                    crate::config::PanelDeviceError::WrongDoor => FeedError::WrongDoor,
+                    _ => FeedError::MalformedDevice,
+                },
+            )?),
+            None => None,
+        };
         let credential = match (token, device) {
             (Some(token), None) => Credential::PanelToken(token.to_owned()),
             (None, Some(device)) => {
@@ -1178,6 +1204,34 @@ impl FrameFeedSettings {
             credential,
         })
     }
+}
+
+/// One request's feed decision. Neither an upstream nor a credential named by the client is used
+/// as a source: both are refused, so the only URL ever dialed and the only credential ever sent are
+/// the ones startup configured.
+///
+/// Before that decision, a configured device is resolved once at this door: a bare id and
+/// `panel://<id>` name the same machine and take the one registry authz pass. A foreign workspace
+/// gets the same 404 as no machine, and an offline machine keeps the door's existing 503. No audit
+/// row is added and the panel's own route and loopback gate are unchanged.
+fn resolve_panel_target(app: &AppState) -> Result<Option<String>, ApiError> {
+    let Some(configured) = app.ops_frames.settings().configured_device() else {
+        return Ok(None);
+    };
+    let id = match crate::config::panel_device(configured) {
+        Ok(id) => id,
+        Err(error) => return Err(ApiError::bad_request(error.code()).saying(error.detail())),
+    };
+    match app.device_for(&app.principal(), id, WS_DEVICE_DENIED) {
+        Ok(_) => {}
+        Err(error) if error.status == StatusCode::NOT_FOUND => return Err(unknown_device(id)),
+        Err(error) => return Err(error),
+    }
+    if !app.channels.online(id) {
+        let now = (app.now)();
+        return Err(LinkRefusal::from_state(app.link_state(id, now), now).into_api_error());
+    }
+    Ok(Some(id.to_owned()))
 }
 
 /// One request's feed decision. Neither an upstream nor a credential named by the client is used
@@ -1206,6 +1260,7 @@ pub(crate) fn feed_for(
 pub(crate) fn feed_refusal(error: FeedError) -> axum::response::Response {
     let status = match error {
         FeedError::UpstreamRequired | FeedError::UpstreamNotAllowed => StatusCode::BAD_REQUEST,
+        FeedError::WrongDoor | FeedError::MalformedDevice => StatusCode::BAD_REQUEST,
         _ => StatusCode::FORBIDDEN,
     };
     (
@@ -1397,6 +1452,11 @@ pub(crate) async fn handle(
 
     // A plain GET keeps M0's explicit `not_implemented` answer even when the upgrade is absent;
     // only a WebSocket subscriber needs an upstream feed and its device credential.
+    // A configured device is resolved once, through this workspace's registry: the panel's own
+    // route and loopback gate are untouched, and no second authz pass or call record is added.
+    if let Err(error) = resolve_panel_target(&app) {
+        return error.into_response();
+    }
     let Some(upgrade) = upgrade else {
         return not_implemented(FRAMES_PATH);
     };
@@ -1941,6 +2001,68 @@ mod tests {
             None,
             Some("ab".repeat(32)),
         )
+    }
+
+    /// N4: a `panel://<id>` device in the relay's config resolves to the same grant as a bare id.
+    /// The device never sees the URI: it is a door spelling, not a new wire fact.
+    #[test]
+    fn a_panel_uri_device_resolves_to_the_same_grant_as_a_bare_id() {
+        let id = "ab".repeat(32);
+        let bare = FrameFeedSettings::new(
+            configured_feed().configured_upstream().map(str::to_owned),
+            None,
+            Some(id.clone()),
+        )
+        .resolve(&signing())
+        .expect("a bare id resolves");
+        let uri = FrameFeedSettings::new(
+            configured_feed().configured_upstream().map(str::to_owned),
+            None,
+            Some(format!("panel://{id}")),
+        )
+        .resolve(&signing())
+        .expect("a panel URI resolves");
+        let (Credential::ConsoleGrant(bare_signer), Credential::ConsoleGrant(uri_signer)) =
+            (&bare.credential, &uri.credential)
+        else {
+            panic!("both feeds sign a grant");
+        };
+        assert_eq!(bare_signer.device_id, id);
+        assert_eq!(uri_signer.device_id, id);
+        let bare_grant = bare_signer.fresh().unwrap().grant;
+        let uri_grant = uri_signer.fresh().unwrap().grant;
+        assert_eq!(uri_grant.device_id, bare_grant.device_id);
+        assert_eq!(uri_grant.tools, bare_grant.tools);
+    }
+
+    /// The wrong door is refused before any dial or signing, in the ADR's exact bounded words.
+    #[test]
+    fn an_mcp_uri_at_the_panel_relay_is_refused_with_its_door() {
+        let settings = FrameFeedSettings::new(
+            configured_feed().configured_upstream().map(str::to_owned),
+            None,
+            Some("mcp://terminal".to_owned()),
+        );
+        let error = settings.resolve(&signing()).expect_err("the wrong door");
+        assert_eq!(error, FeedError::WrongDoor);
+        assert_eq!(
+            error.detail(),
+            "mcp:// addresses an MCP service; pass panel:// or a device id"
+        );
+    }
+
+    #[test]
+    fn a_malformed_panel_device_is_a_typed_refusal() {
+        for device in ["panel://", "panel://terminal", "http://x", "panel://ab"] {
+            let settings = FrameFeedSettings::new(
+                configured_feed().configured_upstream().map(str::to_owned),
+                None,
+                Some(device.to_owned()),
+            );
+            let error = settings.resolve(&signing()).expect_err(device);
+            assert_eq!(error, FeedError::MalformedDevice, "{device}");
+            assert!(!error.detail().contains(device), "no echo: {device}");
+        }
     }
 
     #[test]

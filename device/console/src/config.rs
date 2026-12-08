@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
+use summrise_protocol::{ServiceUri, UriScheme};
 
 use crate::hex;
 
@@ -280,10 +281,10 @@ impl Config {
                 Flag::OpsDeviceToken => ops_device_token_file = Some(PathBuf::from(value)),
                 Flag::OpsFrameDevice => {
                     let text = value.to_string_lossy().into_owned();
-                    validate_device_id(&text).map_err(|()| ConfigError::Invalid {
+                    panel_device(&text).map_err(|error| ConfigError::Invalid {
                         option: OPS_FRAME_DEVICE_FLAG,
                         value: text.clone(),
-                        expected: "the device id: 64 lowercase hex characters",
+                        expected: error.expected(),
                     })?;
                     ops_frame_device = Some(text);
                 }
@@ -498,6 +499,68 @@ fn validate_device_id(value: &str) -> Result<(), ()> {
         Ok(())
     } else {
         Err(())
+    }
+}
+
+/// The panel door's device argument, in either spelling: a bare 64-hex id or `panel://<id>`.
+///
+/// The scheme belongs to the door (ADR D7): `mcp://` addresses the service namespace and is
+/// refused here before any lookup. A URI's authority is the one `ServiceName` production, but the
+/// panel requires a device id (P6), so a service name in that position is not a fallback. A bare
+/// value keeps today's rule byte for byte.
+pub fn panel_device(value: &str) -> Result<&str, PanelDeviceError> {
+    if !value.contains("://") {
+        return validate_device_id(value)
+            .map(|()| value)
+            .map_err(|()| PanelDeviceError::NotADeviceId);
+    }
+    let uri = ServiceUri::parse(value).map_err(|_| PanelDeviceError::Malformed)?;
+    if uri.scheme() != UriScheme::Panel {
+        return Err(PanelDeviceError::WrongDoor);
+    }
+    // The grammar has rejected every extra character, so the authority is exactly the tail of
+    // the caller's value: returning a slice of the input keeps the answer borrowed from `value`.
+    let id = value
+        .split_once("://")
+        .map(|(_, authority)| authority)
+        .ok_or(PanelDeviceError::Malformed)?;
+    validate_device_id(id)
+        .map(|()| id)
+        .map_err(|()| PanelDeviceError::NotADeviceId)
+}
+
+/// Why a panel-door device argument was refused. Every answer is bounded: no device, workspace
+/// or service name is echoed back to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelDeviceError {
+    /// A bare or `panel://` value that is not a device id.
+    NotADeviceId,
+    /// `mcp://` (or another service scheme) at the panel door.
+    WrongDoor,
+    /// The marker was present but the URI itself was not well formed.
+    Malformed,
+}
+
+impl PanelDeviceError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::WrongDoor => "wrong_door",
+            _ => "invalid_service_uri",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::WrongDoor => "mcp:// addresses an MCP service; pass panel:// or a device id",
+            Self::NotADeviceId => {
+                "a panel address names one device id: 64 lowercase hex characters"
+            }
+            Self::Malformed => "that is not a v1 service address; pass panel://<device id>",
+        }
+    }
+
+    fn expected(self) -> &'static str {
+        self.detail()
     }
 }
 
@@ -1089,6 +1152,78 @@ mod tests {
         assert!(matches!(
             Config::parse(args(&bad)),
             Err(ConfigError::Invalid { option, .. }) if option == TRUSTED_PROXY_FLAG
+        ));
+    }
+
+    /// N4: the panel door's argument is a device id, spelled bare or as `panel://<id>`.
+    /// The authority is id-shaped only; a bare id keeps its old meaning byte for byte.
+    #[test]
+    fn a_panel_uri_names_the_frame_device_and_a_bare_id_is_unchanged() {
+        let id = "ab".repeat(32);
+        let panel = format!("panel://{id}");
+        assert_eq!(panel_device(&panel), Ok(id.as_str()));
+        assert_eq!(panel_device(&id), Ok(id.as_str()));
+    }
+
+    /// The wrong-door sentence is the ADR's bounded one, not a lookup or a guess.
+    #[test]
+    fn an_mcp_uri_at_the_panel_door_is_a_typed_wrong_door_refusal() {
+        let error = panel_device("mcp://terminal").expect_err("the MCP scheme serves another door");
+        assert_eq!(error.code(), "wrong_door");
+        assert_eq!(
+            error.detail(),
+            "mcp:// addresses an MCP service; pass panel:// or a device id"
+        );
+    }
+
+    /// Every malformed attempt is typed, bounded, and never repeats a device or workspace name.
+    #[test]
+    fn malformed_panel_addresses_are_typed_refusals() {
+        let id = "ab".repeat(32);
+        for value in [
+            "panel://",
+            "panel://terminal",
+            format!("panel://{id}/view").as_str(),
+            format!("panel://{}", "a".repeat(65)).as_str(),
+            format!("panel://{}", "AB".repeat(32)).as_str(),
+            "http://x",
+        ] {
+            let error = panel_device(value).expect_err("{value} is not a panel address");
+            assert_eq!(error.code(), "invalid_service_uri", "{value}");
+            let authority = value
+                .split_once("://")
+                .map(|(_, tail)| tail)
+                .unwrap_or(value);
+            if !authority.is_empty() {
+                assert!(!error.detail().contains(authority), "no echo: {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_frame_device_flag_accepts_a_panel_uri_and_refuses_the_wrong_door() {
+        let base = [
+            OPERATOR_TOKEN_FLAG,
+            "op.token",
+            GRANT_KEY_FLAG,
+            "grant.key",
+            DATA_FLAG,
+            "data",
+            OPS_FRAME_UPSTREAM_FLAG,
+            "ws://127.0.0.1:7738/ops/frames",
+        ];
+        let id = "ab".repeat(32);
+        let panel = format!("panel://{id}");
+        let mut uri = base.to_vec();
+        uri.extend([OPS_FRAME_DEVICE_FLAG, panel.as_str()]);
+        let config = Config::parse(args(&uri)).expect("the panel spelling configures the relay");
+        assert_eq!(config.ops_frame_device.as_deref(), Some(panel.as_str()));
+
+        let mut wrong = base.to_vec();
+        wrong.extend([OPS_FRAME_DEVICE_FLAG, "mcp://terminal"]);
+        assert!(matches!(
+            Config::parse(args(&wrong)),
+            Err(ConfigError::Invalid { option, .. }) if option == OPS_FRAME_DEVICE_FLAG
         ));
     }
 }
