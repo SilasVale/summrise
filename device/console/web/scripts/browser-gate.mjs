@@ -492,6 +492,9 @@ const state = {
   /** Whether the console's deployment staged an installer, and how often the page asked. */
   installerAvailable: true,
   installerRequests: 0,
+  /** R37: the workspace profile the Access page reads, and the grants the two writes change. */
+  workspacePolicy: 'open',
+  workspaceGrants: [],
   /** Whether `/fleet` answers 500: the failed read whose one statement the last leg measures. */
   failFleet: false,
   /**
@@ -634,6 +637,15 @@ const bodyOf = (request) => {
 
 // Additional A3 seam data are local, synthetic UI fixtures; never a real credential/device.
 const a3Fixture = { extraFleet: [], tokens: [], lastMint: null };
+// R37: the workspace view the Access page reads on mount. It is the whole answer every workspace
+// route gives, so the fixture's two writes return it too, after changing the one field they own.
+const workspaceFixture = () => ({
+  id: 'gate-workspace-0001',
+  name: 'Gate workspace',
+  policy: state.workspacePolicy,
+  principals: 2,
+  granted: [...state.workspaceGrants]
+});
 function apiReply(request, url) {
   const method = request.method();
   const pathname = url.pathname;
@@ -704,6 +716,23 @@ function apiReply(request, url) {
     });
   }
   if (method === 'GET' && /^\/fleet\/[^/]+\/connections$/.test(pathname)) return json([]);
+  // The workspace's trust profile: one read any member makes, two admin writes. The page opens
+  // this read on the Access page, so an unanswered route is an unhandled fixture request.
+  if (method === 'GET' && pathname === '/workspace') return json(workspaceFixture());
+  if (method === 'POST' && pathname === '/workspace/policy') {
+    const draft = bodyOf(request);
+    if (draft.policy !== 'open' && draft.policy !== 'strict') return json({ error: 'invalid_policy' }, 400);
+    state.workspacePolicy = draft.policy;
+    return json(workspaceFixture());
+  }
+  if (method === 'POST' && pathname === '/workspace/grants') {
+    const draft = bodyOf(request);
+    if (typeof draft.device_id !== 'string' || !/^[a-f0-9]{64}$/.test(draft.device_id)) {
+      return json({ error: 'invalid_device_id' }, 400);
+    }
+    if (!state.workspaceGrants.includes(draft.device_id)) state.workspaceGrants.push(draft.device_id);
+    return json(workspaceFixture());
+  }
   if (method === 'GET' && pathname === '/tokens') return json([...TOKENS, ...a3Fixture.tokens]);
   if (method === 'POST' && pathname === '/tokens') {
     const draft = bodyOf(request);

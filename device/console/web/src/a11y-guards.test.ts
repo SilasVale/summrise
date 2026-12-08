@@ -21,7 +21,7 @@ function windows(name: string, needle: RegExp): { line: number; text: string }[]
 
 const errorFiles = [
   "App.tsx", "ConnectSheet.tsx", "FilesPage.tsx", "ForwardRules.tsx", "PluginList.tsx",
-  "RunsPage.tsx", "SystemPage.tsx", "TerminalWorkspace.tsx"
+  "RunsPage.tsx", "SystemPage.tsx", "TerminalWorkspace.tsx", "WorkspaceAdmin.tsx"
 ];
 
 describe("console a11y audit guards", () => {

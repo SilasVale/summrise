@@ -491,6 +491,22 @@ export type TokenMeta = {
  */
 export type Created = TokenMeta & { token: string };
 
+/**
+ * The workspace's trust profile as `GET /workspace` answers it: the profile in force (an explicit
+ * choice, or the principal-count default), the count it was computed from, and the explicit device
+ * grants.
+ *
+ * It is one shape for the read and for both writes: every route answers the view after the change,
+ * so a page never keeps a policy it merely asked for.
+ */
+export type WorkspaceView = {
+  id: string;
+  name: string;
+  policy: "open" | "strict";
+  principals: number;
+  granted: string[];
+};
+
 export type AuditLine = {
   ts_ms: number;
   /**
@@ -797,7 +813,20 @@ export const api = {
   // Rotation replaces the record with one of the same scope: the request names only the id, and the
   // answer is the create shape because the new value is returned once, here and nowhere else.
   rotateToken: (id: string) => call<Created>(`/tokens/${id}/rotate`, { method: "POST" }),
-  revokeToken: (id: string) => call<void>(`/tokens/${id}`, { method: "DELETE" })
+  revokeToken: (id: string) => call<void>(`/tokens/${id}`, { method: "DELETE" }),
+  // The workspace's trust profile: one read for any member, two admin-only writes. Every answer is
+  // the whole view after the change, so a page that shows it is showing the server's state.
+  workspace: () => call<WorkspaceView>("/workspace"),
+  setWorkspacePolicy: (policy: WorkspaceView["policy"]) =>
+    call<WorkspaceView>("/workspace/policy", {
+      method: "POST",
+      body: JSON.stringify({ policy })
+    }),
+  grantWorkspaceDevice: (device_id: string) =>
+    call<WorkspaceView>("/workspace/grants", {
+      method: "POST",
+      body: JSON.stringify({ device_id })
+    })
 };
 
 export { HttpError };

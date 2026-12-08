@@ -50,6 +50,9 @@ const mocks = vi.hoisted(() => ({
   tokens: vi.fn(),
   createToken: vi.fn(),
   revokeToken: vi.fn(),
+  workspace: vi.fn(),
+  setWorkspacePolicy: vi.fn(),
+  grantWorkspaceDevice: vi.fn(),
   meshReadiness: vi.fn(),
 }));
 
@@ -78,7 +81,10 @@ vi.mock("./api", () => ({
     grant: mocks.grant,
     tokens: mocks.tokens,
     createToken: mocks.createToken,
-    revokeToken: mocks.revokeToken
+    revokeToken: mocks.revokeToken,
+    workspace: mocks.workspace,
+    setWorkspacePolicy: mocks.setWorkspacePolicy,
+    grantWorkspaceDevice: mocks.grantWorkspaceDevice
   },
   meshReadiness: mocks.meshReadiness,
   HttpError: class HttpError extends Error {
@@ -330,6 +336,17 @@ beforeEach(() => {
   );
   mocks.health.mockResolvedValue({ version: "0.3.42", devices: 2 });
   mocks.devices.mockResolvedValue([workshop, attic]);
+  // The Access page's workspace profile read: a default that shows the page without claiming a
+  // grant. A test that cares about the profile sets its own answer.
+  mocks.workspace.mockResolvedValue({
+    id: "ws-1",
+    name: "Workspace",
+    policy: "open",
+    principals: 1,
+    granted: []
+  });
+  mocks.setWorkspacePolicy.mockReset();
+  mocks.grantWorkspaceDevice.mockReset();
   mocks.audit.mockResolvedValue([]);
   mocks.auditRange.mockResolvedValue({ lines: [] });
   // The day read is its own route now. Tests that care about the difference set it; everyone else

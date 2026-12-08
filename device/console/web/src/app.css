@@ -2697,3 +2697,19 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
 .ops-takeover-btn:disabled { opacity: .55; cursor: not-allowed; }
 .ops-takeover-note { color: var(--muted); font-size: var(--fs-xs); }
 .ops-row-step { min-width: 0; }
+
+/* R37: the workspace trust profile and its two admin writes, on the Access page. */
+.workspace-admin { display: grid; gap: var(--sp-3); }
+.workspace-admin-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.workspace-admin-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semi); }
+.workspace-admin-head .chip { margin-left: auto; }
+.workspace-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--sp-3); margin: 0; }
+.workspace-facts > div { display: grid; gap: var(--sp-0-5); min-width: 0; }
+.workspace-facts dt { color: var(--ink-muted); font-size: var(--fs-sm); }
+.workspace-facts dd { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.workspace-granted { display: grid; gap: var(--sp-2); }
+.workspace-granted h3 { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-semi); }
+.workspace-granted ul { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--sp-1); }
+.workspace-granted li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); padding: var(--sp-1-5) var(--sp-2); border: 1px solid var(--line); border-radius: var(--radius-sm2); background: var(--canvas); }
+.workspace-granted li .mono { overflow-wrap: anywhere; }
+.workspace-grant-form { display: grid; gap: var(--sp-2); max-width: 36rem; }
