@@ -38,7 +38,7 @@ import { useMachineRows } from "./useMachineRows";
 import { DEVICE_TAB_LABELS, MobileTabBar, PAGE_LABELS, Rail, type DeviceTab, type Page } from "./Rail";
 import { Modal } from "./Modal";
 import { ConnectSheet, type ConnectSection } from "./ConnectSheet";
-import { TerminalWorkspace } from "./TerminalWorkspace";
+import { TerminalWorkspaceLazy } from "./TerminalWorkspaceLazy";
 import type { Grant } from "./terminal";
 import { FilesPage } from "./FilesPage";
 import { RunsPage } from "./RunsPage";
@@ -2170,7 +2170,7 @@ export function App() {
                     hidden={!(page === "device" && tab === "terminal")}
                   >
                     <section className="panel terminal-panel">
-                      <TerminalWorkspace
+                      <TerminalWorkspaceLazy
                         key={grant.deviceId}
                         grant={grant}
                         visible={page === "device" && tab === "terminal"}
