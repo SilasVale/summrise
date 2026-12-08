@@ -937,3 +937,109 @@ mod ownership_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use ed25519_dalek::SigningKey;
+
+    fn tempdir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("summrise-dev-g4-{}-{}", std::process::id(), tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn identity(seed: u8) -> (SigningKey, String) {
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let public = hex::encode(&key.verifying_key().to_bytes());
+        (key, public)
+    }
+
+    /// The credential is a triple: an id that is not the presented key's public key is refused
+    /// before a row is written, so a row can never claim one node's id for another node's key.
+    #[test]
+    fn a_row_whose_id_is_not_its_key_is_refused_and_writes_nothing() {
+        let dir = tempdir("mismatch");
+        let workspace = Workspace::local(&dir).expect("a workspace").id;
+        let mut registry = DeviceRegistry::load(&dir).expect("an empty registry loads");
+        let (_, id) = identity(5);
+        let (_, other_key) = identity(6);
+        let row = Device {
+            id: id.clone(),
+            public_key: other_key,
+            name: Some("claimed".to_owned()),
+            registered_at_ms: 1_000,
+            last_seen_ms: 1_000,
+            last_version: None,
+            owner: workspace,
+        };
+        assert_eq!(
+            registry.register_for(row, &workspace),
+            Err(RegisterError::IdMismatch),
+            "an id that is not its key is refused"
+        );
+        assert!(
+            registry.list_for(&workspace).is_empty(),
+            "nothing was written"
+        );
+        assert!(
+            !std::fs::read_to_string(dir.join(REGISTRY_FILE))
+                .unwrap_or_default()
+                .contains("claimed"),
+            "no partial row reached the file"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The row lookup is keyed by (workspace, id): a token minted in A never verifies in B even
+    /// when B's file physically holds A's row, and B's reads never see it.
+    #[test]
+    fn a_token_minted_in_a_never_verifies_in_b_even_with_a_copied_row() {
+        let a_dir = tempdir("copy-a");
+        let b_dir = tempdir("copy-b");
+        let a = Workspace::local(&a_dir).expect("A's workspace").id;
+        let b = Workspace::local(&b_dir).expect("B's workspace").id;
+        assert_ne!(a, b, "the two workspaces are distinct");
+        let mut registry_a = DeviceRegistry::load(&a_dir).expect("A's registry");
+        let (_, id) = identity(7);
+        let token = [9u8; 32];
+        registry_a
+            .register(&id, &id, Some("a-only".to_owned()), &token, 1_000)
+            .expect("A registers the device");
+
+        std::fs::copy(a_dir.join(REGISTRY_FILE), b_dir.join(REGISTRY_FILE))
+            .expect("A's row is copied into B's store");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                b_dir.join(REGISTRY_FILE),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .expect("a private registry file");
+        }
+        let registry_b = DeviceRegistry::load(&b_dir).expect("B loads A's row as foreign");
+
+        assert!(
+            !registry_b.verify_token_for(&id, &token, &b),
+            "the copied row's token never verifies for B"
+        );
+        assert!(
+            registry_b.get_for(&id, &b).is_none(),
+            "B never reads A's row"
+        );
+        assert!(
+            registry_b.list_for(&b).is_empty(),
+            "B never lists A's device"
+        );
+        assert!(
+            registry_b.verify_token_for(&id, &token, &a),
+            "the same bytes verify only under the row's owner"
+        );
+        std::fs::remove_dir_all(&a_dir).ok();
+        std::fs::remove_dir_all(&b_dir).ok();
+    }
+}
