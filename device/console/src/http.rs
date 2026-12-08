@@ -1765,6 +1765,19 @@ struct Health {
     max_queued_frames: usize,
     /// The label the deploy passed, or the crate version for a development start.
     version: String,
+    /// What the page may rely on, as versioned capability numbers. A page reads the capability it
+    /// knows and ignores the rest; absence means the console predates it, so the page takes its
+    /// older path. Adding a member here is the compatible direction: an older client ignores it.
+    features: HealthFeatures,
+}
+
+/// The page's capabilities, each a version number rather than a flag: a page that knows version 2
+/// can still talk to a console that answers 1.
+#[derive(Serialize)]
+struct HealthFeatures {
+    /// `1` = the aggregate `device` argument accepts `mcp://<service>` (ADR
+    /// `arch-a3-namespace-design.md` N3).
+    service_uri: u32,
 }
 
 #[derive(Deserialize)]
@@ -2291,6 +2304,7 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         access_configured: app.access.is_some(),
         max_queued_frames: app.channels.peak_queued_frames(),
         version: app.version.clone(),
+        features: HealthFeatures { service_uri: 1 },
     })
 }
 
