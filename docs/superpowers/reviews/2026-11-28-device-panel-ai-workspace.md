@@ -14,12 +14,12 @@ Branch: `feat/device-panel-ai-workspace`
 
 | Gate | Exit | Fresh result | Evidence |
 |---|---:|---|---|
-| `cargo fmt --manifest-path device/Cargo.toml --all -- --check` | 0 | Clean | [final static log](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-static-green.log>) |
-| `cargo clippy --manifest-path device/Cargo.toml -p summrise-device --all-targets -- -D warnings` | 0 | Clean; no warnings | [final static log](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-static-green.log>) |
-| `cargo test --manifest-path device/Cargo.toml -p summrise-device` | 0 | 954 passed, 0 failed, 3 intentionally ignored across unit/integration groups | [final full-suite log](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-full-suite.log>) |
-| Preview render + `node scripts/layout-gate.mjs … 390 1280` | 0 | 6 pages × 2 widths; 0 failures; every page had one `h1` and no overflow/clipping/spill | [final layout log](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-layout-gate.log>) · [preserved pages/screenshots](</tmp/device-panel-workspace-layout-final-fix.sXC7xg/>) |
-| Ignored real-browser acceptance | 0 | 60/60 visual cases, 32/32 interactions, `driver.exit = 0` | [final acceptance log](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-browser-acceptance.log>) · [results.json](</tmp/device-panel-workspace-final/device-ui-uhxxVm/results.json>) · [evidence summary](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-browser-evidence-summary.json>) |
-| `git diff --check 9fe019c1..7621dcf7` | 0 | No whitespace errors | [preserved final diff](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-final-review.diff>) (SHA-256 `81f62bc239e9b5f7f135f9b8bf5e4024acf352879612ad0c4cda18b880360921`) |
+| `cargo fmt --manifest-path device/Cargo.toml --all -- --check` | 0 | Clean | final static log (evidence artifact no longer present in repo) |
+| `cargo clippy --manifest-path device/Cargo.toml -p summrise-device --all-targets -- -D warnings` | 0 | Clean; no warnings | final static log (evidence artifact no longer present in repo) |
+| `cargo test --manifest-path device/Cargo.toml -p summrise-device` | 0 | 954 passed, 0 failed, 3 intentionally ignored across unit/integration groups | final full-suite log (evidence artifact no longer present in repo) |
+| Preview render + `node scripts/layout-gate.mjs … 390 1280` | 0 | 6 pages × 2 widths; 0 failures; every page had one `h1` and no overflow/clipping/spill | final layout log (evidence artifact no longer present in repo) · preserved pages/screenshots (evidence artifact no longer present in repo) |
+| Ignored real-browser acceptance | 0 | 60/60 visual cases, 32/32 interactions, `driver.exit = 0` | final acceptance log (evidence artifact no longer present in repo) · results.json (evidence artifact no longer present in repo) · evidence summary (evidence artifact no longer present in repo) |
+| `git diff --check 9fe019c1..7621dcf7` | 0 | No whitespace errors | preserved final diff (evidence artifact no longer present in repo) (SHA-256 `81f62bc239e9b5f7f135f9b8bf5e4024acf352879612ad0c4cda18b880360921`) |
 
 All Cargo commands used `PATH=/home/zss/.cargo/bin:$PATH` and `--manifest-path device/Cargo.toml`. The pre-fix Chrome evidence remains archived at `/tmp/device-panel-workspace-final-pre-clippy-fix.iDlUkF`.
 
@@ -31,7 +31,7 @@ Commit `7621dcf7` made only these changes:
 2. Replaced the hostless-URL guard in [`scrub_browser_url`](<../../../device/device/src/mcp.rs#L2311>) with `url.host_str()?;`.
 3. Replaced `.find(&format!("<"))` with `.find('<')` in [`opening_tag`](<../../../device/device/src/panel.rs#L1172>).
 
-The exact [code-fix diff](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-code.diff>) is 2 insertions and 13 deletions across four owning files. The [RED reproduction](<../../../.superpowers/sdd/2026-11-28-device-panel-ai-workspace-stages-1-2/task-6-fix-clippy-red.log>) exited 101; the final static gate exited 0.
+The exact code-fix diff (evidence artifact no longer present in repo) is 2 insertions and 13 deletions across four owning files. The RED reproduction (evidence artifact no longer present in repo) exited 101; the final static gate exited 0.
 
 ## Spec review checks
 
