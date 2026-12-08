@@ -71,16 +71,50 @@ fn stamped_page() -> &'static str {
     static STAMPED: OnceLock<String> = OnceLock::new();
     STAMPED.get_or_init(|| {
         let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
-        let page = if version.is_empty() {
-            // A console built without a version (a test binary) serves the page as it was: a placeholder in a `<meta>` is not a claim.
-            REACT_PAGE.replace("__CONSOLE_VERSION__", "")
-        } else {
-            REACT_PAGE.replace("__CONSOLE_VERSION__", version)
-        };
         // No ops mode configured is `off`: the page keeps its legacy tree.
         let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
-        page.replace("__OPS_STREAM__", ops_mode)
+        // A console built without a version (a test binary) serves the page with an empty
+        // `<meta>`: a placeholder there is not a claim.
+        stamp_page(REACT_PAGE, version, ops_mode)
     })
+}
+
+/// Stamp the page's own `<meta>` tags, and nothing else.
+///
+/// The page's JS also compares the meta content with the placeholder literal to tell "no claim"
+/// from a real value. A replace over the whole document rewrites that guard as well, so the value
+/// the console delivers looks unclaimed and the ops page refuses to mount (measured in
+/// `round18/o1-witness-local-2.md`). Only the `content` attribute of the matching `<meta>` is a
+/// claim; every other occurrence of the placeholder stays as it is.
+fn stamp_page(page: &str, version: &str, ops_mode: &str) -> String {
+    let page = stamp_meta(page, "console-version", "__CONSOLE_VERSION__", version);
+    stamp_meta(&page, "ops-stream", "__OPS_STREAM__", ops_mode)
+}
+
+/// Replace `placeholder` with `value` in the content attribute of the `<meta name="{name}">`
+/// tag, if the page has one. Other tags, and the page's JS, are copied through unchanged.
+fn stamp_meta(page: &str, name: &str, placeholder: &str, value: &str) -> String {
+    let name_attr = format!("name=\"{name}\"");
+    let placeholder_attr = format!("content=\"{placeholder}\"");
+    let value_attr = format!("content=\"{value}\"");
+    let mut stamped = String::with_capacity(page.len());
+    let mut rest = page;
+    while let Some(open) = rest.find("<meta") {
+        let Some(len) = rest[open..].find('>') else {
+            break;
+        };
+        let end = open + len + 1;
+        let tag = &rest[open..end];
+        stamped.push_str(&rest[..open]);
+        if tag.contains(&name_attr) {
+            stamped.push_str(&tag.replace(&placeholder_attr, &value_attr));
+        } else {
+            stamped.push_str(tag);
+        }
+        rest = &rest[end..];
+    }
+    stamped.push_str(rest);
+    stamped
 }
 
 /// The build this process serves; set once, when the page is constructed.
@@ -163,9 +197,7 @@ impl Page {
         let raw = std::fs::read_to_string(dir.join("index.html"))?;
         let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
         let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
-        Ok(raw
-            .replace("__CONSOLE_VERSION__", version)
-            .replace("__OPS_STREAM__", ops_mode))
+        Ok(stamp_page(&raw, version, ops_mode))
     }
 
     /// The brand mark for this request: the embedded PNG, or `icon.png` from the directory.
@@ -607,26 +639,111 @@ mod tests {
         assert!(activity.contains("event: activity"), "{activity}");
     }
 
-    /// **THE PAGE HOLDS NONE.** The page role is a code boundary, so this reads its own source and
-    /// proves the names of the control role's state never enter it: no signing key, no operator
-    /// credential, no session list, no permanent-token store, no device channel and no proxy trust.
-    /// The needles are assembled from fragments so this test does not itself mention them.
+    /// The document the page build produces: the two meta tags carry the placeholders, and the
+    /// page's own JS compares the meta content with the same placeholder literals.
+    const DOCUMENT_WITH_GUARDS: &str = concat!(
+        "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\" />",
+        "<meta name=\"ops-stream\" content=\"__OPS_STREAM__\" />",
+        "<script>const v = content === \"__CONSOLE_VERSION__\";",
+        "const o = content === \"__OPS_STREAM__\";</script>",
+    );
+
+    /// **THE STAMP IS NOT A REWRITE.** The page's JS treats the placeholder literal as "no
+    /// claim"; a document-wide replace rewrites that guard too, so the delivered value looks
+    /// unclaimed and the ops page refuses to mount.
+    #[test]
+    fn stamping_fills_the_meta_and_leaves_the_pages_own_guard_literals() {
+        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "2.0.48", "local");
+        assert!(
+            stamped.contains("<meta name=\"console-version\" content=\"2.0.48\" />"),
+            "{stamped}"
+        );
+        assert!(
+            stamped.contains("<meta name=\"ops-stream\" content=\"local\" />"),
+            "{stamped}"
+        );
+        assert!(
+            stamped.contains("content === \"__CONSOLE_VERSION__\""),
+            "the version guard literal is not a stamp target: {stamped}"
+        );
+        assert!(
+            stamped.contains("content === \"__OPS_STREAM__\""),
+            "the ops guard literal is not a stamp target: {stamped}"
+        );
+    }
+
+    /// The same proof against the committed page the console actually serves, not a fixture.
+    #[test]
+    fn the_embedded_page_stamps_its_meta_and_keeps_its_guards() {
+        let stamped = stamp_page(REACT_PAGE, "2.0.48", "local");
+        assert!(
+            stamped.contains("<meta name=\"console-version\" content=\"2.0.48\" />"),
+            "the version meta is stamped"
+        );
+        assert!(
+            stamped.contains("<meta name=\"ops-stream\" content=\"local\" />"),
+            "the ops meta is stamped"
+        );
+        assert!(
+            stamped.contains("===\"__CONSOLE_VERSION__\""),
+            "the version guard literal survives"
+        );
+        assert!(
+            stamped.contains("===\"__OPS_STREAM__\""),
+            "the ops guard literal survives"
+        );
+    }
+
+    #[test]
+    fn an_unconfigured_stamp_empties_the_meta_and_still_leaves_the_guards() {
+        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "", "");
+        assert!(
+            stamped.contains("<meta name=\"console-version\" content=\"\" />"),
+            "{stamped}"
+        );
+        assert!(
+            stamped.contains("<meta name=\"ops-stream\" content=\"\" />"),
+            "{stamped}"
+        );
+        assert!(
+            stamped.contains("content === \"__CONSOLE_VERSION__\""),
+            "{stamped}"
+        );
+        assert!(
+            stamped.contains("content === \"__OPS_STREAM__\""),
+            "{stamped}"
+        );
+    }
+
     #[test]
     fn a_page_from_a_directory_is_served_from_disk_not_the_embedded_copy() {
         let dir = std::env::temp_dir().join(format!("console-page-disk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        std::fs::write(
-            dir.join("index.html"),
-            "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\">FROM-DISK",
-        )
-        .expect("write page");
+        let document = concat!(
+            "<meta name=\"console-version\" content=\"__CONSOLE_VERSION__\">",
+            "<meta name=\"ops-stream\" content=\"__OPS_STREAM__\">FROM-DISK",
+            "<script>const v = content === \"__CONSOLE_VERSION__\";",
+            "const o = content === \"__OPS_STREAM__\";</script>",
+        );
+        std::fs::write(dir.join("index.html"), document).expect("write page");
         let page =
             Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
         let html = page.page_html().expect("a readable page");
+        let version = PAGE_VERSION.get().map(String::as_str).unwrap_or("");
+        let ops_mode = PAGE_OPS_MODE.get().map(String::as_str).unwrap_or("");
         assert!(html.contains("FROM-DISK"), "the directory's page wins");
+        assert_eq!(
+            html,
+            stamp_page(document, version, ops_mode),
+            "the disk page is stamped exactly like the embedded one"
+        );
         assert!(
-            !html.contains("__CONSOLE_VERSION__"),
-            "the disk page is stamped too"
+            html.contains("const v = content === \"__CONSOLE_VERSION__\";"),
+            "the page's own version guard is not a stamp target: {html}"
+        );
+        assert!(
+            html.contains("const o = content === \"__OPS_STREAM__\";"),
+            "the page's own ops guard is not a stamp target: {html}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -650,6 +767,10 @@ mod tests {
         assert!(page.page_html().is_err());
     }
 
+    /// **THE PAGE HOLDS NONE.** The page role is a code boundary, so this reads its own source and
+    /// proves the names of the control role's state never enter it: no signing key, no operator
+    /// credential, no session list, no permanent-token store, no device channel and no proxy trust.
+    /// The needles are assembled from fragments so this test does not itself mention them.
     #[test]
     fn the_page_holds_nothing_secret() {
         let source = include_str!("lib.rs");
