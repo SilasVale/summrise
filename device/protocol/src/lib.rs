@@ -23,6 +23,8 @@ pub mod enrollment;
 
 pub mod resolve;
 
+pub mod principal;
+
 pub use enrollment::{
     Enrollment, EnrollmentEnvelope, EnrollmentError, EnrollmentV1, ENROLLMENT_VERSION,
 };
@@ -30,6 +32,12 @@ pub use enrollment::{
 pub use resolve::{
     Resolution, ResolveHolder, ResolveReply, ResolveRequest, ResolveRequestV1, ResolveWireError,
     MAX_RESOLVE_HOLDERS, RESOLVE_VERSION,
+};
+
+pub use principal::{
+    canonical_json, AssertionEnvelope, Audience, AuthorityCredential, HolderProof, Policy,
+    PrincipalAssertion, PrincipalCredential, PrincipalWireError, ProofEnvelope, Role,
+    ASSERTION_VERSION, MAX_ASSERTION_TTL_MS, MAX_CREDENTIAL_BYTES, MAX_SERVICES, PROOF_VERSION,
 };
 
 pub use service::{
