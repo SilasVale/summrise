@@ -1014,6 +1014,12 @@ deletes it as the receipt.
 A monitor that needs an unauthenticated health check has to be added to the bypass application — that is a
 deliberate act, not an accident of the configuration.
 
+## Finalizing a release (RC → channel pointer)
+
+Publishing the bytes is half the job. The other half - verifying the signed 16-asset draft, the
+authority tuple `main == tag == source == draft_target`, the HOLD-first finalizer, the pointer CAS, the
+operator window, the soak and the evidence pack - is [`RELEASE-FINALIZE.md`](RELEASE-FINALIZE.md).
+
 ## Proving it landed
 
 ```bash
