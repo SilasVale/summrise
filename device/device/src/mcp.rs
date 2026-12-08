@@ -1964,7 +1964,7 @@ impl DeviceServer {
                     WORKING_TXN_ARG.to_owned(),
                     json!({
                         "type": "string",
-                        "description": "The transaction this call rides. A client credential's work is session-bound: begin it with txn.begin {session, purpose} inside a session created with terminal.create, and pass that id on the calls that name no session (files, plugins, runs, …). The console's operator, the panel and the install door may ride a device-scope transaction instead."
+                        "description": TXN_ARG_DESCRIPTION
                     }),
                 );
             }
@@ -2007,6 +2007,11 @@ fn input_schema(definition: &ToolDef) -> Value {
 /// sentence a client reads about this argument, so it says the rule: work is session-bound, a
 /// session's transaction is inherited by the calls that name that session, and a call that names
 /// none takes its id here.
+///
+/// The sentence is written once because it is served once per tool: it is the largest repeated
+/// string in `tools/list`, so a copy per call site is both a context cost and a chance to drift.
+const TXN_ARG_DESCRIPTION: &str = "The transaction this call rides, overriding the session's or caller's: working, of the right scope. A client credential's work is session-bound: begin it with txn.begin {session, purpose} in a terminal.create session and pass it on calls that name no session; a different named session is a mismatch. Console operator, panel and install door may ride a device-scope one.";
+
 fn with_working_txn_arg(name: &str, mut schema: Value) -> Value {
     if registry::txn_policy(name) != Some(TxnPolicy::Required) {
         return schema;
@@ -2016,7 +2021,7 @@ fn with_working_txn_arg(name: &str, mut schema: Value) -> Value {
             WORKING_TXN_ARG.to_owned(),
             json!({
                 "type": "string",
-                "description": "The transaction this call rides, overriding the session's or the caller's. It must be a working transaction of the right scope, and a client credential's is session-bound: begin it with txn.begin {session, purpose} inside a session created with terminal.create. A session-bound transaction rides a call that names no session; only a different named session is a mismatch."
+                "description": TXN_ARG_DESCRIPTION
             }),
         );
     }
