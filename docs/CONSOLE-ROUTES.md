@@ -73,7 +73,7 @@ authenticated principal and the server's ops policy, checked against the route
 | DELETE | `/tokens/:id` | `OperatorSession` | Revoke a token. | Status (no body) |
 | POST | `/tokens/:id/rotate` | `OperatorSession` | Replace a token's secret; the new one is shown once. | JSON `CreatedToken` |
 
-### Fleet, tools and workspace (13)
+### Fleet, tools and workspace (18)
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
@@ -90,6 +90,11 @@ authenticated principal and the server's ops policy, checked against the route
 | GET | `/workspace` | `OperatorSession` | The workspace trust profile. | JSON `WorkspaceView` |
 | POST | `/workspace/policy` | `OperatorSession + admin` | Set the workspace policy explicitly. | JSON `WorkspaceView` |
 | POST | `/workspace/grants` | `OperatorSession + admin` | Grant one device to the workspace. | JSON `WorkspaceView` |
+| GET | `/members` | `OperatorSession` | Read the workspace's members (principal ids, roles, join times). | JSON `MembersView` |
+| POST | `/members/join-codes` | `OperatorSession + admin` | Mint a one-time member/operator join code; `admin` is never minted. | JSON `{code, expires_at_ms}` |
+| POST | `/join` | credential in body | Spend a join code and mint a new principal's session; needs no prior session. | JSON `{token, expires_at_ms}` + `Set-Cookie` |
+| POST | `/members/:id/role` | `OperatorSession + admin` | Change one member's role; bumps the epoch and drops that member's sessions. | JSON `MembersView` |
+| POST | `/members/:id/remove` | `OperatorSession + admin` | Remove one member; bumps the epoch and drops that member's sessions. | Status (no body) |
 
 ### MCP doors (3)
 

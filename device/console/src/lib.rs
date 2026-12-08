@@ -32,6 +32,7 @@ mod grants;
 mod hash;
 mod hex;
 mod http;
+mod joins;
 mod jsonl;
 mod mcp;
 mod running;

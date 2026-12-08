@@ -44,11 +44,12 @@ use crate::denials::{CredentialFacts, Denials};
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
 use crate::hex;
+use crate::joins::{IssueError as JoinIssueError, JoinCodes, RedeemError as JoinRedeemError};
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
 use crate::workspace::{
-    owns, PolicyError, Principal, Role, Workspace, WorkspaceId, WorkspacePolicy, WS_AUDIT_DENIED,
-    WS_CAPTURE_DENIED, WS_DEVICE_DENIED, WS_STREAM_DENIED,
+    owns, Member, MemberError, PolicyError, Principal, PrincipalId, Role, Workspace, WorkspaceId,
+    WorkspacePolicy, WS_AUDIT_DENIED, WS_CAPTURE_DENIED, WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
@@ -152,6 +153,12 @@ struct Inner {
     /// device just sent, and a restart forgets every one of them.
     captures: crate::captures::Captures,
     codes: Mutex<EnrollmentCodes>,
+    /// One-time join codes, in their own file so an old console cannot spend one as an enrollment
+    /// code. Loaded once; a code is spent by the join that uses it.
+    joins: Mutex<JoinCodes>,
+    /// `SUMMRISE_P3_PRINCIPALS=1`. Off keeps today's single-admin session: the new routes answer
+    /// 404 and no join can mint a lesser session. The members field stays an ignored additive row.
+    p3_principals: bool,
     channels: ChannelRegistry,
     audit: Audit,
     denials: Denials,
@@ -254,6 +261,9 @@ impl Console {
         let tokens = Tokens::load(&config.data)?;
         let connections = connections::Connections::load(&config.data)?;
         let codes = EnrollmentCodes::load(&config.data)?;
+        let joins = JoinCodes::load(&config.data)?;
+        let p3_principals =
+            std::env::var_os("SUMMRISE_P3_PRINCIPALS").is_some_and(|value| value == "1");
         // One clock for the console and the channel registry: the audit's lines, timestamped here,
         // are what the fleet subtracts, so the registry must not read the wall clock itself.
         let now: Now = Arc::new(now);
@@ -281,6 +291,8 @@ impl Console {
                 connections: Mutex::new(connections),
                 captures: crate::captures::Captures::new(),
                 codes: Mutex::new(codes),
+                joins: Mutex::new(joins),
+                p3_principals,
                 channels: ChannelRegistry::recording(audit.clone(), now.clone()),
                 audit,
                 denials: Denials::new(&config.data),
@@ -387,6 +399,13 @@ impl Console {
             .route("/workspace", get(read_workspace))
             .route("/workspace/policy", post(set_workspace_policy))
             .route("/workspace/grants", post(grant_workspace_device))
+            // P3-5 principals: one read for any member, admin-only member writes, and a join code
+            // that needs no prior session. The flag off answers 404, as if none were registered.
+            .route("/members", get(list_members))
+            .route("/members/join-codes", post(issue_member_join_code))
+            .route("/join", post(join_workspace))
+            .route("/members/:id/role", post(set_member_role))
+            .route("/members/:id/remove", post(remove_member))
             .route("/mcp", post(proxy_mcp))
             .route("/mcp/all", post(aggregate_mcp))
             .route("/mcp/:id", post(standard_mcp))
@@ -808,6 +827,7 @@ impl Inner {
                     email: claims.email,
                     via: "access",
                     role: Role::Admin,
+                    principal: PrincipalId::OWNER,
                 }),
                 AccessReport {
                     configured: true,
@@ -841,6 +861,7 @@ impl Inner {
             email: None,
             via: "session",
             role: session.role,
+            principal: session.principal,
         })
     }
 
@@ -862,6 +883,7 @@ impl Inner {
             email: Some(login.to_owned()),
             via: "proxy",
             role: Role::Admin,
+            principal: PrincipalId::OWNER,
         })
     }
 
@@ -1449,6 +1471,9 @@ pub(crate) struct Operator {
     /// The role the verified identity acts with: the session's stored role, or admin for the
     /// edge/proxy identities that are the operator itself.
     pub(crate) role: Role,
+    /// The member behind the identity: a session's stored principal, or the owner for an edge
+    /// identity that is the operator itself.
+    pub(crate) principal: PrincipalId,
 }
 
 impl Operator {
@@ -1497,6 +1522,7 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
                 principal: Principal {
                     workspace: state.workspace_id(),
                     role: operator.role,
+                    principal: operator.principal,
                 },
             }),
             None => {
@@ -1828,7 +1854,14 @@ async fn login_link(
         )
             .into_response();
     };
-    let (_session, token) = new_session(&app, "login-link", &workspace.id).await;
+    let (_session, token) = new_session(
+        &app,
+        "login-link",
+        &workspace.id,
+        Role::Admin,
+        PrincipalId::OWNER,
+    )
+    .await;
     let mut response = Redirect::to("/").into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -2072,7 +2105,14 @@ async fn access_sign_in(
         )
             .into_response();
     };
-    let (_session, token) = new_session(&app, "access", &workspace.id).await;
+    let (_session, token) = new_session(
+        &app,
+        "access",
+        &workspace.id,
+        Role::Admin,
+        PrincipalId::OWNER,
+    )
+    .await;
     let cookie = format!("{SESSION_COOKIE}={}", hex::encode(&token));
     let combined = match request
         .headers()
@@ -2363,6 +2403,7 @@ async fn session_probe(
             email: None,
             via: "session",
             role: session.role,
+            principal: session.principal,
         })
     });
     match operator {
@@ -2509,6 +2550,8 @@ async fn new_session(
     app: &AppState,
     via: &'static str,
     workspace: &WorkspaceId,
+    role: Role,
+    principal: PrincipalId,
 ) -> (Session, [u8; 32]) {
     let now = (app.now)();
     let token = new_session_token();
@@ -2517,9 +2560,10 @@ async fn new_session(
         expires_at_ms: now.saturating_add(SESSION_LIFETIME_MS),
         csrf: random_32(),
         workspace: *workspace,
-        // The operator token and the login code are the workspace owner's way in: the session
-        // they buy is the admin session. A join flow that mints lesser sessions sets this field.
-        role: Role::Admin,
+        // The operator token, the login code and the edge identities are the owner's way in; a
+        // join passes the role its code carried and a freshly minted principal id.
+        role,
+        principal,
     };
     {
         let mut sessions = lock(&app.sessions);
@@ -2556,7 +2600,14 @@ async fn authenticate(
     let Ok(workspace) = local_workspace(&app) else {
         return Err(ApiError::internal());
     };
-    let (session, token) = new_session(&app, "token", &workspace.id).await;
+    let (session, token) = new_session(
+        &app,
+        "token",
+        &workspace.id,
+        Role::Admin,
+        PrincipalId::OWNER,
+    )
+    .await;
     // THE COOKIE IS THE SESSION, and the token in the body is for clients that already speak the
     // header. Keeping a bearer in the page's JavaScript was the half-step the React port shipped
     // with: it costs a re-typed operator token on every reload, and the design's target is an
@@ -3622,6 +3673,283 @@ async fn grant_workspace_device(
                 .deny(None, ApiError::internal_code("workspace_persist_failed"))
                 .await)
         }
+    }
+}
+
+/// The members list the page reads. Every field is server-derived: no request chooses a role.
+#[derive(Serialize)]
+struct MemberView {
+    principal: String,
+    role: &'static str,
+    joined_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MembersView {
+    members: Vec<MemberView>,
+    principals: usize,
+}
+
+fn members_view(workspace: &Workspace) -> MembersView {
+    MembersView {
+        principals: workspace.principal_count(),
+        members: workspace
+            .effective_members()
+            .into_iter()
+            .map(|member| MemberView {
+                principal: member.principal.as_hex(),
+                role: member.role.as_str(),
+                joined_at_ms: member.joined_at_ms,
+                label: member.label,
+            })
+            .collect(),
+    }
+}
+
+/// The flag-off answer for a P3 route: as if it were never registered. Nothing is written.
+async fn p3_disabled(app: &AppState) -> ApiError {
+    app.deny(None, ApiError::not_found("not_found")).await
+}
+
+/// `POST /members/join-codes`: an admin mints a one-time code for a member or operator to join.
+/// `admin` is refused: it stays the operator token's gift.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueJoinCode {
+    role: String,
+}
+
+async fn issue_member_join_code(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<IssueJoinCode>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !app.p3_principals {
+        return Err(p3_disabled(&app).await);
+    }
+    let principal = admin_principal(&app, &session).await?;
+    let role = match request.role.as_str() {
+        "member" => Role::Member,
+        "operator" => Role::Operator,
+        _ => return Err(app.deny(None, ApiError::bad_request("invalid_role")).await),
+    };
+    let issued = {
+        let mut codes = lock(&app.joins);
+        codes.issue((app.now)(), &principal.workspace, role)
+    };
+    let (code, expires_at_ms) = match issued {
+        Ok(issued) => issued,
+        Err(JoinIssueError::TooMany) => {
+            return Err(app
+                .deny(None, ApiError::too_many("join_code_limit_reached"))
+                .await)
+        }
+        Err(JoinIssueError::Storage) => {
+            return Err(app
+                .deny(None, ApiError::internal_code("join_code_persist_failed"))
+                .await)
+        }
+    };
+    app.record(
+        "workspace.join_code",
+        None,
+        StatusCode::OK,
+        Some("join-code-issued"),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "code": code,
+        "expires_at_ms": expires_at_ms,
+    })))
+}
+
+/// `POST /join`: a bearer code, with no workspace and no prior session. It mints a fresh principal
+/// id and one session at the role the code carried; the one audit row is written by `new_session`
+/// with `via = join-code` and no principal id.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JoinWorkspace {
+    code: String,
+}
+
+async fn join_workspace(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<JoinWorkspace>,
+) -> Result<Response, ApiError> {
+    if !app.p3_principals {
+        return Err(p3_disabled(&app).await);
+    }
+    let workspace = app.workspace();
+    let redeemed = {
+        let mut codes = lock(&app.joins);
+        codes.redeem(&request.code, (app.now)(), &workspace.id)
+    };
+    let role = match redeemed {
+        Ok(role) => role,
+        Err(JoinRedeemError::Denied(code)) => {
+            return Err(app.deny(None, ApiError::bad_request(code)).await)
+        }
+        Err(JoinRedeemError::Storage) => {
+            return Err(app
+                .deny(None, ApiError::internal_code("join_code_persist_failed"))
+                .await)
+        }
+    };
+    let member = Member {
+        principal: PrincipalId::mint(),
+        role,
+        joined_at_ms: (app.now)(),
+        label: None,
+    };
+    {
+        let mut current = app.workspace();
+        if let Err(error) = current.join_member(member.clone(), &app.data) {
+            return Err(match error {
+                MemberError::Persist(source) => {
+                    eprintln!("summrise-console: the join was not persisted: {source}");
+                    app.deny(None, ApiError::internal_code("workspace_persist_failed"))
+                        .await
+                }
+                _ => {
+                    app.deny(None, ApiError::bad_request("join_code_denied"))
+                        .await
+                }
+            });
+        }
+        *lock(&app.workspace) = current;
+    }
+    let (session, token) =
+        new_session(&app, "join-code", &workspace.id, role, member.principal).await;
+    let mut response = Json(AuthResponse {
+        token: hex::encode(&token),
+        expires_at_ms: session.expires_at_ms,
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&token, secure_request(&headers)),
+    );
+    Ok(response)
+}
+
+/// `GET /members`: any authenticated member of this workspace reads the members list.
+async fn list_members(
+    State(app): State<AppState>,
+    _: OperatorSession,
+) -> Result<Json<MembersView>, ApiError> {
+    if !app.p3_principals {
+        return Err(p3_disabled(&app).await);
+    }
+    Ok(Json(members_view(&app.workspace())))
+}
+
+fn member_target(id: &str) -> Result<PrincipalId, ApiError> {
+    PrincipalId::from_hex(id).ok_or_else(|| ApiError::bad_request("invalid_principal_id"))
+}
+
+/// Map a member-write refusal to its bare wire code. No id from another workspace is disclosed.
+async fn member_refusal(app: &AppState, error: MemberError) -> ApiError {
+    match error {
+        MemberError::NotAdmin => {
+            app.deny(None, ApiError::forbidden("workspace_policy_denied"))
+                .await
+        }
+        MemberError::NoSuchMember => app.deny(None, ApiError::not_found("no_such_member")).await,
+        MemberError::OwnerImmutable => app.deny(None, ApiError::forbidden("owner_immutable")).await,
+        MemberError::AlreadyJoined => {
+            app.deny(None, ApiError::bad_request("already_joined"))
+                .await
+        }
+        MemberError::Persist(source) => {
+            eprintln!("summrise-console: the member change was not persisted: {source}");
+            app.deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetMemberRole {
+    role: String,
+}
+
+/// `POST /members/:id/role`: admin-only. One audited row (the epoch bump), no principal id.
+async fn set_member_role(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Path(id): Path<String>,
+    Json(request): Json<SetMemberRole>,
+) -> Result<Json<MembersView>, ApiError> {
+    if !app.p3_principals {
+        return Err(p3_disabled(&app).await);
+    }
+    let target = member_target(&id)?;
+    let role = match request.role.as_str() {
+        "member" => Role::Member,
+        "operator" => Role::Operator,
+        "admin" => Role::Admin,
+        _ => return Err(app.deny(None, ApiError::bad_request("invalid_role")).await),
+    };
+    let principal = admin_principal(&app, &session).await?;
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .set_member_role(
+            &principal,
+            &target,
+            role,
+            &app.data,
+            (app.now)(),
+            &app.audit,
+        )
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            drop_sessions_for(&app, &target);
+            Ok(Json(members_view(&workspace)))
+        }
+        Err(error) => Err(member_refusal(&app, error).await),
+    }
+}
+
+/// `POST /members/:id/remove`: admin-only, bumps the epoch and drops that member's sessions.
+async fn remove_member(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    if !app.p3_principals {
+        return Err(p3_disabled(&app).await);
+    }
+    let target = member_target(&id)?;
+    let principal = admin_principal(&app, &session).await?;
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .remove_member(&principal, &target, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace;
+            drop_sessions_for(&app, &target);
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(error) => Err(member_refusal(&app, error).await),
+    }
+}
+
+/// The one revocation mechanism: a member's old sessions stop being credentials. No audit row here -
+/// the epoch row written by the member change is the only row.
+fn drop_sessions_for(app: &AppState, target: &PrincipalId) {
+    let mut sessions = lock(&app.sessions);
+    sessions.retain(|session| session.principal != *target);
+    if let Err(error) = crate::auth::save_sessions(&app.data, &sessions) {
+        eprintln!("summrise-console: the dropped sessions could not be persisted: {error}");
     }
 }
 
@@ -9497,6 +9825,7 @@ mod tests {
                     csrf: [0; 32],
                     workspace: here,
                     role,
+                    principal: PrincipalId::OWNER,
                 });
             }
             assert_eq!(
@@ -10858,8 +11187,14 @@ mod ops_http_tests {
     /// A real, live operator session is the credential. A client-supplied capability header is
     /// never enough to authenticate an ops request.
     async fn session_bearer(console: &Console) -> HeaderValue {
-        let (_session, token) =
-            new_session(&console.inner, "token", &console.inner.workspace_id()).await;
+        let (_session, token) = new_session(
+            &console.inner,
+            "token",
+            &console.inner.workspace_id(),
+            Role::Admin,
+            PrincipalId::OWNER,
+        )
+        .await;
         HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
     }
 

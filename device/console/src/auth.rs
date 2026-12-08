@@ -16,7 +16,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::hex;
-use crate::workspace::{Role, Workspace, WorkspaceId};
+use crate::workspace::{PrincipalId, Role, Workspace, WorkspaceId};
 
 /// How long a session token is valid.
 ///
@@ -44,6 +44,8 @@ pub(crate) struct Session {
     /// The role this session acts with in that workspace. A session is a principal, so the role
     /// travels with it; the routes that need more than authentication ask this field.
     pub(crate) role: Role,
+    /// The member this session is. Absent on a row written before P3, which reads as the owner.
+    pub(crate) principal: PrincipalId,
 }
 
 /// A fresh session token from the OS CSPRNG.
@@ -366,6 +368,9 @@ struct StoredSession {
     /// lesser one on upgrade.
     #[serde(default = "legacy_session_role")]
     role: Role,
+    /// Missing in files written before principals existed. The one session always was the owner.
+    #[serde(default)]
+    principal: Option<String>,
 }
 
 /// The role of a session row written before roles existed: the admin the one session always was.
@@ -414,6 +419,10 @@ pub(crate) fn load_sessions_for(data: &Path, now_ms: u64, workspace: &WorkspaceI
                 expires_at_ms: row.expires_at_ms,
                 workspace: *workspace,
                 role: row.role,
+                principal: match row.principal.as_deref() {
+                    None => PrincipalId::OWNER,
+                    Some(text) => PrincipalId::from_hex(text)?,
+                },
             })
         })
         .filter(|session| session.expires_at_ms > now_ms)
@@ -447,6 +456,7 @@ pub(crate) fn save_sessions(data: &Path, sessions: &[Session]) -> std::io::Resul
             expires_at_ms: session.expires_at_ms,
             workspace: Some(session.workspace.as_hex()),
             role: session.role,
+            principal: Some(session.principal.as_hex()),
         })
         .collect();
     save_stored_sessions(data, &rows)

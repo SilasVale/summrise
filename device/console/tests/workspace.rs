@@ -1661,3 +1661,351 @@ async fn removing_a_device_bumps_epoch_and_refuses_stale_grants() {
     assert_eq!(rows[0]["detail"], json!("grant_epoch 1 -> 2"));
     assert_eq!(rows[0]["actor"], json!("session"));
 }
+
+// --------------------------------------------------------------------------------------------
+// P3-5: principals, join, roles and revocation (all seven brief tests, RED first).
+// --------------------------------------------------------------------------------------------
+
+static P3_PRINCIPALS_ONCE: std::sync::Once = std::sync::Once::new();
+
+/// The flag is read at console load, so set it before a fixture loads one.
+fn enable_principals() {
+    P3_PRINCIPALS_ONCE.call_once(|| std::env::set_var("SUMMRISE_P3_PRINCIPALS", "1"));
+}
+
+fn p3_data(fixture: &Fixture) -> std::path::PathBuf {
+    fixture._dir.join("data")
+}
+
+async fn issue_join_code(fixture: &Fixture, session: &str, role: &str) -> (StatusCode, Value) {
+    send(
+        fixture.app(),
+        post_json_bearer("/members/join-codes", session, json!({ "role": role })),
+    )
+    .await
+}
+
+async fn join_with(fixture: &Fixture, code: &str) -> (StatusCode, Value) {
+    send(fixture.app(), post_json("/join", json!({ "code": code }))).await
+}
+
+fn joined_id(members: &Value, role: &str) -> String {
+    members["members"]
+        .as_array()
+        .expect("a member list")
+        .iter()
+        .find(|member| member["role"] == json!(role))
+        .unwrap_or_else(|| panic!("a member with role {role}"))["principal"]
+        .as_str()
+        .expect("a principal id")
+        .to_owned()
+}
+
+fn grant_body(device_id: &str) -> Value {
+    json!({ "device_id": device_id, "tools": ["files.read"], "expires_in_s": 60 })
+}
+
+#[tokio::test]
+async fn a_joined_principal_gets_its_role_and_a_second_principal_makes_strict_the_default() {
+    enable_principals();
+    let fixture = Fixture::new("p3-join-role");
+    let owner = fixture.authenticate().await;
+    let (status, issued) = issue_join_code(&fixture, &owner, "operator").await;
+    assert_eq!(status, StatusCode::OK, "a join code: {issued}");
+    let code = issued["code"].as_str().expect("a join code").to_owned();
+    let (status, joined) = join_with(&fixture, &code).await;
+    assert_eq!(status, StatusCode::OK, "the join: {joined}");
+    let session = joined["token"].as_str().expect("a session").to_owned();
+
+    let (status, workspace) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the joined principal reads: {workspace}"
+    );
+    assert_eq!(
+        workspace["policy"],
+        json!("strict"),
+        "two principals default to strict"
+    );
+    assert_eq!(workspace["principals"], json!(2));
+
+    let (status, members) = send(fixture.app(), get_bearer("/members", &session)).await;
+    assert_eq!(status, StatusCode::OK, "members: {members}");
+    let list = members["members"].as_array().expect("a member list");
+    assert_eq!(list.len(), 2, "the owner and the joined principal");
+    let operator = list
+        .iter()
+        .find(|member| member["role"] == json!("operator"))
+        .expect("the joined operator");
+    let id = operator["principal"]
+        .as_str()
+        .expect("a principal id")
+        .to_owned();
+    assert_eq!(id.len(), 32, "a principal id is 16 bytes of hex");
+    assert_ne!(id, "00".repeat(16), "a joined principal is not the owner");
+
+    let (status, refusal) = join_with(&fixture, &code).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a code is one-time: {refusal}"
+    );
+    assert_eq!(refusal["error"], json!("join_code_denied"));
+}
+
+#[tokio::test]
+async fn the_owner_session_without_a_principal_id_reads_as_owner() {
+    enable_principals();
+    let mut fixture = Fixture::new("p3-legacy-session");
+    let session = fixture.authenticate().await;
+    let path = p3_data(&fixture).join("sessions.json");
+    let mut rows: Vec<Value> =
+        serde_json::from_slice(&fs::read(&path).expect("the sessions")).expect("session JSON");
+    for row in &mut rows {
+        row.as_object_mut()
+            .expect("a session row")
+            .remove("principal");
+    }
+    write_private(
+        &path,
+        serde_json::to_string(&rows).expect("the rows serialize"),
+    );
+    fixture.reload();
+
+    let (status, members) = send(fixture.app(), get_bearer("/members", &session)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a legacy session still reads: {members}"
+    );
+    let list = members["members"].as_array().expect("a member list");
+    assert_eq!(list.len(), 1, "one owner");
+    assert_eq!(list[0]["principal"], json!("00".repeat(16)));
+    assert_eq!(list[0]["role"], json!("admin"));
+}
+
+#[tokio::test]
+async fn a_join_code_from_another_workspace_is_refused_with_a_bare_code_and_stays_unspent() {
+    enable_principals();
+    let issuer = Fixture::new("p3-join-issuer");
+    let owner = issuer.authenticate().await;
+    let (status, issued) = issue_join_code(&issuer, &owner, "member").await;
+    assert_eq!(status, StatusCode::OK, "issued: {issued}");
+    let code = issued["code"].as_str().expect("a join code").to_owned();
+
+    let mut other = Fixture::new("p3-join-other");
+    let bytes = fs::read(p3_data(&issuer).join("join-codes.json")).expect("the issuer's codes");
+    write_private(
+        &p3_data(&other).join("join-codes.json"),
+        String::from_utf8(bytes).expect("code JSON"),
+    );
+    other.reload();
+
+    let (status, refusal) = join_with(&other, &code).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a foreign code: {refusal}");
+    assert_eq!(refusal["error"], json!("join_code_denied"));
+    assert!(
+        !refusal.to_string().contains(&issuer.workspace_hex())
+            && !refusal.to_string().contains(&other.workspace_hex()),
+        "the answer names no workspace"
+    );
+
+    // The refusal never spent it: its real workspace can still join with the same code.
+    let (status, joined) = join_with(&issuer, &code).await;
+    assert_eq!(status, StatusCode::OK, "still unspent: {joined}");
+}
+
+#[tokio::test]
+async fn a_member_cannot_call_a_service_or_change_policy_but_an_operator_calls_and_an_admin_administers(
+) {
+    enable_principals();
+    let fixture = Fixture::new("p3-role-bounds");
+    let admin = fixture.authenticate().await;
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+
+    let (_, issued) = issue_join_code(&fixture, &admin, "member").await;
+    let (_, joined) = join_with(&fixture, issued["code"].as_str().unwrap()).await;
+    let member = joined["token"].as_str().unwrap().to_owned();
+    let (_, issued) = issue_join_code(&fixture, &admin, "operator").await;
+    let (_, joined) = join_with(&fixture, issued["code"].as_str().unwrap()).await;
+    let operator = joined["token"].as_str().unwrap().to_owned();
+
+    // A member reads the console but reaches neither rung.
+    let (status, _) = send(fixture.app(), get_bearer("/workspace", &member)).await;
+    assert_eq!(status, StatusCode::OK, "a member sees the workspace");
+    for (path, body, expected) in [
+        ("/grants", grant_body(&device_id), "operator_required"),
+        (
+            "/workspace/policy",
+            json!({ "policy": "strict" }),
+            "workspace_policy_denied",
+        ),
+    ] {
+        let (status, refusal) = send(fixture.app(), post_json_bearer(path, &member, body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refusal}");
+        assert_eq!(refusal["error"], json!(expected), "{path}");
+    }
+
+    // An operator calls a service but does not administer.
+    let (status, granted) = send(
+        fixture.app(),
+        post_json_bearer("/grants", &operator, grant_body(&device_id)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an operator calls: {granted}");
+    let (status, refusal) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/policy",
+            &operator,
+            json!({ "policy": "strict" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "an operator does not administer: {refusal}"
+    );
+    assert_eq!(refusal["error"], json!("workspace_policy_denied"));
+
+    // An admin administers.
+    let (status, changed) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &admin, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "an admin administers: {changed}");
+}
+
+#[tokio::test]
+async fn removing_a_member_bumps_the_epoch_and_drops_their_sessions() {
+    enable_principals();
+    let fixture = Fixture::new("p3-remove");
+    let admin = fixture.authenticate().await;
+    let (_, issued) = issue_join_code(&fixture, &admin, "operator").await;
+    let (_, joined) = join_with(&fixture, issued["code"].as_str().unwrap()).await;
+    let joined_session = joined["token"].as_str().unwrap().to_owned();
+    let (_, members) = send(fixture.app(), get_bearer("/members", &admin)).await;
+    let id = joined_id(&members, "operator");
+
+    let before = stored_workspace(&fixture)["grant_epoch"].as_u64().unwrap();
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(&format!("/members/{id}/remove"), &admin, json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the removal: {body}");
+    assert_eq!(
+        stored_workspace(&fixture)["grant_epoch"],
+        json!(before + 1),
+        "the existing epoch is the revocation mechanism"
+    );
+    let (status, refusal) = send(fixture.app(), get_bearer("/workspace", &joined_session)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "their session is gone: {refusal}"
+    );
+    let (_, members) = send(fixture.app(), get_bearer("/members", &admin)).await;
+    assert_eq!(
+        members["members"].as_array().unwrap().len(),
+        1,
+        "only the owner remains"
+    );
+
+    let rows = audit_lines(&fixture).await;
+    let epoch_rows: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == json!("workspace.epoch"))
+        .collect();
+    assert_eq!(
+        epoch_rows.len(),
+        1,
+        "the epoch row is the only row for the change"
+    );
+    assert!(
+        !epoch_rows[0].to_string().contains(&id),
+        "no principal id in the row"
+    );
+}
+
+#[tokio::test]
+async fn a_role_change_is_audited_once_and_carries_no_principal_id() {
+    enable_principals();
+    let fixture = Fixture::new("p3-role-change");
+    let admin = fixture.authenticate().await;
+    let _ = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (_, issued) = issue_join_code(&fixture, &admin, "member").await;
+    let (_, joined) = join_with(&fixture, issued["code"].as_str().unwrap()).await;
+    let session = joined["token"].as_str().unwrap().to_owned();
+    let (_, members) = send(fixture.app(), get_bearer("/members", &admin)).await;
+    let id = joined_id(&members, "member");
+
+    let before = stored_workspace(&fixture)["grant_epoch"].as_u64().unwrap();
+    let (status, changed) = send(
+        fixture.app(),
+        post_json_bearer(
+            &format!("/members/{id}/role"),
+            &admin,
+            json!({ "role": "operator" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the role change: {changed}");
+    assert_eq!(stored_workspace(&fixture)["grant_epoch"], json!(before + 1));
+    let (_, members) = send(fixture.app(), get_bearer("/members", &admin)).await;
+    assert_eq!(joined_id(&members, "operator"), id, "the role is persisted");
+
+    // One revocation mechanism for every member change: the epoch moves and that member's old
+    // sessions are gone; an admin re-issues a join code to let them back in at the new role.
+    let (status, refusal) = send(fixture.app(), get_bearer("/workspace", &session)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "their old session is gone: {refusal}"
+    );
+
+    let rows = audit_lines(&fixture).await;
+    let epoch_rows: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == json!("workspace.epoch"))
+        .collect();
+    assert_eq!(epoch_rows.len(), 1, "one audited row for the change");
+    assert!(
+        !epoch_rows[0].to_string().contains(&id),
+        "no principal id in the row"
+    );
+    assert!(
+        !epoch_rows[0].to_string().contains(&fixture.workspace_hex()),
+        "no workspace id in the row"
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_workspace_file_reads_as_one_admin_member_and_is_not_rewritten_on_load() {
+    enable_principals();
+    let mut fixture = Fixture::new("p3-legacy-workspace");
+    let session = fixture.authenticate().await;
+    let path = p3_data(&fixture).join("workspace.json");
+    let legacy = format!(
+        "{{\"id\":\"{}\",\"name\":\"Local\",\"principals\":1,\"granted\":[],\"grant_epoch\":1}}",
+        fixture.workspace_hex()
+    );
+    fs::write(&path, &legacy).expect("a legacy workspace file");
+    let before = fs::read(&path).expect("the file before load");
+    fixture.reload();
+
+    let (status, members) = send(fixture.app(), get_bearer("/members", &session)).await;
+    assert_eq!(status, StatusCode::OK, "legacy members: {members}");
+    let list = members["members"].as_array().expect("a member list");
+    assert_eq!(list.len(), 1, "one owner admin");
+    assert_eq!(list[0]["principal"], json!("00".repeat(16)));
+    assert_eq!(list[0]["role"], json!("admin"));
+    assert_eq!(
+        fs::read(&path).expect("the file after load"),
+        before,
+        "load never rewrites it"
+    );
+}
