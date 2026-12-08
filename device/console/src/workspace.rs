@@ -331,7 +331,6 @@ pub(crate) enum PolicyError {
     /// The caller is not an admin of this workspace.
     NotAdmin,
     /// The new profile could not be persisted, so it is not in force.
-    #[allow(dead_code)] // the route that reports this refusal is the next slice
     Persist(std::io::Error),
 }
 
@@ -340,10 +339,8 @@ impl Workspace {
     /// row naming the actor, the workspace and the old -> new profile.
     ///
     /// The in-memory field changes only after the file write succeeds: a profile that cannot be
-    /// persisted is not in force, so the caller's `Err` is the whole effect. The route that exposes
-    /// this to a session is the next slice; the library-level setter is what the policy tests and
-    /// the console's own workspace page will call.
-    #[allow(dead_code)] // the HTTP route over this setter is the next slice
+    /// persisted is not in force, so the caller's `Err` is the whole effect. `POST
+    /// /workspace/policy` is the route over this setter, and it reports both refusals.
     pub(crate) async fn set_policy(
         &mut self,
         principal: &Principal,
@@ -389,7 +386,8 @@ impl Workspace {
     }
 
     /// Admin-only: record an explicit grant for one device, persist it, and write the audit row.
-    #[allow(dead_code)] // the HTTP route over this setter is the next slice
+    ///
+    /// `POST /workspace/grants` is the route over this setter, and it reports both refusals.
     pub(crate) async fn grant_device(
         &mut self,
         principal: &Principal,

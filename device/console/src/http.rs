@@ -3508,9 +3508,12 @@ async fn set_workspace_policy(
         Err(PolicyError::NotAdmin) => Err(app
             .deny(None, ApiError::forbidden("workspace_policy_denied"))
             .await),
-        Err(PolicyError::Persist(_)) => Err(app
-            .deny(None, ApiError::internal_code("workspace_persist_failed"))
-            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace policy was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
     }
 }
 
@@ -3560,9 +3563,12 @@ async fn grant_workspace_device(
         Err(PolicyError::NotAdmin) => Err(app
             .deny(None, ApiError::forbidden("workspace_policy_denied"))
             .await),
-        Err(PolicyError::Persist(_)) => Err(app
-            .deny(None, ApiError::internal_code("workspace_persist_failed"))
-            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace grant was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
     }
 }
 
