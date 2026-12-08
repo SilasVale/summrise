@@ -1042,4 +1042,85 @@ mod tests {
         std::fs::remove_dir_all(&a_dir).ok();
         std::fs::remove_dir_all(&b_dir).ok();
     }
+
+    /// The binding is the row's workspace, not the presented id: the same node id registered in
+    /// A and B with distinct tokens verifies each token only in its own workspace. A workspace
+    /// that holds neither row answers exactly as one that holds only the other's: `false`.
+    #[test]
+    fn a_token_is_valid_only_in_the_workspace_that_registered_it() {
+        let a_dir = tempdir("bound-a");
+        let b_dir = tempdir("bound-b");
+        let a = Workspace::local(&a_dir).expect("A's workspace").id;
+        let b = Workspace::local(&b_dir).expect("B's workspace").id;
+        assert_ne!(a, b, "the two workspaces are distinct");
+        let (_, id) = identity(8);
+        let token_a = [0x11; 32];
+        let token_b = [0x22; 32];
+
+        // Each console registers the same node id in its own workspace with its own token.
+        DeviceRegistry::load(&a_dir)
+            .expect("A's registry")
+            .register(&id, &id, None, &token_a, 1_000)
+            .expect("A registers the node");
+        DeviceRegistry::load(&b_dir)
+            .expect("B's registry")
+            .register(&id, &id, None, &token_b, 1_000)
+            .expect("B registers the node");
+
+        // A restore or a copied file leaves B's row in A's store too; the owner still decides.
+        let mut rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(a_dir.join(REGISTRY_FILE)).expect("A's rows"))
+                .expect("A's rows are JSON");
+        rows.extend(
+            serde_json::from_slice::<Vec<serde_json::Value>>(
+                &std::fs::read(b_dir.join(REGISTRY_FILE)).expect("B's rows"),
+            )
+            .expect("B's rows are JSON"),
+        );
+        std::fs::write(
+            a_dir.join(REGISTRY_FILE),
+            serde_json::to_vec(&rows).expect("the rows serialize"),
+        )
+        .expect("the merged rows are written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                a_dir.join(REGISTRY_FILE),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .expect("a private registry file");
+        }
+        let registry = DeviceRegistry::load(&a_dir).expect("both rows load");
+
+        assert!(
+            registry.verify_token_for(&id, &token_a, &a),
+            "A's token verifies in A"
+        );
+        assert!(
+            registry.verify_token_for(&id, &token_b, &b),
+            "B's token verifies in B"
+        );
+        assert!(
+            !registry.verify_token_for(&id, &token_a, &b),
+            "A's token never verifies in B"
+        );
+        assert!(
+            !registry.verify_token_for(&id, &token_b, &a),
+            "B's token never verifies in A"
+        );
+
+        // A foreign id is indistinguishable from a missing one: same `false`, no content.
+        let (_, missing) = identity(9);
+        for (workspace, foreign_token) in [(&a, &token_b), (&b, &token_a)] {
+            assert_eq!(
+                registry.verify_token_for(&id, foreign_token, workspace),
+                registry.verify_token_for(&missing, foreign_token, workspace),
+                "a foreign id answers exactly like a missing one in {workspace}"
+            );
+            assert!(!registry.verify_token_for(&id, foreign_token, workspace));
+        }
+        std::fs::remove_dir_all(&a_dir).ok();
+        std::fs::remove_dir_all(&b_dir).ok();
+    }
 }

@@ -2305,6 +2305,59 @@ mod tests {
         );
     }
 
+    /// A registration belongs to the workspace that owns the channel. A `workspace`
+    /// member in the frame is an unknown member, not a fact, so it changes nothing.
+    #[tokio::test]
+    async fn a_service_registration_lands_under_the_channels_owner() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = crate::workspace::Workspace::fixture(1).id;
+        let b = crate::workspace::Workspace::fixture(2).id;
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+
+        // The frame names B, but the row is the owner's: A.
+        let frame = status(json!({
+            "workspace": b.as_hex(),
+            "services": { "v": 1, "names": ["terminal"] },
+        }));
+        let services = frame.services.expect("the registration is read");
+        registry.register_services(&id, open.generation, &services);
+
+        assert_eq!(
+            registry.services(&a, &id),
+            names(&["terminal"]),
+            "A owns the row"
+        );
+        assert!(
+            registry.services(&b, &id).is_empty(),
+            "B's directory never holds A's channel"
+        );
+        assert!(
+            registry
+                .route_service(&b, &names(&["terminal"])[0])
+                .is_empty(),
+            "a name registered under A never routes in B"
+        );
+
+        // The B-path twin: the same registration on B's own channel lands in B.
+        let b_id = "cd".repeat(32);
+        registry.admit_for(&b_id, &b);
+        let b_open = registry.open(&b_id).await;
+        registry.record_frame(&b_id, b_open.generation);
+        registry.register_services(&b_id, b_open.generation, &names(&["terminal"]));
+        assert_eq!(
+            registry.services(&b, &b_id),
+            names(&["terminal"]),
+            "B owns its own row"
+        );
+        assert!(
+            registry.services(&a, &b_id).is_empty(),
+            "A never sees B's row"
+        );
+    }
+
     #[tokio::test]
     async fn a_registration_over_the_cap_keeps_the_previous_set() {
         let (registry, _clock) = registry_with_clock(1_000_000);
