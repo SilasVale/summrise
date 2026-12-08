@@ -2580,7 +2580,9 @@ mod tests {
     /// detail while it is open, and closing must return focus to the row that opened it.
     #[test]
     fn the_phone_work_sheet_traps_tab_and_restores_focus() {
-        let js = include_str!("../assets/panel-workspace.js");
+        // Git checks this asset out with CRLF on Windows; normalise before matching the
+        // multi-line snippets below so the source-shape assertion is line-ending agnostic.
+        let js = include_str!("../assets/panel-workspace.js").replace("\r\n", "\n");
         for snippet in [
             "function sheetFocusStops()",
             "event.key !== \"Tab\"",
