@@ -11515,9 +11515,11 @@ async fn a_token_can_scope_a_plugin_tool_the_device_advertises() {
             "kind",
             "name",
             "owner_hex",
+            "role",
             "tools"
         ],
-        "a plugin tool adds no field to the record (the epoch is the workspace claim): {stored}"
+        "a plugin tool adds no field to the record (the epoch and the role are credential claims): \
+         {stored}"
     );
 }
 
