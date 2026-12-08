@@ -3834,6 +3834,258 @@ mod tests {
             "policy runs at the seam, before any capability"
         );
         assert!(refused.journal_seq.is_some(), "the refusal is still a row");
+
+        let grant = grant_for(&["host.facts"]);
+        let granted = server
+            .dispatch(Call {
+                tool: "host.facts",
+                arguments: serde_json::Map::new(),
+                caller: Caller::Granted {
+                    grant: &grant,
+                    arrival: super::Arrival::Mesh,
+                    peer: Some("peer-seam"),
+                    trace: Some("seam-mesh"),
+                },
+            })
+            .await;
+        assert!(
+            granted.outcome.is_ok(),
+            "a granted mesh door runs the same seam"
+        );
+        assert!(
+            granted.journal_seq.is_some(),
+            "the mesh door is still one row"
+        );
+    }
+
+    /// A live grant covering exactly `tools`, for the doors that carry one.
+    fn grant_for(tools: &[&str]) -> summrise_core::grant::Grant {
+        summrise_core::grant::Grant {
+            device_id: "ab".repeat(32),
+            tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            expires_at_ms: (crate::http::now_ms() + 60_000) as u64,
+            allow_destructive: false,
+            nonce: String::new(),
+            grant_epoch: 0,
+        }
+    }
+
+    /// The four doors a call can arrive through in this process, one caller each: the install-token
+    /// owner (loopback), a grant through the console, the same grant from a mesh peer, and a
+    /// console token. The last column is the trace the console minted, or `None` for the owner,
+    /// whose trace this device mints itself.
+    fn door_callers<'a>(
+        grant: &'a summrise_core::grant::Grant,
+        scopes: &'a [String],
+    ) -> [(&'static str, Caller<'a>, &'static str, Option<&'static str>); 4] {
+        [
+            ("owner", Caller::Owner, "loopback", None),
+            (
+                "grant-console",
+                Caller::Granted {
+                    grant,
+                    arrival: super::Arrival::Console,
+                    peer: None,
+                    trace: Some("console-grant-1"),
+                },
+                "console",
+                Some("console-grant-1"),
+            ),
+            (
+                "grant-mesh",
+                Caller::Granted {
+                    grant,
+                    arrival: super::Arrival::Mesh,
+                    peer: Some("peer-1"),
+                    trace: Some("mesh-grant-1"),
+                },
+                "mesh",
+                Some("mesh-grant-1"),
+            ),
+            (
+                "console-token",
+                Caller::Console {
+                    token_id: "tok-1",
+                    scopes,
+                    allow_destructive: false,
+                    arrival: super::Arrival::Console,
+                    trace: Some("console-token-1"),
+                },
+                "console",
+                Some("console-token-1"),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn every_door_is_one_policy_pass_and_one_call_record() {
+        let (server, config, bus, _dir) = journaled_server("mcp-one-pair-per-door");
+        let grant = grant_for(&["state.get"]);
+        let scopes = ["state.get".to_owned()];
+
+        for (label, caller, door, trace) in door_callers(&grant, &scopes) {
+            let journal_before = journal_of(&bus).len();
+            let audit_before = audit_lines_of(&config).len();
+
+            let answer = server
+                .dispatch(Call {
+                    tool: "state.get",
+                    arguments: serde_json::Map::new(),
+                    caller,
+                })
+                .await;
+
+            assert!(answer.outcome.is_ok(), "{label}: the allowed call runs");
+            assert!(answer.journal_seq.is_some(), "{label}: the call has a row");
+
+            let journal = journal_of(&bus);
+            let calls = journal[journal_before..]
+                .iter()
+                .filter(|event| event.kind.starts_with("call."))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                calls.len(),
+                2,
+                "{label}: one started and one terminal event, never a second pair: {calls:?}"
+            );
+            assert_eq!(calls[0].kind, "call.started", "{label}: {calls:?}");
+            assert_eq!(calls[1].kind, "call.finished", "{label}: {calls:?}");
+            assert_eq!(
+                calls[0].trace, calls[1].trace,
+                "{label}: both halves carry one trace: {calls:?}"
+            );
+            assert!(calls[0].trace.is_some(), "{label}: the pair is joinable");
+            if let Some(trace) = trace {
+                assert_eq!(
+                    calls[0].trace,
+                    Some(json!({ "call": trace })),
+                    "{label}: the console's trace is kept, not re-minted: {calls:?}"
+                );
+            }
+            assert_eq!(
+                calls[1].seq,
+                calls[0].seq + 1,
+                "{label}: the pair is adjacent, so nothing else was recorded in between"
+            );
+            for event in &calls {
+                assert_eq!(
+                    event.payload["door"], door,
+                    "{label}: the row names the door it arrived through: {event:?}"
+                );
+            }
+
+            let audit = audit_lines_of(&config);
+            let written = &audit[audit_before..];
+            assert_eq!(
+                written.len(),
+                2,
+                "{label}: one authorization decision, written once: {written:?}"
+            );
+            assert_eq!(written[0]["event"], "begin", "{label}: {written:?}");
+            assert_eq!(written[0]["decision"], "allow", "{label}: {written:?}");
+            assert_eq!(written[1]["event"], "end", "{label}: {written:?}");
+            assert_eq!(
+                written[0]["id"], written[1]["id"],
+                "{label}: the halves share one call id: {written:?}"
+            );
+            assert_eq!(
+                written[0]["transport"], door,
+                "{label}: the audit names the same door: {written:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_is_one_pair_never_two() {
+        let (server, config, bus, _dir) = journaled_server("mcp-refused-one-pair");
+        let grant = grant_for(&["state.get"]);
+        let scopes = ["state.get".to_owned()];
+
+        for (label, caller, door, trace) in door_callers(&grant, &scopes) {
+            let journal_before = journal_of(&bus).len();
+            let audit_before = audit_lines_of(&config).len();
+
+            let answer = server
+                .dispatch(Call {
+                    tool: "no.such.tool",
+                    arguments: serde_json::Map::new(),
+                    caller,
+                })
+                .await;
+
+            assert!(answer.outcome.is_err(), "{label}: the call is refused");
+            assert!(
+                answer.journal_seq.is_some(),
+                "{label}: the refusal has a row"
+            );
+
+            let journal = journal_of(&bus);
+            let calls = journal[journal_before..]
+                .iter()
+                .filter(|event| event.kind.starts_with("call."))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                calls.len(),
+                2,
+                "{label}: a refusal is one pair, never a second started or a second denial: {calls:?}"
+            );
+            assert_eq!(calls[0].kind, "call.started", "{label}: {calls:?}");
+            assert_eq!(
+                calls[1].kind, "call.denied",
+                "{label}: the terminal half is the denial: {calls:?}"
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|event| event.kind == "call.started")
+                    .count(),
+                1,
+                "{label}: exactly one started half"
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|event| event.kind == "call.denied")
+                    .count(),
+                1,
+                "{label}: exactly one denial"
+            );
+            assert_eq!(
+                calls[0].trace, calls[1].trace,
+                "{label}: both halves carry one trace: {calls:?}"
+            );
+            if let Some(trace) = trace {
+                assert_eq!(
+                    calls[0].trace,
+                    Some(json!({ "call": trace })),
+                    "{label}: the console's trace is kept: {calls:?}"
+                );
+            }
+            assert_eq!(
+                calls[1].seq,
+                calls[0].seq + 1,
+                "{label}: the pair is adjacent"
+            );
+            assert_eq!(
+                calls[1].payload["door"], door,
+                "{label}: the denial names the door: {calls:?}"
+            );
+
+            let audit = audit_lines_of(&config);
+            let written = &audit[audit_before..];
+            assert_eq!(
+                written.len(),
+                2,
+                "{label}: one begin and one end row, no second decision: {written:?}"
+            );
+            assert_eq!(written[0]["event"], "begin", "{label}: {written:?}");
+            assert_eq!(written[0]["decision"], "deny", "{label}: {written:?}");
+            assert_eq!(written[1]["event"], "end", "{label}: {written:?}");
+            assert_eq!(
+                written[0]["id"], written[1]["id"],
+                "{label}: the halves share one call id: {written:?}"
+            );
+        }
     }
 
     #[tokio::test]

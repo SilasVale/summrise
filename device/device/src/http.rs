@@ -9820,6 +9820,34 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_devices_own_listener_binds_loopback() {
+        let token = token_hex();
+        let fixture = fixture("http-own-listener-loopback", Some(&token));
+
+        let listener = bind(&fixture.config)
+            .await
+            .expect("the device binds its own port");
+        let address = listener
+            .local_addr()
+            .expect("a bound listener has an address");
+
+        assert!(
+            address.ip().is_loopback(),
+            "the device's own TCP surface is loopback, never a wildcard: {address}"
+        );
+        assert_eq!(
+            address.ip(),
+            std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "the loopback interface is 127.0.0.1: {address}"
+        );
+        assert_ne!(
+            address.port(),
+            0,
+            "the OS assigned the ephemeral port: {address}"
+        );
+    }
+
     #[test]
     fn a_token_file_is_32_hex_bytes_with_a_tolerated_newline() {
         assert_eq!(parse_token_file(token_hex().as_bytes()), Some(TOKEN));
