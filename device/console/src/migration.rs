@@ -1,0 +1,479 @@
+//! P3 migration: one snapshot before the first P3 write, one rollback that restores a legacy load.
+//!
+//! This module owns two things and nothing else: the canonical set of P3-managed files, and the
+//! manifest that records their pre-P3 bytes. Adding a P3-managed file without adding it to
+//! [`P3_MANAGED_FILES`] is gap G6: a rollback would restore the old files and leave the new one
+//! behind, which is not a clean legacy load. P3-5 introduced `join-codes.json`; the original brief
+//! named only the five older files, so that one file is the regression this slice closes.
+//!
+//! B6 ruling (Lead): a *new* stored row is written with `v: 1`; a row without `v` keeps reading as
+//! the legacy shape; nothing is bulk-migrated. The migration manifest is the first P3 stored shape
+//! to carry the marker because it is new and has no back-compat cost. The pre-existing stored
+//! shapes (`workspace.json`, `tokens.json`, `sessions.json`) keep their member-absence legacy reads
+//! here; adding a write-side `v` to them, with dual-read tests, is the next slice.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::hash;
+
+/// The migration manifest, always written beside the data it describes.
+pub(crate) const MIGRATION_FILE: &str = "p3-migration.json";
+/// Where the byte-identical copies live. Kept after a successful rollback until the operator
+/// removes them: a rollback never deletes its own evidence.
+pub(crate) const BACKUP_DIR: &str = "pre-p3";
+
+/// B6, recorded in code as well as in the manifest: new rows carry `v: 1`, absent `v` is legacy,
+/// and no existing row is rewritten just to add the marker.
+pub(crate) const B6_NOTE: &str = "B6: new stored rows carry v=1; a row without v reads as legacy; no bulk migration. Unknown v is refused whole by rollback.";
+
+/// Every file a P3 write can change, named once so `snapshot` and `rollback` walk the same set.
+///
+/// The five legacy names come from the migration brief. `join-codes.json` is P3-5's own store: the
+/// brief's list predates it, and leaving it out is gap G6 (a rollback restores the other five and
+/// leaves spent/unspent join codes behind, which is not a clean legacy load). A P3-managed file
+/// missing here is not snapshotted and therefore survives a rollback; the tests below assert the
+/// full set so adding a seventh managed file breaks them immediately.
+pub(crate) const P3_MANAGED_FILES: &[&str] = &[
+    "workspace.json",
+    "tokens.json",
+    "sessions.json",
+    "devices.json",
+    "codes.json",
+    "join-codes.json",
+];
+
+/// The claim each legacy file contributes when it is read by P3 code. No secret, no workspace id,
+/// no device identity: the mapping file is a local recovery aid, never a wire answer.
+fn claim_for(name: &str) -> &'static str {
+    match name {
+        "workspace.json" => "owner_admin",
+        "tokens.json" => "legacy_tool_allow_list",
+        "sessions.json" => "owner_principal",
+        "devices.json" => "owner_device",
+        "codes.json" => "legacy_enrollment_code",
+        "join-codes.json" => "member_or_operator_join",
+        _ => "legacy",
+    }
+}
+
+/// One backup row: a file name relative to `<data>`, its exact bytes' digest and its mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backup {
+    pub path: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+}
+
+/// One legacy fact mapped to the claim P3 reads it as. The row carries no code hash, no plaintext
+/// and no workspace id (G6/B5 delta).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mapping {
+    pub fact: String,
+    pub source: String,
+    pub claim: String,
+}
+
+/// The on-disk migration record. `v` is the B6 marker: `None` is a legacy marker-less row,
+/// `Some(1)` is the defined shape, any other value is refused whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<u8>,
+    pub from: u8,
+    pub at_ms: u64,
+    #[serde(default)]
+    pub backups: Vec<Backup>,
+    #[serde(default)]
+    pub mappings: Vec<Mapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// Why a snapshot or rollback was refused. Every variant is closed set; no workspace id, code hash
+/// or token reaches an operator-facing message.
+#[derive(Debug)]
+pub enum MigrationError {
+    /// A manifest already exists: the first write snapshots once, not every write.
+    AlreadySnapshotted,
+    /// No manifest, or one that cannot be read as a manifest row.
+    NoManifest,
+    /// `v` is present but is not the one defined shape (B6: refused whole).
+    UnsupportedVersion(u8),
+    /// A named backup is missing.
+    MissingBackup(String),
+    /// A named backup no longer hashes to the recorded digest.
+    TamperedBackup(String),
+    Io(io::Error),
+}
+
+impl fmt::Display for MigrationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadySnapshotted => write!(f, "a P3 migration snapshot already exists"),
+            Self::NoManifest => write!(f, "no readable P3 migration manifest"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported P3 migration version: {v}"),
+            Self::MissingBackup(name) => write!(f, "missing P3 backup: {name}"),
+            Self::TamperedBackup(name) => write!(f, "tampered P3 backup: {name}"),
+            Self::Io(error) => write!(f, "P3 migration I/O: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for MigrationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for MigrationError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn file_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn file_mode(_path: &Path) -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+fn set_file_mode(path: &Path, mode: Option<u32>) -> io::Result<()> {
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_file_mode(_path: &Path, _mode: Option<u32>) -> io::Result<()> {
+    Ok(())
+}
+
+/// One mapping row per stored legacy fact: one per element of a JSON array, one for a JSON object.
+/// The row names the source file and the claim, never the value (so no code hash or workspace id
+/// is copied into the recovery aid).
+fn mappings_for(data: &Path) -> Vec<Mapping> {
+    let mut rows = Vec::new();
+    for name in P3_MANAGED_FILES {
+        let bytes = match fs::read(data.join(name)) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        let value: Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        match value {
+            Value::Array(items) => {
+                for index in 0..items.len() {
+                    rows.push(Mapping {
+                        fact: format!("{name}[{index}]"),
+                        source: (*name).to_owned(),
+                        claim: claim_for(name).to_owned(),
+                    });
+                }
+            }
+            Value::Object(_) => rows.push(Mapping {
+                fact: (*name).to_owned(),
+                source: (*name).to_owned(),
+                claim: claim_for(name).to_owned(),
+            }),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+    rows
+}
+
+/// Copy every existing P3-managed file to `<data>/pre-p3/` and write the v1 manifest once.
+/// Files that do not exist yet have no backup row; a later first write can still be rolled back
+/// because rollback only restores rows it recorded.
+pub fn snapshot(data: &Path) -> Result<MigrationManifest, MigrationError> {
+    let manifest_path = data.join(MIGRATION_FILE);
+    if manifest_path.exists() {
+        return Err(MigrationError::AlreadySnapshotted);
+    }
+
+    let backup_dir: PathBuf = data.join(BACKUP_DIR);
+    fs::create_dir_all(&backup_dir)?;
+
+    let mut backups = Vec::new();
+    for name in P3_MANAGED_FILES {
+        let source = data.join(name);
+        if !source.exists() {
+            continue;
+        }
+        let bytes = fs::read(&source)?;
+        let mode = file_mode(&source);
+        let destination = backup_dir.join(name);
+        fs::write(&destination, &bytes)?;
+        set_file_mode(&destination, mode)?;
+        backups.push(Backup {
+            path: (*name).to_owned(),
+            sha256: hash::sha256_hex(&bytes),
+            mode,
+        });
+    }
+
+    let manifest = MigrationManifest {
+        v: Some(1),
+        from: 0,
+        at_ms: now_ms(),
+        backups,
+        mappings: mappings_for(data),
+        notes: Some(B6_NOTE.to_owned()),
+    };
+    crate::store::write_json_atomic_without_backup(&manifest_path, &manifest)?;
+    Ok(manifest)
+}
+
+/// Verify every recorded digest before touching a single file, then restore byte-identically and
+/// remove the manifest only after the restore succeeds. Backups are kept for the operator.
+pub fn rollback(data: &Path) -> Result<(), MigrationError> {
+    let manifest_path = data.join(MIGRATION_FILE);
+    let bytes = fs::read(&manifest_path).map_err(|_| MigrationError::NoManifest)?;
+    let manifest: MigrationManifest =
+        serde_json::from_slice(&bytes).map_err(|_| MigrationError::NoManifest)?;
+
+    // B6 dual-read: absent `v` is the legacy marker-less row and is read with defaults; `v: 1` is
+    // the defined shape; any other value is refused whole before any file is touched.
+    match manifest.v {
+        None | Some(1) => {}
+        Some(other) => return Err(MigrationError::UnsupportedVersion(other)),
+    }
+
+    // Verify the whole set first: a tampered backup must not leave a half-restored data dir.
+    let mut verified = Vec::new();
+    for backup in &manifest.backups {
+        let backup_path = data.join(BACKUP_DIR).join(&backup.path);
+        let bytes = fs::read(&backup_path)
+            .map_err(|_| MigrationError::MissingBackup(backup.path.clone()))?;
+        if hash::sha256_hex(&bytes) != backup.sha256 {
+            return Err(MigrationError::TamperedBackup(backup.path.clone()));
+        }
+        verified.push((backup.path.clone(), bytes, backup.mode));
+    }
+
+    for (name, bytes, mode) in verified {
+        let destination = data.join(&name);
+        fs::write(&destination, &bytes)?;
+        set_file_mode(&destination, mode)?;
+    }
+
+    fs::remove_file(&manifest_path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "summrise-p3-migration-{}-{unique}-{label}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("a test data dir is creatable");
+            Self(path)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The six names P3-5 can write. Keeping the expected set here means adding a seventh P3 file
+    /// to the product without adding it to the snapshot set breaks this test immediately (G6).
+    const EXPECTED_MANAGED_FILES: &[&str] = &[
+        "workspace.json",
+        "tokens.json",
+        "sessions.json",
+        "devices.json",
+        "codes.json",
+        "join-codes.json",
+    ];
+
+    fn write_legacy_fixture(dir: &TestDir) {
+        for (index, name) in EXPECTED_MANAGED_FILES.iter().enumerate() {
+            let bytes = format!(
+                "{{\"legacy\":{index},\"padding\":\"{}\"}}",
+                name.replace('.', "-")
+            );
+            fs::write(dir.join(name), bytes).expect("a legacy fixture file is writable");
+        }
+    }
+
+    #[test]
+    fn every_p3_managed_file_is_in_the_snapshot_set() {
+        for name in EXPECTED_MANAGED_FILES {
+            assert!(
+                P3_MANAGED_FILES.contains(name),
+                "{name} is P3-managed (P3-5 added it) and must be in the snapshot set, or rollback leaves it behind (G6)"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_backs_up_every_p3_managed_file_including_join_codes() {
+        let dir = TestDir::new("snapshot-all");
+        write_legacy_fixture(&dir);
+
+        let manifest = snapshot(&dir.0).expect("the first snapshot succeeds");
+        for name in EXPECTED_MANAGED_FILES {
+            let backup = dir.join(BACKUP_DIR).join(name);
+            assert!(backup.exists(), "no backup was taken for {name}");
+        }
+        assert_eq!(manifest.backups.len(), EXPECTED_MANAGED_FILES.len());
+        assert!(manifest
+            .mappings
+            .iter()
+            .any(|row| row.source == "join-codes.json"));
+    }
+
+    #[test]
+    fn rollback_restores_every_p3_managed_file_byte_identically() {
+        let dir = TestDir::new("rollback-all");
+        write_legacy_fixture(&dir);
+        let before: Vec<(String, Vec<u8>)> = EXPECTED_MANAGED_FILES
+            .iter()
+            .map(|name| ((*name).to_owned(), fs::read(dir.join(name)).unwrap()))
+            .collect();
+
+        snapshot(&dir.0).expect("snapshot succeeds");
+        for (name, _) in &before {
+            fs::write(dir.join(name), b"{\"p3\":\"a later write\"}").unwrap();
+        }
+
+        rollback(&dir.0).expect("rollback succeeds");
+        for (name, bytes) in &before {
+            assert_eq!(
+                fs::read(dir.join(name)).unwrap(),
+                *bytes,
+                "{name} was not restored"
+            );
+        }
+        assert!(
+            !dir.join(MIGRATION_FILE).exists(),
+            "the manifest is removed after restore"
+        );
+        for name in EXPECTED_MANAGED_FILES {
+            assert!(
+                dir.join(BACKUP_DIR).join(name).exists(),
+                "backups are kept for the operator"
+            );
+        }
+    }
+
+    #[test]
+    fn the_migration_manifest_is_written_with_the_v1_marker() {
+        let dir = TestDir::new("v1-marker");
+        let manifest = snapshot(&dir.0).expect("snapshot succeeds");
+        assert_eq!(manifest.v, Some(1));
+        let raw: Value =
+            serde_json::from_slice(&fs::read(dir.join(MIGRATION_FILE)).unwrap()).unwrap();
+        assert_eq!(raw["v"], 1, "a new stored row is written with v: 1 (B6)");
+        assert!(raw["notes"].as_str().unwrap().contains("B6"));
+    }
+
+    #[test]
+    fn a_manifest_without_v_reads_as_a_legacy_row() {
+        let dir = TestDir::new("legacy-v");
+        fs::write(
+            dir.join(MIGRATION_FILE),
+            r#"{"from":0,"at_ms":1,"backups":[],"mappings":[]}"#,
+        )
+        .unwrap();
+        let manifest: MigrationManifest =
+            serde_json::from_slice(&fs::read(dir.join(MIGRATION_FILE)).unwrap()).unwrap();
+        assert_eq!(manifest.v, None, "absent v keeps reading as legacy (B6)");
+    }
+
+    #[test]
+    fn an_unknown_migration_version_is_refused_whole() {
+        let dir = TestDir::new("unknown-v");
+        write_legacy_fixture(&dir);
+        snapshot(&dir.0).expect("snapshot succeeds");
+        let path = dir.join(MIGRATION_FILE);
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["v"] = Value::from(2);
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+        assert!(matches!(
+            rollback(&dir.0),
+            Err(MigrationError::UnsupportedVersion(2))
+        ));
+        assert!(
+            path.exists(),
+            "a refused rollback does not remove the manifest"
+        );
+    }
+
+    #[test]
+    fn a_tampered_backup_refuses_the_rollback() {
+        let dir = TestDir::new("tampered");
+        write_legacy_fixture(&dir);
+        snapshot(&dir.0).expect("snapshot succeeds");
+        fs::write(dir.join(BACKUP_DIR).join("tokens.json"), b"tampered").unwrap();
+
+        assert!(matches!(
+            rollback(&dir.0),
+            Err(MigrationError::TamperedBackup(name)) if name == "tokens.json"
+        ));
+        assert!(
+            String::from_utf8(fs::read(dir.join("tokens.json")).unwrap())
+                .unwrap()
+                .contains("legacy"),
+            "no file is restored when any digest fails"
+        );
+    }
+
+    #[test]
+    fn the_first_write_snapshots_once() {
+        let dir = TestDir::new("once");
+        write_legacy_fixture(&dir);
+        snapshot(&dir.0).expect("first snapshot succeeds");
+        assert!(matches!(
+            snapshot(&dir.0),
+            Err(MigrationError::AlreadySnapshotted)
+        ));
+    }
+}

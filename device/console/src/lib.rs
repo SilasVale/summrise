@@ -35,6 +35,7 @@ mod http;
 mod joins;
 mod jsonl;
 mod mcp;
+mod migration;
 mod running;
 mod setup;
 mod store;
@@ -51,6 +52,7 @@ pub use grants::{
     canonical_message, Grant, GrantEnvelope, MAX_GRANT_LIFETIME_S, MIN_GRANT_LIFETIME_S,
 };
 pub use http::Console;
+pub use migration::{rollback, snapshot, MigrationError};
 pub use setup::{
     new_login_code, run as setup, write_login_code, Setup, GRANT_SEED_FILE, OPERATOR_TOKEN_FILE,
 };

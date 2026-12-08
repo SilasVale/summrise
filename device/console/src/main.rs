@@ -20,6 +20,44 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // `--p3-migrate snapshot|rollback --data <dir>` is the operator's recoverability switch: take
+    // the byte-identical copies before the first P3 write, or restore a clean legacy load. It is a
+    // separate invocation, like `--setup`, so a running console never snapshots mid-write.
+    let mut migrate = std::env::args_os().skip(1);
+    if let Some(first) = migrate.next() {
+        if first == "--p3-migrate" {
+            let command = migrate
+                .next()
+                .ok_or("--p3-migrate needs snapshot|rollback")?;
+            let mut data = None;
+            while let Some(flag) = migrate.next() {
+                if flag == "--data" {
+                    data = migrate.next();
+                }
+            }
+            let data = data.ok_or("--p3-migrate needs --data <dir>")?;
+            let data = std::path::PathBuf::from(data);
+            match command.to_string_lossy().as_ref() {
+                "snapshot" => {
+                    let manifest = summrise_console::snapshot(&data)?;
+                    eprintln!(
+                        "summrise-console: snapshotted {} P3 files to {}",
+                        manifest.backups.len(),
+                        data.join("pre-p3").display()
+                    );
+                }
+                "rollback" => {
+                    summrise_console::rollback(&data)?;
+                    eprintln!("summrise-console: restored the legacy files; backups kept");
+                }
+                other => {
+                    return Err(format!("--p3-migrate needs snapshot|rollback, got {other}").into());
+                }
+            }
+            return Ok(());
+        }
+    }
+
     // `--setup <data-dir>` is the first run of a deployment: it writes the two secrets the flags
     // name, once, and never replaces one that exists.
     let mut arguments = std::env::args_os().skip(1);
