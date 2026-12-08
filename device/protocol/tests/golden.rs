@@ -4,7 +4,7 @@
 //! default, or made `null`, one of these fails before either side ships a wire the other cannot read.
 
 use serde_json::Value;
-use summrise_protocol::{Answer, Body, Frame};
+use summrise_protocol::{Answer, Body, Frame, ServiceRef, ServiceUri};
 
 fn fixture(name: &str) -> Value {
     let text =
@@ -88,6 +88,39 @@ fn the_constructors_build_the_documented_shapes() {
         serde_json::to_value(follow).expect("serializes"),
         fixture("follow.json")
     );
+}
+
+#[test]
+fn every_service_uri_fixture_round_trips() {
+    let value = fixture("service_uri.json");
+    let uris = value["service_uri"]
+        .as_array()
+        .expect("the fixture carries the accepted URIs");
+    for text in uris {
+        let text = text.as_str().expect("a URI is a JSON string");
+        let uri: ServiceUri =
+            serde_json::from_value(Value::String(text.to_owned())).expect("the URI parses");
+        assert_eq!(uri.as_str(), text, "{text} is already canonical");
+        assert_eq!(
+            serde_json::to_value(&uri).expect("the value serializes"),
+            Value::String(text.to_owned()),
+            "{text} round-trips as the bare string"
+        );
+    }
+
+    let refs = value["service_ref"]
+        .as_array()
+        .expect("the fixture carries the accepted refs");
+    for expected in refs {
+        let reference: ServiceRef =
+            serde_json::from_value(expected.clone()).expect("the ref parses");
+        assert!(reference.understood(), "{expected} is a v1 shape");
+        assert_eq!(
+            serde_json::to_value(&reference).expect("the value serializes"),
+            *expected,
+            "{expected} round-trips"
+        );
+    }
 }
 
 #[test]

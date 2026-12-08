@@ -16,8 +16,9 @@ pub use summrise_core::grant::GrantEnvelope;
 pub mod service;
 
 pub use service::{
-    ServiceName, ServiceNameError, ServiceRegistration, MAX_SERVICES_PER_REGISTRATION,
-    MAX_SERVICE_NAME_LEN, SERVICE_REGISTRATION_VERSION,
+    ServiceName, ServiceNameError, ServiceRef, ServiceRegistration, ServiceUri, ServiceUriError,
+    UriScheme, MAX_SERVICES_PER_REGISTRATION, MAX_SERVICE_NAME_LEN, SERVICE_REF_VERSION,
+    SERVICE_REGISTRATION_VERSION,
 };
 
 /// The frame a remote transport carries from a console to a device.

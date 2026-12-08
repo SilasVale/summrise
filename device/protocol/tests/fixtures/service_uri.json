@@ -1,0 +1,11 @@
+{
+  "service_uri": [
+    "mcp://terminal",
+    "mcp://gpu-0.node-1",
+    "panel://0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  ],
+  "service_ref": [
+    { "v": 1, "scheme": "mcp", "name": "terminal" },
+    { "v": 1, "scheme": "panel", "name": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+  ]
+}
