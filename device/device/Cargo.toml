@@ -65,7 +65,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 # The managed browser pack arrives as the pinned CfT zip; only deflate decoding is needed.
-zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# 9.x is the first line with fixes for all eight zip advisories (the last needs >=9.0.5);
+# 8.6.0 carries RUSTSEC-2026-0369 (9.1 critical) in the shipped device binary.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # One WebSocket client, two uses: the browser capability's loopback CDP endpoint and the device's
 # outbound console channel. The console is a public origin (`wss://`), so the rustls stack is
 # required; it is the same rustls line `reqwest` already brings, and webpki roots are the trust

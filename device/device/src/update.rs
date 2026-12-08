@@ -1317,13 +1317,21 @@ fn extract_pack(staging: &Path, pin: &BrowserPackPin, zip: &[u8]) -> Result<(), 
         .map_err(|error| BrowserPackError::Archive(error.to_string()))?;
     fs::create_dir_all(staging)?;
 
-    let strip = archive
+    // zip 9 returns fallible names: a malformed entry name is an archive error, not a name.
+    let names: Vec<String> = archive
         .file_names()
+        .map(|name| {
+            name.map(|name| name.into_owned())
+                .map_err(|error| BrowserPackError::Archive(error.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    let strip = names
+        .iter()
         .filter_map(|name| name.split('/').next())
         .find(|first| {
             !first.is_empty()
-                && archive
-                    .file_names()
+                && names
+                    .iter()
                     .all(|name| name.starts_with(&format!("{first}/")))
         })
         .map(str::to_owned);
@@ -1332,7 +1340,10 @@ fn extract_pack(staging: &Path, pin: &BrowserPackPin, zip: &[u8]) -> Result<(), 
         let mut entry = archive
             .by_index(index)
             .map_err(|error| BrowserPackError::Archive(error.to_string()))?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(|error| BrowserPackError::Archive(error.to_string()))?
+            .replace('\\', "/");
         let relative = match &strip {
             Some(prefix) => name.strip_prefix(&format!("{prefix}/")).unwrap_or(&name),
             None => name.as_str(),
