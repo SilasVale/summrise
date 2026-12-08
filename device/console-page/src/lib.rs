@@ -754,9 +754,9 @@ mod tests {
     /// unclaimed and the ops page refuses to mount.
     #[test]
     fn stamping_fills_the_meta_and_leaves_the_pages_own_guard_literals() {
-        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "2.0.48", "local");
+        let stamped = stamp_page(DOCUMENT_WITH_GUARDS, "2.0.49", "local");
         assert!(
-            stamped.contains("<meta name=\"console-version\" content=\"2.0.48\" />"),
+            stamped.contains("<meta name=\"console-version\" content=\"2.0.49\" />"),
             "{stamped}"
         );
         assert!(
@@ -776,9 +776,9 @@ mod tests {
     /// The same proof against the committed page the console actually serves, not a fixture.
     #[test]
     fn the_embedded_page_stamps_its_meta_and_keeps_its_guards() {
-        let stamped = stamp_page(REACT_PAGE, "2.0.48", "local");
+        let stamped = stamp_page(REACT_PAGE, "2.0.49", "local");
         assert!(
-            stamped.contains("<meta name=\"console-version\" content=\"2.0.48\" />"),
+            stamped.contains("<meta name=\"console-version\" content=\"2.0.49\" />"),
             "the version meta is stamped"
         );
         assert!(
@@ -824,9 +824,9 @@ mod tests {
             "<meta content='__CONSOLE_VERSION__' name = 'console-version' />",
             "<meta name='ops-stream' content = '__OPS_STREAM__'>",
         );
-        let stamped = stamp_page(page, "2.0.48", "local");
+        let stamped = stamp_page(page, "2.0.49", "local");
         assert!(
-            stamped.contains("<meta content='2.0.48' name = 'console-version' />"),
+            stamped.contains("<meta content='2.0.49' name = 'console-version' />"),
             "the single-quoted version meta is stamped: {stamped}"
         );
         assert!(

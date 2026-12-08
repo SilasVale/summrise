@@ -15,7 +15,7 @@ before copying a command. The finalizer's source is short enough to read: the au
 ## Notation
 
 ```bash
-VERSION=2.0.48; CHANNEL=canary; TAG=v$VERSION
+VERSION=2.0.49; CHANNEL=canary; TAG=v$VERSION
 REPO=SilasVale/summrise
 WT=/home/zss/summrise-product/.superpowers/worktrees/release-2048   # release worktree at $MAIN
 E=/home/zss/summrise-product/.superpowers/sdd/round36-release        # local evidence root (never published)
