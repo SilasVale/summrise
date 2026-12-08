@@ -2711,6 +2711,7 @@ async fn device_tool(
         scopes: vec!["*".to_owned()],
         allow_destructive: true,
         expires_at_ms: None,
+        claims: None,
     };
     let request = json!({
         "jsonrpc": "2.0",
@@ -4502,6 +4503,7 @@ fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
         scopes: vec!["*".to_owned()],
         allow_destructive: true,
         expires_at_ms: None,
+        claims: None,
     }
 }
 
@@ -5659,6 +5661,7 @@ fn token_scope(app: &AppState, record: &Token, device_id: &str) -> MintedScope {
             scopes: record.tools.clone(),
             allow_destructive: record.allow_destructive,
             expires_at_ms: record.expires_at_ms,
+            claims: None,
         },
         token_id: record.id.clone(),
     }

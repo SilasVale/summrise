@@ -1,0 +1,1 @@
+{"token_id":"tok-1","device_id":"ab12cd34","scopes":["terminal.read","files.read"],"allow_destructive":false,"expires_at_ms":1700000000000,"v":1,"workspace":"00112233445566778899aabbccddeeff","role":"operator","grant_epoch":3,"services":["terminal","files"]}
