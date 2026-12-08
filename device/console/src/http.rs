@@ -52,6 +52,7 @@ use crate::workspace::{
 };
 use summrise_console_page::{Page, PageSource};
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
+use summrise_protocol::{ServiceRef, ServiceUri, ServiceUriError, UriScheme};
 
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
@@ -6286,15 +6287,48 @@ fn resolve_aggregate_device(
             if exists {
                 DeviceResolution::OutOfScope
             } else {
-                match offering {
-                    [] => DeviceResolution::Unknown,
-                    [only] => DeviceResolution::Resolved(only.id.clone()),
-                    several => DeviceResolution::AmbiguousService(several.to_vec()),
-                }
+                resolve_service_uri(offering)
             }
         }
         _ => DeviceResolution::Ambiguous,
     }
+}
+
+/// The URI a `device` argument spells, or `None` when it is the legacy bare value.
+///
+/// `://` is the reserved marker (ADR D9): a value carrying it is a URI attempt, so a parse failure
+/// is refused as a URI and never re-read as a device id or name. Everything without the marker is
+/// the reviewed legacy path, unchanged.
+fn aggregate_service_uri(requested: &str) -> Result<Option<ServiceUri>, ServiceUriError> {
+    match ServiceUri::parse(requested) {
+        Ok(uri) => Ok(Some(uri)),
+        Err(ServiceUriError::NotAUri) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Decide a service URI's target: a URI names a service, never a device id or name.
+///
+/// `offering` is already the workspace-scoped holders narrowed by the token's allow-list, so this
+/// is the same three answers the legacy service fallback gives - and no id/name fallback, which is
+/// what makes the URI unambiguous about the namespace it addresses.
+fn resolve_service_uri(offering: &[DeviceRef]) -> DeviceResolution {
+    match offering {
+        [] => DeviceResolution::Unknown,
+        [only] => DeviceResolution::Resolved(only.id.clone()),
+        several => DeviceResolution::AmbiguousService(several.to_vec()),
+    }
+}
+
+/// Add the versioned `service` member to a refusal's data when the argument was a URI.
+///
+/// The member is additive beside `device`, which an old reader still reads unchanged (ADR §6); a
+/// bare argument's data is returned exactly as it was.
+fn with_service_ref(mut data: Value, uri: Option<&ServiceUri>) -> Value {
+    if let Some(uri) = uri {
+        data["service"] = json!(ServiceRef::new(uri.scheme(), uri.authority().clone()));
+    }
+    data
 }
 
 /// The sentence and data an unresolved device argument is refused with.
@@ -6619,25 +6653,99 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                     return jsonrpc_error(StatusCode::BAD_REQUEST, id, -32602, &message, None);
                 }
             };
+            // `://` is the reserved marker: a value carrying it is a URI attempt, refused as one
+            // rather than looked up as a device. A bare value never enters this branch.
+            let service_uri = match aggregate_service_uri(&requested) {
+                Ok(uri) => uri,
+                Err(error) => {
+                    app.record_facts(AuditFacts {
+                        kind: "denied",
+                        device_id: Some(requested.as_str()),
+                        status: StatusCode::BAD_REQUEST,
+                        detail: Some("service_uri"),
+                        tool: None,
+                        token_id: Some(&record.id),
+                        caller: Some(Caller::Client),
+                        trace: None,
+                        txn: None,
+                        machine_seq: None,
+                    })
+                    .await;
+                    return jsonrpc_error(
+                        StatusCode::BAD_REQUEST,
+                        id,
+                        -32602,
+                        &format!("invalid service URI {requested}: {error}"),
+                        Some(json!({ "device": requested })),
+                    );
+                }
+            };
+            if let Some(uri) = &service_uri {
+                // The wrong door is refused before any lookup, so a panel URI is not an oracle
+                // for the device set this token's MCP door never serves (ADR S7).
+                if uri.scheme() != UriScheme::Mcp {
+                    app.record_facts(AuditFacts {
+                        kind: "denied",
+                        device_id: Some(requested.as_str()),
+                        status: StatusCode::BAD_REQUEST,
+                        detail: Some("wrong_door"),
+                        tool: None,
+                        token_id: Some(&record.id),
+                        caller: Some(Caller::Client),
+                        trace: None,
+                        txn: None,
+                        machine_seq: None,
+                    })
+                    .await;
+                    return jsonrpc_error(
+                        StatusCode::BAD_REQUEST,
+                        id,
+                        -32602,
+                        "panel:// addresses the device panel; pass mcp:// or a device id/name",
+                        Some(with_service_ref(json!({ "device": requested }), Some(uri))),
+                    );
+                }
+            }
             let fleet = fleet_devices(&app);
-            // A `device` value that names no machine may still name a service. Routing is
-            // workspace-scoped and then narrowed to this token's devices: the directory knows
-            // only the caller's workspace, and the token's list is the one authorization rule.
-            let offering: Vec<DeviceRef> = match summrise_protocol::ServiceName::parse(&requested) {
-                Ok(name) => {
+            let resolution = match &service_uri {
+                None => {
+                    // A `device` value that names no machine may still name a service. Routing is
+                    // workspace-scoped and then narrowed to this token's devices: the directory
+                    // knows only the caller's workspace, and the token's list is the one
+                    // authorization rule.
+                    let offering: Vec<DeviceRef> =
+                        match summrise_protocol::ServiceName::parse(&requested) {
+                            Ok(name) => {
+                                let holders = app
+                                    .channels
+                                    .route_service(&app.principal().workspace, &name);
+                                devices
+                                    .iter()
+                                    .filter(|device| holders.contains(&device.id))
+                                    .cloned()
+                                    .collect()
+                            }
+                            Err(_) => Vec::new(),
+                        };
+                    resolve_aggregate_device(&allowed, &devices, &fleet, &requested, &offering)
+                }
+                Some(uri) => {
+                    // A URI addresses the service namespace only: the id/name paths are not
+                    // consulted for it. The holders come from the caller's workspace and are
+                    // narrowed by the same token allow-list as the bare path, so a URI adds no
+                    // reach; the workspace policy on the resolved device is checked below,
+                    // unchanged.
                     let holders = app
                         .channels
-                        .route_service(&app.principal().workspace, &name);
-                    devices
+                        .route_service(&app.principal().workspace, uri.authority());
+                    let offering: Vec<DeviceRef> = devices
                         .iter()
                         .filter(|device| holders.contains(&device.id))
                         .cloned()
-                        .collect()
+                        .collect();
+                    resolve_service_uri(&offering)
                 }
-                Err(_) => Vec::new(),
             };
-            let resolution =
-                resolve_aggregate_device(&allowed, &devices, &fleet, &requested, &offering);
             match &resolution {
                 DeviceResolution::Resolved(device_id) => {
                     if let Err(error) = ensure_registered(&app, device_id) {
@@ -6737,7 +6845,10 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                             "unknown device: {requested} is not in this console's fleet; check \
                              the id on the Machines page"
                         ),
-                        Some(json!({ "device": requested })),
+                        Some(with_service_ref(
+                            json!({ "device": requested }),
+                            service_uri.as_ref(),
+                        )),
                     )
                 }
                 DeviceResolution::OutOfScope
@@ -6761,7 +6872,13 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                     })
                     .await;
                     let (message, data) = device_resolution_refusal(&requested, &resolution);
-                    jsonrpc_error(StatusCode::FORBIDDEN, id, -32001, &message, Some(data))
+                    jsonrpc_error(
+                        StatusCode::FORBIDDEN,
+                        id,
+                        -32001,
+                        &message,
+                        Some(with_service_ref(data, service_uri.as_ref())),
+                    )
                 }
             }
         }
@@ -9598,6 +9715,73 @@ mod tests {
         assert!(
             !listed.contains("d10") && listed.contains("and 2 more"),
             "the list is capped and the rest counted: {listed}"
+        );
+    }
+
+    #[test]
+    fn a_device_argument_without_the_marker_stays_the_legacy_path() {
+        assert_eq!(aggregate_service_uri("files"), Ok(None));
+        assert_eq!(aggregate_service_uri("ALPHA"), Ok(None));
+        assert_eq!(aggregate_service_uri(&"ab".repeat(32)), Ok(None));
+    }
+
+    #[test]
+    fn a_device_argument_with_the_marker_is_a_uri_or_a_refusal() {
+        let mcp = aggregate_service_uri("mcp://files")
+            .expect("parses")
+            .expect("a URI");
+        assert_eq!(mcp.scheme(), UriScheme::Mcp);
+        assert_eq!(mcp.authority().as_str(), "files");
+        let panel = aggregate_service_uri("panel://deadbeef")
+            .expect("parses")
+            .expect("a URI");
+        assert_eq!(panel.scheme(), UriScheme::Panel);
+
+        assert_eq!(
+            aggregate_service_uri("http://files"),
+            Err(ServiceUriError::UnknownScheme {
+                scheme: "http".to_owned()
+            })
+        );
+        assert_eq!(
+            aggregate_service_uri("mcp://"),
+            Err(ServiceUriError::MissingAuthority)
+        );
+        assert_eq!(
+            aggregate_service_uri("mcp://files/read"),
+            Err(ServiceUriError::ReservedPart { part: '/' })
+        );
+    }
+
+    #[test]
+    fn a_service_uri_resolves_only_the_holders() {
+        assert_eq!(resolve_service_uri(&[]), DeviceResolution::Unknown);
+        let one = vec![device("a", None)];
+        assert_eq!(
+            resolve_service_uri(&one),
+            DeviceResolution::Resolved("a".to_owned())
+        );
+        let two = vec![device("a", None), device("b", None)];
+        assert_eq!(
+            resolve_service_uri(&two),
+            DeviceResolution::AmbiguousService(two.clone())
+        );
+    }
+
+    #[test]
+    fn a_uri_refusal_carries_the_versioned_service_ref() {
+        let uri = ServiceUri::parse("mcp://files").expect("parses");
+        assert_eq!(
+            with_service_ref(json!({ "device": "mcp://files" }), Some(&uri)),
+            json!({
+                "device": "mcp://files",
+                "service": { "v": 1, "scheme": "mcp", "name": "files" }
+            })
+        );
+        // A bare argument's data is unchanged: no member is invented for it.
+        assert_eq!(
+            with_service_ref(json!({ "device": "files" }), None),
+            json!({ "device": "files" })
         );
     }
 
