@@ -10,8 +10,8 @@
 //! door, and the device never registers it. The one registered member stays
 //! [`ServiceRegistration`] v1, built here so the node module is its single source.
 
-// The view has no runtime reader yet: P2-1 installs it and P2-2's identity check is its first
-// consumer. It is exercised by this module's tests, so it is not dead - only not yet wired.
+// P2-2's console identity check is the view's first runtime reader; the rest of the view is
+// exercised by this module's tests, so it is not dead - only not yet wired.
 #![allow(dead_code)]
 
 use std::fmt;
@@ -65,6 +65,15 @@ impl NodeId {
     /// The id as a string slice.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether the console channel's registered id names this node.
+    ///
+    /// Both sides are [`NodeId`] before they are compared, so the answer is about keys, never
+    /// spellings: the console canonicalises its id to lowercase hex, and a second spelling of one
+    /// key is not a second node. An id that is not a canonical node id names no node at all.
+    pub(crate) fn names_channel(&self, channel_id: &str) -> bool {
+        NodeId::parse(channel_id).is_ok_and(|channel| &channel == self)
     }
 }
 
