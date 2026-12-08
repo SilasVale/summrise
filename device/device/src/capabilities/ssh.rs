@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 
 use russh::client::Msg;
 use russh::client::{self, Handle};
-use russh::keys::ssh_key::PublicKey;
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use serde::Deserialize;
 
@@ -359,8 +358,23 @@ pub struct ClientHandler {
 impl client::Handler for ClientHandler {
     type Error = SshError;
 
-    async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
-        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        // A certificate is not a pinned key: the store records a bare key fingerprint, and
+        // reading a certificate as its inner key would pin something weaker than the identity the
+        // CA vouched for. Certificate host keys are not a supported feature, so the connection is
+        // refused rather than trusted on an interpretation the pin does not imply.
+        if key.certificate().is_some() {
+            return Err(SshError::Connect {
+                host: self.host.clone(),
+                reason: "the server presented a certificate host key, which this client does not \
+                         accept"
+                    .to_owned(),
+            });
+        }
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         self.observed.set(&fingerprint);
         self.known_hosts.verify(
             &self.host,
@@ -719,13 +733,47 @@ pub(crate) mod test_support {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use russh::keys::ssh_key::{rand_core::OsRng, HashAlg};
+    use russh::keys::ssh_key::HashAlg;
     use russh::keys::{Algorithm, PrivateKey};
-    use russh::server::{Auth as ServerAuth, Msg, Server, Session as ServerSession};
+    use russh::server::{
+        Auth as ServerAuth, ChannelOpenHandle, Msg, Server, Session as ServerSession,
+        VerifiedPublicKey,
+    };
     use russh::{Channel, ChannelId};
 
+    /// The fixture's RNG.
+    ///
+    /// `ssh-key 0.7.0-rc.12` draws from `rand_core 0.10`, whose `OsRng` this crate does not pin,
+    /// while the device itself pins `rand_core 0.6` for its token material. This adapter fills
+    /// the 0.10 trait from the 0.6 OS generator, so the fixture keeps using OS randomness rather
+    /// than a fixed key.
+    struct FixtureRng(rand_core::OsRng);
+
+    impl russh::keys::ssh_key::rand_core::TryRng for FixtureRng {
+        type Error = std::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            use rand_core::RngCore as _;
+            Ok(self.0.next_u32())
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            use rand_core::RngCore as _;
+            Ok(self.0.next_u64())
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            use rand_core::RngCore as _;
+            self.0.fill_bytes(dst);
+            Ok(())
+        }
+    }
+
+    impl russh::keys::ssh_key::rand_core::TryCryptoRng for FixtureRng {}
+
     pub(crate) fn host_key() -> PrivateKey {
-        PrivateKey::random(&mut OsRng, Algorithm::Ed25519).expect("a host key is generated")
+        PrivateKey::random(&mut FixtureRng(rand_core::OsRng), Algorithm::Ed25519)
+            .expect("a host key is generated")
     }
 
     pub(crate) fn fingerprint_of(key: &PrivateKey) -> String {
@@ -761,7 +809,7 @@ pub(crate) mod test_support {
         async fn auth_publickey(
             &mut self,
             _user: &str,
-            _public_key: &russh::keys::ssh_key::PublicKey,
+            _public_key: VerifiedPublicKey<'_>,
         ) -> Result<ServerAuth, Self::Error> {
             self.auth_attempts.fetch_add(1, Ordering::SeqCst);
             if self.accept_public_keys {
@@ -774,9 +822,11 @@ pub(crate) mod test_support {
         async fn channel_open_session(
             &mut self,
             _channel: Channel<Msg>,
+            reply: ChannelOpenHandle,
             _session: &mut ServerSession,
-        ) -> Result<bool, Self::Error> {
-            Ok(true)
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
         }
 
         /// The far half of a forward: when it is enabled, this server DIALS the target for the
@@ -793,11 +843,16 @@ pub(crate) mod test_support {
             port_to_connect: u32,
             _originator_address: &str,
             _originator_port: u32,
+            reply: ChannelOpenHandle,
             _session: &mut ServerSession,
-        ) -> Result<bool, Self::Error> {
+        ) -> Result<(), Self::Error> {
             if !self.accept_forwarding {
-                return Ok(false);
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+                return Ok(());
             }
+            reply.accept().await;
             let target = format!("{host_to_connect}:{port_to_connect}");
             tokio::spawn(async move {
                 let Ok(stream) = tokio::net::TcpStream::connect(&target).await else {
@@ -845,7 +900,7 @@ pub(crate) mod test_support {
                 };
                 tokio::join!(to_client, to_far);
             });
-            Ok(true)
+            Ok(())
         }
 
         async fn pty_request(
@@ -879,7 +934,7 @@ pub(crate) mod test_support {
             session: &mut ServerSession,
         ) -> Result<(), Self::Error> {
             // A shell channel that echoes: what the client reads is what it wrote.
-            session.data(channel, russh::CryptoVec::from_slice(data))?;
+            session.data(channel, data.to_vec())?;
             Ok(())
         }
     }
@@ -930,6 +985,23 @@ pub(crate) mod test_support {
             accept_public_keys: bool,
             forwarding: bool,
         ) -> TestServer {
+            Self::start_configured(key, password, port, accept_public_keys, forwarding, None).await
+        }
+
+        /// A server that advertises a zero maximum packet size: the malformed answer a hostile
+        /// peer can put in the channel-open confirmation.
+        pub(crate) async fn start_zero_max_packet(key: PrivateKey, password: &str) -> TestServer {
+            Self::start_configured(key, password, 0, false, false, Some(0)).await
+        }
+
+        async fn start_configured(
+            key: PrivateKey,
+            password: &str,
+            port: u16,
+            accept_public_keys: bool,
+            forwarding: bool,
+            maximum_packet_size: Option<u32>,
+        ) -> TestServer {
             let fingerprint = fingerprint_of(&key);
             // `SO_REUSEADDR` is what lets the restarted-server test bind the same port again while
             // the first server's sockets are still in the kernel's bookkeeping.
@@ -950,11 +1022,15 @@ pub(crate) mod test_support {
             };
             let addr = listener.local_addr().expect("the listener has an address");
             let auth_attempts = Arc::new(AtomicUsize::new(0));
-            let config = Arc::new(russh::server::Config {
+            let mut config = russh::server::Config {
                 inactivity_timeout: Some(Duration::from_secs(30)),
                 keys: vec![key],
                 ..Default::default()
-            });
+            };
+            if let Some(maximum_packet_size) = maximum_packet_size {
+                config.maximum_packet_size = maximum_packet_size;
+            }
+            let config = Arc::new(config);
             let mut server = EchoServer {
                 password: password.to_owned(),
                 accept_public_keys,
@@ -1002,6 +1078,7 @@ pub(crate) mod test_support {
 mod tests {
     use std::time::Duration;
 
+    use russh::client::Handler as _;
     use russh::keys::ssh_key::LineEnding;
 
     use crate::test_support::TempDir;
@@ -1623,5 +1700,163 @@ mod tests {
         let loaded = load_private_key(&path).expect("a CRLF OpenSSH key loads");
         assert_eq!(loaded.algorithm(), russh::keys::Algorithm::Ed25519);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A host certificate, generated once and embedded: the `ssh-key` crate parses certificates
+    /// but has no signing API, so a fixture cannot mint one at test time. It carries a public key
+    /// and a CA signature only, never private material.
+    const CERTIFICATE_HOST_KEY: &str = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIK+GjkUwm7Z0cH2OzhBpoW9dx6CU72BNtm4iJaLjO6OJAAAAINm5OHn++/3rSWoSycjRhK7v+00VAESuy+SZ7DV+fodDAAAAAAAAAAAAAAACAAAADXN1bW1yaXNlLXRlc3QAAAANAAAACTEyNy4wLjAuMQAAAABrFkhFAAAAAGz3e8UAAAAAAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIMFktZ+nBg4mgoo4dbdmxEbCg2tAJq3Z8lm+3Wgikad0AAAAUwAAAAtzc2gtZWQyNTUxOQAAAECboJstYEIkzRP6WWHxdZ+gjhLUDOKcYNkNbWGVqklDenh2Coh/DA9oJhBYS38xANO5gmqvQAbVxp7p1Fel9i0K zss@zss";
+
+    /// A CERTIFICATE HOST KEY IS REFUSED, NOT PINNED AS ITS INNER KEY.
+    ///
+    /// Since russh 0.63 the key-exchange callback sees `PublicKeyOrCertificate`. Reading a
+    /// certificate as `public_key()` and pinning that would trust the inner key under an identity
+    /// the pin never described, so the policy is to refuse certificates until certificate host
+    /// keys are a supported feature.
+    ///
+    /// MUTATION: read `key.public_key()` unconditionally -> the certificate is accepted and pinned.
+    #[tokio::test]
+    async fn a_certificate_host_key_is_refused() {
+        let (_dir, known) = store("ssh-certificate-host-key");
+        let certificate = russh::keys::Certificate::from_openssh(CERTIFICATE_HOST_KEY)
+            .expect("the fixture certificate parses");
+        let mut handler = ClientHandler {
+            host: "127.0.0.1".to_owned(),
+            port: 22,
+            expected: None,
+            known_hosts: known,
+            observed: ObservedKey::default(),
+        };
+        let error = handler
+            .check_server_key(&PublicKeyOrCertificate::Certificate(certificate))
+            .await
+            .expect_err("a certificate host key is not a pinned key");
+        assert!(
+            matches!(error, SshError::Connect { .. }),
+            "the refusal is a typed SSH error, not {error:?}"
+        );
+        assert!(
+            error.to_string().contains("certificate host key"),
+            "the refusal names the reason: {error}"
+        );
+    }
+
+    /// A ZERO MAX-PACKET ANSWER IS A TYPED ERROR, NOT A STALL.
+    ///
+    /// The channel-open confirmation carries the peer's maximum packet size, and a peer that
+    /// answers zero must not make a write wait on a window that can never be filled. The client
+    /// must answer with a typed error, and the runtime must keep running while it does.
+    ///
+    /// MUTATION: drop the zero check in russh's `reserve_writable_chunk` (0.65 fixed it) -> the
+    /// write waits forever and the outer timeout fires.
+    #[tokio::test]
+    async fn a_zero_max_packet_server_is_a_typed_error_not_a_stall() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_dir, known) = store("ssh-zero-max-packet");
+        let server = TestServer::start_zero_max_packet(host_key(), "pw").await;
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticker = {
+            let ticks = Arc::clone(&ticks);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+
+        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+            match connect(
+                "127.0.0.1",
+                server.port(),
+                "tester",
+                &password("pw"),
+                24,
+                80,
+                Some(server.fingerprint()),
+                &known,
+            )
+            .await
+            {
+                Err(error) => Some(error),
+                Ok(session) => session
+                    .write(
+                        b"malformed server",
+                        std::time::Instant::now() + Duration::from_secs(5),
+                    )
+                    .await
+                    .err(),
+            }
+        })
+        .await
+        .expect("the client must not hang on a zero max-packet server");
+        ticker.abort();
+
+        let error = outcome.expect("a zero max-packet server must not silently accept the write");
+        assert!(
+            matches!(
+                error,
+                SshError::Channel { .. } | SshError::Backend { .. } | SshError::WriteTimeout
+            ),
+            "the refusal is a typed SSH error, not {error:?}"
+        );
+        assert!(
+            ticks.load(Ordering::SeqCst) > 0,
+            "the runtime kept running while the client was busy"
+        );
+    }
+
+    /// THE LOCKFILE THE BINARY IS BUILT FROM PINS THE PATCHED SSH STACK.
+    ///
+    /// The behavioural tests prove today's dependency behaves, but none of them notices a
+    /// lockfile regression (russh back to 0.55, the forked ssh-key crate returning). This guard
+    /// reads `device/Cargo.lock` itself and fails if the russh family moves back below the
+    /// versions that clear the known advisories (RUSTSEC-2026-0495, RUSTSEC-2026-0153).
+    #[test]
+    fn the_lockfile_pins_the_patched_russh_family() {
+        fn parse(version: &str) -> (u64, u64, u64) {
+            let mut parts = version
+                .split('.')
+                .map(|part| part.parse::<u64>().unwrap_or(0));
+            (
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+            )
+        }
+        fn version_of<'a>(lock: &'a str, package: &str) -> Option<&'a str> {
+            lock.split("[[package]]").skip(1).find_map(|block| {
+                let mut name = None;
+                let mut version = None;
+                for line in block.lines() {
+                    let line = line.trim();
+                    if let Some(value) = line.strip_prefix("name = \"") {
+                        name = value.strip_suffix('"');
+                    } else if let Some(value) = line.strip_prefix("version = \"") {
+                        version = value.strip_suffix('"');
+                    }
+                }
+                (name == Some(package)).then_some(version).flatten()
+            })
+        }
+
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"))
+            .expect("the device workspace lockfile is readable");
+        let russh = version_of(&lock, "russh").expect("russh is a locked dependency");
+        assert!(
+            parse(russh) >= (0, 65, 0),
+            "russh {russh} is below the patched 0.65.0 (RUSTSEC-2026-0495)"
+        );
+        let cryptovec =
+            version_of(&lock, "russh-cryptovec").expect("russh-cryptovec is a locked dependency");
+        assert!(
+            parse(cryptovec) >= (0, 60, 3),
+            "russh-cryptovec {cryptovec} is below the patched 0.60.3 (RUSTSEC-2026-0153)"
+        );
+        assert!(
+            version_of(&lock, "internal-russh-forked-ssh-key").is_none(),
+            "the forked ssh-key crate is back in the lockfile"
+        );
     }
 }

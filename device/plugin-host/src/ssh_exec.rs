@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use russh::client::{self, Handle, Msg};
-use russh::keys::ssh_key::PublicKey;
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg};
 use tokio::io::AsyncReadExt;
 
@@ -172,8 +171,17 @@ struct ClientHandler {
 impl client::Handler for ClientHandler {
     type Error = ExecError;
 
-    async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
-        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        // The pin is a bare key fingerprint; a certificate is an identity a CA signed, not the
+        // key the pin names. Reading it as its inner key would compare against something the
+        // operator never pinned, so certificates are refused until they are a supported feature.
+        if key.certificate().is_some() {
+            return Err(ExecError::HostKeyMismatch);
+        }
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         verify_fingerprint(&self.expected, &fingerprint)?;
         Ok(true)
     }
@@ -383,7 +391,8 @@ mod tests {
     use async_trait::async_trait;
     use russh::client::Handler;
     use russh::keys::ssh_key::PublicKey;
-    use russh::{ChannelMsg, CryptoVec};
+    use russh::keys::PublicKeyOrCertificate;
+    use russh::ChannelMsg;
 
     use super::{
         collect_output, load_private_key, quote_argv, redact_and_bound, run_with_timeout,
@@ -489,10 +498,10 @@ mod tests {
         let mut peer = FakePeer {
             messages: VecDeque::from([
                 ChannelMsg::Data {
-                    data: CryptoVec::from_slice(b"abcdef"),
+                    data: Vec::from(b"abcdef").into(),
                 },
                 ChannelMsg::ExtendedData {
-                    data: CryptoVec::from_slice(b"error"),
+                    data: Vec::from(b"error").into(),
                     ext: 1,
                 },
                 ChannelMsg::ExitStatus { exit_status: 7 },
@@ -542,10 +551,38 @@ mod tests {
             expected: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
         };
         assert!(matches!(
-            handler.check_server_key(&public).await,
+            handler
+                .check_server_key(&PublicKeyOrCertificate::from(public))
+                .await,
             Err(ExecError::HostKeyMismatch)
         ));
     }
+
+    /// A host certificate is refused, not compared as its inner key: the pin names a key, and a
+    /// certificate is a CA's statement about one. Until certificate host keys are supported, the
+    /// only safe answer is a refusal.
+    ///
+    /// MUTATION: read `key.public_key()` unconditionally -> a certificate is judged by its inner
+    /// key instead of being refused.
+    #[tokio::test]
+    async fn host_key_handler_refuses_a_certificate() {
+        let certificate = russh::keys::Certificate::from_openssh(CERTIFICATE_HOST_KEY)
+            .expect("the fixture certificate parses");
+        let mut handler = ClientHandler {
+            expected: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        };
+        assert!(matches!(
+            handler
+                .check_server_key(&PublicKeyOrCertificate::Certificate(certificate))
+                .await,
+            Err(ExecError::HostKeyMismatch)
+        ));
+    }
+
+    /// A host certificate, generated once and embedded: the `ssh-key` crate parses certificates
+    /// but has no signing API, so a fixture cannot mint one at test time. It carries a public key
+    /// and a CA signature only, never private material.
+    const CERTIFICATE_HOST_KEY: &str = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIK+GjkUwm7Z0cH2OzhBpoW9dx6CU72BNtm4iJaLjO6OJAAAAINm5OHn++/3rSWoSycjRhK7v+00VAESuy+SZ7DV+fodDAAAAAAAAAAAAAAACAAAADXN1bW1yaXNlLXRlc3QAAAANAAAACTEyNy4wLjAuMQAAAABrFkhFAAAAAGz3e8UAAAAAAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIMFktZ+nBg4mgoo4dbdmxEbCg2tAJq3Z8lm+3Wgikad0AAAAUwAAAAtzc2gtZWQyNTUxOQAAAECboJstYEIkzRP6WWHxdZ+gjhLUDOKcYNkNbWGVqklDenh2Coh/DA9oJhBYS38xANO5gmqvQAbVxp7p1Fel9i0K zss@zss";
 
     struct HangingPeer;
 
