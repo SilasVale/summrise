@@ -2091,6 +2091,12 @@ struct HealthFeatures {
     /// `1` = the aggregate `device` argument accepts `mcp://<service>` (ADR
     /// `arch-a3-namespace-design.md` N3).
     service_uri: u32,
+    /// The staged data-plane cutover: `0` legacy (the relay, and the rollback), `1` shadow
+    /// (the relay answers, a route is observed), `2` cutover.
+    cutover: u32,
+    /// The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh
+    /// route. It is `0` whenever no route can be issued, whatever the stage asks for.
+    data_plane: u32,
 }
 
 #[derive(Deserialize)]
@@ -2630,6 +2636,7 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         .iter()
         .filter(|device| app.channels.online_for(&device.owner, &device.id))
         .count();
+    let stage = crate::cutover::reported_stage();
     Json(Health {
         status: "ok",
         devices: devices.len(),
@@ -2638,7 +2645,15 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         access_configured: app.access.is_some(),
         max_queued_frames: app.channels.peak_queued_frames(),
         version: app.version.clone(),
-        features: HealthFeatures { service_uri: 1 },
+        features: HealthFeatures {
+            service_uri: 1,
+            cutover: stage.version(),
+            // With no route issuer in this build a call always takes the relay; a stage that
+            // asks for the mesh is reported as requested, never served as if it were.
+            data_plane: stage
+                .data_plane(crate::cutover::ROUTE_ISSUER_AVAILABLE)
+                .version(),
+        },
     })
 }
 
@@ -12742,6 +12757,36 @@ mod ops_http_tests {
             .await
             .unwrap();
         assert_eq!(legacy_events.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// `/health` reports the staged cutover: the requested stage and the plane a call takes. With
+    /// no route issuer in this build the plane is always the relay, whatever stage is requested.
+    #[tokio::test]
+    async fn health_reports_the_cutover_stage_and_the_plane_a_call_takes() {
+        let console = real_console();
+        let response = console
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let features = &value["features"];
+        let stage = features["cutover"].as_u64().expect("the stage is reported");
+        assert!(stage <= 2, "0 legacy, 1 shadow, 2 cutover: {value}");
+        assert_eq!(
+            features["data_plane"],
+            json!(0),
+            "no route issuer means the relay: {value}"
+        );
     }
 
     /// Local mounts the ops reads without relay, and the takeover door is authenticated,
