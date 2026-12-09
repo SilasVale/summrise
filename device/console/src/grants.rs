@@ -11,6 +11,7 @@
 //! may live — and the signing step.
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
+use summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS;
 
 // Re-exported so the console's public API and the internal callers both name the one shared type.
 pub use summrise_core::grant::{canonical_message, Grant, GrantEnvelope};
@@ -78,6 +79,8 @@ pub(crate) enum GrantError {
     ExpiryTooShort,
     /// The requested lifetime is longer than [`MAX_GRANT_LIFETIME_S`].
     ExpiryTooLong,
+    /// An epoch-bearing grant was requested for longer than [`MAX_EPOCH_CREDENTIAL_AGE_MS`].
+    EpochLifetimeTooLong,
 }
 
 /// A grant and its signature, ready for the wire.
@@ -115,6 +118,11 @@ pub(crate) fn sign(
     }
     if expires_in_s > MAX_GRANT_LIFETIME_S {
         return Err(GrantError::ExpiryTooLong);
+    }
+    // An epoch-bearing grant claims the workspace's revocation state, so it may not be signed
+    // to outlive the one maximum age: a device refuses a longer one even before its expiry.
+    if grant_epoch != 0 && expires_in_s * 1_000 > MAX_EPOCH_CREDENTIAL_AGE_MS {
+        return Err(GrantError::EpochLifetimeTooLong);
     }
 
     let expires_at_ms = now_ms.saturating_add(expires_in_s * 1_000);
@@ -233,6 +241,52 @@ mod tests {
                 &signed.signature,
             )
             .expect("the flag is part of the signed message");
+    }
+
+    #[test]
+    fn the_console_refuses_to_sign_an_epoch_grant_longer_than_the_max() {
+        let key = SigningKey::from_bytes(&SEED);
+        let max_s = summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS / 1_000;
+        assert_eq!(
+            sign(
+                &key,
+                "ab12",
+                vec!["files.read".to_owned()],
+                max_s + 1,
+                false,
+                0,
+                2
+            )
+            .err(),
+            Some(GrantError::EpochLifetimeTooLong),
+            "an epoch-bearing grant may not be signed to outlive the credential max"
+        );
+        assert!(
+            sign(
+                &key,
+                "ab12",
+                vec!["files.read".to_owned()],
+                max_s,
+                false,
+                0,
+                2
+            )
+            .is_ok(),
+            "exactly the max is allowed"
+        );
+        assert!(
+            sign(
+                &key,
+                "ab12",
+                vec!["files.read".to_owned()],
+                MAX_GRANT_LIFETIME_S,
+                false,
+                0,
+                0
+            )
+            .is_ok(),
+            "a legacy epoch-0 grant carries no revocation claim to outlive"
+        );
     }
 
     #[test]

@@ -2293,8 +2293,8 @@ async fn a_session_principal_gets_a_signed_assertion_for_its_workspace() {
     assert_eq!(claims.issued_at_ms, fixture.now_ms());
     assert_eq!(
         claims.expires_at_ms,
-        fixture.now_ms() + 15 * 60 * 1000,
-        "the default lives a quarter hour, inside the one-hour cap"
+        fixture.now_ms() + 5 * 60 * 1000,
+        "the default lives five minutes, the epoch credential max's own scale"
     );
     assert_eq!(claims.nonce.len(), 32, "a fresh correlation nonce");
     assert!(
@@ -2763,7 +2763,7 @@ async fn an_assertion_is_never_written_to_audit_or_disk() {
 }
 
 #[tokio::test]
-async fn a_ttl_over_the_one_hour_cap_is_refused_and_the_cap_itself_is_minted() {
+async fn a_ttl_over_the_one_hour_cap_is_refused_and_the_epoch_max_is_minted() {
     let _env = c1_assertions(true);
     let fixture = Fixture::new("c1-ttl");
     let session = fixture.authenticate().await;
@@ -2789,5 +2789,9 @@ async fn a_ttl_over_the_one_hour_cap_is_refused_and_the_cap_itself_is_minted() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let claims = verified_assertion(&body).assertion;
-    assert_eq!(claims.expires_at_ms - claims.issued_at_ms, max);
+    assert_eq!(
+        claims.expires_at_ms - claims.issued_at_ms,
+        summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
+        "the one-hour request is clamped to the epoch credential max"
+    );
 }

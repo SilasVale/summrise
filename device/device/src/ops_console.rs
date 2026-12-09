@@ -74,6 +74,8 @@ pub(crate) enum Refusal {
     Replay,
     /// The grant predates the epoch this device pinned from a signed control fact.
     StaleEpoch,
+    /// The grant is epoch-bearing and older than the one maximum credential age allows.
+    CredentialAge,
     /// The principal credential was refused; only its closed code may escape.
     PrincipalDenied(&'static str),
 }
@@ -112,7 +114,8 @@ pub(crate) fn authorize_with_principal(
             return Err(Refusal::PrincipalDenied("malformed"));
         }
         let (Some(door), true) = (principal, auth.c1_verify) else {
-            return authorize_legacy(headers, auth, now_ms).map(|()| Admission::Legacy);
+            return authorize_legacy(headers, auth, now_ms, crate::remote::c4_max_age_enabled())
+                .map(|()| Admission::Legacy);
         };
         if headers.contains_key(CONSOLE_GRANT_HEADER) {
             return Err(Refusal::PrincipalDenied("malformed"));
@@ -137,7 +140,8 @@ pub(crate) fn authorize_with_principal(
         )?;
         return Ok(Admission::Principal(admitted));
     }
-    authorize_legacy(headers, auth, now_ms).map(|()| Admission::Legacy)
+    authorize_legacy(headers, auth, now_ms, crate::remote::c4_max_age_enabled())
+        .map(|()| Admission::Legacy)
 }
 
 fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
@@ -148,7 +152,12 @@ fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
     }
 }
 
-fn authorize_legacy(headers: &HeaderMap, auth: &ConsoleAuth, now_ms: u64) -> Result<(), Refusal> {
+fn authorize_legacy(
+    headers: &HeaderMap,
+    auth: &ConsoleAuth,
+    now_ms: u64,
+    enforce_max_age: bool,
+) -> Result<(), Refusal> {
     let mut values = headers.get_all(CONSOLE_GRANT_HEADER).iter();
     let Some(value) = values.next() else {
         return Err(Refusal::NoGrant);
@@ -180,6 +189,12 @@ fn authorize_legacy(headers: &HeaderMap, auth: &ConsoleAuth, now_ms: u64) -> Res
         crate::node::current_pin().as_ref(),
     )
     .map_err(|_| Refusal::StaleEpoch)?;
+    crate::remote::admit_max_age_with(
+        envelope.grant.grant_epoch,
+        envelope.grant.expires_at_ms.saturating_sub(now_ms),
+        enforce_max_age,
+    )
+    .map_err(|_| Refusal::CredentialAge)?;
     if envelope.grant.device_id != device_id {
         return Err(Refusal::DeviceMismatch);
     }

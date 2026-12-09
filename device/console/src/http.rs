@@ -3747,6 +3747,9 @@ async fn create_grant(
                 GrantError::UnknownTool => ApiError::bad_request("unknown_tool"),
                 GrantError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
                 GrantError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
+                GrantError::EpochLifetimeTooLong => {
+                    ApiError::bad_request("epoch_lifetime_too_long")
+                }
             };
             return Err(app.deny(device_id.as_deref(), refusal).await);
         }

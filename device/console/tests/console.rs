@@ -1791,7 +1791,7 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
             json!({
                 "device_id": device_id,
                 "tools": tools,
-                "expires_in_s": 3_600,
+                "expires_in_s": 600,
                 "allow_destructive": true,
             }),
         ),
@@ -1801,7 +1801,7 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["grant"]["device_id"], json!(device_id));
     assert_eq!(body["grant"]["tools"], json!(tools));
-    assert_eq!(body["grant"]["expires_at_ms"], json!(START_MS + 3_600_000));
+    assert_eq!(body["grant"]["expires_at_ms"], json!(START_MS + 600_000));
     assert_eq!(
         body["grant"]["allow_destructive"],
         json!(true),
@@ -1819,7 +1819,7 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
     let canonical = summrise_console::canonical_message(&summrise_console::Grant {
         device_id: device_id.clone(),
         tools: tools.clone(),
-        expires_at_ms: START_MS + 3_600_000,
+        expires_at_ms: START_MS + 600_000,
         allow_destructive: true,
         nonce: nonce.clone(),
         grant_epoch: epoch,
@@ -1829,7 +1829,7 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
         format!(
             "grant\n{device_id}\n{}\n{}\ntrue\n{nonce}\n{epoch}",
             tools.join(","),
-            START_MS + 3_600_000
+            START_MS + 600_000
         ),
         "the signed document is the five-line message plus the epoch"
     );
@@ -1955,7 +1955,7 @@ async fn a_grant_with_no_tools_is_400() {
 }
 
 #[tokio::test]
-async fn an_expiry_over_seven_days_is_400_and_exactly_seven_days_is_fine() {
+async fn an_expiry_over_seven_days_is_400_and_an_epoch_grant_is_bounded() {
     let fixture = Fixture::new("grant-expiry");
     let device_id = register_fixture_device(&fixture, &signing_key(0x7a)).await;
     let session = fixture.authenticate().await;
@@ -1976,7 +1976,9 @@ async fn an_expiry_over_seven_days_is_400_and_exactly_seven_days_is_fine() {
     assert_eq!(over.0, StatusCode::BAD_REQUEST);
     assert_eq!(over.1["error"], json!("expiry_too_long"));
 
-    let at_the_limit = send(
+    // The workspace opens at epoch 1, so every grant it signs is epoch-bearing: the seven-day
+    // ceiling is the legacy bound, and the one maximum credential age is what applies here.
+    let at_the_old_limit = send(
         fixture.app(),
         post_json_bearer(
             "/grants",
@@ -1989,10 +1991,29 @@ async fn an_expiry_over_seven_days_is_400_and_exactly_seven_days_is_fine() {
         ),
     )
     .await;
-    assert_eq!(at_the_limit.0, StatusCode::OK);
+    assert_eq!(at_the_old_limit.0, StatusCode::BAD_REQUEST);
     assert_eq!(
-        at_the_limit.1["grant"]["expires_at_ms"],
-        json!(START_MS + 7 * 24 * 60 * 60 * 1000)
+        at_the_old_limit.1["error"],
+        json!("epoch_lifetime_too_long")
+    );
+
+    let at_the_max = send(
+        fixture.app(),
+        post_json_bearer(
+            "/grants",
+            &session,
+            json!({
+                "device_id": device_id,
+                "tools": ["files.read"],
+                "expires_in_s": 600,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(at_the_max.0, StatusCode::OK);
+    assert_eq!(
+        at_the_max.1["grant"]["expires_at_ms"],
+        json!(START_MS + 600_000)
     );
 }
 
@@ -11310,7 +11331,7 @@ async fn the_mcp_door_and_the_tool_read_state_the_same_silence() {
     wait_until_offline(fixture.app(), &session, &device_id).await;
     fixture.advance_ms((5 * 60 + 21) * 60_000);
 
-    let grant = fixture.create_grant(&session, &device_id, 24 * 3_600).await;
+    let grant = fixture.create_grant(&session, &device_id, 600).await;
     let (status, headers, body) = send_with_headers(
         fixture.app(),
         post_standard(

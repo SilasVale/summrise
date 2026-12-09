@@ -18,7 +18,7 @@ pub(crate) use summrise_protocol::{
     Frame as RemoteFrame, GrantEnvelope, PrincipalCredential, TokenScope, MAX_CREDENTIAL_BYTES,
 };
 
-use summrise_core::grant::{self, CLOCK_SKEW_MS};
+use summrise_core::grant::{self, CLOCK_SKEW_MS, MAX_EPOCH_CREDENTIAL_AGE_MS};
 
 /// The JSON-RPC code a refusal that happened before the request could run answers with.
 ///
@@ -30,6 +30,44 @@ pub(crate) const GRANT_REFUSAL_CODE: i32 = -32001;
 /// anything else leaves today's byte-for-byte path in place.
 pub(crate) fn c1_verify_enabled() -> bool {
     std::env::var_os("SUMMRISE_C1_VERIFY").is_some_and(|value| value == "1")
+}
+
+/// The documented C4 flag. `1` bounds the age of every epoch-bearing credential this device
+/// admits; anything else leaves today's byte-for-byte admission in place.
+pub(crate) fn c4_max_age_enabled() -> bool {
+    max_age_enabled_from(std::env::var("SUMMRISE_C4_MAX_AGE").ok().as_deref())
+}
+
+/// The flag's value as one pure decision, so a test never mutates the process environment.
+fn max_age_enabled_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// The one maximum-age check both grant doors share, with the flag passed in.
+///
+/// An epoch-bearing credential claims the workspace's revocation state. The console never mints
+/// one with more than [`MAX_EPOCH_CREDENTIAL_AGE_MS`] of life, so a remaining life beyond that
+/// plus the clock skew proves it was minted outside the rule, and it is refused. The allowance
+/// is the same skew every expiry check uses; that is why the residual for a device that never
+/// learns a signed fact is the max plus the skew. A legacy epoch-0 grant is untouched: it makes
+/// no revocation claim to outlive.
+pub(crate) fn admit_max_age_with(
+    grant_epoch: u64,
+    remaining_ms: u64,
+    enforce: bool,
+) -> Result<(), GrantRefusal> {
+    if !enforce || grant_epoch == 0 {
+        return Ok(());
+    }
+    if remaining_ms > MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64 {
+        return Err(GrantRefusal::CredentialAge);
+    }
+    Ok(())
+}
+
+/// [`admit_max_age_with`] under the device's flag.
+pub(crate) fn admit_max_age(grant_epoch: u64, remaining_ms: u64) -> Result<(), GrantRefusal> {
+    admit_max_age_with(grant_epoch, remaining_ms, c4_max_age_enabled())
 }
 
 /// Why a frame was refused before the request could run.
@@ -50,6 +88,8 @@ pub(crate) enum GrantRefusal {
     Replay,
     /// The grant predates the epoch this device pinned from a signed control fact.
     StaleEpoch,
+    /// The grant is epoch-bearing and older than the one maximum credential age allows.
+    CredentialAge,
     /// The principal credential was refused; the closed code is the only detail that may escape.
     PrincipalDenied(&'static str),
 }
@@ -65,6 +105,7 @@ impl GrantRefusal {
             GrantRefusal::ToolNotCovered => "tool_not_covered",
             GrantRefusal::Replay => "replay",
             GrantRefusal::StaleEpoch => "stale_epoch",
+            GrantRefusal::CredentialAge => "credential_age",
             GrantRefusal::PrincipalDenied(_) => "principal_denied",
         }
     }
@@ -87,6 +128,9 @@ impl GrantRefusal {
             GrantRefusal::ToolNotCovered => "tool not permitted by grant",
             GrantRefusal::Replay => "this console grant has already been used on this device",
             GrantRefusal::StaleEpoch => "the console grant predates this device's current epoch",
+            GrantRefusal::CredentialAge => {
+                "the console grant is older than the allowed maximum age"
+            }
             GrantRefusal::PrincipalDenied(_) => "the principal credential was refused",
         }
     }
@@ -171,6 +215,7 @@ pub(crate) fn admit_principal(
             workspace_pin: Some((pin.workspace(), pin.grant_epoch())),
             target: door.target,
             now_ms: now,
+            enforce_max_age: c4_max_age_enabled(),
         },
         door.replay,
         door.root_key.as_ref(),
@@ -316,6 +361,13 @@ pub(crate) fn admit_with_principal<'a>(
         crate::node::current_pin().as_ref(),
     )
     .map_err(|_| GrantRefusal::StaleEpoch)?;
+    admit_max_age(
+        envelope.grant.grant_epoch,
+        envelope
+            .grant
+            .expires_at_ms
+            .saturating_sub(now_ms.max(0) as u64),
+    )?;
     if envelope.grant.device_id != device_id {
         return Err(GrantRefusal::DeviceMismatch);
     }
@@ -1245,6 +1297,56 @@ pub(crate) mod tests {
             ),
             Ok(Admitted::Grant(frame.grant.as_ref().expect("the grant"))),
             "flag off: an old device sees only the grant it understands"
+        );
+    }
+
+    #[test]
+    fn a_long_lived_epoch_grant_is_refused_and_a_legacy_one_is_admitted() {
+        let seven_days = 7 * 24 * 60 * 60 * 1_000;
+        assert_eq!(
+            admit_max_age_with(2, seven_days, true),
+            Err(GrantRefusal::CredentialAge),
+            "an epoch-bearing grant may not outlive the credential max"
+        );
+        assert_eq!(
+            admit_max_age_with(0, seven_days, true),
+            Ok(()),
+            "a legacy epoch-0 grant carries no revocation claim to outlive"
+        );
+    }
+
+    #[test]
+    fn a_grant_at_the_max_age_boundary_is_admitted_and_one_past_it_is_refused() {
+        let boundary = MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64;
+        assert_eq!(admit_max_age_with(1, boundary, true), Ok(()));
+        assert_eq!(
+            admit_max_age_with(1, boundary + 1, true),
+            Err(GrantRefusal::CredentialAge)
+        );
+    }
+
+    #[test]
+    fn the_age_refusal_is_typed_and_names_no_id() {
+        let refusal = GrantRefusal::CredentialAge;
+        assert_eq!(refusal.error_kind(), "credential_age");
+        assert_eq!(refusal.detail(), "credential_age");
+        let message = refusal.message();
+        assert!(
+            !message.contains(&device_id()),
+            "no device id in the answer"
+        );
+    }
+
+    #[test]
+    fn the_flag_off_path_is_byte_identical() {
+        assert!(!max_age_enabled_from(None));
+        assert!(!max_age_enabled_from(Some("0")));
+        assert!(!max_age_enabled_from(Some("on")));
+        assert!(max_age_enabled_from(Some("1")));
+        assert_eq!(
+            admit_max_age_with(2, u64::MAX, false),
+            Ok(()),
+            "flag off: no age is refused, exactly as before"
         );
     }
 }
