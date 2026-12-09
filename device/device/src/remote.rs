@@ -180,14 +180,14 @@ pub(crate) struct PrincipalDoor<'a> {
 }
 
 /// Whether the signed role may use this door. Services are for operators and admins; the two
-/// administrative doors need an admin, and a page door accepts an operator or an admin.
+/// administrative doors need an admin, and a page door is the read surface every signed role may
+/// reach, a member included.
 pub(crate) fn role_permitted(role: &summrise_protocol::Role, target: &str) -> bool {
     use summrise_protocol::Role;
     match target.split_once(':').map(|(door, _)| door) {
         Some("ops") | Some("panel") => matches!(role, Role::Admin),
-        Some("mcp") | Some("service") | Some("page") => {
-            matches!(role, Role::Operator | Role::Admin)
-        }
+        Some("mcp") | Some("service") => matches!(role, Role::Operator | Role::Admin),
+        Some("page") => matches!(role, Role::Member | Role::Operator | Role::Admin),
         _ => false,
     }
 }
@@ -1268,6 +1268,36 @@ pub(crate) mod tests {
             ),
             Err(GrantRefusal::PrincipalDenied("role_denied"))
         );
+    }
+
+    #[test]
+    fn only_the_page_door_admits_a_member() {
+        let id = device_id();
+        // (door, member, operator, admin): the page door is the member's one read surface, the
+        // two administrative doors stay admin-only, and services stay operator-and-up.
+        let expected = [
+            ("ops", false, false, true),
+            ("panel", false, false, true),
+            ("mcp", false, true, true),
+            ("service", false, true, true),
+            ("page", true, true, true),
+            ("unknown", false, false, false),
+        ];
+        for (door, member, operator, admin) in expected {
+            let target = format!("{door}:{id}");
+            for (role, permitted) in [
+                (Role::Member, member),
+                (Role::Operator, operator),
+                (Role::Admin, admin),
+            ] {
+                assert_eq!(
+                    role_permitted(&role, &target),
+                    permitted,
+                    "{} at the {door} door",
+                    role.as_str()
+                );
+            }
+        }
     }
 
     #[test]
