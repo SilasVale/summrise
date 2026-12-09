@@ -172,6 +172,26 @@ struct StoredWorkspace {
     /// Explicit cross-workspace shares. Absent in an old file, which reads as none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shares: Vec<StoredShare>,
+    /// The mesh broker record provisioned to enrolled devices. Absent in a file written before
+    /// phase 2b, and an older console ignores it on read (serde default) but drops it on its next
+    /// write - the rollback runbook keeps a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mesh: Option<StoredMesh>,
+}
+
+/// The mesh broker record on disk: where the broker is and which keys it may prove.
+///
+/// It is the workspace's provisioning source - an admin writes it once and every enrolled
+/// device receives it - so it is stored beside the id rather than in each device's file. The
+/// pins are public keys, not secrets. The record still carries no insecure escape: a public
+/// plaintext broker cannot be written.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredMesh {
+    /// The broker's origin, canonicalised when the record was written.
+    pub(crate) broker: String,
+    /// The keys a client trusts, in trust order: the current one, and the rotation one.
+    #[serde(default)]
+    pub(crate) pins: Vec<String>,
 }
 
 fn one_principal() -> usize {
@@ -301,6 +321,73 @@ pub(crate) struct Workspace {
     pub(crate) service_grants: Vec<ServiceGrant>,
     /// Explicit shares to other workspaces: each admits one service of one device.
     pub(crate) shares: Vec<Share>,
+    /// The mesh broker record provisioned to devices. `None` means this workspace has none; the
+    /// console's own mesh view then falls back to its command line.
+    pub(crate) mesh: Option<MeshTrust>,
+}
+
+/// A validated mesh record in memory: the canonical broker origin and the keys trusted for it.
+///
+/// The on-disk and delivery shape is [`StoredMesh`]; this type exists so the one validation (the
+/// mesh crate's broker policy, not a second classifier) runs before a record is persisted or
+/// handed to a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MeshTrust {
+    /// The broker origin, with no trailing slash.
+    pub(crate) broker: String,
+    /// The pins in trust order, already shape-checked and deduplicated by the mesh crate.
+    pub(crate) pins: summrise_mesh::BrokerTrust,
+}
+
+impl MeshTrust {
+    /// Validate one record: the pins are distinct Ed25519 keys (at most two), and the broker is
+    /// an origin the mesh accepts with them.
+    ///
+    /// The policy is the mesh's own [`summrise_mesh::BrokerEndpoint::parse`] grammar: `https`
+    /// needs a pin, plaintext is loopback/private only, and a pin on plaintext is refused. The
+    /// pin is appended to the origin because that is how one endpoint carries both.
+    pub(crate) fn parse(broker: &str, pins: &[String]) -> Result<Self, MeshRecordError> {
+        if pins.len() > 2 {
+            return Err(MeshRecordError::Invalid("too_many_mesh_pins"));
+        }
+        let trust = summrise_mesh::BrokerTrust::from_hex(
+            pins.first().map(String::as_str),
+            pins.get(1).map(String::as_str),
+            false,
+        )
+        .map_err(|_| MeshRecordError::Invalid("invalid_mesh_pin"))?;
+        let broker = broker.trim();
+        if broker.is_empty() {
+            return Err(MeshRecordError::Invalid("invalid_mesh_broker"));
+        }
+        let text = match pins.first() {
+            Some(pin) => format!("{}#pin={pin}", broker.trim_end_matches('/')),
+            None => broker.to_owned(),
+        };
+        let endpoint = summrise_mesh::BrokerEndpoint::parse(&text)
+            .map_err(|_| MeshRecordError::Invalid("invalid_mesh_broker"))?;
+        Ok(Self {
+            broker: endpoint.origin.to_string().trim_end_matches('/').to_owned(),
+            pins: trust,
+        })
+    }
+
+    /// The pins as the lowercase hex a device's configuration carries.
+    pub(crate) fn pins_hex(&self) -> Vec<String> {
+        self.pins
+            .pins()
+            .iter()
+            .map(|pin| crate::hex::encode(pin))
+            .collect()
+    }
+
+    /// The on-disk and delivery shape of this record.
+    pub(crate) fn stored(&self) -> StoredMesh {
+        StoredMesh {
+            broker: self.broker.clone(),
+            pins: self.pins_hex(),
+        }
+    }
 }
 
 impl Workspace {
@@ -335,6 +422,7 @@ impl Workspace {
             members: Vec::new(),
             service_grants: Vec::new(),
             shares: Vec::new(),
+            mesh: None,
         };
         persist(&path, &workspace).map_err(|source| StartupError::Registry {
             path: path.clone(),
@@ -356,6 +444,7 @@ impl Workspace {
             members: Vec::new(),
             service_grants: Vec::new(),
             shares: Vec::new(),
+            mesh: None,
         }
     }
 
@@ -421,6 +510,27 @@ impl Workspace {
     }
 }
 
+/// Write the one `workspace.mesh` audit row a record change earns.
+async fn record_mesh_change(change: &MeshChange, now_ms: u64, audit: &Audit) {
+    let detail = change.detail();
+    audit
+        .append(&crate::audit::Entry {
+            ts_ms: now_ms,
+            kind: "workspace.mesh",
+            device_id: None,
+            status: 200,
+            detail: Some(&detail),
+            tool: None,
+            token_id: None,
+            caller: None,
+            trace: None,
+            txn: None,
+            machine_seq: None,
+            actor: Some(change.actor),
+        })
+        .await;
+}
+
 /// Read a workspace that is already on disk, rejecting anything that is not a valid sixteen-byte id.
 fn load_existing(path: &Path) -> Option<Workspace> {
     let bytes = fs::read(path).ok()?;
@@ -449,6 +559,11 @@ fn load_existing(path: &Path) -> Option<Workspace> {
                 })
             })
             .collect(),
+        // A record this build cannot validate (a hand-edited file, a newer pin scheme) is not in
+        // force: the id is still the workspace's and must not be quarantined over it.
+        mesh: stored
+            .mesh
+            .and_then(|mesh| MeshTrust::parse(&mesh.broker, &mesh.pins).ok()),
     })
 }
 
@@ -475,6 +590,7 @@ fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
                     service: share.service.clone(),
                 })
                 .collect(),
+            mesh: workspace.mesh.as_ref().map(MeshTrust::stored),
         },
     )
 }
@@ -647,6 +763,44 @@ async fn record_service_change(
         .await;
 }
 
+/// One recorded mesh record change, with everything the audit row names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MeshChange {
+    pub(crate) actor: &'static str,
+    pub(crate) workspace: WorkspaceId,
+    /// The broker origin the change left in force, or the one a clear removed.
+    pub(crate) broker: String,
+    /// The pins the change names: the new count on a set, the removed count on a clear.
+    pub(crate) pins: usize,
+    /// Whether this was a clear rather than a set.
+    pub(crate) cleared: bool,
+}
+
+impl MeshChange {
+    /// The audit `detail`: the workspace and broker origin are named and the pins are a count -
+    /// a pin is public, but it is not written to the audit either.
+    pub(crate) fn detail(&self) -> String {
+        format!(
+            "workspace_mesh {}; workspace={}; broker={}; pins={}",
+            if self.cleared { "cleared" } else { "set" },
+            self.workspace.as_hex(),
+            self.broker,
+            self.pins
+        )
+    }
+}
+
+/// Why a mesh record change was refused.
+#[derive(Debug)]
+pub(crate) enum MeshRecordError {
+    /// The caller is not an admin of this workspace.
+    NotAdmin,
+    /// The record is not one the mesh policy accepts; the code is the refusal's wire name.
+    Invalid(&'static str),
+    /// The record could not be persisted, so it is not in force.
+    Persist(std::io::Error),
+}
+
 impl Workspace {
     /// Admin-only: set the workspace profile, persist it with the workspace, and write the audit
     /// row naming the actor, the workspace and the old -> new profile.
@@ -696,6 +850,82 @@ impl Workspace {
             })
             .await;
         Ok(change)
+    }
+
+    /// Admin-only: set the workspace mesh record, persist it with the workspace, and write the
+    /// audit row naming the actor, the workspace, the broker and the pin count.
+    ///
+    /// The record is validated before anything changes, and the in-memory field changes only
+    /// after the file write succeeds - the [`Workspace::set_policy`] discipline. `POST
+    /// /workspace/mesh` is the route over this setter; `GET` reads the record and `DELETE` clears
+    /// it through [`Workspace::clear_mesh`].
+    pub(crate) async fn set_mesh(
+        &mut self,
+        principal: &Principal,
+        broker: &str,
+        pins: &[String],
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<MeshChange, MeshRecordError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(MeshRecordError::NotAdmin);
+        }
+        let mesh = MeshTrust::parse(broker, pins)?;
+        let previous = self.mesh.replace(mesh);
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.mesh = previous;
+            return Err(MeshRecordError::Persist(source));
+        }
+        let change = MeshChange {
+            actor: principal.label(),
+            workspace: self.id,
+            broker: self
+                .mesh
+                .as_ref()
+                .map(|mesh| mesh.broker.clone())
+                .unwrap_or_default(),
+            pins: self
+                .mesh
+                .as_ref()
+                .map(|mesh| mesh.pins.pins().len())
+                .unwrap_or(0),
+            cleared: false,
+        };
+        record_mesh_change(&change, now_ms, audit).await;
+        Ok(change)
+    }
+
+    /// Admin-only: clear the workspace mesh record, persist it, and write the audit row.
+    ///
+    /// Returns whether a record existed; a clear with nothing to clear changes no file and writes
+    /// no row. `DELETE /workspace/mesh` is the route over this setter.
+    pub(crate) async fn clear_mesh(
+        &mut self,
+        principal: &Principal,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<bool, MeshRecordError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(MeshRecordError::NotAdmin);
+        }
+        let Some(previous) = self.mesh.take() else {
+            return Ok(false);
+        };
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.mesh = Some(previous);
+            return Err(MeshRecordError::Persist(source));
+        }
+        let change = MeshChange {
+            actor: principal.label(),
+            workspace: self.id,
+            broker: previous.broker,
+            pins: previous.pins.pins().len(),
+            cleared: true,
+        };
+        record_mesh_change(&change, now_ms, audit).await;
+        Ok(true)
     }
 
     /// Admin-only: record an explicit grant for one device, persist it, and write the audit row.
@@ -1686,5 +1916,178 @@ mod tests {
         assert!(reloaded.has_service_grant("dev-1", "files.read"));
         assert!(reloaded.shares.is_empty(), "the revoked share is gone");
         fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_mesh_record_round_trips_and_an_old_file_loads_without_one() {
+        let data = tempdir("mesh-record");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        assert!(workspace.mesh.is_none(), "a new workspace has no record");
+        let audit = audit(&data);
+        let admin = Principal::admin(workspace.id);
+        let primary = summrise_mesh::Identity::generate().public_hex();
+        let next = summrise_mesh::Identity::generate().public_hex();
+
+        let change = block_on(workspace.set_mesh(
+            &admin,
+            "https://broker.example.test:8443/",
+            &[primary.clone(), next.clone()],
+            &data,
+            10,
+            &audit,
+        ))
+        .expect("an admin sets the record");
+        assert_eq!(
+            change.broker, "https://broker.example.test:8443",
+            "the origin is canonical"
+        );
+        assert_eq!(change.pins, 2);
+
+        let reloaded = Workspace::local(&data).expect("reload");
+        let mesh = reloaded.mesh.expect("the record is stored");
+        assert_eq!(mesh.broker, "https://broker.example.test:8443");
+        assert_eq!(mesh.pins_hex(), vec![primary, next]);
+
+        // A file written before phase 2b has no member and must load as None.
+        let legacy = serde_json::json!({ "id": reloaded.id.as_hex(), "name": "Local" });
+        fs::write(
+            data.join("workspace.json"),
+            serde_json::to_vec(&legacy).expect("legacy JSON"),
+        )
+        .expect("the legacy file is written");
+        assert!(
+            Workspace::local(&data)
+                .expect("the legacy file loads")
+                .mesh
+                .is_none(),
+            "an absent record is not an error"
+        );
+        fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn only_an_admin_may_set_or_clear_the_mesh_record_and_the_change_is_audited() {
+        let data = tempdir("mesh-admin");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        let audit = audit(&data);
+        let pin = summrise_mesh::Identity::generate().public_hex();
+        let broker = "https://broker.example.test:8443";
+
+        let member = Principal::member(workspace.id);
+        assert!(
+            matches!(
+                block_on(workspace.set_mesh(
+                    &member,
+                    broker,
+                    std::slice::from_ref(&pin),
+                    &data,
+                    10,
+                    &audit
+                )),
+                Err(MeshRecordError::NotAdmin)
+            ),
+            "a member cannot set the record"
+        );
+        assert!(
+            matches!(
+                block_on(workspace.clear_mesh(&member, &data, 11, &audit)),
+                Err(MeshRecordError::NotAdmin)
+            ),
+            "a member cannot clear it"
+        );
+        assert!(workspace.mesh.is_none(), "a refused change changes nothing");
+
+        let admin = Principal::admin(workspace.id);
+        block_on(workspace.set_mesh(
+            &admin,
+            broker,
+            std::slice::from_ref(&pin),
+            &data,
+            12,
+            &audit,
+        ))
+        .expect("an admin sets the record");
+        let last = block_on(audit.newest(10))
+            .into_iter()
+            .next()
+            .expect("one audit row");
+        assert_eq!(last["kind"], "workspace.mesh");
+        assert_eq!(last["actor"], "session");
+        let detail = last["detail"].as_str().expect("a detail");
+        assert!(detail.contains(broker), "{detail}");
+        assert!(detail.contains("pins=1"), "{detail}");
+        assert!(!detail.contains(&pin), "the pin is never audited: {detail}");
+
+        assert!(
+            block_on(workspace.clear_mesh(&admin, &data, 13, &audit)).expect("an admin clears"),
+            "a clear with a record to clear is a change"
+        );
+        assert!(workspace.mesh.is_none());
+        assert!(Workspace::local(&data).expect("reload").mesh.is_none());
+        let last = block_on(audit.newest(10))
+            .into_iter()
+            .next()
+            .expect("one audit row");
+        let detail = last["detail"].as_str().expect("a detail");
+        assert!(detail.contains("cleared"), "{detail}");
+        assert!(
+            detail.contains(broker),
+            "the removed broker is named: {detail}"
+        );
+
+        // A second clear has nothing to change and writes no row.
+        let rows = block_on(audit.newest(1000)).len();
+        assert!(
+            !block_on(workspace.clear_mesh(&admin, &data, 14, &audit)).expect("a no-op clear"),
+            "nothing to clear is not a change"
+        );
+        assert_eq!(block_on(audit.newest(1000)).len(), rows, "and no row");
+        fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_mesh_record_is_validated_by_the_mesh_broker_policy() {
+        let one = summrise_mesh::Identity::generate().public_hex();
+        let two = summrise_mesh::Identity::generate().public_hex();
+        for (broker, pins) in [
+            ("https://broker.example.test:8443", Vec::new()),
+            ("http://203.0.113.7:8080", Vec::new()),
+            ("http://127.0.0.1:8080", vec![one.clone()]),
+            ("https://broker.example.test:8443", vec!["zz".to_owned()]),
+            (
+                "https://broker.example.test:8443",
+                vec![one.clone(), one.clone()],
+            ),
+            (
+                "https://broker.example.test:8443",
+                vec![one.clone(), two.clone(), "aa".repeat(32)],
+            ),
+            ("not an origin", Vec::new()),
+        ] {
+            assert!(
+                matches!(
+                    MeshTrust::parse(broker, &pins),
+                    Err(MeshRecordError::Invalid(_))
+                ),
+                "{broker} {pins:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_two_pin_record_feeds_a_trust_that_accepts_both() {
+        let one = summrise_mesh::Identity::generate().public_hex();
+        let two = summrise_mesh::Identity::generate().public_hex();
+        let mesh = MeshTrust::parse(
+            "https://broker.example.test:8443",
+            &[one.clone(), two.clone()],
+        )
+        .expect("two pins are a rotation");
+        assert_eq!(mesh.pins.pins().len(), 2);
+        assert_eq!(mesh.pins_hex(), vec![one, two]);
+        assert!(
+            !mesh.pins.allows_insecure_plaintext(),
+            "the record has no insecure escape"
+        );
     }
 }

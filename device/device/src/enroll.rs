@@ -35,7 +35,7 @@ use summrise_protocol::enrollment::{
     Enrollment as WireEnrollment, EnrollmentEnvelope, EnrollmentError,
 };
 
-use crate::config::CONSOLE_FILE;
+use crate::config::{merge_mesh_delivery, MeshDelivery, CONSOLE_FILE};
 use crate::fsutil;
 use crate::identity;
 
@@ -332,6 +332,9 @@ struct RegisterResponse {
     /// type applies all its validation rules (including whole-value refusal of an unknown `v`).
     #[serde(default)]
     enrollment: Option<Value>,
+    /// The workspace's mesh broker record, absent when the workspace has none.
+    #[serde(default)]
+    mesh: Option<MeshDelivery>,
 }
 
 /// The console's refusal body: `{"error":"<closed-set code>"}`.
@@ -482,6 +485,7 @@ async fn enroll_with_key(
         invocation.allow_plaintext,
         &token_path,
         &console_path,
+        response.mesh.as_ref(),
     )?;
     write_private(&token_path, &token_bytes)?;
     write_private(&console_path, &link_bytes)?;
@@ -630,13 +634,15 @@ fn read_console_link(path: &Path) -> Result<Map<String, Value>, EnrollError> {
     }
 }
 
-/// Merge the console half into an already-read link, keeping every other field (the mesh's).
+/// Merge the console half into an already-read link, keeping every other field (the mesh's),
+/// and apply a delivered mesh record if the answer carried one.
 fn merge_console_link(
     mut link: Map<String, Value>,
     console_url: &str,
     allow_plaintext: bool,
     token_path: &Path,
     path: &Path,
+    mesh: Option<&MeshDelivery>,
 ) -> Result<Vec<u8>, EnrollError> {
     link.insert(
         "url".to_owned(),
@@ -651,6 +657,10 @@ fn merge_console_link(
         "token_file".to_owned(),
         Value::String(token_path.to_string_lossy().into_owned()),
     );
+    merge_mesh_delivery(&mut link, mesh).map_err(|detail| EnrollError::ConsoleFile {
+        path: path.to_path_buf(),
+        detail,
+    })?;
     serde_json::to_vec(&Value::Object(link)).map_err(|error| EnrollError::ConsoleFile {
         path: path.to_path_buf(),
         detail: format!("cannot encode the link: {error}"),
@@ -864,6 +874,8 @@ mod tests {
         refusal: Option<&'static str>,
         /// When set, the answer carries a credential signed by this key.
         credential: Option<CredentialSpec>,
+        /// When set, the answer carries this workspace mesh record.
+        mesh: Option<Value>,
         /// The next token's counter; the token is its 64-hex form.
         tokens: AtomicU64,
         /// Every body the console received, in order.
@@ -879,7 +891,12 @@ mod tests {
 
     impl FakeConsole {
         async fn start(refusal: Option<&'static str>) -> FakeConsole {
-            Self::start_inner(refusal, None).await
+            Self::start_inner(refusal, None, None).await
+        }
+
+        /// A fake console whose answer carries this workspace mesh record.
+        async fn start_with_mesh(mesh: Value) -> FakeConsole {
+            Self::start_inner(None, None, Some(mesh)).await
         }
 
         /// A fake console whose answer carries a credential signed by `key`. `node`/`peer_key`
@@ -900,6 +917,7 @@ mod tests {
                     node,
                     peer_key,
                 }),
+                None,
             )
             .await
         }
@@ -907,6 +925,7 @@ mod tests {
         async fn start_inner(
             refusal: Option<&'static str>,
             credential: Option<CredentialSpec>,
+            mesh: Option<Value>,
         ) -> FakeConsole {
             let listener = TcpListener::bind("127.0.0.1:0")
                 .await
@@ -915,6 +934,7 @@ mod tests {
             let state = Arc::new(FakeState {
                 refusal,
                 credential,
+                mesh,
                 tokens: AtomicU64::new(0),
                 seen: Mutex::new(Vec::new()),
             });
@@ -1074,6 +1094,9 @@ mod tests {
         });
         if let Some(credential) = credential {
             answer["enrollment"] = credential;
+        }
+        if let Some(mesh) = &state.mesh {
+            answer["mesh"] = mesh.clone();
         }
         (StatusCode::OK, Json(answer)).into_response()
     }
@@ -1497,6 +1520,127 @@ mod tests {
         assert_eq!(
             link["mesh_stun"], "203.0.113.10:3478",
             "the mesh STUN reflector survives the console merge"
+        );
+    }
+
+    /// Enroll once against `console`, optionally after pre-writing a console link, and return
+    /// the merged link the device left on disk.
+    async fn enroll_and_read_link(
+        console: &FakeConsole,
+        tag: &str,
+        existing: Option<Value>,
+    ) -> Value {
+        let dir = TempDir::new(tag);
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        if let Some(existing) = existing {
+            fs::write(
+                data.join("console.json"),
+                serde_json::to_vec(&existing).expect("the fixture link is JSON"),
+            )
+            .expect("the fixture link is writable");
+        }
+        let invocation = EnrollInvocation {
+            console_url: console.base_url.clone(),
+            code: "a".repeat(64),
+            data: data.clone(),
+            force: false,
+            allow_plaintext: false,
+        };
+        enroll(&invocation).await.expect("the registration enrols");
+        serde_json::from_slice(&fs::read(data.join("console.json")).expect("the link is on disk"))
+            .expect("the merged link is JSON")
+    }
+
+    /// The delivered record replaces the three mesh keys as one: a broker, its pin and the
+    /// rotation pin. The file keeps the owner-only write the token uses.
+    #[tokio::test]
+    async fn a_mesh_delivery_writes_the_three_keys_owner_only() {
+        let primary = summrise_mesh::Identity::generate().public_hex();
+        let next = summrise_mesh::Identity::generate().public_hex();
+        let console = FakeConsole::start_with_mesh(json!({
+            "broker": "https://broker.example.test:8443",
+            "pins": [primary.clone(), next.clone()],
+        }))
+        .await;
+        let dir = TempDir::new("enroll-mesh-delivery");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).expect("the data directory is creatable");
+        let invocation = EnrollInvocation {
+            console_url: console.base_url.clone(),
+            code: "b".repeat(64),
+            data: data.clone(),
+            force: false,
+            allow_plaintext: false,
+        };
+        enroll(&invocation).await.expect("the registration enrols");
+
+        let link_path = data.join("console.json");
+        let link: Value =
+            serde_json::from_slice(&fs::read(&link_path).expect("the link")).expect("JSON");
+        assert_eq!(link["mesh_broker"], "https://broker.example.test:8443");
+        assert_eq!(link["mesh_broker_pin"], primary);
+        assert_eq!(link["mesh_broker_pin_next"], next);
+        #[cfg(unix)]
+        assert_eq!(
+            mode(&link_path),
+            0o600,
+            "the delivered pin is a private fact"
+        );
+    }
+
+    /// A registration answer without the member preserves what the file already had: an older
+    /// console must not erase a pin an operator put there.
+    #[tokio::test]
+    async fn an_absent_mesh_delivery_leaves_the_existing_pin_untouched() {
+        let pin = summrise_mesh::Identity::generate().public_hex();
+        let console = FakeConsole::start(None).await;
+        let link = enroll_and_read_link(
+            &console,
+            "enroll-mesh-absent",
+            Some(json!({
+                "url": "http://old.example.test",
+                "token_file": "/old/console-token.json",
+                "mesh_broker": "https://old.example.test:8443",
+                "mesh_broker_pin": pin.clone(),
+            })),
+        )
+        .await;
+        assert_eq!(
+            link["mesh_broker"], "https://old.example.test:8443",
+            "an absent delivery preserves the broker"
+        );
+        assert_eq!(link["mesh_broker_pin"], pin, "and the pin");
+        assert!(link.get("mesh_broker_pin_next").is_none());
+    }
+
+    /// A delivered record with no pins removes the stale ones: a leftover pin beside a
+    /// plaintext broker would make the app refuse to start.
+    #[tokio::test]
+    async fn a_delivery_with_no_pins_clears_a_stale_pin() {
+        let stale = summrise_mesh::Identity::generate().public_hex();
+        let console = FakeConsole::start_with_mesh(json!({
+            "broker": "http://127.0.0.1:8080",
+            "pins": [],
+        }))
+        .await;
+        let link = enroll_and_read_link(
+            &console,
+            "enroll-mesh-clear",
+            Some(json!({
+                "mesh_broker_pin": stale.clone(),
+                "mesh_broker_pin_next": stale.clone(),
+            })),
+        )
+        .await;
+        assert_eq!(link["mesh_broker"], "http://127.0.0.1:8080");
+        assert!(
+            link.get("mesh_broker_pin").is_none(),
+            "the stale primary pin is removed: {link}"
+        );
+        assert!(
+            link.get("mesh_broker_pin_next").is_none(),
+            "the stale rotation pin is removed: {link}"
         );
     }
 
