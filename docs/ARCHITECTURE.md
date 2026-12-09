@@ -324,6 +324,14 @@ epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
 `SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
 been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
 
+The console's one C4 flag points the other way: `SUMMRISE_C4_CONTROL_ACK` is **on by default**,
+because the epoch-delivery obligation (write the signed control frame, retry it every
+`CONTROL_RETRY_INTERVAL`, stop once the device's status frame reports the epoch applied) is what
+C4-4 promises. `SUMMRISE_C4_CONTROL_ACK=0` is the rollback: no retry, each fact written once as
+before, while the device's status epoch member stays additive and ignored. The owed/applied
+ledger is bounded by registration, not by process lifetime: a channel that closes or a device
+that is revoked drops its entries (`device/console/src/channels.rs`).
+
 ## Looking at the page without a live console
 
 The screenshot harness serves the built file from loopback, answers the JSON routes with fixtures,
@@ -335,6 +343,43 @@ node scripts/screenshot.mjs r13
 ```
 
 The gallery is `/tmp/console-react-shot/r13/index.html`.
+
+## The mesh data plane (P5)
+
+The device mesh (`device/mesh`) is a second transport to the same MCP surface: a peer reaches a
+device over QUIC (direct) or the TCP relay, and the callee verifies the frame exactly as the console
+channel does. The console relay stays live until P6; a mesh call is additive, and a device serves on
+the mesh only when `--mesh-broker` is configured.
+
+**Presence has one source.** For routing and policy it is the console's workspace-keyed directory
+plus its live device channels (`presence_view`, `route_service`): a row is online only while its
+channel is. Mesh registration and broker lookups are *candidate liveness* - they answer "can a dial
+reach this peer", never "is this machine present" - and they write no audit row and add no second
+online answer to the page. `GET /fleet/:id/mesh` is the registration read; `GET /fleet` is presence.
+The fixture pair `a_mesh_registration_does_not_change_the_page_presence_answer` and
+`an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh` pins that split.
+
+**A route is a routing fact, not an authorization.** `RouteGrant v1` names the caller, the target,
+the service, an epoch floor, an expiry and at most eight signed candidates. The caller checks it and
+writes one ingress row; the callee checks the binding inside its one `remote::admit` pass, then runs
+one `authorize` and one journal/audit begin-end pair. A route never substitutes for a grant or
+token: a call with a route and no grant is refused as `NoGrant`, exactly as today.
+
+**The budgets are mirrored, never relaxed:**
+
+| Layer | Bound |
+|---|---|
+| mesh frame | 1 MiB (`MAX_FRAME_BYTES`), refused from the length prefix before the body is read |
+| mesh sessions | 64 served sessions; broker 64 KiB/row, 4096 rows, 32 requests/target, 4096 queued |
+| relay | bounded duplex, TLS inside the splice, ciphertext only, pair cap and pair timeout: `Busy`, not a queue |
+| console channel | 64 queued frames, 32 in flight per device, 5 s send, 30 s reply, 2 s reconnect wait |
+| terminal stream | 64 live streams, 20 s parked read |
+| ops frames | 4 feeds x queue slots x message ceiling <= 64 MiB, asserted at compile time |
+
+A slow reader applies backpressure; a full queue is a typed `Busy`, never unbounded growth. The
+caller side is gated by `SUMMRISE_P5_DIAL=1`; the callee-side flag (`SUMMRISE_P5_MESH`) and the
+route-binding fixtures are P5-3's slice (`r48-p5-callee-single-pass`), so this section describes the
+contract, not a deployed enablement.
 
 ## Where things are
 

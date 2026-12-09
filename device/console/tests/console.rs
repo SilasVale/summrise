@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
@@ -1942,7 +1942,8 @@ async fn register_fixture_device(fixture: &Fixture, key: &SigningKey) -> String 
 async fn a_valid_grant_verifies_with_the_console_grant_key() {
     let fixture = Fixture::new("grant");
     let device_key = signing_key(0x77);
-    let device_id = register_fixture_device(&fixture, &device_key).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &device_key).await;
     let session = fixture.authenticate().await;
     let tools = vec!["files.read".to_owned(), "terminal.create".to_owned()];
 
@@ -2007,7 +2008,8 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
 #[tokio::test]
 async fn a_grant_that_does_not_ask_for_destruction_gets_false() {
     let fixture = Fixture::new("grant-default-destructive");
-    let device_id = register_fixture_device(&fixture, &signing_key(0x7e)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0x7e)).await;
     let session = fixture.authenticate().await;
 
     // No `allow_destructive` field at all: destructive consent must be off.
@@ -2120,7 +2122,8 @@ async fn a_grant_with_no_tools_is_400() {
 #[tokio::test]
 async fn an_expiry_over_seven_days_is_400_and_an_epoch_grant_is_bounded() {
     let fixture = Fixture::new("grant-expiry");
-    let device_id = register_fixture_device(&fixture, &signing_key(0x7a)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0x7a)).await;
     let session = fixture.authenticate().await;
 
     let over = send(
@@ -3626,7 +3629,7 @@ async fn the_forwarded_grant_reverifies_over_the_canonical_bytes() {
     let fixture = Fixture::new("mcp-forwarded-grant");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xc2)).await;
+        pinned_device(&fixture, &server, &signing_key(0xc2)).await;
     let session = fixture.authenticate().await;
     let tools = vec!["files.read", "terminal.create"];
     let grant = fixture
@@ -3648,7 +3651,14 @@ async fn the_forwarded_grant_reverifies_over_the_canonical_bytes() {
         ),
     );
     let device_side = async {
-        let frame = next_json(&mut device).await;
+        // Advertising the pin lets the console push its owed epoch fact first; that control
+        // frame is not the call this test is about.
+        let frame = loop {
+            let frame = next_json(&mut device).await;
+            if frame.get("control").is_none() {
+                break frame;
+            }
+        };
         assert_eq!(frame["mcp"], request);
 
         // The device receives the verified grant and can reconstruct the bytes with nothing but
@@ -5027,6 +5037,33 @@ async fn present_device(
         ))
         .await
         .expect("the first host frame is sent");
+    let session = fixture.authenticate().await;
+    wait_until_online(fixture.app(), &session, &device_id).await;
+    (device_id, token, device)
+}
+
+/// A device whose status frame advertises the epoch pin (`features.control_state: 1`).
+///
+/// The compatibility branch signs an epoch-bearing grant only for a device that advertised the
+/// pin, so tests about the six-line grant bytes and epoch staleness need this setup. Waiting for
+/// `/fleet` to say online is the barrier: the console records the capability in the same status
+/// frame handler that makes the device online.
+async fn pinned_device(
+    fixture: &Fixture,
+    server: &TestServer,
+    key: &SigningKey,
+) -> (String, String, DeviceSocket) {
+    let (device_id, token, mut device) = connected_device(fixture, server, key).await;
+    device
+        .send(WsMessage::Text(
+            json!({
+                "host": { "machine": "workshop", "caps": [] },
+                "features": { "control_state": 1 }
+            })
+            .to_string(),
+        ))
+        .await
+        .expect("the status frame is sent");
     let session = fixture.authenticate().await;
     wait_until_online(fixture.app(), &session, &device_id).await;
     (device_id, token, device)
@@ -7545,6 +7582,79 @@ async fn the_readiness_route_refuses_an_unregistered_device() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// **MESH REGISTRATION IS CANDIDATE LIVENESS, NOT PRESENCE.** The broker knowing a peer is
+/// registered right now answers "can a dial reach it", never "is this machine present". The page's
+/// presence answer is the console's own directory + live channel, so a fresh registration must
+/// leave the fleet row exactly as it was: offline until a channel carries a frame.
+#[tokio::test]
+async fn a_mesh_registration_does_not_change_the_page_presence_answer() {
+    let broker = start_broker().await;
+    let fixture = Fixture::with_mesh_broker("presence-mesh", &broker.url);
+    let key = signing_key(0x5b);
+    let (device_id, _token) = fixture.register(&key).await;
+
+    // The device id IS the mesh peer id: the same key is registered at the broker, fresh.
+    let peer = summrise_mesh::Identity::from_private_bytes(key.to_bytes());
+    summrise_mesh::Rendezvous::new(peer, Vec::new(), 30_000)
+        .register(&broker.url)
+        .await
+        .expect("the device registers at the broker");
+    let session = fixture.authenticate().await;
+
+    // The readiness route (a broker lookup) sees the registration ...
+    let (status, readiness) = send(
+        fixture.app(),
+        get(&format!("/fleet/{device_id}/mesh"), Some(&session)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{readiness}");
+    assert_eq!(readiness["reachable"], json!(true), "{readiness}");
+
+    // ... and the page's presence answer is unchanged: no channel has carried a frame.
+    let row = fleet_row(fixture.app(), &session, &device_id).await;
+    assert_eq!(row["online"], json!(false), "{row}");
+}
+
+/// **A FRESH REGISTRATION DOES NOT KEEP A ROW ONLINE.** Once the device channel goes away the
+/// directory row is dropped even though the broker registration is still fresh: presence is the
+/// live channel, and the registration is only what a dial would use.
+#[tokio::test]
+async fn an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh() {
+    let broker = start_broker().await;
+    let fixture = Fixture::with_mesh_broker("presence-offline", &broker.url);
+    let server = TestServer::start(&fixture.console).await;
+    let key = signing_key(0x5c);
+
+    let (device_id, _token, device) = present_device(&fixture, &server, &key).await;
+    let peer = summrise_mesh::Identity::from_private_bytes(key.to_bytes());
+    summrise_mesh::Rendezvous::new(peer, Vec::new(), 30_000)
+        .register(&broker.url)
+        .await
+        .expect("the device registers at the broker");
+    let session = fixture.authenticate().await;
+
+    // A live channel is presence; the row is online.
+    let row = fleet_row(fixture.app(), &session, &device_id).await;
+    assert_eq!(row["online"], json!(true), "{row}");
+
+    // The socket goes away; the registration is untouched.
+    drop(device);
+    let row = wait_until_offline(fixture.app(), &session, &device_id).await;
+    assert_eq!(row["online"], json!(false), "{row}");
+
+    let (status, readiness) = send(
+        fixture.app(),
+        get(&format!("/fleet/{device_id}/mesh"), Some(&session)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{readiness}");
+    assert_eq!(
+        readiness["reachable"],
+        json!(true),
+        "the registration is still fresh: {readiness}"
+    );
+}
+
 // ---- the standard MCP endpoint -------------------------------------------------------------------
 
 /// Lowercase hex, as the grant header carries it.
@@ -7818,7 +7928,8 @@ async fn an_unknown_device_without_a_grant_is_unauthorized_not_not_found() {
 #[tokio::test]
 async fn a_grant_for_a_removed_device_is_stale_and_denied() {
     let fixture = Fixture::new("standard-removed-device");
-    let (device_id, _token) = fixture.register(&signing_key(0xd5)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0xd5)).await;
     let session = fixture.authenticate().await;
     let grant = fixture.create_grant(&session, &device_id, 60).await;
 
@@ -18897,4 +19008,287 @@ async fn an_ambiguous_route_names_at_most_ten_candidates() {
     for (label, socket) in &mut devices {
         assert_no_forwarded_call(socket, label.as_str()).await;
     }
+}
+
+// ---- response compression: JSON on the wire, never a stream ------------------------------------
+
+/// A response's status, headers and raw body bytes.
+///
+/// Compression is a wire fact, so this reads the body exactly as it arrived instead of parsing it
+/// first: a test that decodes before it looks cannot see whether the wire was encoded at all.
+async fn send_raw(app: Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = app.oneshot(request).await.expect("the router answers");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .expect("the body is readable");
+    (status, headers, bytes.to_vec())
+}
+
+fn get_accepting(uri: &str, session: Option<&str>, accept_encoding: &str) -> Request<Body> {
+    let mut builder = Request::builder()
+        .uri(uri)
+        .header(header::ACCEPT_ENCODING, accept_encoding);
+    if let Some(session) = session {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {session}"));
+    }
+    builder.body(Body::empty()).expect("the request builds")
+}
+
+fn content_encoding(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+}
+
+/// Whether `Vary` names `Accept-Encoding`, possibly among other fields.
+fn vary_names_accept_encoding(headers: &HeaderMap) -> bool {
+    headers.get_all(header::VARY).iter().any(|value| {
+        value
+            .to_str()
+            .map(|value| {
+                value
+                    .split(',')
+                    .any(|field| field.trim().eq_ignore_ascii_case("accept-encoding"))
+            })
+            .unwrap_or(false)
+    })
+}
+
+fn gunzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .expect("the body is gzip");
+    out
+}
+
+/// The console's JSON API is the payload this lane is about: a client that offers gzip gets gzip,
+/// and what it decodes is byte-for-byte the identity answer.
+#[tokio::test]
+async fn compression_a_json_answer_is_gzipped_when_gzip_is_offered() {
+    let fixture = Fixture::new("compression-gzip");
+    let session = fixture.authenticate().await;
+    let (status, headers, bytes) = send_raw(
+        fixture.app(),
+        get_accepting("/tools", Some(&session), "gzip"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_encoding(&headers), Some("gzip"));
+    assert!(vary_names_accept_encoding(&headers), "{headers:?}");
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store"),
+        "compressing does not make the answer cacheable"
+    );
+    let (_, _, identity) = send_raw(fixture.app(), get("/tools", Some(&session))).await;
+    assert!(
+        bytes.len() < identity.len(),
+        "the encoding shrank nothing: {} -> {}",
+        identity.len(),
+        bytes.len()
+    );
+    assert_eq!(
+        gunzip(&bytes),
+        identity,
+        "the gzip answer is the identity answer"
+    );
+    let value: Value = serde_json::from_slice(&identity).expect("the answer is JSON");
+    assert!(!value
+        .as_array()
+        .expect("the catalogue is a list")
+        .is_empty());
+}
+
+/// A client that offers several codings gets the one this build can produce: gzip, which it also
+/// offered. (brotli is not enabled for this layer; the page's own crate compresses the page in br.)
+#[tokio::test]
+async fn compression_a_json_answer_is_gzip_when_the_client_accepts_both() {
+    let fixture = Fixture::new("compression-both");
+    let session = fixture.authenticate().await;
+    let (status, headers, bytes) = send_raw(
+        fixture.app(),
+        get_accepting("/tools", Some(&session), "gzip, br"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_encoding(&headers), Some("gzip"));
+    assert!(vary_names_accept_encoding(&headers), "{headers:?}");
+
+    let (_, _, identity) = send_raw(fixture.app(), get("/tools", Some(&session))).await;
+    assert_eq!(
+        gunzip(&bytes),
+        identity,
+        "the gzip answer is the identity answer"
+    );
+}
+
+/// A q-value is a preference, and q=0 is a refusal: it must fall back rather than encode anyway.
+#[tokio::test]
+async fn compression_a_quality_value_picks_the_coding_and_zero_refuses_it() {
+    let fixture = Fixture::new("compression-quality");
+    let session = fixture.authenticate().await;
+    let (_, headers, _) = send_raw(
+        fixture.app(),
+        get_accepting("/tools", Some(&session), "gzip;q=0.5, br;q=0.9"),
+    )
+    .await;
+    assert_eq!(
+        content_encoding(&headers),
+        Some("gzip"),
+        "br is not a coding this layer produces, so the offered gzip is used"
+    );
+
+    let (status, headers, bytes) = send_raw(
+        fixture.app(),
+        get_accepting("/tools", Some(&session), "gzip;q=0, br;q=0"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        content_encoding(&headers),
+        None,
+        "both refused means identity, not a coding the client said no to"
+    );
+    serde_json::from_slice::<Value>(&bytes).expect("the identity answer is plain JSON");
+}
+
+/// No `Accept-Encoding` is identity, by HTTP's rule: a server must not encode a body the client
+/// never said it could decode.
+#[tokio::test]
+async fn compression_a_json_answer_is_identity_when_no_encoding_is_offered() {
+    let fixture = Fixture::new("compression-identity");
+    let (status, headers, bytes) = send_raw(fixture.app(), get("/session", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_encoding(&headers), None);
+    serde_json::from_slice::<Value>(&bytes).expect("the answer is plain JSON");
+}
+
+/// A body too small to shrink is left alone even when the client accepts gzip: the coding's own
+/// header would cost more than it saves.
+#[tokio::test]
+async fn compression_a_small_json_answer_is_left_identity() {
+    let fixture = Fixture::new("compression-small");
+    let (status, headers, bytes) =
+        send_raw(fixture.app(), get_accepting("/session", None, "gzip")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        content_encoding(&headers),
+        None,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    serde_json::from_slice::<Value>(&bytes).expect("the answer is plain JSON");
+}
+
+/// The terminal stream is the one long-lived body: it must stay uncompressed and unbuffered. The
+/// test proves both: no `Content-Encoding`, and the event arrives on the open connection (which
+/// never ends on its own) while the device side is still parked.
+#[tokio::test]
+async fn compression_an_sse_stream_is_never_compressed() {
+    let fixture = Fixture::new("compression-sse");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, mut device) =
+        connected_device(&fixture, &server, &signing_key(0x51)).await;
+    let session = fixture.authenticate().await;
+
+    let path = format!("/terminal/{device_id}/session-1/stream?from=0");
+    let headers = format!("{}Accept-Encoding: gzip, br\r\n", bearer(&session));
+    let stream = raw_get(&server, &path, &headers, "uncompressed-output");
+    let device_side = async {
+        let frame = next_json(&mut device).await;
+        answer(
+            &mut device,
+            &frame,
+            tool_result(json!({ "data": "uncompressed-output", "cursor": 20, "alive": true })),
+        )
+        .await;
+        // The stream reads again at once; leaving it parked is what a quiet session looks like.
+        let _ = tokio::time::timeout(Duration::from_secs(2), next_json(&mut device)).await;
+    };
+    let (body, ()) = tokio::join!(stream, device_side);
+
+    let head = body.to_ascii_lowercase();
+    assert!(
+        head.contains("content-type: text/event-stream"),
+        "the stream is still a stream: {body}"
+    );
+    assert!(
+        !head.contains("content-encoding"),
+        "an SSE answer is never compressed: {body}"
+    );
+    assert!(body.contains("uncompressed-output"), "{body}");
+}
+
+/// The aggregate MCP door is a JSON endpoint (it refuses a stream-only client): its answer is
+/// compressed like any other JSON, and decodes to the same MCP result.
+#[tokio::test]
+async fn compression_the_aggregate_mcp_door_compresses_its_json() {
+    let fixture = Fixture::new("compression-mcp");
+    let (device_id, _device_token) = fixture.register(&signing_key(0x52)).await;
+    let session = fixture.authenticate().await;
+    let (_id, token) = aggregate_token_for(&fixture, &session, &[device_id], &["files.read"]).await;
+
+    let mut request = aggregate_request(
+        &token,
+        json!({"jsonrpc": "2.0", "id": 7, "method": "initialize"}),
+    );
+    request.headers_mut().insert(
+        header::ACCEPT_ENCODING,
+        "gzip".parse().expect("a header value"),
+    );
+    let (status, headers, bytes) = send_raw(fixture.app(), request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_encoding(&headers), Some("gzip"));
+    assert!(vary_names_accept_encoding(&headers), "{headers:?}");
+
+    let value: Value = serde_json::from_slice(&gunzip(&bytes)).expect("the decoded answer is JSON");
+    assert_eq!(value["id"], json!(7));
+    assert_eq!(
+        value["result"]["serverInfo"]["name"],
+        json!("summrise-console")
+    );
+}
+
+/// A 304 has no body, so it has nothing to encode; it must keep its validator and `no-store`, and
+/// never grow a `Content-Encoding` for a body it does not have.
+#[tokio::test]
+async fn compression_a_304_keeps_its_validator_and_no_store_without_an_encoding() {
+    let fixture = Fixture::new("compression-304");
+    let (status, headers, _) = send_raw(fixture.app(), get_accepting("/", None, "gzip")).await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers
+        .get(header::ETAG)
+        .expect("the page carries a validator")
+        .to_str()
+        .expect("the validator is ASCII")
+        .to_owned();
+
+    let request = Request::builder()
+        .uri("/")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .header(header::IF_NONE_MATCH, etag.clone())
+        .body(Body::empty())
+        .expect("the request builds");
+    let (status, headers, bytes) = send_raw(fixture.app(), request).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(bytes.is_empty(), "a 304 carries no body");
+    assert_eq!(content_encoding(&headers), None);
+    assert_eq!(
+        headers
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
 }

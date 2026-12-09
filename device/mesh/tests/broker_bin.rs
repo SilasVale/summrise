@@ -105,21 +105,24 @@ fn write_identity(path: &Path) -> Identity {
 /// Send `request` over a TLS connection that pins `pin_hex` and read the
 /// answer. The pin is the only authentication: the certificate carries no name
 /// the client checks.
-fn tls_exchange(address: SocketAddr, pin_hex: &str, request: &[u8]) -> String {
-    let pin = Identity::public_from_hex(pin_hex).expect("the pin is a public key");
+fn tls_exchange(address: SocketAddr, pin_hex: &str, request: &[u8]) -> Result<String, String> {
+    let pin = Identity::public_from_hex(pin_hex).map_err(|error| error.to_string())?;
     let config = endpoint::rustls_client_config_with_alpn(Some(pin), b"http/1.1")
-        .expect("the client config builds");
-    let server_name = rustls::pki_types::ServerName::try_from("localhost").expect("a server name");
+        .map_err(|error| error.to_string())?;
+    let server_name =
+        rustls::pki_types::ServerName::try_from("localhost").map_err(|error| error.to_string())?;
     let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), server_name)
-        .expect("the client connection builds");
+        .map_err(|error| error.to_string())?;
     let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-        .expect("the broker accepts a connection");
+        .map_err(|error| error.to_string())?;
     tcp.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a read timeout is settable");
+        .map_err(|error| error.to_string())?;
     tcp.set_write_timeout(Some(Duration::from_secs(5)))
-        .expect("a write timeout is settable");
+        .map_err(|error| error.to_string())?;
     let mut stream = rustls::StreamOwned::new(connection, tcp);
-    stream.write_all(request).expect("the request is writable");
+    stream
+        .write_all(request)
+        .map_err(|error| format!("the TLS exchange failed: {error}"))?;
     let mut response = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
@@ -130,7 +133,36 @@ fn tls_exchange(address: SocketAddr, pin_hex: &str, request: &[u8]) -> String {
             Err(_) => break,
         }
     }
-    String::from_utf8_lossy(&response).into_owned()
+    Ok(String::from_utf8_lossy(&response).into_owned())
+}
+
+/// Start the broker binary with `args`, its stdout and stderr piped.
+fn spawn(args: &[&str]) -> KillOnDrop {
+    KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_summrise-broker"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the broker binary starts"),
+    )
+}
+
+/// The first line of a broker's stdout, parsed as the address it serves on.
+fn address_of(broker: &mut KillOnDrop) -> SocketAddr {
+    first_line(broker.0.stdout.take().expect("stdout is piped"))
+        .trim()
+        .parse()
+        .expect("stdout's one line is the bound socket address")
+}
+
+/// The next line a child writes to `reader`.
+fn next_line(reader: &mut impl BufRead) -> String {
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .expect("the child writes a line");
+    line.trim_end().to_owned()
 }
 
 #[test]
@@ -309,7 +341,8 @@ fn a_tls_broker_answers_over_tls_and_refuses_plaintext() {
         "GET /lookup/{}?now_ms=0 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         Identity::generate().public_hex()
     );
-    let response = tls_exchange(address, &identity.public_hex(), request.as_bytes());
+    let response = tls_exchange(address, &identity.public_hex(), request.as_bytes())
+        .expect("the pinned client completes the exchange");
     assert!(
         response.starts_with("HTTP/1.1 404"),
         "a TLS client reaches the broker, which has no such peer: {response:?}"
@@ -360,5 +393,202 @@ fn a_tls_broker_may_bind_the_wildcard() {
     assert!(
         pin_line.contains("TLS on") && pin_line.contains(&identity.public_hex()),
         "the startup line says TLS is on and names the pin: {pin_line:?}"
+    );
+}
+
+#[test]
+fn the_broker_prints_one_address_line_for_tls() {
+    let file = TempFile::new("tls-one-line");
+    let identity = write_identity(file.path());
+    let mut broker = spawn(&["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()]);
+    let mut stdout = BufReader::new(broker.0.stdout.take().expect("stdout is piped"));
+    let mut address_line = String::new();
+    stdout
+        .read_line(&mut address_line)
+        .expect("the broker prints a line");
+    assert!(
+        address_line.trim().parse::<SocketAddr>().is_ok(),
+        "stdout's one line is the bound socket address: {address_line:?}"
+    );
+
+    // The TLS fact is on stderr and names the pin, which is public config.
+    let mut stderr = BufReader::new(broker.0.stderr.take().expect("stderr is piped"));
+    let pin_line = next_line(&mut stderr);
+    assert!(
+        pin_line.contains("TLS on") && pin_line.contains(&identity.public_hex()),
+        "the startup line says TLS is on and names the pin: {pin_line:?}"
+    );
+
+    // After the process ends the pipe is at EOF with no second line: the
+    // stdout contract is exactly one line.
+    let _ = broker.0.kill();
+    let _ = broker.0.wait();
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).expect("stdout closes");
+    assert_eq!(rest, "", "the broker prints nothing else on stdout");
+}
+
+#[test]
+fn a_restart_with_the_same_identity_file_keeps_the_pin() {
+    let file = TempFile::new("tls-restart");
+    let identity = write_identity(file.path());
+
+    let mut first = spawn(&["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()]);
+    let _ = address_of(&mut first);
+    let mut first_stderr = BufReader::new(first.0.stderr.take().expect("stderr is piped"));
+    let first_pin_line = next_line(&mut first_stderr);
+    drop(first);
+
+    let mut second = spawn(&["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()]);
+    let _ = address_of(&mut second);
+    let mut second_stderr = BufReader::new(second.0.stderr.take().expect("stderr is piped"));
+    let second_pin_line = next_line(&mut second_stderr);
+
+    assert_eq!(
+        first_pin_line, second_pin_line,
+        "the pin is the identity file's key, so a restart keeps it"
+    );
+    assert!(
+        second_pin_line.contains(&identity.public_hex()),
+        "the restarted broker presents the file's pin: {second_pin_line:?}"
+    );
+}
+
+#[test]
+fn a_different_broker_identity_is_refused_by_the_client() {
+    let file = TempFile::new("tls-other-identity");
+    let identity = write_identity(file.path());
+    let other = Identity::generate();
+    let mut broker = spawn(&["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()]);
+    let address = address_of(&mut broker);
+    let request = format!(
+        "GET /lookup/{}?now_ms=0 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        Identity::generate().public_hex()
+    );
+
+    let refused = tls_exchange(address, &other.public_hex(), request.as_bytes());
+    assert!(
+        refused.is_err(),
+        "a client pinning another broker identity is refused: {refused:?}"
+    );
+
+    // The same broker answers a client that pins the identity it presents.
+    let accepted = tls_exchange(address, &identity.public_hex(), request.as_bytes())
+        .expect("the right pin completes the exchange");
+    assert!(
+        accepted.starts_with("HTTP/1.1 404"),
+        "the broker answers the pinned client: {accepted:?}"
+    );
+}
+
+#[test]
+fn a_wrong_pin_fails_the_handshake_without_a_plaintext_retry() {
+    let file = TempFile::new("tls-wrong-pin");
+    let identity = write_identity(file.path());
+    let mut broker = spawn(&["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()]);
+    let address = address_of(&mut broker);
+    let request = format!(
+        "GET /lookup/{}?now_ms=0 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        Identity::generate().public_hex()
+    );
+    let wrong = Identity::generate().public_hex();
+
+    let error = tls_exchange(address, &wrong, request.as_bytes())
+        .expect_err("the wrong pin fails the handshake");
+    assert!(
+        !error.is_empty(),
+        "the failure carries the TLS reason: {error}"
+    );
+
+    // No plaintext fallback: the same bytes without TLS get no HTTP answer,
+    // because the one listener never speaks plaintext.
+    let mut plain = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .expect("the broker accepts a connection");
+    plain
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout is settable");
+    plain
+        .write_all(request.as_bytes())
+        .expect("the request is writable");
+    let mut answer = Vec::new();
+    let _ = plain.read_to_end(&mut answer);
+    assert!(
+        !String::from_utf8_lossy(&answer).starts_with("HTTP/1.1"),
+        "a plaintext retry is not served either: {:?}",
+        String::from_utf8_lossy(&answer)
+    );
+
+    // And the broker is still the TLS broker it was: the right pin answers.
+    let accepted = tls_exchange(address, &identity.public_hex(), request.as_bytes())
+        .expect("the right pin still completes the exchange");
+    assert!(accepted.starts_with("HTTP/1.1 404"), "{accepted:?}");
+}
+
+#[test]
+fn a_tls_client_cannot_speak_to_a_plaintext_broker() {
+    let mut broker = spawn(&["--bind", "127.0.0.1:0"]);
+    let address = address_of(&mut broker);
+    let request = format!(
+        "GET /lookup/{}?now_ms=0 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        Identity::generate().public_hex()
+    );
+
+    let result = tls_exchange(
+        address,
+        &Identity::generate().public_hex(),
+        request.as_bytes(),
+    );
+    assert!(
+        result.is_err(),
+        "a plaintext broker completes no TLS handshake: {result:?}"
+    );
+}
+
+#[test]
+fn the_broker_never_prints_the_seed() {
+    let file = TempFile::new("tls-seed");
+    let identity = write_identity(file.path());
+    let seed = keys::hex_encode(&identity.private_bytes());
+    let mut broker = spawn(&["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()]);
+
+    let address_line = first_line(broker.0.stdout.take().expect("stdout is piped"));
+    let pin_line = first_line(broker.0.stderr.take().expect("stderr is piped"));
+    for text in [&address_line, &pin_line] {
+        assert!(
+            !text.contains(&seed) && !text.contains(&seed[..16]),
+            "the private seed is never process output: {text:?}"
+        );
+    }
+    assert!(
+        pin_line.contains(&identity.public_hex()),
+        "the public pin is what the startup line names: {pin_line:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_identity_file_readable_by_others_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = TempFile::new("tls-insecure");
+    let _ = write_identity(file.path());
+    std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644))
+        .expect("the mode is settable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_summrise-broker"))
+        .args(["--bind", "127.0.0.1:0", "--tls-identity", file.as_arg()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the broker binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a group-readable private key is a startup refusal: {output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("0600"),
+        "the refusal names the required mode: {stderr:?}"
     );
 }

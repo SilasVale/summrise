@@ -80,9 +80,22 @@ async function readDebuggingPort(portFile, {
 
 // Actual Chromium and a data URL exercise serialized capture, without a server or product fixture.
 // The owned output root is supplied by the caller; temporary profiles are retained for inspection.
+// CHROME selects the binary (an explicit existing path is taken at its word); DEVICE_UI_A11Y_TEST_OUT
+// selects the profile parent, which is worth pointing at a tmpfs on an IO-starved host.
+function chromeWorks(command) {
+  // THE VERSION PROBE CAN LOSE A TIMEOUT, NOT A BROWSER. `chrome --version` is a real spawn that
+  // pages the binary in from disk; on an IO-starved host one 5 s timeout used to mark a working
+  // Chromium as missing. Retry a few times with a longer timeout before believing the failure.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 15000 }).status === 0) return true;
+  }
+  return false;
+}
+
 async function captureInChrome(markup, { loopback = false, expression = `(${audit.captureDeviceUiSnapshot.toString()})()` } = {}) {
+  const explicit = process.env.CHROME;
   const chrome = [process.env.CHROME, 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
-    .find(command => command && spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 5000 }).status === 0);
+    .find(command => command && ((command === explicit && existsSync(command)) || chromeWorks(command)));
   assert.ok(chrome, 'Chromium is required for serialized DOM capture regression');
   const profile = mkdtempSync(join(process.env.DEVICE_UI_A11Y_TEST_OUT || tmpdir(), 'a11y-capture-'));
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;color:#000;background:#fff;font:13px sans-serif} .secondary,footer{font-size:12px} .secondary *{font-size:inherit}</style></head><body>${markup}</body></html>`;

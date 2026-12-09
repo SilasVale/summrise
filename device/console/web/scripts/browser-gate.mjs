@@ -9,14 +9,20 @@
 //
 // Uses the web manifest's installed Playwright. An existing owned Chromium can be selected with
 // PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH; this gate never installs a runtime or downloads a browser.
+//
+// Environment:
+//   PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH  the owned Chromium to launch (an explicit override always wins)
+//   CONSOLE_GATE_ROOT                   where the profile and artifacts go; default is the roomiest
+//                                       tmpfs (/dev/shm) when it has room, else the system tmpdir
+//   CONSOLE_GATE_HTML_SHA256             optional fingerprint of dist/index.html to pin before launch
 
 import { chromium } from 'playwright';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statfsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -25,8 +31,42 @@ import { withAuthorPaintScope } from '../../../../scripts/author-paint-scope.mjs
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
 const DIST_INDEX = path.join(WEB, 'dist', 'index.html');
-const OUT = path.resolve(process.env.CONSOLE_GATE_ROOT || path.join(tmpdir(), `console-browser-gate-${process.pid}-${Date.now()}`));
-const EXECUTABLE = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || chromium.executablePath();
+
+// THE PROFILE BELONGS WHERE THE DISK IS NOT THE BOTTLENECK. Chrome writes thousands of small cache
+// files while it starts; on an IO-starved host that is minutes of wall time per launch. So an
+// explicit CONSOLE_GATE_ROOT stays authoritative, and otherwise the roomiest tmpfs is preferred over
+// the disk. The profile lives under this root, which is what makes the user-data-dir memory-backed.
+function gateRoot() {
+  const name = `console-browser-gate-${process.pid}-${Date.now()}`;
+  if (process.env.CONSOLE_GATE_ROOT) return path.resolve(process.env.CONSOLE_GATE_ROOT);
+  try {
+    const shm = statfsSync('/dev/shm');
+    if (shm.bavail * shm.bsize > 1 << 30) return path.join('/dev/shm', name);
+  } catch {}
+  return path.join(tmpdir(), name);
+}
+const OUT = gateRoot();
+
+// THE BROWSER IS FOUND BEFORE IT IS BLAMED. An explicit PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH wins,
+// then Playwright's own installed answer, then the newest intact revision in its cache. This gate
+// never installs a runtime or downloads a browser, and it never silently picks a broken binary.
+function findChromium() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  const candidates = [];
+  try { candidates.push(chromium.executablePath()); } catch {}
+  const cache = path.join(homedir(), '.cache', 'ms-playwright');
+  try {
+    const revisions = readdirSync(cache)
+      .filter((entry) => /^chromium-\d+$/.test(entry))
+      .sort((a, b) => Number(b.slice('chromium-'.length)) - Number(a.slice('chromium-'.length)));
+    for (const revision of revisions) {
+      candidates.push(path.join(cache, revision, 'chrome-linux64', 'chrome'));
+      candidates.push(path.join(cache, revision, 'chrome-linux', 'chrome'));
+    }
+  } catch {}
+  return candidates.find((candidate) => existsSync(candidate)) || chromium.executablePath();
+}
+const EXECUTABLE = findChromium();
 const TOKEN = 'browser-gate-operator-token';
 const MARKER = 'gate-marker-7f3a';
 
@@ -1251,7 +1291,11 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 console.log(`browser-gate: page at ${base} (echo MCP, not a shell)`);
 
-const context = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { executablePath: EXECUTABLE, headless: true, colorScheme: 'light', forcedColors: 'none', reducedMotion: 'no-preference', viewport: { width: 1280, height: 900 } }).catch((error) => { server.close(); throw error; });
+// **PLAYWRIGHT'S SHARED-MEMORY DEFAULT IS WRONG ON A LOADED HOST.** `--disable-dev-shm-usage` sends
+// Chrome's shared memory to /tmp on the same IO-starved disk, and the launch then times out before
+// the browser ever answers. /dev/shm is 5.9 GiB here, so keep Chrome's own default and give a loaded
+// machine minutes, not Playwright's 30 s default, to publish its port.
+const context = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { executablePath: EXECUTABLE, headless: true, colorScheme: 'light', forcedColors: 'none', reducedMotion: 'no-preference', viewport: { width: 1280, height: 900 }, ignoreDefaultArgs: ['--disable-dev-shm-usage'], timeout: 600_000 }).catch((error) => { server.close(); throw error; });
 const page = context.pages()[0];
 // **AND THE BROWSER AGREES WITH THE FIXTURE.** `NOW` is pinned; the page's clock is pinned to the SAME
 // instant, so the labels it draws ("2m ago", "Today") and the windows it asks for are computed from the

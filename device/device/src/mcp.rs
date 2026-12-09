@@ -4103,8 +4103,14 @@ mod tests {
             None,
             now,
         );
-        let admitted = crate::remote::admit_principal(&credential, &door, now as i64)
-            .expect("a signed principal is admitted once");
+        let request = crate::remote::tests::served_request();
+        let admitted = crate::remote::admit_principal(
+            &credential,
+            &door,
+            &crate::principal::RequestBinding::Mcp(&request),
+            now as i64,
+        )
+        .expect("a signed principal is admitted once");
         let caller = Caller::Principal {
             principal: &admitted,
             arrival: super::Arrival::Console,

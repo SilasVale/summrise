@@ -33,7 +33,7 @@
 //! key must be that peer before a frame is sent. The caller decides nothing: it writes one
 //! ingress/routing row and the target's own admission pass makes the authorization decision.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -388,7 +388,12 @@ pub(crate) struct Dialed {
 pub(crate) struct Dialer {
     link: MeshLink,
     session: Option<MeshSession>,
-    used: HashSet<String>,
+    /// The one-shot route ids this dialer has spent, with the moment each grant expires.
+    ///
+    /// A route is remembered only while it could still be accepted: past its expiry the grant's
+    /// own check refuses it first, so the entry is dead weight. That is the bound - one id per
+    /// route in flight, not one per route ever dialed, for the process lifetime.
+    used: HashMap<String, u64>,
     next_frame: u64,
 }
 
@@ -399,7 +404,7 @@ impl Dialer {
         Dialer {
             link,
             session: None,
-            used: HashSet::new(),
+            used: HashMap::new(),
             next_frame: 1,
         }
     }
@@ -407,6 +412,11 @@ impl Dialer {
     /// Whether the second session has been joined. `false` after a disabled or refused dial.
     pub(crate) fn has_session(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// Drop the spent route ids whose grant has expired: they can never pass the expiry check.
+    fn forget_expired_routes(&mut self, now_ms: u64) {
+        self.used.retain(|_, expires_at_ms| *expires_at_ms > now_ms);
     }
 
     /// Dial the peer one signed route names, send one call frame and return its answer.
@@ -449,7 +459,8 @@ impl Dialer {
         if now >= body.expires_at_ms {
             return Err(DialError::Expired);
         }
-        if !self.used.insert(body.id.clone()) {
+        self.forget_expired_routes(now);
+        if self.used.contains_key(&body.id) {
             return Err(DialError::Reused);
         }
 
@@ -473,6 +484,9 @@ impl Dialer {
         if peer_id != body.target {
             return Err(DialError::TargetMismatch);
         }
+        // Spent only once there is an authenticated channel to the grant's target: a connect that
+        // failed opened nothing, so a transient failure must not consume the one-shot route.
+        self.used.insert(body.id.clone(), body.expires_at_ms);
 
         // Today's `{id,mcp,grant}` plus the optional `route` member; an absent grant is omitted,
         // not sent as null, so a legacy frame's bytes do not change.
@@ -1327,6 +1341,62 @@ mod tests {
             matches!(error, DialError::Session(SessionError::RelayUnavailable)),
             "{error}"
         );
+    }
+
+    /// A one-shot route is spent by a channel, not by an attempt: a connect that failed opened
+    /// nothing, so the same route can be dialed again - and fails for the transport reason, not
+    /// because the id was burned on the way.
+    #[tokio::test]
+    async fn a_failed_connect_does_not_burn_the_route() {
+        let broker = start_broker().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-retry-a", &broker, None),
+            device("mesh-dial-retry-b", &broker, None),
+        );
+        let _target_serving = start_serving(&target).await;
+        let _dead = poison_candidate(&broker, &target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        for attempt in 0..2 {
+            let error = timeout(
+                PATIENCE,
+                dialer.dial(
+                    &route,
+                    &signing().verifying_key(),
+                    state_call(206 + attempt),
+                    Some(grant.clone()),
+                    "call-retry",
+                ),
+            )
+            .await
+            .expect("the dial is bounded")
+            .expect_err("a failed direct path with no relay floor cannot open");
+            assert!(
+                matches!(error, DialError::Session(SessionError::RelayUnavailable)),
+                "attempt {attempt}: {error}"
+            );
+        }
+    }
+
+    /// The spent-route ledger is bounded by expiry: a route that can no longer pass the expiry
+    /// check is forgotten instead of being kept for the process lifetime.
+    #[tokio::test]
+    async fn a_dialer_forgets_routes_that_expired() {
+        let broker = start_broker().await;
+        let device = device("mesh-dial-prune", &broker, None);
+        let mut dialer = dialer(&device, true);
+        let now = now_ms();
+        dialer
+            .used
+            .insert("expired".to_owned(), now.saturating_sub(1));
+        dialer.used.insert("live".to_owned(), now + 60_000);
+
+        dialer.forget_expired_routes(now);
+        assert_eq!(dialer.used.len(), 1);
+        assert!(dialer.used.contains_key("live"));
     }
 
     #[tokio::test]

@@ -371,8 +371,10 @@ pub enum RendezvousError {
     Io(std::io::ErrorKind),
     /// The exchange did not complete in time.
     Timeout,
-    /// The TLS handshake with the broker failed, including a pin mismatch.
+    /// The TLS handshake with the broker failed.
     Tls(String),
+    /// The broker presented a certificate that does not carry the pinned key.
+    PinMismatch,
 }
 
 impl std::fmt::Display for RendezvousError {
@@ -396,6 +398,9 @@ impl std::fmt::Display for RendezvousError {
             Self::Io(kind) => write!(f, "the rendezvous connection failed: {kind:?}"),
             Self::Timeout => f.write_str("the rendezvous did not answer in time"),
             Self::Tls(detail) => write!(f, "the broker's TLS handshake failed: {detail}"),
+            Self::PinMismatch => {
+                f.write_str("the broker presented a certificate that does not carry the pinned key")
+            }
         }
     }
 }
@@ -1084,7 +1089,13 @@ async fn request(
             let mut stream = connector
                 .connect(server_name, stream)
                 .await
-                .map_err(|error| RendezvousError::Tls(error.to_string()))?;
+                .map_err(|error| {
+                    if endpoint::is_pin_mismatch(&error) {
+                        RendezvousError::PinMismatch
+                    } else {
+                        RendezvousError::Tls(error.to_string())
+                    }
+                })?;
             write_request(&mut stream, &authority, method, path, body).await
         } else {
             let mut stream = stream;
