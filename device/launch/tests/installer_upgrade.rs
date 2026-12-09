@@ -977,3 +977,34 @@ fn the_cleanup_never_recreates_a_dormant_task_and_cannot_abort_the_install() {
         "the installer never removes the pointer; the launcher owns it"
     );
 }
+
+/// The finish page of a fresh interactive install must name the supported next step, so a user
+/// who just installed Summrise can reach enrollment without hunting through the tray.
+#[test]
+fn the_finish_page_names_both_console_and_local_enrollment_next_steps() {
+    let finish = NSI
+        .lines()
+        .find(|line| line.contains("!define MUI_FINISHPAGE_TEXT"))
+        .expect("the installer defines a finish page text");
+
+    // Console route: open the Console, then Machines, then Add a machine.
+    assert!(
+        finish.contains("console.saisi.online"),
+        "the finish page must name the Console URL: {finish}"
+    );
+    assert!(
+        finish.contains("Machines") && finish.contains("Add a machine"),
+        "the finish page must name the Console enrollment route: {finish}"
+    );
+
+    // Local route: tray -> Open panel -> Enroll this machine (ASCII only; no Unicode arrows).
+    assert!(
+        finish.contains("Open panel") && finish.contains("Enroll this machine"),
+        "the finish page must name the local panel enrollment route: {finish}"
+    );
+
+    assert!(
+        finish.is_ascii(),
+        "the finish page text must stay ASCII (R30: no Unicode arrow)"
+    );
+}

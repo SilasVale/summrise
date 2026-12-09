@@ -121,7 +121,7 @@ Var EnrollCode
 !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "Review the details below. Setup log: $TEMP\summrise-setup.log"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Summrise is installed"
-!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
+!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed and the device service is running.$\r$\n$\r$\nNext: open https://console.saisi.online -> Machines -> Add a machine.$\r$\nOn this PC: tray Summrise -> Open panel -> Enroll this machine.$\r$\n$\r$\nSetup log:$\r$\n$TEMP\summrise-setup.log$\r$\n$\r$\nChoose Finish to close setup."
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Remove Summrise from this machine.$\r$\nThe device service and program files will be removed. A separate prompt lets you choose whether to delete device data."
 !define MUI_UNCONFIRMPAGE_TEXT_LOCATION "Program folder"
