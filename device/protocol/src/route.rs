@@ -291,10 +291,14 @@ impl RouteGrantV1 {
         }
 
         let candidates = match object.get("candidates") {
-            Some(Value::Array(items)) if items.len() <= MAX_ROUTE_CANDIDATES => items
-                .iter()
-                .map(RouteCandidate::from_value)
-                .collect::<Result<Vec<_>, _>>()?,
+            Some(Value::Array(items))
+                if !items.is_empty() && items.len() <= MAX_ROUTE_CANDIDATES =>
+            {
+                items
+                    .iter()
+                    .map(RouteCandidate::from_value)
+                    .collect::<Result<Vec<_>, _>>()?
+            }
             _ => return Err(RouteError::Malformed),
         };
 

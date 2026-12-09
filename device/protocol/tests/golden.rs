@@ -385,6 +385,25 @@ fn a_versionless_enrollment_reads_as_legacy_and_is_carried_unchanged() {
 }
 
 #[test]
+fn a_non_object_enrollment_member_is_malformed_not_legacy() {
+    // The member's presence is the signal: a legacy value has no `enrollment` member at all, so a
+    // present one that is not an object can only be a broken v1, never a shape to carry blind.
+    for bad in [
+        Value::Null,
+        Value::from(7),
+        Value::String("legacy".to_owned()),
+        Value::Array(Vec::new()),
+    ] {
+        let value = serde_json::json!({ "enrollment": bad, "signature": "ab".repeat(64) });
+        assert_eq!(
+            Enrollment::from_value(&value),
+            Err(EnrollmentError::Malformed),
+            "a present non-object enrollment member is malformed"
+        );
+    }
+}
+
+#[test]
 fn a_signature_that_is_not_128_lowercase_hex_is_refused() {
     let value = fixture("enrollment_v1.json");
     let mut candidate = value.clone();
@@ -476,6 +495,33 @@ fn a_partial_v1_request_is_rejected() {
             "{partial} is not a complete v1 request"
         );
     }
+}
+
+#[test]
+fn a_nested_service_ref_without_a_version_is_refused() {
+    // A ServiceRef has no legacy spelling: it only rides inside members that are themselves new,
+    // so an absent `v` is refused instead of being assumed to be v1.
+    let mut request = resolve_fixture()["request"].clone();
+    request["service"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("v");
+    assert_eq!(
+        ResolveRequest::from_value(&request),
+        Err(ResolveWireError::Malformed),
+        "the resolve request refuses a versionless nested ref"
+    );
+
+    let mut route = route_fixture();
+    route["route_grant"]["service"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("v");
+    assert_eq!(
+        RouteGrantEnvelope::from_value(&route),
+        Err(RouteError::Malformed),
+        "the route grant refuses it the same way"
+    );
 }
 
 #[test]
@@ -847,6 +893,27 @@ fn a_services_claim_is_bounded_deduped_and_valid() {
         TokenScopeClaims::from_value(&duplicate),
         Err(TokenScopeError::Malformed),
         "the services claim is a set, not a list with duplicates"
+    );
+}
+
+#[test]
+fn a_null_services_claim_is_malformed_like_a_principal_assertion() {
+    // Optional members are omitted, never written as null. The legacy `expires_at_ms` keeps its
+    // documented null-means-absent read, but the new `services` claim does not inherit it: a
+    // PrincipalAssertion already refuses null, and the two shapes agree.
+    let mut value = v1_scope_value();
+    value["services"] = Value::Null;
+    assert_eq!(
+        TokenScopeClaims::from_value(&value),
+        Err(TokenScopeError::Malformed),
+        "a null services claim is not an absent one"
+    );
+
+    let mut legacy = fixture("call_token.json")["token"].clone();
+    legacy["expires_at_ms"] = Value::Null;
+    assert!(
+        TokenScope::from_value(&legacy).is_ok(),
+        "the legacy member keeps its documented null-as-absent read"
     );
 }
 
@@ -1633,6 +1700,19 @@ fn a_partial_v1_grant_is_rejected() {
         RouteGrantEnvelope::from_value(&bad_addr),
         Err(RouteError::Malformed),
         "a candidate is a socket address, not a bare host"
+    );
+}
+
+#[test]
+fn a_route_grant_needs_at_least_one_candidate() {
+    // A grant with no candidate names nowhere to dial: it is a route that cannot route, so it is
+    // refused at the wire instead of being issued and then failing at the dialer.
+    let mut value = route_fixture();
+    value["route_grant"]["candidates"] = Value::Array(Vec::new());
+    assert_eq!(
+        RouteGrantEnvelope::from_value(&value),
+        Err(RouteError::Malformed),
+        "an empty candidate list is not a route"
     );
 }
 
