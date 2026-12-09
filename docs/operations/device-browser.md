@@ -274,6 +274,13 @@ immediately. This is a `Launch` / **"browser did not start"** case, **not** `Chr
 executable was found. The remedy is to install the CI-built pack (or seed `<install>/browser/current`),
 not to keep pointing `SUMMRISE_CHROME` at Edge and adding flags.
 
+**Linux sandbox abort.** A Chrome that dies with `SIGABRT` and
+`FATAL:sandbox/linux/services/credentials.cc` never reached CDP: the host gave it neither an
+unprivileged user namespace nor a usable sandbox helper (Ubuntu 24.04 restricts unprivileged
+namespaces through AppArmor). `SUMMRISE_CHROME_NO_SANDBOX=1` (any value except `0`) launches it with
+`--no-sandbox`; the default stays sandboxed, and dropping the sandbox lowers the browser's isolation,
+so set it only where you trust the pages the browser visits.
+
 Triage order:
 
 1. Confirm the install root and that `browser/current/<executable>` exists (§1).
