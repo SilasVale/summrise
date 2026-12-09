@@ -29,6 +29,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
+use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+use tower_http::compression::CompressionLayer;
 
 use crate::assertion::{self, DeviceScope, MintRequest};
 use crate::audit::{self, Absence, Audit, Caller};
@@ -214,6 +216,51 @@ struct Inner {
     /// it owns. All of it comes from startup configuration only; a request can neither read nor
     /// replace it.
     ops_frames: Arc<ops::frames::FeedRegistry>,
+}
+
+/// Compress only a JSON answer.
+#[derive(Clone, Copy, Debug, Default)]
+struct OnlyJson;
+
+impl Predicate for OnlyJson {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// The smallest body worth encoding: below this a coding's own header costs more than it saves.
+const COMPRESS_MIN_BYTES: u16 = 256;
+
+/// What the compression layer may encode: a JSON answer, and nothing else.
+///
+/// The console carries bodies that must cross untouched: the terminal stream and the page's event
+/// feed are server-sent events (a reader consumes them as they are written, so a coding on top
+/// would have to buffer to buy anything), the page and the brand mark are already compressed by
+/// their own crate, the installer download is a two-hundred-megabyte executable, and a screenshot
+/// is PNG. The allow-list is the content type, not a list of paths: every JSON answer - the MCP
+/// door included, which answers JSON by contract and refuses a stream-only client - is covered,
+/// and a route added later is covered without touching this.
+fn compressible() -> impl Predicate {
+    SizeAbove::new(COMPRESS_MIN_BYTES)
+        .and(NotForContentType::GRPC)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::SSE)
+        .and(OnlyJson)
 }
 
 impl Console {
@@ -561,7 +608,7 @@ impl Console {
             control = control.route(assertion::MINT_PATH, post(mint_assertion));
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
-        control
+        let router = control
             .merge(summrise_console_page::router(page))
             // The page holds no credential and cannot authenticate anyone. The operator gate belongs
             // to this role's state, and it asks only the page route that needs it.
@@ -579,7 +626,10 @@ impl Console {
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
                 ops_capability_gate,
-            ))
+            ));
+        // Outermost layer: every answer, from the page's to the MCP door's, meets the client's
+        // offered codings - and only a JSON one is taken up on the offer.
+        router.layer(CompressionLayer::new().compress_when(compressible()))
     }
 }
 
