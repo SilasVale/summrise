@@ -12,6 +12,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use serde::Deserialize;
+use summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS;
 use summrise_protocol::principal::Role as ClaimRole;
 use summrise_protocol::{
     AssertionEnvelope, Audience, Policy, PrincipalAssertion, ServiceName, ASSERTION_VERSION,
@@ -27,11 +28,12 @@ use crate::workspace::{Principal, Role, Workspace, WorkspacePolicy};
 /// appear in that table as if it were always mounted. C1-7 owns the documented row.
 pub(crate) const MINT_PATH: &str = "/principal/assertion";
 
-/// The lifetime a mint gets when the caller asks for none: fifteen minutes.
+/// The lifetime a mint gets when the caller asks for none: five minutes.
 ///
 /// Short by design: revocation lag is bounded by the assertion's life, and a client that needs
-/// longer can ask again while its session lives.
-pub(crate) const DEFAULT_TTL_MS: u64 = 15 * 60 * 1000;
+/// longer can ask again while its session lives. It is also the epoch credential max's own
+/// scale - an assertion always carries a workspace epoch.
+pub(crate) const DEFAULT_TTL_MS: u64 = 5 * 60 * 1000;
 
 /// The request body: the holder key the assertion is bound to, the door it is for, and how long
 /// the caller wants it to live.
@@ -150,6 +152,9 @@ pub(crate) fn mint(
     if requested_ttl == 0 || requested_ttl > MAX_ASSERTION_TTL_MS {
         return Err(MintRefusal::InvalidTtl);
     }
+    // The assertion carries the workspace epoch, so it is held to the one maximum age even when
+    // the caller asks for the (longer) assertion cap: a revocation claim may not outlive it.
+    let requested_ttl = requested_ttl.min(MAX_EPOCH_CREDENTIAL_AGE_MS);
     let mut expires_at_ms = now_ms.saturating_add(requested_ttl);
     if let Some(limit) = caller.credential_expires_at_ms {
         // The assertion is a child of the credential that asked for it: it may die sooner,
@@ -407,6 +412,42 @@ mod tests {
         assert_eq!(
             services_from_tools(&[]).err(),
             Some(MintRefusal::ServiceUnrepresentable)
+        );
+    }
+
+    #[test]
+    fn an_assertion_ttl_is_clamped_to_the_epoch_max() {
+        let key = SigningKey::from_bytes(&SEED);
+        let open = workspace(WorkspacePolicy::Open, &[]);
+        let requested = mint(
+            &key,
+            &caller(&open, None),
+            &request("workspace", Some(MAX_ASSERTION_TTL_MS)),
+            &open,
+            1_000,
+        )
+        .expect("a mint");
+        assert_eq!(
+            requested.envelope.assertion.expires_at_ms - requested.envelope.assertion.issued_at_ms,
+            summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
+            "the one-hour request is clamped to the epoch credential max"
+        );
+        let default = mint(
+            &key,
+            &caller(&open, None),
+            &request("workspace", None),
+            &open,
+            1_000,
+        )
+        .expect("a mint");
+        assert_eq!(
+            default.envelope.assertion.expires_at_ms - default.envelope.assertion.issued_at_ms,
+            DEFAULT_TTL_MS
+        );
+        assert_eq!(
+            DEFAULT_TTL_MS,
+            5 * 60 * 1_000,
+            "the default lifetime is five minutes"
         );
     }
 

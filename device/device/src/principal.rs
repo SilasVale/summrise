@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
-use summrise_core::grant::CLOCK_SKEW_MS;
+use summrise_core::grant::{CLOCK_SKEW_MS, MAX_EPOCH_CREDENTIAL_AGE_MS};
 use summrise_protocol::{
     Audience, Policy, PrincipalAssertion, PrincipalCredential, Role, ServiceName,
     ASSERTION_VERSION, MAX_ASSERTION_TTL_MS, PROOF_VERSION,
@@ -40,6 +40,8 @@ pub(crate) struct AssertionContext<'a> {
     pub(crate) target: &'a str,
     /// The device's local clock, in Unix milliseconds.
     pub(crate) now_ms: u64,
+    /// `SUMMRISE_C4_MAX_AGE=1`: hold an epoch-bearing assertion to the one maximum age.
+    pub(crate) enforce_max_age: bool,
 }
 
 /// What an assertion's signed epoch means against the caller's pin.
@@ -89,6 +91,8 @@ pub(crate) enum PrincipalRefusal {
     NotYetValid,
     /// The assertion has expired, even allowing for skew.
     Expired,
+    /// The assertion is epoch-bearing and older than the one maximum credential age allows.
+    CredentialAge,
     /// The workspace policy does not allow this audience at this door.
     PolicyDenied,
     /// The assertion predates the pinned epoch.
@@ -117,6 +121,7 @@ impl PrincipalRefusal {
             PrincipalRefusal::AudienceMismatch => "audience_mismatch",
             PrincipalRefusal::NotYetValid => "not_yet_valid",
             PrincipalRefusal::Expired => "expired",
+            PrincipalRefusal::CredentialAge => "credential_age",
             PrincipalRefusal::PolicyDenied => "policy_denied",
             PrincipalRefusal::StaleEpoch => "stale_epoch",
             PrincipalRefusal::RoleDenied => "role_denied",
@@ -140,6 +145,9 @@ impl fmt::Display for PrincipalRefusal {
             PrincipalRefusal::AudienceMismatch => "the assertion is not for this door",
             PrincipalRefusal::NotYetValid => "the assertion is not valid yet",
             PrincipalRefusal::Expired => "the assertion has expired",
+            PrincipalRefusal::CredentialAge => {
+                "the assertion is older than the allowed maximum age"
+            }
             PrincipalRefusal::PolicyDenied => "the workspace policy refuses this audience",
             PrincipalRefusal::StaleEpoch => "the assertion predates this device's epoch",
             PrincipalRefusal::RoleDenied => "the principal's role cannot use this door",
@@ -375,6 +383,15 @@ pub(crate) fn verify_with_key(
     if claims.expires_at_ms.saturating_sub(claims.issued_at_ms) > MAX_ASSERTION_TTL_MS {
         return Err(PrincipalRefusal::Malformed);
     }
+    // An epoch-bearing assertion claims the workspace's revocation state, so it may not be
+    // older than the one maximum age allows, with the same skew as the expiry checks. A legacy
+    // epoch-0 claim carries no revocation claim to outlive. The flag keeps today's bytes when off.
+    if ctx.enforce_max_age
+        && claims.grant_epoch != 0
+        && ctx.now_ms.saturating_sub(claims.issued_at_ms) > MAX_EPOCH_CREDENTIAL_AGE_MS + skew
+    {
+        return Err(PrincipalRefusal::CredentialAge);
+    }
 
     // 7. Policy can only restrict: strict refuses everything but this device's own audience.
     if claims.policy == Policy::Strict && !narrows_to_device(&claims.audience, ctx.target) {
@@ -527,6 +544,19 @@ mod tests {
             workspace_pin: pin,
             target,
             now_ms,
+            enforce_max_age: false,
+        }
+    }
+
+    /// The same context with the C4 maximum-age read turned on.
+    fn context_enforcing<'a>(
+        pin: Option<(&'a str, u64)>,
+        target: &'a str,
+        now_ms: u64,
+    ) -> AssertionContext<'a> {
+        AssertionContext {
+            enforce_max_age: true,
+            ..context(pin, target, now_ms)
         }
     }
 
@@ -1168,6 +1198,105 @@ mod tests {
             )
             .err(),
             Some(summrise_protocol::PrincipalWireError::Malformed)
+        );
+    }
+
+    /// A credential whose assertion was issued `age_ms` ago and is still unexpired.
+    fn aged(target: &str, age_ms: u64) -> (PrincipalCredential, SigningKey, SigningKey) {
+        let root = SigningKey::from_bytes(&ROOT_SEED);
+        let holder = SigningKey::from_bytes(&HOLDER_SEED);
+        let mut claims = valid(target).0.assertion.assertion;
+        claims.issued_at_ms = NOW - age_ms;
+        // Still unexpired, and its own TTL stays inside the assertion cap.
+        claims.expires_at_ms = NOW + 60_000;
+        let credential = signed(&root, &holder, claims, proof(target));
+        (credential, root, holder)
+    }
+
+    #[test]
+    fn an_assertion_older_than_the_max_is_refused_even_if_unexpired() {
+        let target = format!("ops:{}", device());
+        let (workspace, epoch) = pinned();
+        let (credential, root, _holder) = aged(
+            &target,
+            MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64 + 1,
+        );
+        assert!(
+            credential.assertion.assertion.expires_at_ms > NOW,
+            "the assertion is unexpired: only its age can refuse it"
+        );
+        assert_eq!(
+            verify_with_key(
+                &credential,
+                context_enforcing(Some((&workspace, epoch)), &target, NOW),
+                &ReplayLog::new(),
+                Some(&root.verifying_key()),
+            )
+            .err(),
+            Some(PrincipalRefusal::CredentialAge)
+        );
+    }
+
+    #[test]
+    fn the_assertion_age_boundary_is_the_max_plus_skew() {
+        let target = format!("ops:{}", device());
+        let (workspace, epoch) = pinned();
+        let boundary = MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64;
+        let (at, root, _holder) = aged(&target, boundary);
+        assert_eq!(
+            verify_with_key(
+                &at,
+                context_enforcing(Some((&workspace, epoch)), &target, NOW),
+                &ReplayLog::new(),
+                Some(&root.verifying_key()),
+            )
+            .map(|admitted| admitted.grant_epoch),
+            Ok(1),
+            "at the boundary the assertion is admitted"
+        );
+        let (past, root, _holder) = aged(&target, boundary + 1);
+        assert_eq!(
+            verify_with_key(
+                &past,
+                context_enforcing(Some((&workspace, epoch)), &target, NOW),
+                &ReplayLog::new(),
+                Some(&root.verifying_key()),
+            )
+            .err(),
+            Some(PrincipalRefusal::CredentialAge),
+            "one millisecond past it is refused"
+        );
+    }
+
+    #[test]
+    fn the_age_refusal_is_typed_and_names_no_id() {
+        let refusal = PrincipalRefusal::CredentialAge;
+        assert_eq!(refusal.code(), "credential_age");
+        let message = refusal.to_string();
+        assert!(!message.contains(&device()), "no device id in the answer");
+        assert!(
+            !message.contains(&workspace()),
+            "no workspace id in the answer"
+        );
+    }
+
+    #[test]
+    fn the_flag_off_path_is_byte_identical() {
+        let target = format!("ops:{}", device());
+        let (workspace, epoch) = pinned();
+        let (credential, root, _holder) = aged(
+            &target,
+            MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64 + 1,
+        );
+        assert!(
+            verify_with_key(
+                &credential,
+                context(Some((&workspace, epoch)), &target, NOW),
+                &ReplayLog::new(),
+                Some(&root.verifying_key()),
+            )
+            .is_ok(),
+            "with the flag off the verifier admits exactly what it admitted before"
         );
     }
 }

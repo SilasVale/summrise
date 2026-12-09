@@ -39,6 +39,16 @@ use serde::{Deserialize, Serialize};
 /// because one of the two clocks is a little fast.
 pub const CLOCK_SKEW_MS: i64 = 5 * 60 * 1_000;
 
+/// The longest life an epoch-bearing credential may have: ten minutes.
+///
+/// A grant or assertion that carries a workspace epoch claims something about revocation, and a
+/// claim like that must not outlive the revocation window by days. The console never mints an
+/// epoch-bearing credential longer than this, so a device offered one with more remaining life
+/// than this plus [`CLOCK_SKEW_MS`] can treat it as minted outside the rule and refuse it. A
+/// device that never learns a signed fact is bounded by this plus the skew: fifteen minutes.
+/// Legacy epoch-0 credentials are unaffected - they carry no revocation claim to outlive.
+pub const MAX_EPOCH_CREDENTIAL_AGE_MS: u64 = 10 * 60 * 1_000;
+
 /// The header a console grant travels in on the device's `/ops/frames` handshake.
 ///
 /// It lives here, with the grant type, because both ends of the signature depend on it: the
@@ -212,6 +222,20 @@ mod tests {
             grant: grant.clone(),
             signature: hex(&signature.to_bytes()),
         }
+    }
+
+    #[test]
+    fn the_epoch_credential_max_age_is_ten_minutes_with_a_fifteen_minute_residual() {
+        assert_eq!(
+            MAX_EPOCH_CREDENTIAL_AGE_MS,
+            10 * 60 * 1_000,
+            "the one maximum age for an epoch-bearing credential"
+        );
+        assert_eq!(
+            MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64,
+            15 * 60 * 1_000,
+            "the residual for a device that never learns a signed fact is max + skew"
+        );
     }
 
     #[test]
