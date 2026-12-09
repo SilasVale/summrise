@@ -1604,6 +1604,7 @@ fn handle_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
         || frame.unsubscribe.is_some()
         || frame.grant.is_some()
         || frame.token.is_some()
+        || frame.principal.is_some()
         || frame.trace.is_some()
     {
         return true;
@@ -4579,10 +4580,16 @@ mod tests {
         }
     }
 
-    static CONTROL_PIN_LOCK: Mutex<()> = Mutex::new(());
+    // The process-wide pin is shared with the assertion tests in `remote`, so both modules take
+    // the one lock `node` declares rather than each keeping its own.
+    use crate::node::EPOCH_TEST_LOCK;
 
     fn control_frame(epoch: u64, signer: &SigningKey) -> RemoteFrame {
-        let mut body = ControlStateV1::new(&"ab".repeat(16), epoch, 1_000, &"00".repeat(64))
+        control_frame_for(&"ab".repeat(16), epoch, signer)
+    }
+
+    fn control_frame_for(workspace: &str, epoch: u64, signer: &SigningKey) -> RemoteFrame {
+        let mut body = ControlStateV1::new(workspace, epoch, 1_000, &"00".repeat(64))
             .expect("a valid control state");
         let signature = signer.sign(body.canonical_message().as_bytes());
         body.signature = hex(&signature.to_bytes());
@@ -4602,7 +4609,7 @@ mod tests {
 
     #[test]
     fn a_signed_control_state_raises_the_pin() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 0));
         assert!(handle_control(
@@ -4619,7 +4626,7 @@ mod tests {
 
     #[test]
     fn a_replayed_lower_epoch_never_lowers_the_pin() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert!(handle_control(
@@ -4680,7 +4687,7 @@ mod tests {
 
     #[test]
     fn a_bad_signature_control_frame_changes_nothing() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         let other = SigningKey::from_bytes(&[0x77; 32]);
         let before = node::current_pin();
@@ -4697,5 +4704,95 @@ mod tests {
         assert!(frame.mcp.is_none());
         // `handle_control` takes no server, audit or journal: it cannot write a row.
         assert!(handle_control(&frame, None));
+    }
+
+    // ---- C1-5: epoch and revocation ----
+
+    const EPOCH_NOW: u64 = 1_700_000_000_000;
+
+    fn principal_call_frame(credential: summrise_protocol::PrincipalCredential) -> RemoteFrame {
+        RemoteFrame {
+            id: 7,
+            mcp: Some(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "state.get", "arguments": {} },
+            })),
+            subscribe: None,
+            events: None,
+            unsubscribe: None,
+            grant: None,
+            token: None,
+            principal: Some(credential),
+            trace: None,
+            control: None,
+        }
+    }
+
+    /// The control fact is applied before the next call is admitted, so a call that follows it
+    /// is decided against the raised epoch.
+    #[test]
+    fn a_control_state_frame_raises_before_the_next_call() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+
+        assert!(handle_control(
+            &control_frame_for(&"07".repeat(16), 6, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 6);
+
+        let target = format!("mcp:{}", "ab".repeat(32));
+        let pin = node::current_pin().expect("pinned");
+        let replay = crate::principal::ReplayLog::new();
+        let door = crate::remote::tests::principal_door(&target, &pin, &replay);
+        let frame = principal_call_frame(crate::remote::tests::signed_principal_with_epoch(
+            &target,
+            summrise_protocol::Role::Operator,
+            None,
+            EPOCH_NOW,
+            5,
+            EPOCH_NOW + 60_000,
+        ));
+        assert_eq!(
+            crate::remote::admit_with_principal(
+                &frame,
+                &"ab".repeat(32),
+                Some(&signer.verifying_key()),
+                EPOCH_NOW as i64,
+                crate::remote::Transport::Console,
+                &crate::remote::NonceLog::new(),
+                Some(&door),
+            ),
+            Err(crate::remote::GrantRefusal::PrincipalDenied("stale_epoch")),
+            "the call after the control fact sees epoch 6, not 5"
+        );
+    }
+
+    /// A frame that mixes control with a call is malformed and has no effect at all.
+    #[test]
+    fn a_control_frame_mixed_with_a_principal_is_not_applied() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 1));
+        let target = format!("mcp:{}", "ab".repeat(32));
+        let mut frame = control_frame_for(&"07".repeat(16), 9, &signer);
+        frame.principal = Some(crate::remote::tests::signed_principal(
+            &target,
+            summrise_protocol::Role::Operator,
+            None,
+        ));
+
+        assert!(
+            handle_control(&frame, Some(&signer.verifying_key())),
+            "a mixed frame is dropped, never treated as a call"
+        );
+        assert_eq!(
+            node::current_pin().expect("pinned").grant_epoch(),
+            1,
+            "a malformed mixed frame does not move the pin"
+        );
     }
 }

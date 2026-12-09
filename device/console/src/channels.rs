@@ -2628,6 +2628,36 @@ mod tests {
         .expect("an id-less frame is a status frame")
     }
 
+    /// The push site P3-4 owns: a bump reaches a live device that advertised, is queued for one
+    /// whose status frame has not arrived, and the queued fact is spent exactly once.
+    #[tokio::test]
+    async fn a_bump_reaches_a_live_device_and_is_queued_for_the_next_status() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        let mut open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.announce_control_state(&id, 1);
+        registry.broadcast_control("epoch-2".to_owned());
+        assert!(
+            matches!(open.commands.try_recv(), Ok(Outbound::Control { frame }) if frame == "epoch-2"),
+            "an advertised live device receives the bump now"
+        );
+        assert_eq!(
+            registry.take_queued_control(&id),
+            None,
+            "a device that received the fact is not owed it again"
+        );
+
+        let connecting = "cd".repeat(32);
+        let _connecting = registry.open(&connecting).await;
+        registry.broadcast_control("epoch-3".to_owned());
+        assert_eq!(
+            registry.take_queued_control(&connecting),
+            Some("epoch-3".to_owned()),
+            "a reconnect is owed the current epoch on its first status frame"
+        );
+    }
+
     #[test]
     fn an_old_device_that_never_advertised_gets_no_control_frame() {
         let registry = ChannelRegistry::new();

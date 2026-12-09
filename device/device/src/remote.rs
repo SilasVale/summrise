@@ -1068,6 +1068,18 @@ pub(crate) mod tests {
         services: Option<Vec<ServiceName>>,
         now: u64,
     ) -> PrincipalCredential {
+        signed_principal_with_epoch(target, role, services, now, 1, now + 60_000)
+    }
+
+    /// A credential whose signed epoch and expiry the test chooses, for the revocation cases.
+    pub(crate) fn signed_principal_with_epoch(
+        target: &str,
+        role: Role,
+        services: Option<Vec<ServiceName>>,
+        now: u64,
+        grant_epoch: u64,
+        expires_at_ms: u64,
+    ) -> PrincipalCredential {
         let root = principal_root();
         let holder = principal_signing();
         let audience = target
@@ -1081,9 +1093,9 @@ pub(crate) mod tests {
             principal: "00".repeat(16),
             role,
             services,
-            grant_epoch: 1,
+            grant_epoch,
             issued_at_ms: now.saturating_sub(1_000),
-            expires_at_ms: now + 60_000,
+            expires_at_ms,
             audience,
             policy: Policy::Open,
             holder: hex(holder.verifying_key().as_bytes()),
@@ -1371,6 +1383,166 @@ pub(crate) mod tests {
             admit_max_age_with(2, u64::MAX, false),
             Ok(()),
             "flag off: no age is refused, exactly as before"
+        );
+    }
+
+    // ---- C1-5: assertion epoch and revocation ----
+
+    /// A frame carrying only a principal credential, for the epoch cases.
+    fn principal_frame(target: &str, credential: PrincipalCredential) -> RemoteFrame {
+        door_frame(call("state.get"), Some(credential))
+    }
+
+    /// One admission of a credential at the door, with a fresh replay log.
+    fn admit_credential<'a>(
+        frame: &'a RemoteFrame,
+        target: &str,
+        pin: &crate::node::WorkspacePin,
+    ) -> Result<Admitted<'a>, GrantRefusal> {
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(target, pin, &replay);
+        admit_with_principal(
+            frame,
+            &device_id(),
+            Some(&signing().verifying_key()),
+            DOOR_NOW as i64,
+            Transport::Console,
+            &NonceLog::new(),
+            Some(&door),
+        )
+    }
+
+    #[test]
+    fn an_assertion_above_the_pin_raises_it_and_below_it_is_stale() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let target = format!("mcp:{}", device_id());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 5));
+
+        // A higher epoch is a fact the root signed: admitted, and it moves the floor.
+        let pin = crate::node::current_pin().expect("pinned");
+        let frame = principal_frame(
+            &target,
+            signed_principal_with_epoch(
+                &target,
+                Role::Operator,
+                None,
+                DOOR_NOW,
+                7,
+                DOOR_NOW + 60_000,
+            ),
+        );
+        let raised = admit_credential(&frame, &target, &pin);
+        assert!(
+            matches!(raised, Ok(Admitted::Principal(_))),
+            "a higher signed epoch is admitted"
+        );
+        assert_eq!(
+            crate::node::current_pin().expect("pinned").grant_epoch(),
+            7,
+            "the root-signed epoch raises the pin"
+        );
+
+        // The same assertion shape one epoch lower is stale, and never lowers the floor.
+        let pin = crate::node::current_pin().expect("pinned");
+        let frame = principal_frame(
+            &target,
+            signed_principal_with_epoch(
+                &target,
+                Role::Operator,
+                None,
+                DOOR_NOW,
+                6,
+                DOOR_NOW + 60_000,
+            ),
+        );
+        let stale = admit_credential(&frame, &target, &pin);
+        assert_eq!(stale, Err(GrantRefusal::PrincipalDenied("stale_epoch")));
+        assert_eq!(crate::node::current_pin().expect("pinned").grant_epoch(), 7);
+    }
+
+    #[test]
+    fn an_offline_device_keeps_its_pin_until_the_next_signed_fact() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let target = format!("mcp:{}", device_id());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 5));
+
+        // No signed fact arrives: two presentations of an epoch-5 assertion are admitted and the
+        // pin never moves. The residual is documented, not fixed: this device accepts the
+        // credential until its own expiry (plus skew), not until the revocation.
+        for _ in 0..2 {
+            let pin = crate::node::current_pin().expect("pinned");
+            assert!(matches!(
+                admit_credential(
+                    &principal_frame(
+                        &target,
+                        signed_principal_with_epoch(
+                            &target,
+                            Role::Operator,
+                            None,
+                            DOOR_NOW,
+                            5,
+                            DOOR_NOW + 60_000
+                        ),
+                    ),
+                    &target,
+                    &pin,
+                ),
+                Ok(Admitted::Principal(_))
+            ));
+            assert_eq!(crate::node::current_pin().expect("pinned").grant_epoch(), 5);
+        }
+    }
+
+    #[test]
+    fn a_revoked_principal_is_refused_within_the_max_ttl() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let target = format!("mcp:{}", device_id());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 5));
+
+        // The assertion was minted before the revocation and is still unexpired at the maximum
+        // TTL; once the signed fact raises the pin, the same credential is refused as stale.
+        let credential = signed_principal_with_epoch(
+            &target,
+            Role::Operator,
+            None,
+            DOOR_NOW,
+            5,
+            // The helper issues at `DOOR_NOW - 1_000`: this is exactly the maximum TTL, and the
+            // credential is still unexpired at `DOOR_NOW`.
+            DOOR_NOW - 1_000 + summrise_protocol::MAX_ASSERTION_TTL_MS,
+        );
+        crate::node::raise_pin(&workspace(), 6);
+        let pin = crate::node::current_pin().expect("pinned");
+        assert_eq!(
+            admit_credential(&principal_frame(&target, credential), &target, &pin),
+            Err(GrantRefusal::PrincipalDenied("stale_epoch")),
+            "revocation wins over the credential's remaining lifetime"
+        );
+    }
+
+    /// P3-3's rule is unchanged: a token carries no epoch, so it neither reads nor raises the pin.
+    #[test]
+    fn a_token_above_the_pin_is_admitted_without_raising_it() {
+        let _guard = crate::node::EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(&workspace(), 9));
+        let pin = crate::node::current_pin().expect("pinned");
+        let mut frame = door_frame(call("state.get"), None);
+        frame.token = Some(TokenScope {
+            token_id: "operator".to_owned(),
+            device_id: device_id(),
+            scopes: vec!["*".to_owned()],
+            allow_destructive: true,
+            expires_at_ms: None,
+            claims: None,
+        });
+        assert!(matches!(
+            admit_credential(&frame, &format!("mcp:{}", device_id()), &pin),
+            Ok(Admitted::Token(_))
+        ));
+        assert_eq!(
+            crate::node::current_pin().expect("pinned").grant_epoch(),
+            9,
+            "an unsigned token never raises the pin"
         );
     }
 }
