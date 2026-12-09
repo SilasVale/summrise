@@ -363,7 +363,7 @@ fn narrows_to_device(audience: &Audience, target: &str) -> bool {
     matches!(audience, Audience::Device(id) if door_id(target) == Some(id.as_str()))
 }
 
-/// A member may use a page or panel door but cannot call a service (design §2).
+/// A member may use a page door but cannot call a service (design §2).
 fn is_service_door(target: &str) -> bool {
     target.starts_with("mcp:") || target.starts_with("service:")
 }
