@@ -698,6 +698,16 @@ async fn enrollment_requires_an_operator_session() {
     assert_eq!(body, json!({ "error": "unauthorized" }));
 }
 
+#[tokio::test]
+async fn enrollment_status_requires_an_operator_session() {
+    let fixture = Fixture::new("enroll-status-no-session");
+
+    let (status, body) = send(fixture.app(), get("/enroll/status", None)).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, json!({ "error": "unauthorized" }));
+}
+
 #[cfg(unix)]
 fn mode_of(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
@@ -1026,6 +1036,157 @@ async fn at_most_sixteen_enrollment_codes_are_outstanding() {
         status,
         StatusCode::OK,
         "expired codes stop counting toward the cap"
+    );
+}
+
+#[tokio::test]
+async fn enrollment_success_keeps_the_code_and_adds_outstanding_metadata() {
+    let fixture = Fixture::new("enroll-success-metadata");
+    let session = fixture.authenticate().await;
+
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/enroll", &session, json!({})),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "enrollment: {body}");
+    let code = body["code"]
+        .as_str()
+        .expect("the successful response still carries the one-time code");
+    assert_eq!(code.len(), 64, "the code is still 32 bytes of hex");
+    assert!(
+        code.chars().all(|character| character.is_ascii_hexdigit()),
+        "the code is still hex: {code}"
+    );
+    let expires_at_ms = START_MS + ENROLLMENT_TTL_MS;
+    let mut expected = json!({
+        "expires_at_ms": expires_at_ms,
+        "outstanding_codes": 1,
+        "earliest_expires_at_ms": expires_at_ms,
+    });
+    expected["code"] = json!(code);
+    assert_eq!(
+        body, expected,
+        "the response adds only count and earliest expiry; it never adds a hash"
+    );
+}
+
+#[tokio::test]
+async fn enrollment_status_ignores_expired_codes_and_decrements_after_consumption() {
+    let fixture = Fixture::new("enroll-status-live");
+    let session = fixture.authenticate().await;
+
+    let (status, body) = send(fixture.app(), get("/enroll/status", Some(&session))).await;
+    assert_eq!(status, StatusCode::OK, "status: {body}");
+    assert_eq!(
+        body,
+        json!({ "outstanding_codes": 0, "earliest_expires_at_ms": null }),
+        "an empty status has exactly two non-secret fields"
+    );
+
+    let (first, first_expiry) = fixture.enroll(&session).await;
+    fixture.advance_ms(1_000);
+    let (_second, second_expiry) = fixture.enroll(&session).await;
+    assert_eq!(first_expiry, START_MS + ENROLLMENT_TTL_MS);
+    assert_eq!(second_expiry, START_MS + 1_000 + ENROLLMENT_TTL_MS);
+
+    let (status, body) = send(fixture.app(), get("/enroll/status", Some(&session))).await;
+    assert_eq!(status, StatusCode::OK, "status: {body}");
+    assert_eq!(
+        body,
+        json!({
+            "outstanding_codes": 2,
+            "earliest_expires_at_ms": first_expiry,
+        }),
+        "status names the earliest live code without exposing either code or hash"
+    );
+
+    let (status, _) = fixture
+        .register_with_code(&signing_key(0x85), &first, fixture.now_ms())
+        .await;
+    assert_eq!(status, StatusCode::OK, "the first code is consumed");
+    let (status, body) = send(fixture.app(), get("/enroll/status", Some(&session))).await;
+    assert_eq!(status, StatusCode::OK, "status: {body}");
+    assert_eq!(
+        body,
+        json!({
+            "outstanding_codes": 1,
+            "earliest_expires_at_ms": second_expiry,
+        }),
+        "spending one code frees exactly one slot"
+    );
+
+    fixture.advance_ms(second_expiry - fixture.now_ms());
+    let (status, body) = send(fixture.app(), get("/enroll/status", Some(&session))).await;
+    assert_eq!(status, StatusCode::OK, "status: {body}");
+    assert_eq!(
+        body,
+        json!({ "outstanding_codes": 0, "earliest_expires_at_ms": null }),
+        "a code at its exact expiry no longer holds a slot"
+    );
+}
+
+#[tokio::test]
+async fn enrollment_cap_refusal_carries_recovery_metadata_and_a_matching_retry_after() {
+    let fixture = Fixture::new("enroll-cap-metadata");
+    let session = fixture.authenticate().await;
+
+    for _ in 0..16 {
+        fixture.enroll(&session).await;
+    }
+
+    let (status, headers, body) = send_with_headers(
+        fixture.app(),
+        post_json_bearer("/enroll", &session, json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"], json!("too_many_codes"));
+    let message = body["message"]
+        .as_str()
+        .expect("the cap refusal explains how to recover");
+    assert!(message.contains("16 pairing codes"), "{message}");
+    assert!(message.contains("next one frees"), "{message}");
+    assert!(
+        message.contains("sooner if a machine spends one"),
+        "{message}"
+    );
+    let earliest_expiry = START_MS + ENROLLMENT_TTL_MS;
+    assert_eq!(
+        body,
+        json!({
+            "error": "too_many_codes",
+            "message": message,
+            "retry_after_ms": ENROLLMENT_TTL_MS,
+            "outstanding_codes": 16,
+            "earliest_expires_at_ms": earliest_expiry,
+        }),
+        "the refusal adds only recovery metadata, never a code or hash"
+    );
+    assert_eq!(
+        headers
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()),
+        Some("900"),
+        "the HTTP header advertises the same wait in whole seconds"
+    );
+
+    fixture.advance_ms(ENROLLMENT_TTL_MS);
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/enroll", &session, json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the expired codes stop counting at their exact expiry: {body}"
+    );
+    assert_eq!(body["outstanding_codes"], json!(1));
+    assert_eq!(
+        body["earliest_expires_at_ms"],
+        json!(START_MS + 2 * ENROLLMENT_TTL_MS)
     );
 }
 
@@ -16946,7 +17107,7 @@ mod recovery_gap {
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 66 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 67 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -17175,7 +17336,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 66, "the doc names 66 method+path pairs");
+    assert_eq!(rows.len(), 67, "the doc names 67 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -17904,7 +18065,7 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 64, "66 method+path pairs over 64 paths");
+    assert_eq!(registered.len(), 65, "67 method+path pairs over 65 paths");
 }
 
 /// **ROUTER WIRE, NOT A NEW DOOR.** The resolver is a library seam: it reads the caller's

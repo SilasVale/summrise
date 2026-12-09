@@ -57,6 +57,15 @@ struct PendingCode {
     owner: String,
 }
 
+/// The non-secret capacity facts an operator needs after a refresh or another tab minted codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct EnrollmentStatus {
+    /// How many unspent codes still have time left.
+    pub(crate) outstanding_codes: usize,
+    /// When the first outstanding slot frees, or `None` when there are no live codes.
+    pub(crate) earliest_expires_at_ms: Option<u64>,
+}
+
 /// Why a code could not be issued.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IssueError {
@@ -229,6 +238,30 @@ impl EnrollmentCodes {
         self.codes = next;
 
         Ok((code, expires_at_ms))
+    }
+
+    /// Snapshot the live capacity without exposing or changing any code.
+    ///
+    /// Expiry is strict here just as it is in [`Self::consume_for`]: a code at `now_ms` holds no
+    /// slot. Reading status does not prune or persist the file; it only reports the live subset.
+    pub(crate) fn status(&self, now_ms: u64) -> EnrollmentStatus {
+        let mut status = EnrollmentStatus {
+            outstanding_codes: 0,
+            earliest_expires_at_ms: None,
+        };
+        for pending in self.codes.values() {
+            if pending.expires_at_ms > now_ms {
+                status.outstanding_codes += 1;
+                status.earliest_expires_at_ms = Some(
+                    status
+                        .earliest_expires_at_ms
+                        .map_or(pending.expires_at_ms, |earliest| {
+                            earliest.min(pending.expires_at_ms)
+                        }),
+                );
+            }
+        }
+        status
     }
 
     /// Spend `code` in the local workspace, or report that it is unknown/expired.
