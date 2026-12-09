@@ -44,16 +44,19 @@ use crate::audit::{self, parse_channel_gap_ms, Audit, Caller, DeviceGapClaim};
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
-use summrise_protocol::{ServiceName, ServiceRegistration};
+use summrise_protocol::{PrincipalCredential, ServiceName, ServiceRegistration};
 
-/// What authorizes one request on the wire: the legacy signed grant, or the console's permanent
-/// token scope. The device accepts both (`remote::Admitted`); the console sends whichever the
-/// caller's credential is.
+/// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
+/// scope, or the C1 portable principal credential. The device accepts all three
+/// (`remote::Admitted`); the console sends whichever the caller's credential is, and exactly one.
 // The Token arm lands before the /mcp handlers switch to it (both ship together); until then only
 // the tests construct it.
 pub(crate) enum RequestAuth<'a> {
     Grant(&'a GrantEnvelope),
     Token(&'a TokenScope),
+    /// The C1 portable principal credential. It is forwarded whole and never verified here: the
+    /// console has no workspace pin, so the device's one `authorize` pass is the only decision.
+    Principal(&'a PrincipalCredential),
 }
 
 impl RequestAuth<'_> {
@@ -62,8 +65,32 @@ impl RequestAuth<'_> {
         match self {
             RequestAuth::Grant(grant) => &grant.grant.tools,
             RequestAuth::Token(scope) => &scope.scopes,
+            RequestAuth::Principal(_) => principal_tools(),
         }
     }
+
+    /// Put the one authority this request carries on its frame.
+    ///
+    /// One writer for both frame senders: a new authority member cannot reach one of them and
+    /// miss the other.
+    fn attach(&self, frame: &mut summrise_protocol::Frame) {
+        match self {
+            RequestAuth::Grant(grant) => frame.grant = Some((*grant).clone()),
+            RequestAuth::Token(scope) => frame.token = Some((*scope).clone()),
+            RequestAuth::Principal(credential) => frame.principal = Some((*credential).clone()),
+        }
+    }
+}
+
+/// The tool patterns a principal credential authorizes at this console.
+///
+/// None of them are known here. The console has no workspace pin, so it cannot verify the
+/// assertion; reading its `services` claim as a local allow-list would be a second, weaker
+/// authorization in front of the device's one pass. `*` keeps the local pre-check and the
+/// `tools/list` filter permissive, and the device narrows.
+fn principal_tools() -> &'static [String] {
+    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| vec!["*".to_owned()])
 }
 
 pub(crate) use summrise_protocol::TokenScope;
@@ -945,10 +972,7 @@ impl ChannelRegistry {
         let (accepted, accepted_rx) = oneshot::channel();
         let mut frame = summrise_protocol::Frame::call(id, mcp);
         frame.trace = Some(trace.to_owned());
-        match auth {
-            RequestAuth::Grant(grant) => frame.grant = Some((*grant).clone()),
-            RequestAuth::Token(scope) => frame.token = Some((*scope).clone()),
-        }
+        auth.attach(&mut frame);
         let frame = serde_json::to_string(&frame).expect("the frame serializes");
         let queued = outbound.max_capacity().saturating_sub(outbound.capacity());
         match outbound.try_send(Outbound::Text {
@@ -1067,10 +1091,7 @@ impl ChannelRegistry {
         let (accepted, accepted_rx) = oneshot::channel();
         let mut frame = summrise_protocol::Frame::follow(id, mcp, session_id.to_owned(), from);
         frame.trace = Some(trace.to_owned());
-        match auth {
-            RequestAuth::Grant(grant) => frame.grant = Some((*grant).clone()),
-            RequestAuth::Token(scope) => frame.token = Some((*scope).clone()),
-        }
+        auth.attach(&mut frame);
         let frame = serde_json::to_string(&frame).expect("the frame serializes");
         match outbound.try_send(Outbound::Text {
             id,
@@ -1532,6 +1553,62 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The console's side of a channel with no socket behind it, for tests that drive a real route.
+///
+/// The frames are what the console actually wrote (after the same serialization the socket gets),
+/// and the answer goes into the same pending map the serve loop fills, so a test reads the wire
+/// rather than a mock of it.
+#[cfg(test)]
+pub(crate) struct TestChannel {
+    commands: mpsc::Receiver<Outbound>,
+    pending: Pending,
+}
+
+#[cfg(test)]
+impl TestChannel {
+    /// The next text frame the console wrote, accepted as a live socket would accept it.
+    pub(crate) async fn next_frame(&mut self) -> Value {
+        loop {
+            match self.commands.recv().await.expect("the channel stays open") {
+                Outbound::Text {
+                    frame, accepted, ..
+                } => {
+                    let _ = accepted.send(Ok(()));
+                    return serde_json::from_str(&frame).expect("the console writes JSON frames");
+                }
+                Outbound::Control { .. } => continue,
+                Outbound::Close(reason) => panic!("the channel closed before a frame: {reason}"),
+            }
+        }
+    }
+
+    /// Answer request `id` the way a device would: a result or an error envelope.
+    pub(crate) fn answer(&self, id: u64, reply: Result<Value, Value>) {
+        let sender = lock(&self.pending)
+            .remove(&id)
+            .unwrap_or_else(|| panic!("request {id} is waiting"));
+        let _ = sender.send(Ok(Answered {
+            reply: match reply {
+                Ok(value) => Reply::Result(value),
+                Err(value) => Reply::Error(value),
+            },
+            journal_seq: None,
+        }));
+    }
+}
+
+#[cfg(test)]
+impl ChannelRegistry {
+    /// Open a channel with no socket: the test reads what the console wrote and answers it.
+    pub(crate) async fn open_for_test(&self, device_id: &str) -> TestChannel {
+        let open = self.open(device_id).await;
+        TestChannel {
+            commands: open.commands,
+            pending: open.pending,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2546,6 +2623,125 @@ mod tests {
         assert!(
             registry.services(&a, &id).is_empty(),
             "the stale row was dropped, not kept"
+        );
+    }
+
+    // ---- C1-4b: the principal credential rides the console's outbound frame (RED first) ----
+
+    use crate::mcp::test_support::credential;
+
+    /// A request under a principal credential writes that credential, and only it, on the frame.
+    #[tokio::test]
+    async fn a_principal_request_carries_the_credential_and_no_grant_or_token() {
+        let registry = Arc::new(ChannelRegistry::with_timeouts(
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+        ));
+        let id = device_id();
+        let mut device = registry.open_for_test(&id).await;
+        let credential = credential(&"ab".repeat(32));
+        let call = {
+            let registry = Arc::clone(&registry);
+            let id = id.clone();
+            let credential = credential.clone();
+            tokio::spawn(async move {
+                registry
+                    .request(
+                        &id,
+                        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call" }),
+                        &RequestAuth::Principal(&credential),
+                        "console-abc-7",
+                    )
+                    .await
+            })
+        };
+
+        let frame = tokio::time::timeout(Duration::from_secs(2), device.next_frame())
+            .await
+            .expect("the console writes a frame");
+        assert_eq!(frame["trace"], json!("console-abc-7"), "{frame}");
+        assert_eq!(
+            frame["principal"],
+            credential.to_value(),
+            "the credential is forwarded whole - claims, holder, proof and both signatures"
+        );
+        assert!(frame.get("grant").is_none(), "one authority: {frame}");
+        assert!(frame.get("token").is_none(), "one authority: {frame}");
+
+        device.answer(
+            frame["id"].as_u64().expect("the frame has an id"),
+            Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": { "ok": true } })),
+        );
+        let answer = call
+            .await
+            .expect("the request task")
+            .expect("the device answered");
+        assert_eq!(
+            answer,
+            Reply::Result(json!({ "jsonrpc": "2.0", "id": 1, "result": { "ok": true } }))
+        );
+    }
+
+    /// The follow frame (terminal subscription) is the second frame writer, and it carries the
+    /// same authority member.
+    #[tokio::test]
+    async fn a_principal_follow_carries_the_credential_too() {
+        let registry = Arc::new(ChannelRegistry::with_timeouts(
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+        ));
+        let id = device_id();
+        let workspace = crate::workspace::Workspace::fixture(1).id;
+        registry.admit_for(&id, &workspace);
+        let mut device = registry.open_for_test(&id).await;
+        let credential = credential(&"ab".repeat(32));
+        let call = {
+            let registry = Arc::clone(&registry);
+            let id = id.clone();
+            let credential = credential.clone();
+            tokio::spawn(async move {
+                registry
+                    .subscribe_for(
+                        &id,
+                        "session-1",
+                        0,
+                        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call" }),
+                        &RequestAuth::Principal(&credential),
+                        "console-abc-8",
+                        &workspace,
+                    )
+                    .await
+            })
+        };
+
+        let frame = tokio::time::timeout(Duration::from_secs(2), device.next_frame())
+            .await
+            .expect("the console writes a frame");
+        assert_eq!(frame["principal"], credential.to_value(), "{frame}");
+        assert!(frame.get("grant").is_none(), "{frame}");
+        assert!(frame.get("token").is_none(), "{frame}");
+        device.answer(
+            frame["id"].as_u64().expect("the frame has an id"),
+            Ok(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })),
+        );
+        let (_, _stream, reply) = call
+            .await
+            .expect("the request task")
+            .expect("the device answered");
+        assert_eq!(
+            reply,
+            Reply::Result(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }))
+        );
+    }
+
+    /// The console has no pin, so it cannot turn the assertion's claims into a local allow-list:
+    /// the one device-side `authorize` pass is the decision, and the local pre-check permits all.
+    #[test]
+    fn a_principal_credential_is_not_a_second_local_authorize() {
+        let credential = credential(&"ab".repeat(32));
+        assert_eq!(
+            RequestAuth::Principal(&credential).tools(),
+            ["*".to_owned()]
         );
     }
 }
