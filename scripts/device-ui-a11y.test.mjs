@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as audit from './device-ui-a11y.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,33 @@ async function waitForPageTarget({
   throw error;
 }
 
+// THE PORT FILE IS WRITTEN AFTER IT IS CREATED. `existsSync` can be true while the first line is
+// still empty, and `Number('')` is 0: the run then polls http://127.0.0.1:0 until the whole
+// deadline is gone. That is exactly the `port=0 ... ECONNREFUSED` failure the 2026-12-09 main run
+// (device core, job 148070196265) recorded after the 60 s existence wait. Re-read until the file
+// names a usable port, bounded by the same deadline, and keep the last raw content so a real
+// browser failure stays attributable.
+async function readDebuggingPort(portFile, {
+  deadlineMs = 10000, now = Date.now, sleep = delay,
+  read = () => readFileSync(portFile, 'utf8'), abort = () => null,
+} = {}) {
+  const started = now();
+  let last = 'nothing read yet';
+  while (now() - started < deadlineMs) {
+    try {
+      last = String(read());
+      const port = Number.parseInt(last.split('\n')[0], 10);
+      if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
+    } catch (error) {
+      last = describeFetchError(error);
+    }
+    const stopped = abort();
+    if (stopped) { last = stopped; break; }
+    await sleep(25);
+  }
+  throw new Error(`DevToolsActivePort did not name a usable debugging port within ${deadlineMs} ms (last ${JSON.stringify(last.slice(0, 120))})`);
+}
+
 // Actual Chromium and a data URL exercise serialized capture, without a server or product fixture.
 // The owned output root is supplied by the caller; temporary profiles are retained for inspection.
 async function captureInChrome(markup, { loopback = false, expression = `(${audit.captureDeviceUiSnapshot.toString()})()` } = {}) {
@@ -80,7 +107,14 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
     assert.ok(existsSync(portFile), browser.exitCode === null
       ? 'Chromium did not publish its owned debugging port within 60s'
       : `Chromium exited before publishing its debugging port (code ${browser.exitCode})`);
-    const port = Number(readFileSync(portFile, 'utf8').split('\n')[0]);
+    let port;
+    try {
+      port = await readDebuggingPort(portFile, {
+        abort: () => browser.exitCode === null ? null : `Chromium exited with code ${browser.exitCode}`,
+      });
+    } catch (error) {
+      assert.fail(error.message);
+    }
     // THE PORT FILE IS WRITTEN BEFORE THE HTTP ENDPOINT ACCEPTS, AND THE FIRST LIST CAN COME BACK
     // WITHOUT A PAGE TARGET OR FAIL MID-FETCH ON A LOADED RUNNER. Both are the browser still
     // coming up, not a broken browser: waitForPageTarget keeps the bounded retry, witnesses
@@ -164,6 +198,30 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
     }
   }
 }
+
+test('the debugging port is re-read until Chromium finishes writing it', async () => {
+  const portFile = join(mkdtempSync(join(tmpdir(), 'a11y-port-')), 'DevToolsActivePort');
+  // The file exists before its first line does: an immediate read sees '' and Number('') is 0.
+  writeFileSync(portFile, '');
+  const contents = ['', '9222\n/devtools/browser/owned'];
+  let reads = 0;
+  const port = await readDebuggingPort(portFile, {
+    deadlineMs: 1000,
+    read: () => contents[Math.min(reads++, contents.length - 1)],
+    sleep: async () => {},
+  });
+  assert.equal(port, 9222, 'an empty first read is retried, never taken as port 0');
+  assert.ok(reads >= 2, `the file was read again (${reads} reads)`);
+});
+
+test('a debugging port that never appears fails closed with the last content', async () => {
+  const portFile = join(mkdtempSync(join(tmpdir(), 'a11y-port-')), 'DevToolsActivePort');
+  writeFileSync(portFile, '');
+  await assert.rejects(
+    readDebuggingPort(portFile, { deadlineMs: 30, sleep: async () => {} }),
+    /DevToolsActivePort did not name a usable debugging port within 30 ms \(last ""\)/,
+  );
+});
 
 
 test('serialized DOM capture inherits secondary context while critical roles stay key', async () => {
