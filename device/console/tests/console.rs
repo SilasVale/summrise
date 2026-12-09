@@ -112,6 +112,7 @@ impl Fixture {
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
             ops_frame_upstream: None,
             ops_device_token_file: None,
             ops_frame_device: None,
@@ -519,6 +520,7 @@ fn fixture_config(dir: &TempDir, token: Option<&Path>, grant_key: Option<&Path>)
         trusted_proxy: None,
         ops_policy: OpsPolicy::default(),
         mesh_broker: None,
+        mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         ops_frame_upstream: None,
         ops_device_token_file: None,
         ops_frame_device: None,
@@ -9609,6 +9611,10 @@ async fn an_old_shaped_token_begins_works_and_commits_through_the_console() {
             frame["token"]["scopes"],
             json!(["files.write"]),
             "the frame carries the old record's list"
+        );
+        assert!(
+            frame["token"].get("v").is_none(),
+            "a token frame is the legacy shape: a 2.0.47 device reads it unchanged: {frame}"
         );
         answer(
             &mut device,

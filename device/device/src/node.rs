@@ -562,6 +562,9 @@ mod tests {
             mesh_broker: None,
             mesh_relay: None,
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: false,
         }
     }
 

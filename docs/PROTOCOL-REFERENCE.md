@@ -29,8 +29,8 @@ Every versioned shape carries a `v` member. Two rules decide what a reader does:
 
 | Shape | Where `v` lives | `v` absent | Well-typed `v` that is not 1 |
 |---|---|---|---|
-| ServiceRef | the object | read as `1` (serde default) | accepted by serde; `understood()` is `false` |
-| Enrollment | `enrollment.v` | legacy value carried unchanged | `UnsupportedVersion` |
+| ServiceRef | the object | `Malformed` (no serde default; Resolve/RouteGrant report it) | accepted by serde; `understood()` is `false` |
+| Enrollment | `enrollment.v` | legacy value carried unchanged; a non-object `enrollment` member is `Malformed` | `UnsupportedVersion` |
 | TokenScope | the object | legacy scope, no claims | `UnsupportedVersion` |
 | ControlState v1 | the object | `Malformed` | `UnsupportedVersion` |
 | Resolve request | the object | legacy bare name | `UnsupportedVersion` |
@@ -41,6 +41,21 @@ Every versioned shape carries a `v` member. Two rules decide what a reader does:
 
 A `v` of the wrong JSON type is refused too; each section states the exact error. The
 per-shape sections are authoritative for the details this table compresses.
+
+## The `grant_epoch` sentinel
+
+`grant_epoch` names the workspace's revocation epoch, and `0` is the deliberate
+"no epoch claim" spelling, not a missing member: a signer that predates the field writes
+it, so it keeps verifying.
+
+- Enrollment, ControlState and RouteGrant accept `0` with no range check.
+- TokenScopeClaims and PrincipalAssertion refuse it as `Malformed`: a token or a principal
+  must name the epoch it was minted at.
+- The device honours the sentinel: the grant's canonical message omits the signed epoch
+  line for `0` (`device/core/src/grant.rs`), epoch admission returns before any pin check
+  (`admit_epoch`, `device/device/src/node.rs`), and the maximum-age rule is skipped
+  (`device/device/src/remote.rs`) - a credential that makes no revocation claim can be
+  neither stale nor outlive one.
 
 ## ServiceUri and ServiceRef v1
 
@@ -84,7 +99,7 @@ One versioned spelling of a service: `{ "v", "scheme", "name" }`.
 
 | Member | Type | Required | Rule |
 |---|---|---|---|
-| `v` | u8 | no (defaults to `1`) | The shape's version. Deserialization does not check it; a consumer must call `understood()`. |
+| `v` | u8 | yes | The shape's version. Deserialization does not check it; a consumer must call `understood()`. The shape has no legacy spelling, so an absent `v` fails deserialization and the enclosing shape reports `Malformed`. |
 | `scheme` | string | yes | `mcp` or `panel`, case-insensitively; serialized lowercase. |
 | `name` | string | yes | A `ServiceName`; revalidated on read. |
 
@@ -120,9 +135,10 @@ data):
 | `Authority(ServiceNameError)` | the authority is not a service name; the inner error is the whole reason. |
 
 `ServiceRef` has no error type of its own: its serde error is the `UriScheme`/`ServiceName`
-parse error, and a version it does not know is not an error - it is `understood() ==
-false`, which the enclosing shape turns into its own refusal (`ResolveRequestV1` and
-`RouteGrantV1` both raise `UnsupportedVersion` for an un-understood nested ref).
+parse error or a missing `v` (which `ResolveRequestV1` and `RouteGrantV1` both report as
+`Malformed`), and a version it does not know is not an error - it is `understood() ==
+false`, which the enclosing shape turns into its own refusal (both raise
+`UnsupportedVersion` for an un-understood nested ref).
 
 ## Enrollment v1
 
@@ -138,7 +154,7 @@ in the device's dispatch seam.
 | `workspace` | string | yes | Exactly 32 lowercase hex characters. |
 | `node` | string | yes | Exactly 64 lowercase hex characters. |
 | `peer_key` | string | yes | Exactly 64 lowercase hex characters, and equal to `node` (`NodeMismatch` otherwise). |
-| `grant_epoch` | u64 | yes | The epoch floor at issue. No range check here. |
+| `grant_epoch` | u64 | yes | The epoch floor at issue; `0` is the no-epoch-claim sentinel. No range check here. |
 | `issued_at_ms` | u64 | yes | Unix milliseconds. No range check here. |
 
 ### Envelope
@@ -150,11 +166,14 @@ the console grant key's Ed25519 signature over `EnrollmentV1::canonical_message`
 
 `Enrollment` is the wrapper a reader sees:
 
-- `Legacy(Value)` - the value is not an object, has no `enrollment` member, or the
-  `enrollment` member has no `v`. It is carried unchanged, byte for byte (today's
+- `Legacy(Value)` - the value is not an object, has no `enrollment` member, or
+  `enrollment` is an object with no `v`. It is carried unchanged, byte for byte (today's
   registration response is this shape).
 - `V1(EnrollmentEnvelope)` - `enrollment.v` is `1`.
-- Any other `v` under `enrollment` is `UnsupportedVersion`.
+- `Malformed` - an `enrollment` member is present but is not an object: the member is the
+  new shape's marker, so a non-object one is a broken v1, not a legacy value to carry
+  blind (the legacy shape has no such member).
+- Any other `v` under `enrollment` is `UnsupportedVersion` (a non-number too).
 
 ### Canonical message and signing
 
@@ -178,10 +197,10 @@ signature):
 | Variant | Raised when |
 |---|---|
 | `UnsupportedVersion` | a version was present but is not 1. |
-| `Malformed` | a required member is missing, mistyped or not lowercase hex of the exact length (also: `v` missing or not a number). |
+| `Malformed` | a required member is missing, mistyped or not lowercase hex of the exact length; a present non-object `enrollment` member; `EnrollmentV1`'s own `v` missing or not a u64 (the wrapper reads a missing `v` as legacy and any other present `v` as `UnsupportedVersion`). |
 | `BadSignature` | the envelope's signature is not exactly 128 lowercase hex characters. |
 | `NodeMismatch` | `node` and `peer_key` name two different identities. |
-| `KeyMismatch` | the device verifier's key did not match `peer_key`; the inert type never raises it (it is the later verification slice's). |
+| `KeyMismatch` | the device verifier's key did not match `peer_key`: the device's enroll path raises it when `peer_key` is not its own id; the wire type never does. |
 
 Fixture (`enrollment_v1.json`):
 
@@ -216,7 +235,7 @@ and written, and a v1 value carries both.
 | `workspace` | string | yes | Exactly 32 lowercase hex characters. |
 | `role` | string | yes | `member`, `operator` or `admin` - the console's lowercase words. |
 | `grant_epoch` | u64 | yes | The epoch the token was minted at; must not be zero. |
-| `services` | array of strings | no | Service names projected from the record's tools; each a `ServiceName`, at most 64 and no duplicates. Absent means no narrowing; present is default-deny and never widens `scopes`. |
+| `services` | array of strings | no | Service names projected from the record's tools; each a `ServiceName`, at most 64 and no duplicates. Absent means no narrowing; present is default-deny and never widens `scopes`. `null` is `Malformed`, not absent. |
 
 ### Compatibility
 
@@ -224,6 +243,8 @@ and written, and a v1 value carries both.
 - `v: 1`: the claims are parsed and every rule above is re-applied. A partial v1 is
   `Malformed`.
 - Any other `v`: refused whole (`UnsupportedVersion`).
+- Optional members are omitted, never `null`: `services: null` is `Malformed` (as in
+  `PrincipalAssertion`); only this shape's legacy `expires_at_ms: null` reads as absent.
 - An old device never sees a claim it must enforce: adding a member to the frame changes
   no authorization path in this crate.
 
@@ -262,18 +283,18 @@ already pins and raises its monotonic `(workspace, epoch)` pin. It is not a call
 |---|---|---|---|
 | `v` | u8 | yes | Must be `1` (`CONTROL_STATE_VERSION`). |
 | `workspace` | string | yes | Exactly 32 lowercase hex characters. |
-| `grant_epoch` | u64 | yes | The signer's current epoch for that workspace. |
-| `issued_at_ms` | u64 | yes | Unix milliseconds when the console signed it. |
+| `grant_epoch` | u64 | yes | The signer's current epoch for that workspace; `0` is the no-epoch-claim sentinel. No range check. |
+| `issued_at_ms` | u64 | yes | Unix milliseconds when the console signed it. No range check. |
 | `signature` | string | yes | Exactly 128 lowercase hex characters: the console grant key's Ed25519 signature. |
 
 ### Frame placement
 
 A control-only frame carries `id` and `control` and no `mcp`, `subscribe`, `events`,
-`unsubscribe`, `grant`, `token` or `trace`. It writes no answer, no audit row and no
-journal row; every verification failure is silent for the same reason. A frame that mixes
-`control` with a call (or any of those members) is dropped as malformed, so no caller can
-hide work behind a control section. The device advertises that it understands the member as
-`features.control_state: 1`.
+`unsubscribe`, `grant`, `token`, `principal` or `trace`. It writes no answer, no audit row
+and no journal row; every verification failure is silent for the same reason. A frame that
+mixes `control` with a call (or any of those members) is dropped as malformed, so no caller
+can hide work behind a control section. The device advertises that it understands the
+member as `features.control_state: 1`.
 
 ### Canonical message and signing
 
@@ -398,10 +419,10 @@ substitutes for a grant or token.
 | `caller` | string | yes | Exactly 64 lowercase hex characters. |
 | `target` | string | yes | Exactly 64 lowercase hex characters, and different from `caller`. |
 | `service` | ServiceRef | yes | Its `v` must be understood (`UnsupportedVersion`), and its scheme must be `mcp` (`WrongDoor`). |
-| `grant_epoch` | u64 | yes | The epoch floor at issue. |
+| `grant_epoch` | u64 | yes | The epoch floor at issue; `0` is the no-epoch-claim sentinel. |
 | `issued_at_ms` | u64 | yes | Unix milliseconds. |
-| `expires_at_ms` | u64 | yes | Intended to be at most `MAX_ROUTE_TTL_MS` (60 000 ms) after `issued_at_ms`. The check is a saturating difference, so an expiry earlier than issue is not refused by it. |
-| `candidates` | array of RouteCandidate | yes | At most 8 (`MAX_ROUTE_CANDIDATES`); the dialer tries them in order. No minimum is enforced. |
+| `expires_at_ms` | u64 | yes | Strictly after `issued_at_ms` and at most `MAX_ROUTE_TTL_MS` (60 000 ms) later; an empty or inverted lifetime is `Malformed`. |
+| `candidates` | array of RouteCandidate | yes | At least one and at most 8 (`MAX_ROUTE_CANDIDATES`); the dialer tries them in order. |
 
 `RouteCandidate`: `{ "kind": "udp" | "tcp", "addr": "<host:port>" }`. `addr` is refused
 when it is empty, contains a control, whitespace or `,` character (they could move a byte
@@ -445,7 +466,7 @@ route
 | Variant | Raised when |
 |---|---|
 | `UnsupportedVersion` | a version was present but is not 1 (the body's or the nested ServiceRef's). |
-| `Malformed` | a member is missing, mistyped, out of bounds, not lowercase hex of the exact length, the TTL is too long, the candidate list is too long, a candidate is invalid, or `caller == target`. |
+| `Malformed` | a member is missing, mistyped, out of bounds, not lowercase hex of the exact length, the lifetime is empty or inverted or longer than `MAX_ROUTE_TTL_MS`, the candidate list is empty or too long, a candidate is invalid, or `caller == target`. |
 | `BadSignature` | the envelope's signature is not 128 lowercase hex characters. |
 | `EpochStale` | the grant's epoch is below the callee's monotonic pin (later slice; this inert type never raises it). |
 | `Expired` | the grant's expiry has passed (later slice). |

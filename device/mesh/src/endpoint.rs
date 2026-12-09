@@ -157,7 +157,22 @@ pub fn rustls_client_config_with_alpn(
     pinned: Option<PublicKey>,
     alpn: &[u8],
 ) -> Result<rustls::ClientConfig, EndpointError> {
-    let verifier = Arc::new(PinnedServerVerifier::new(pinned)?);
+    match pinned {
+        Some(pin) => rustls_client_config_pins(&[pin], alpn),
+        None => Err(EndpointError::MissingPin),
+    }
+}
+
+/// Build the rustls client configuration for a pin **set**: a rotation trusts
+/// the broker's current key and its next one.
+///
+/// An empty set is [`EndpointError::MissingPin`]. There is no CA verifier and
+/// no hostname check: the pins are the whole trust anchor.
+pub fn rustls_client_config_pins(
+    pins: &[PublicKey],
+    alpn: &[u8],
+) -> Result<rustls::ClientConfig, EndpointError> {
+    let verifier = Arc::new(PinnedServerVerifier::with_pins(pins.iter().copied())?);
     let mut config = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| EndpointError::Config(error.to_string()))?
@@ -214,30 +229,52 @@ pub fn server_config(identity: &Identity) -> Result<quinn::ServerConfig, Endpoin
 
 /// A pinned server-certificate verifier.
 pub struct PinnedServerVerifier {
-    pinned: [u8; PUBLIC_KEY_BYTES],
+    pins: Vec<[u8; PUBLIC_KEY_BYTES]>,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
 impl PinnedServerVerifier {
     /// Pin exactly one public key.
     pub fn new(pinned: Option<PublicKey>) -> Result<Self, EndpointError> {
-        let pinned = pinned.ok_or(EndpointError::MissingPin)?;
+        match pinned {
+            Some(pin) => Self::with_pins([pin]),
+            None => Err(EndpointError::MissingPin),
+        }
+    }
+
+    /// Pin a whole set: during a rotation both the current and the next key
+    /// are trusted.
+    ///
+    /// An empty set is [`EndpointError::MissingPin`], never an accept-any
+    /// verifier.
+    pub fn with_pins(pins: impl IntoIterator<Item = PublicKey>) -> Result<Self, EndpointError> {
+        let pins: Vec<PublicKey> = pins.into_iter().collect();
+        if pins.is_empty() {
+            return Err(EndpointError::MissingPin);
+        }
         Ok(Self {
-            pinned,
+            pins,
             provider: provider(),
         })
     }
 
-    /// The key this verifier accepts.
-    pub fn pinned(&self) -> PublicKey {
-        self.pinned
+    /// The keys this verifier accepts.
+    pub fn pins(&self) -> &[PublicKey] {
+        &self.pins
     }
 }
 
 impl std::fmt::Debug for PinnedServerVerifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PinnedServerVerifier")
-            .field("pinned", &hex_encode(&self.pinned))
+            .field(
+                "pins",
+                &self
+                    .pins
+                    .iter()
+                    .map(|pin| hex_encode(pin))
+                    .collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -252,12 +289,17 @@ impl ServerCertVerifier for PinnedServerVerifier {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
         // THE PIN IS ENFORCED HERE, on the certificate rustls actually
-        // received. A check anywhere else would be decoration.
-        if peer_key_matches(end_entity, &self.pinned) {
+        // received, against every key the client trusts. A check anywhere else
+        // would be decoration.
+        if self
+            .pins
+            .iter()
+            .any(|pinned| peer_key_matches(end_entity, pinned))
+        {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(TlsError::General(
-                "the mesh peer's certificate does not carry the pinned public key".into(),
+                "the server's certificate does not carry a pinned public key".into(),
             ))
         }
     }

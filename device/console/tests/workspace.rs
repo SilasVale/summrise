@@ -253,6 +253,7 @@ impl Fixture {
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
             ops_frame_upstream: None,
             ops_device_token_file: None,
             ops_frame_device: None,
@@ -2599,6 +2600,36 @@ async fn the_credential_never_reaches_the_audit() {
     );
 }
 
+/// G8 mixed fleet: a 2.0.47 device reads the flag-on registration answer with its own
+/// `{id, token}` reader (`parse_enrollment`, 2.0.47 `device/device/src/console.rs:276-300`).
+/// The credential member is unknown to it, and serde ignores an unknown member, so enrollment
+/// proceeds with exactly the id and token it used before.
+#[tokio::test]
+async fn an_old_device_reads_the_credential_registration_response() {
+    let _env = claims_env(Some("1"));
+    let fixture = Fixture::new("p3-2-old-reader");
+    let key = signing_key(DEVICE_A_KEY);
+    let body = register_body(&fixture, &key).await;
+    assert!(
+        body.get("enrollment").is_some(),
+        "the flag adds the credential member: {body}"
+    );
+
+    #[derive(serde::Deserialize)]
+    struct Enrollment2047 {
+        id: String,
+        token: String,
+    }
+    let old: Enrollment2047 = serde_json::from_value(body.clone())
+        .expect("the 2.0.47 {id, token} reader accepts the answer");
+    assert_eq!(old.id, public_hex(&key));
+    assert_eq!(
+        Some(old.token.as_str()),
+        body["token"].as_str(),
+        "the old device keeps the token it was given"
+    );
+}
+
 // --------------------------------------------------------------------------------------------
 // C1-2: the console mints the portable principal assertion (the brief's eight tests, RED first).
 // --------------------------------------------------------------------------------------------
@@ -3600,6 +3631,7 @@ async fn a_legacy_fixture_maps_every_fact_and_rolls_back_to_a_clean_legacy_load(
         trusted_proxy: None,
         ops_policy: OpsPolicy::default(),
         mesh_broker: None,
+        mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         ops_frame_upstream: None,
         ops_device_token_file: None,
         ops_frame_device: None,

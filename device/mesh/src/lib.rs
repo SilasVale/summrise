@@ -53,15 +53,16 @@ pub use broker_tls::{IdentityFileError, HTTP11_ALPN};
 pub use cert::CertError;
 pub use endpoint::{EndpointError, MeshEndpoint, PROTOCOL_VERSION};
 pub use frame::{Frame, FrameError, Kind};
-pub use hello::{Challenge, Hello, HelloError, PinResolver, CHALLENGE_BYTES};
+pub use hello::{Challenge, Hello, HelloError, PinResolver, PublicKey, CHALLENGE_BYTES};
 pub use keys::{Identity, KeyError};
 pub use punch::{PunchOutcome, Puncher};
 pub use relay::{RelayClient, RelayError, RelayServer};
 pub use relay_tls::{RelayTlsError, RelayTlsRole, RelayTlsSession};
 pub use rendezvous::{
-    is_local_or_private, lookup_candidates, parse_broker_list, parse_relay_list,
-    validate_broker_url, BrokerEndpoint, Candidate, CandidateKind, ConnectRequest, LookupResponse,
-    Registration, Rendezvous, RendezvousError, RequestsResponse, MAX_BROKERS, MAX_RELAYS,
+    is_local_or_private, lookup_candidates, parse_broker_list, parse_broker_list_trusted,
+    parse_relay_list, validate_broker_url, BrokerEndpoint, BrokerTrust, Candidate, CandidateKind,
+    ConnectRequest, LookupResponse, Registration, Rendezvous, RendezvousError, RequestsResponse,
+    MAX_BROKERS, MAX_RELAYS,
 };
 pub use session::{
     Channel, MeshConfig, MeshSession, PeerId, SessionError, Uri, LOOKUP_TIMEOUT_MS,

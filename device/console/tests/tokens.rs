@@ -1004,6 +1004,7 @@ async fn an_adopted_token_is_listed_without_any_workspace_id() {
         trusted_proxy: None,
         ops_policy: OpsPolicy::default(),
         mesh_broker: None,
+        mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
         ops_frame_upstream: None,
         ops_device_token_file: None,
         ops_frame_device: None,

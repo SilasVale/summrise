@@ -2866,6 +2866,12 @@ mod tests {
     #[test]
     fn an_old_device_that_never_advertised_gets_no_control_frame() {
         let registry = ChannelRegistry::new();
+        // A 2.0.47 status frame carries neither `features` nor `epoch`: the console reads the
+        // absence as "old" and announces no control version for it.
+        let old = status(json!({ "host": { "machine": "workshop", "caps": [] } }));
+        assert!(old.status, "an id-less frame is the device's status report");
+        assert_eq!(old.control_state, None, "no features member means old");
+        assert_eq!(old.epoch, None, "an old device reports no epoch pin");
         assert!(
             !registry.supports_control("old"),
             "no status frame means no control frame"
