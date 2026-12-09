@@ -7545,6 +7545,79 @@ async fn the_readiness_route_refuses_an_unregistered_device() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// **MESH REGISTRATION IS CANDIDATE LIVENESS, NOT PRESENCE.** The broker knowing a peer is
+/// registered right now answers "can a dial reach it", never "is this machine present". The page's
+/// presence answer is the console's own directory + live channel, so a fresh registration must
+/// leave the fleet row exactly as it was: offline until a channel carries a frame.
+#[tokio::test]
+async fn a_mesh_registration_does_not_change_the_page_presence_answer() {
+    let broker = start_broker().await;
+    let fixture = Fixture::with_mesh_broker("presence-mesh", &broker.url);
+    let key = signing_key(0x5b);
+    let (device_id, _token) = fixture.register(&key).await;
+
+    // The device id IS the mesh peer id: the same key is registered at the broker, fresh.
+    let peer = summrise_mesh::Identity::from_private_bytes(key.to_bytes());
+    summrise_mesh::Rendezvous::new(peer, Vec::new(), 30_000)
+        .register(&broker.url)
+        .await
+        .expect("the device registers at the broker");
+    let session = fixture.authenticate().await;
+
+    // The readiness route (a broker lookup) sees the registration ...
+    let (status, readiness) = send(
+        fixture.app(),
+        get(&format!("/fleet/{device_id}/mesh"), Some(&session)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{readiness}");
+    assert_eq!(readiness["reachable"], json!(true), "{readiness}");
+
+    // ... and the page's presence answer is unchanged: no channel has carried a frame.
+    let row = fleet_row(fixture.app(), &session, &device_id).await;
+    assert_eq!(row["online"], json!(false), "{row}");
+}
+
+/// **A FRESH REGISTRATION DOES NOT KEEP A ROW ONLINE.** Once the device channel goes away the
+/// directory row is dropped even though the broker registration is still fresh: presence is the
+/// live channel, and the registration is only what a dial would use.
+#[tokio::test]
+async fn an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh() {
+    let broker = start_broker().await;
+    let fixture = Fixture::with_mesh_broker("presence-offline", &broker.url);
+    let server = TestServer::start(&fixture.console).await;
+    let key = signing_key(0x5c);
+
+    let (device_id, _token, device) = present_device(&fixture, &server, &key).await;
+    let peer = summrise_mesh::Identity::from_private_bytes(key.to_bytes());
+    summrise_mesh::Rendezvous::new(peer, Vec::new(), 30_000)
+        .register(&broker.url)
+        .await
+        .expect("the device registers at the broker");
+    let session = fixture.authenticate().await;
+
+    // A live channel is presence; the row is online.
+    let row = fleet_row(fixture.app(), &session, &device_id).await;
+    assert_eq!(row["online"], json!(true), "{row}");
+
+    // The socket goes away; the registration is untouched.
+    drop(device);
+    let row = wait_until_offline(fixture.app(), &session, &device_id).await;
+    assert_eq!(row["online"], json!(false), "{row}");
+
+    let (status, readiness) = send(
+        fixture.app(),
+        get(&format!("/fleet/{device_id}/mesh"), Some(&session)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{readiness}");
+    assert_eq!(
+        readiness["reachable"],
+        json!(true),
+        "the registration is still fresh: {readiness}"
+    );
+}
+
 // ---- the standard MCP endpoint -------------------------------------------------------------------
 
 /// Lowercase hex, as the grant header carries it.

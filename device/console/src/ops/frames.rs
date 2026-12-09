@@ -2290,6 +2290,25 @@ mod tests {
         );
     }
 
+    /// The frame plane's worst case is a compile-time product, not a comment: a raised feed cap or
+    /// message ceiling must fail the assertion at the top of the module. This test states the
+    /// arithmetic the budget is made of, so a reader sees the number without expanding the consts.
+    #[test]
+    fn the_64_mib_frame_budget_assertion_still_holds() {
+        // Read through `black_box` so these stay runtime assertions: the invariant itself is
+        // already checked at compile time at the top of the module.
+        let feeds = std::hint::black_box(MAX_FEEDS);
+        let slots = std::hint::black_box(FEED_QUEUE_SLOTS);
+        let ceiling = std::hint::black_box(MESSAGE_CEILING_BYTES);
+        let byte_budget = std::hint::black_box(FEED_BYTE_BUDGET);
+        assert!(slots >= 1);
+        assert_eq!(slots, byte_budget / ceiling);
+        assert!(
+            feeds * slots * ceiling <= 64 * 1024 * 1024,
+            "{feeds} feeds x {slots} slots x {ceiling} bytes exceeds 64 MiB"
+        );
+    }
+
     fn device_frame(seq: u64, tag: &str) -> Value {
         json!({
             "frame": {

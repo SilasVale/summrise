@@ -801,6 +801,42 @@ mod route_tests {
         );
     }
 
+    /// **A NAME IS WORKSPACE-SCOPED, NOT GLOBAL.** The same service name served in a second
+    /// workspace is simply unknown in the first: the directory read is keyed by workspace, so the
+    /// other machine is not a holder here and the answer names nothing outside.
+    #[tokio::test]
+    async fn a_second_workspace_with_the_same_service_name_is_unknown() {
+        use crate::channels::ChannelRegistry;
+        use crate::workspace::Workspace;
+
+        let (registry, _clock) = ChannelRegistry::test_with_clock(1_000_000);
+        let a = Workspace::fixture(1).id;
+        let b = Workspace::fixture(2).id;
+        let in_b = id(0xb2);
+        registry.test_bring_online(&b, &in_b, &["terminal"]).await;
+
+        let name = ServiceName::parse("terminal").expect("a name");
+        let holders_a = registry.route_service(&a, &name);
+        assert!(holders_a.is_empty(), "B's holder is not in A's directory");
+
+        // Even a token that names B cannot turn A's empty holder set into a resolution.
+        let allowed = [in_b.clone()];
+        let devices = [device(&in_b, Some("beta"))];
+        let decision = route_v1(
+            &v1("terminal"),
+            &scope(&allowed, &devices),
+            &holders_a,
+            &|_| true,
+        );
+        assert_eq!(decision, RouteDecision::Unknown);
+        let rendered = serde_json::to_string(&decision.reply().expect("an answer"))
+            .expect("the reply is JSON");
+        assert!(!rendered.contains(&in_b), "{rendered}");
+
+        // The same read inside B does resolve it: the name is not unknown everywhere.
+        assert_eq!(registry.route_service(&b, &name), vec![in_b]);
+    }
+
     /// Presence is routing, not authorization: a holder the presence authority reports online
     /// still does not resolve with a credential from before the workspace's epoch.
     #[tokio::test]
