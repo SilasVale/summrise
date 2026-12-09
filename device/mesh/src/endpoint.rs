@@ -146,6 +146,17 @@ fn server_certificate_and_key(
 pub fn rustls_client_config(
     pinned: Option<PublicKey>,
 ) -> Result<rustls::ClientConfig, EndpointError> {
+    rustls_client_config_with_alpn(pinned, ALPN)
+}
+
+/// Build the rustls client configuration with an explicit ALPN.
+///
+/// [`rustls_client_config`] is this with the mesh [`ALPN`]; a client of the
+/// broker's HTTPS control plane offers `http/1.1` instead.
+pub fn rustls_client_config_with_alpn(
+    pinned: Option<PublicKey>,
+    alpn: &[u8],
+) -> Result<rustls::ClientConfig, EndpointError> {
     let verifier = Arc::new(PinnedServerVerifier::new(pinned)?);
     let mut config = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -153,7 +164,7 @@ pub fn rustls_client_config(
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![alpn.to_vec()];
     Ok(config)
 }
 
@@ -163,6 +174,17 @@ pub fn rustls_client_config(
 /// application layer, because one server endpoint serves many peers and a
 /// client pin cannot be a constant in the server's TLS configuration.
 pub fn rustls_server_config(identity: &Identity) -> Result<rustls::ServerConfig, EndpointError> {
+    rustls_server_config_with_alpn(identity, ALPN)
+}
+
+/// Build the rustls server configuration with an explicit ALPN.
+///
+/// [`rustls_server_config`] is this with the mesh [`ALPN`]; the broker's TLS
+/// listener offers `http/1.1`.
+pub fn rustls_server_config_with_alpn(
+    identity: &Identity,
+    alpn: &[u8],
+) -> Result<rustls::ServerConfig, EndpointError> {
     let (chain, key) = server_certificate_and_key(identity)?;
     let mut config = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -170,7 +192,7 @@ pub fn rustls_server_config(identity: &Identity) -> Result<rustls::ServerConfig,
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .map_err(|error| EndpointError::Config(error.to_string()))?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![alpn.to_vec()];
     Ok(config)
 }
 

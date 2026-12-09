@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 pub mod broker;
+pub mod broker_tls;
 pub mod cert;
 pub mod endpoint;
 pub mod frame;
@@ -47,7 +48,8 @@ pub mod rendezvous;
 pub mod session;
 pub mod stun;
 
-pub use broker::Broker;
+pub use broker::{is_local_address, Broker};
+pub use broker_tls::{IdentityFileError, HTTP11_ALPN};
 pub use cert::CertError;
 pub use endpoint::{EndpointError, MeshEndpoint, PROTOCOL_VERSION};
 pub use frame::{Frame, FrameError, Kind};

@@ -13,6 +13,10 @@ axum = "0.7"
 # carries them out; it adds no rule of its own.
 summrise-core = { path = "../core" }
 ed25519-dalek = { version = "2", features = ["rand_core", "std"] }
+# The broker's TLS listener serves the axum router through hyper's HTTP/1
+# connection, with the request body mapped into `axum::body::Body`.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
@@ -39,8 +43,6 @@ tokio = { version = "1", features = [
     "sync",
     "io-util",
 ] }
-
 # `oneshot` drives the broker's router without binding a socket: the same tower service axum
-# builds, and the shape the HTTP tests in `broker.rs` use.
-[dev-dependencies]
+# builds, the shape the HTTP tests in `broker.rs` use, and what the TLS serve loop calls.
 tower = { version = "0.5", features = ["util"] }

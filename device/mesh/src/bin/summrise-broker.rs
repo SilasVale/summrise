@@ -1,6 +1,6 @@
 //! `summrise-broker` — the phase-2 rendezvous, as a process.
 //!
-//! It serves the local rendezvous on plain HTTP: `POST /register`,
+//! It serves the local rendezvous on plain HTTP by default: `POST /register`,
 //! `GET /lookup/:peer_id`, `POST /request/:target` and `GET /requests/:target`.
 //! The request routes carry a signed note naming a requester, a target and a
 //! relay session, and no payload. It prints the address it bound on **stdout,
@@ -11,34 +11,60 @@
 //!
 //! - `--bind <address>` — the listener. The default is `127.0.0.1:0`: loopback
 //!   and an ephemeral port.
-//! - `--allow-public-bind` — opt in to a bind outside the local boundary
-//!   (loopback, RFC 1918 private, link-local, IPv6 unique-local, or the
-//!   `100.64.0.0/10` tailnet). The broker speaks plaintext HTTP, so a public
-//!   bind is only safe behind a TLS terminator (phase 2b); without this flag
-//!   such an address is refused with exit code 2, before the socket is bound.
+//! - `--allow-public-bind` — opt in to a plaintext bind outside the local
+//!   boundary (loopback, RFC 1918 private, link-local, IPv6 unique-local, or
+//!   the `100.64.0.0/10` tailnet). The plaintext broker is only safe there
+//!   behind a TLS terminator; without this flag such an address is refused
+//!   with exit code 2, before the socket is bound.
+//! - `--tls-identity <path>` — serve HTTPS (TLS 1.3) with this persisted
+//!   Ed25519 identity instead of plaintext HTTP. A bind outside the local
+//!   boundary is allowed then, because the control plane is no longer
+//!   plaintext.
+//! - `--init-identity <path>` — mint a fresh identity there (never
+//!   overwriting), print its pin and exit.
+//! - `--print-pin` — print the pin of `--tls-identity` and exit, binding
+//!   nothing.
 //! - `--help` — the usage line.
 //!
-//! There is no TLS here. The VPS relay/broker and its certificate are phase 2b.
+//! The pin is the broker's Ed25519 public key as 64 hex characters. Clients
+//! pin it; there is no CA, no hostname check and no expiry.
 
 #![forbid(unsafe_code)]
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 
 use summrise_mesh::broker::Broker;
+use summrise_mesh::broker_tls::{self, IdentityFileError};
+use summrise_mesh::is_local_address;
 
-const USAGE: &str = "usage: summrise-broker [--bind <address>] [--allow-public-bind]";
+const USAGE: &str = "usage: summrise-broker [--bind <address>] [--allow-public-bind] \
+                     [--tls-identity <path>] [--init-identity <path>] [--print-pin]";
 const DEFAULT_BIND: &str = "127.0.0.1:0";
 
 /// What the command line asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Arguments {
-    /// Serve on this address.
+    /// Serve on this address, over TLS when an identity is named.
     Serve {
         /// The listener address.
         bind: String,
-        /// Whether a bind outside the local boundary was explicitly allowed.
+        /// Whether a plaintext bind outside the local boundary was explicitly
+        /// allowed.
         allow_public_bind: bool,
+        /// The identity file that turns the listener into HTTPS.
+        tls_identity: Option<String>,
+    },
+    /// Mint an identity, print its pin and exit.
+    InitIdentity {
+        /// Where the new identity is written.
+        path: String,
+    },
+    /// Print an existing identity's pin and exit.
+    PrintPin {
+        /// The identity file to read.
+        tls_identity: String,
     },
     /// Print the usage and exit successfully.
     Help,
@@ -47,6 +73,9 @@ enum Arguments {
 fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut bind = DEFAULT_BIND.to_owned();
     let mut allow_public_bind = false;
+    let mut tls_identity = None;
+    let mut init_identity = None;
+    let mut print_pin = false;
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--bind" => {
@@ -55,39 +84,42 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
                     .ok_or_else(|| format!("--bind needs an address; {USAGE}"))?;
             }
             "--allow-public-bind" => allow_public_bind = true,
+            "--tls-identity" => {
+                tls_identity = Some(
+                    args.next()
+                        .ok_or_else(|| format!("--tls-identity needs a path; {USAGE}"))?,
+                );
+            }
+            "--init-identity" => {
+                init_identity = Some(
+                    args.next()
+                        .ok_or_else(|| format!("--init-identity needs a path; {USAGE}"))?,
+                );
+            }
+            "--print-pin" => print_pin = true,
             "--help" | "-h" => return Ok(Arguments::Help),
             other => return Err(format!("unknown argument {other:?}; {USAGE}")),
         }
     }
+    // One invocation does one one-shot job: a key is minted or a pin is read.
+    if init_identity.is_some() && print_pin {
+        return Err(format!(
+            "--init-identity and --print-pin are exclusive modes; {USAGE}"
+        ));
+    }
+    if print_pin {
+        let tls_identity =
+            tls_identity.ok_or_else(|| format!("--print-pin needs --tls-identity; {USAGE}"))?;
+        return Ok(Arguments::PrintPin { tls_identity });
+    }
+    if let Some(path) = init_identity {
+        return Ok(Arguments::InitIdentity { path });
+    }
     Ok(Arguments::Serve {
         bind,
         allow_public_bind,
+        tls_identity,
     })
-}
-
-/// Whether a listener on this address stays inside the broker's plaintext
-/// boundary.
-///
-/// The broker speaks plaintext HTTP and `/lookup` is unauthenticated, so a
-/// bind is allowed only where the transport is already local or encrypted:
-/// loopback, RFC 1918 private, link-local, IPv6 unique-local (`fc00::/7`) and
-/// the IPv4 shared range (`100.64.0.0/10`, the tailnet). Everything else -
-/// the wildcard, multicast, documentation ranges and the public internet -
-/// needs `--allow-public-bind`, and a public bind needs a TLS terminator in
-/// front of it (phase 2b).
-fn bind_is_allowed(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(address) => {
-            address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                // 100.64.0.0/10: the shared address space a tailnet uses.
-                || (address.octets()[0] == 100 && (64..=127).contains(&address.octets()[1]))
-        }
-        IpAddr::V6(address) => {
-            address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local()
-        }
-    }
 }
 
 #[tokio::main]
@@ -99,16 +131,53 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (bind, allow_public_bind) = match arguments {
+    match arguments {
         Arguments::Help => {
             println!("{USAGE}");
-            return ExitCode::SUCCESS;
+            ExitCode::SUCCESS
+        }
+        Arguments::InitIdentity { path } => match broker_tls::mint_identity(Path::new(&path)) {
+            Ok(identity) => {
+                println!("pin {}", broker_tls::pin(&identity));
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("summrise-broker: --init-identity {path}: {error}");
+                ExitCode::from(2)
+            }
+        },
+        Arguments::PrintPin { tls_identity } => {
+            match broker_tls::load_identity(Path::new(&tls_identity)) {
+                Ok(identity) => {
+                    println!("pin {}", broker_tls::pin(&identity));
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    report_identity_error("--tls-identity", &tls_identity, &error);
+                    ExitCode::from(2)
+                }
+            }
         }
         Arguments::Serve {
             bind,
             allow_public_bind,
-        } => (bind, allow_public_bind),
-    };
+            tls_identity,
+        } => serve(bind, allow_public_bind, tls_identity).await,
+    }
+}
+
+/// The broker's one error line for an identity that could not be used.
+fn report_identity_error(flag: &str, path: &str, error: &IdentityFileError) {
+    match error {
+        IdentityFileError::Missing(_) => {
+            eprintln!("summrise-broker: {flag} {path} does not exist");
+        }
+        other => eprintln!("summrise-broker: {other}"),
+    }
+}
+
+/// Bind and serve, plaintext unless an identity was named.
+async fn serve(bind: String, allow_public_bind: bool, tls_identity: Option<String>) -> ExitCode {
     let address: SocketAddr = match bind.parse() {
         Ok(address) => address,
         Err(error) => {
@@ -116,7 +185,17 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !bind_is_allowed(address.ip()) {
+    let identity = match tls_identity.as_deref() {
+        Some(path) => match broker_tls::load_identity(Path::new(path)) {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                report_identity_error("--tls-identity", path, &error);
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    if !is_local_address(address.ip()) && identity.is_none() {
         if !allow_public_bind {
             eprintln!(
                 "summrise-broker: refusing to bind {address}: the broker serves plaintext HTTP; \
@@ -150,9 +229,26 @@ async fn main() -> ExitCode {
     // served. A caller that reads this line has no need to guess a port.
     println!("{address}");
 
-    if let Err(error) = Broker::new().serve(listener).await {
-        eprintln!("summrise-broker: the listener failed: {error}");
-        return ExitCode::FAILURE;
+    match identity {
+        Some(identity) => {
+            // TLS facts go to stderr; stdout stays the one address line.
+            let pin = broker_tls::pin(&identity);
+            if is_local_address(address.ip()) {
+                eprintln!("summrise-broker: TLS on; broker pin {pin}");
+            } else {
+                eprintln!("summrise-broker: TLS on; broker pin {pin}; binding {address}");
+            }
+            if let Err(error) = Broker::new().serve_tls(listener, identity).await {
+                eprintln!("summrise-broker: the listener failed: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        None => {
+            if let Err(error) = Broker::new().serve(listener).await {
+                eprintln!("summrise-broker: the listener failed: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     ExitCode::SUCCESS
 }
@@ -172,6 +268,7 @@ mod tests {
             Ok(Arguments::Serve {
                 bind: DEFAULT_BIND.to_owned(),
                 allow_public_bind: false,
+                tls_identity: None,
             })
         );
     }
@@ -183,6 +280,7 @@ mod tests {
             Ok(Arguments::Serve {
                 bind: "0.0.0.0:9090".to_owned(),
                 allow_public_bind: false,
+                tls_identity: None,
             })
         );
     }
@@ -194,6 +292,63 @@ mod tests {
             Ok(Arguments::Serve {
                 bind: DEFAULT_BIND.to_owned(),
                 allow_public_bind: true,
+                tls_identity: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_tls_identity_parses_into_the_serve_mode() {
+        assert_eq!(
+            parse(&["--tls-identity", "broker.key"]),
+            Ok(Arguments::Serve {
+                bind: DEFAULT_BIND.to_owned(),
+                allow_public_bind: false,
+                tls_identity: Some("broker.key".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn print_pin_without_a_tls_identity_is_a_usage_error() {
+        let error = parse(&["--print-pin"]).expect_err("--print-pin needs --tls-identity");
+        assert!(
+            error.contains("--print-pin") && error.contains("--tls-identity"),
+            "the error names both flags: {error}"
+        );
+    }
+
+    #[test]
+    fn init_identity_and_print_pin_are_exclusive_modes() {
+        assert!(
+            parse(&[
+                "--init-identity",
+                "new.key",
+                "--print-pin",
+                "--tls-identity",
+                "old.key"
+            ])
+            .is_err(),
+            "one invocation does one one-shot job"
+        );
+    }
+
+    #[test]
+    fn print_pin_with_a_tls_identity_is_a_one_shot_mode() {
+        assert_eq!(
+            parse(&["--print-pin", "--tls-identity", "broker.key"]),
+            Ok(Arguments::PrintPin {
+                tls_identity: "broker.key".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn init_identity_is_a_one_shot_mode() {
+        assert_eq!(
+            parse(&["--init-identity", "new.key"]),
+            Ok(Arguments::InitIdentity {
+                path: "new.key".to_owned(),
             })
         );
     }
@@ -216,32 +371,5 @@ mod tests {
     fn help_prints_usage_and_stops() {
         assert_eq!(parse(&["--help"]), Ok(Arguments::Help));
         assert_eq!(parse(&["-h"]), Ok(Arguments::Help));
-    }
-
-    fn allowed(ip: &str) -> bool {
-        bind_is_allowed(ip.parse().expect("a test address parses"))
-    }
-
-    #[test]
-    fn loopback_private_link_local_unique_local_and_tailnet_binds_are_allowed() {
-        for ip in [
-            "127.0.0.1",
-            "::1",
-            "10.1.2.3",
-            "192.168.1.5",
-            "172.16.0.1",
-            "100.100.1.2",
-            "fd7a:115c:a1e0::1",
-            "fe80::1",
-        ] {
-            assert!(allowed(ip), "{ip} is inside the local boundary");
-        }
-    }
-
-    #[test]
-    fn wildcard_documentation_and_public_binds_are_refused() {
-        for ip in ["0.0.0.0", "::", "8.8.8.8", "2001:db8::1"] {
-            assert!(!allowed(ip), "{ip} is outside the local boundary");
-        }
     }
 }

@@ -191,14 +191,21 @@ mesh. Re-running `--install-service` without the flags leaves an existing link i
 the file is how the operator disarms it.
 
 The broker itself (`summrise-broker`) listens on loopback by default (`127.0.0.1:0`, an ephemeral
-port) and refuses a bind outside the local boundary: loopback, RFC 1918 private, link-local, IPv6
-unique-local (`fc00::/7`) and the IPv4 shared range `100.64.0.0/10` (a tailnet) are accepted; the
-wildcard, multicast, documentation ranges and public addresses exit 2 before the socket is bound.
-The broker is plaintext HTTP, so a public bind needs `--allow-public-bind` **and** a TLS terminator
-in front of it (phase 2b); the flag prints a warning naming the plaintext control plane. A tailnet
-bind is already WireGuard-encrypted; loopback is not user-scoped. Until phase 2b, `https://` broker
-URLs are refused by the console and the mesh client (`rendezvous::origin`), so there is no TLS path
-to point at.
+port). While it is plaintext, it refuses a bind outside the local boundary: loopback, RFC 1918
+private, link-local, IPv6 unique-local (`fc00::/7`) and the IPv4 shared range `100.64.0.0/10` (a
+tailnet) are accepted; the wildcard, multicast, documentation ranges and public addresses exit 2
+before the socket is bound. `--allow-public-bind` overrides that refusal for a plaintext broker
+behind a TLS terminator and prints a warning naming the plaintext control plane. A tailnet bind is
+already WireGuard-encrypted; loopback is not user-scoped.
+
+`--tls-identity <path>` serves HTTPS (TLS 1.3) instead, and a public bind is then allowed because
+the control plane is no longer plaintext. `--init-identity <path>` mints an identity (never
+overwriting an existing file) and prints its pin; `--print-pin --tls-identity <path>` prints an
+existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 lowercase hex), and
+a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
+exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. Until the
+client side of phase 2b lands, `https://` broker URLs are still refused by the console and the
+mesh client (`rendezvous::origin`).
 
 ## Health is readiness, not liveness
 
@@ -334,10 +341,11 @@ the launcher key cannot be applied as an update. That split is the point of the 
 
 ## Not here yet
 
-- **The broker is plaintext and local.** `summrise-broker` speaks HTTP with no TLS, and it refuses
-  a bind outside loopback/private/link-local/unique-local/tailnet without `--allow-public-bind`;
-  even with the flag a public bind is only safe behind a TLS terminator, which is phase 2b. `https://`
-  broker URLs are refused until then, by both the console and the mesh client.
+- **The broker is plaintext by default.** `summrise-broker` speaks HTTP unless it is given
+  `--tls-identity`, and a plaintext bind outside
+  loopback/private/link-local/unique-local/tailnet needs `--allow-public-bind` and a TLS
+  terminator. The client side of phase 2b is not wired yet: `https://` broker URLs are still
+  refused by both the console and the mesh client.
 - **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
   configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
   peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
