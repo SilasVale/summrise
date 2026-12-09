@@ -12,7 +12,7 @@ const requireConsole = createRequire(new URL("../device/console/web/package.json
 const publicDir = new URL("./public/", import.meta.url);
 const html = readFileSync(new URL("index.html", publicDir), "utf8");
 const languageScript = readFileSync(new URL("assets/lang-zh.6cdb5127c3.js", publicDir), "utf8");
-const siteScript = readFileSync(new URL("assets/site.52ad8c0725.js", publicDir), "utf8");
+const siteScript = readFileSync(new URL("assets/site.25b34c2b05.js", publicDir), "utf8");
 const releasesURL = "https://api.github.com/repos/SilasVale/summrise/releases?per_page=10";
 const releasePage = "https://github.com/SilasVale/summrise/releases";
 const fixturePage = `${releasePage}/tag/v2.0.20`;
@@ -321,6 +321,29 @@ async function unitGate() {
       assert.equal(p.document.getElementById("dl-notes").href, fixturePage);
     } finally { p.close(); }
   });
+  test("the primary download control links to the selected release's installer file", async () => {
+    const p = open();
+    try {
+      // The repository's only published releases are prereleases, so a prerelease is the newest
+      // published release and must still fill exact asset links (selection is tested separately).
+      const releases = releaseFixture(); releases[0].prerelease = true;
+      await p.reply(releases); status(p, "success");
+      const installer = releases[0].assets[0];
+      assert.equal(p.document.getElementById("dl-installer").href, installer.browser_download_url,
+        "the primary CTA downloads the exact installer, never a stringified asset object");
+      assert.equal(p.document.getElementById("dl-installer-label").textContent, "Download for Windows");
+      assert.match(p.document.getElementById("dl-installer-meta").textContent, /^v2\.0\.20/);
+    } finally { p.close(); }
+  });
+  test("a release without a matching installer keeps the primary control on the release page", async () => {
+    const p = open();
+    try {
+      await p.reply(releaseFixture([fixtureAsset("release-2.0.20-canary.json"), fixtureAsset("SHA256SUMS")]));
+      status(p, "partial");
+      assert.equal(p.document.getElementById("dl-installer").href, fixturePage,
+        "a release without an installer is a visible fallback, not a broken link");
+    } finally { p.close(); }
+  });
   test("a partial fixture release identifies fallback links in both languages", async () => {
     const p = open();
     try {
@@ -507,7 +530,7 @@ async function browserGate() {
       }
       if (url.origin !== origin) { external.push(url.href); await route.abort("blockedbyclient"); return; }
       const pathname = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-      const types = { "index.html": "text/html", "assets/site.d38bf2d70f.css": "text/css", "assets/site.52ad8c0725.js": "application/javascript", "assets/lang-zh.6cdb5127c3.js": "application/javascript", "assets/favicon.743ebf7365.svg": "image/svg+xml", "assets/console-home.47f21fcaba.png": "image/png" };
+      const types = { "index.html": "text/html", "assets/site.d38bf2d70f.css": "text/css", "assets/site.25b34c2b05.js": "application/javascript", "assets/lang-zh.6cdb5127c3.js": "application/javascript", "assets/favicon.743ebf7365.svg": "image/svg+xml", "assets/console-home.47f21fcaba.png": "image/png" };
       if (!types[pathname]) { unknown.push(url.href); await route.fulfill({ status: 404, body: "Local fixture: unknown request" }); return; }
       if (missingScreenshot && pathname === "assets/console-home.47f21fcaba.png") { await route.fulfill({ status: 404, body: "Local fixture: asset unavailable" }); return; }
       await route.fulfill({ status: 200, contentType: types[pathname], body: readFileSync(fileURLToPath(new URL(pathname, publicDir))) });
