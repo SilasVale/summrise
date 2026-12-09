@@ -44,10 +44,13 @@
 //! relay as an opaque stream — never through this table. The doc comment is
 //! the promise; the `the_broker_has_no_tool_route` test is the proof.
 //!
-//! TLS is not here on purpose. This broker is the local, phase-2 rendezvous;
-//! the VPS relay/broker and its certificate are phase 2b.
+//! The plaintext listener is the default. [`crate::broker_tls`] serves this
+//! same router over TLS 1.3 when the operator gives the broker a persisted
+//! identity, and [`is_local_address`] is the bind boundary that keeps a
+//! plaintext broker on loopback, a private network or a tailnet.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -264,6 +267,44 @@ impl Broker {
     /// Serve until the listener fails.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
         axum::serve(listener, self.router()).await
+    }
+
+    /// Serve the same router over TLS 1.3, presenting `identity`.
+    ///
+    /// The plaintext [`Self::serve`] is unchanged and remains the default; an
+    /// operator opts in by passing `--tls-identity`, and every client then
+    /// pins the identity's public key.
+    pub async fn serve_tls(
+        self,
+        listener: TcpListener,
+        identity: crate::keys::Identity,
+    ) -> std::io::Result<()> {
+        crate::broker_tls::serve_tls(listener, self.router(), identity).await
+    }
+}
+
+/// Whether a listener on this address stays inside the broker's local
+/// boundary.
+///
+/// A plaintext broker is allowed only where the transport is already local or
+/// encrypted: loopback, RFC 1918 private, link-local, IPv6 unique-local
+/// (`fc00::/7`) and the IPv4 shared range (`100.64.0.0/10`, the tailnet).
+/// Everything else - the wildcard, multicast, documentation ranges and the
+/// public internet - is outside it. The broker binary refuses such a bind
+/// unless it serves TLS, and the mesh client reuses this for its broker URL
+/// policy so the two guards cannot drift.
+pub fn is_local_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(address) => {
+            address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                // 100.64.0.0/10: the shared address space a tailnet uses.
+                || (address.octets()[0] == 100 && (64..=127).contains(&address.octets()[1]))
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local()
+        }
     }
 }
 
@@ -1662,6 +1703,40 @@ mod tests {
                 StatusCode::NOT_FOUND,
                 "POST {path} must not carry a payload"
             );
+        }
+    }
+
+    #[test]
+    fn loopback_private_link_local_unique_local_and_tailnet_addresses_are_local() {
+        for ip in [
+            "127.0.0.1",
+            "::1",
+            "10.1.2.3",
+            "192.168.1.5",
+            "172.16.0.1",
+            "169.254.0.1",
+            "100.100.1.2",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+        ] {
+            let ip: IpAddr = ip.parse().expect("a test address parses");
+            assert!(is_local_address(ip), "{ip} is inside the local boundary");
+        }
+    }
+
+    #[test]
+    fn wildcard_multicast_documentation_and_public_addresses_are_not_local() {
+        for ip in [
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+            "ff02::1",
+            "192.0.2.1",
+            "2001:db8::1",
+            "8.8.8.8",
+        ] {
+            let ip: IpAddr = ip.parse().expect("a test address parses");
+            assert!(!is_local_address(ip), "{ip} is outside the local boundary");
         }
     }
 }

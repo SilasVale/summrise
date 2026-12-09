@@ -5065,6 +5065,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "ed25519-dalek 2.2.0",
+ "hyper",
+ "hyper-util",
  "quinn",
  "rand 0.10.3",
  "rand_core 0.6.4",
