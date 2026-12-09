@@ -25,6 +25,8 @@ pub mod resolve;
 
 pub mod principal;
 
+pub mod route;
+
 pub use enrollment::{
     Enrollment, EnrollmentEnvelope, EnrollmentError, EnrollmentV1, ENROLLMENT_VERSION,
 };
@@ -38,6 +40,11 @@ pub use principal::{
     canonical_json, AssertionEnvelope, Audience, AuthorityCredential, HolderProof, Policy,
     PrincipalAssertion, PrincipalCredential, PrincipalWireError, ProofEnvelope, Role,
     ASSERTION_VERSION, MAX_ASSERTION_TTL_MS, MAX_CREDENTIAL_BYTES, MAX_SERVICES, PROOF_VERSION,
+};
+
+pub use route::{
+    CandidateKind, RouteCandidate, RouteError, RouteGrantEnvelope, RouteGrantV1,
+    MAX_ROUTE_CANDIDATES, MAX_ROUTE_TTL_MS, ROUTE_VERSION,
 };
 
 pub use service::{
