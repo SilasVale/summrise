@@ -11,8 +11,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
-    // Coverage is opt-in (`vitest run --coverage`): the plain suite is unchanged. No thresholds yet:
-    // the baseline is measured first and a threshold is a later change with that number.
+    // Coverage is opt-in (`vitest run --coverage`): the plain suite is unchanged.
     coverage: {
       provider: "v8",
       reporter: ["text-summary", "json-summary"],
@@ -20,7 +19,16 @@ export default defineConfig({
       // The measure is of the page, not of the tests: test files, the test helpers they run on and
       // fixture data are not shipping code. The wasm binding and its declaration are generated
       // artifacts (device/console-logic/build.sh), so they are not hand-written page code either.
-      exclude: ["**/*.test.{ts,tsx}", "src/test/**", "src/opsFixture.ts", "src/wasm/**", "**/*.d.ts"]
+      exclude: ["**/*.test.{ts,tsx}", "src/test/**", "src/opsFixture.ts", "src/wasm/**", "**/*.d.ts"],
+      // A RATCHET, NOT A TARGET. The floor sits ~2-3 points under the measured baseline at
+      // `d90501c2` (135 files / 2407 tests): Statements 89.92, Branches 84.44, Functions 87.59,
+      // Lines 92.57. Lower it only with a reason a reviewer can check; RAISE, NEVER LOWER SILENTLY.
+      thresholds: {
+        statements: 87,
+        branches: 82,
+        functions: 85,
+        lines: 90
+      }
     }
   }
 });
