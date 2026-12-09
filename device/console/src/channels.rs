@@ -653,7 +653,10 @@ impl ChannelRegistry {
     /// Send a bumped epoch to every device that advertised support, and leave a queued fact for
     /// those whose status frame has not arrived yet.
     pub(crate) fn broadcast_control(&self, frame: String) {
-        for device_id in lock(&self.live).keys().cloned().collect::<Vec<_>>() {
+        // Collect first: a `lock(..)` guard in a `for` head lives for the whole loop, and the
+        // body locks `self.live` again through `send_control` (a std mutex is not reentrant).
+        let devices = lock(&self.live).keys().cloned().collect::<Vec<_>>();
+        for device_id in devices {
             if self.supports_control(&device_id) {
                 self.send_control(&device_id, frame.clone());
             } else {
@@ -2626,6 +2629,36 @@ mod tests {
             &text.to_string(),
         )
         .expect("an id-less frame is a status frame")
+    }
+
+    /// The push site P3-4 owns: a bump reaches a live device that advertised, is queued for one
+    /// whose status frame has not arrived, and the queued fact is spent exactly once.
+    #[tokio::test]
+    async fn a_bump_reaches_a_live_device_and_is_queued_for_the_next_status() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        let mut open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.announce_control_state(&id, 1);
+        registry.broadcast_control("epoch-2".to_owned());
+        assert!(
+            matches!(open.commands.try_recv(), Ok(Outbound::Control { frame }) if frame == "epoch-2"),
+            "an advertised live device receives the bump now"
+        );
+        assert_eq!(
+            registry.take_queued_control(&id),
+            None,
+            "a device that received the fact is not owed it again"
+        );
+
+        let connecting = "cd".repeat(32);
+        let _connecting = registry.open(&connecting).await;
+        registry.broadcast_control("epoch-3".to_owned());
+        assert_eq!(
+            registry.take_queued_control(&connecting),
+            Some("epoch-3".to_owned()),
+            "a reconnect is owed the current epoch on its first status frame"
+        );
     }
 
     #[test]
