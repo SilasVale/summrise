@@ -90,10 +90,18 @@ impl fmt::Display for NodeId {
 /// from signed facts and check claims against it. The pin is monotonic: a different workspace is
 /// never adopted and a lower epoch never lowers it. Both refusals are fieldless typed codes, so no
 /// id reaches a caller-facing answer.
+///
+/// C4-5: an epoch learned when the credential was issued is a **floor, not a confirmation**. Only
+/// a signed fact (a control frame, or a credential whose epoch is strictly higher) proves the pin
+/// is current; until one arrives, an equal-epoch credential is refused, because a device that was
+/// offline during a bump cannot tell an equal epoch from a stale one. `confirmed_at_ms` is the
+/// device-clock instant of that proof and lives in memory only: a restart re-seeds the pin from the
+/// enrollment credential and forgets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkspacePin {
     workspace: String,
     grant_epoch: u64,
+    confirmed_at_ms: Option<u64>,
 }
 
 /// Why a fact could not be reconciled with the pinned workspace and epoch.
@@ -122,6 +130,7 @@ impl WorkspacePin {
         Self {
             workspace: workspace.to_owned(),
             grant_epoch,
+            confirmed_at_ms: None,
         }
     }
 
@@ -133,6 +142,16 @@ impl WorkspacePin {
     /// The pinned epoch floor.
     pub(crate) fn grant_epoch(&self) -> u64 {
         self.grant_epoch
+    }
+
+    /// When a signed fact last proved this pin current, on the device's clock; `None` is a floor.
+    pub(crate) fn confirmed_at_ms(&self) -> Option<u64> {
+        self.confirmed_at_ms
+    }
+
+    /// Whether a signed fact has proved this pin current.
+    pub(crate) fn is_confirmed(&self) -> bool {
+        self.confirmed_at_ms.is_some()
     }
 
     /// Whether a signed fact may be admitted, and whether it raises the floor.
@@ -314,22 +333,58 @@ impl std::error::Error for NodeError {
     }
 }
 
-/// Why an epoch was refused. Fieldless: no workspace, device id or number reaches a caller.
+/// Why an epoch-bearing credential was refused. Fieldless: no workspace, device id or number
+/// reaches a caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StaleEpoch;
+pub(crate) enum EpochRefusal {
+    /// The credential's epoch is below the pin.
+    Stale,
+    /// The credential's epoch equals the pin, but no signed fact has confirmed that pin. A device
+    /// that was offline during a bump may hold a pin that is behind, so an equal epoch proves
+    /// nothing on its own.
+    Unconfirmed,
+}
 
-/// Move P3-2's credential pin to a verified control fact; `Ok(true)` only when it moved.
+impl EpochRefusal {
+    /// The closed-set name an audit row or a door may record.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Stale => "stale_epoch",
+            Self::Unconfirmed => "epoch_unconfirmed",
+        }
+    }
+}
+
+impl fmt::Display for EpochRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Stale => "the credential predates this device's epoch",
+            Self::Unconfirmed => "this device has not confirmed its epoch with the console yet",
+        })
+    }
+}
+
+impl std::error::Error for EpochRefusal {}
+
+/// Move P3-2's credential pin to a verified signed fact; `Ok(true)` only when it moved.
 ///
 /// A different workspace is refused outright, a lower or equal epoch is a no-op, and only a higher
-/// epoch for the pinned workspace raises the floor. The workspace itself is never re-adopted.
+/// epoch for the pinned workspace raises the floor. A raise is also the confirmation: the fact that
+/// raised the floor is signed and current, so it proves the pin. The workspace itself is never
+/// re-adopted.
 pub(crate) fn raise(
     pin: &mut Option<WorkspacePin>,
     workspace: &str,
     epoch: u64,
+    now_ms: u64,
 ) -> Result<bool, PinMismatch> {
     match pin {
         None => {
-            *pin = Some(WorkspacePin::from_credential(workspace, epoch));
+            *pin = Some(WorkspacePin {
+                workspace: workspace.to_owned(),
+                grant_epoch: epoch,
+                confirmed_at_ms: Some(now_ms),
+            });
             Ok(true)
         }
         Some(current) => {
@@ -340,26 +395,76 @@ pub(crate) fn raise(
                 return Ok(false);
             }
             current.grant_epoch = epoch;
+            current.confirmed_at_ms = Some(now_ms);
             Ok(true)
         }
     }
 }
 
+/// Confirm the pin from a signed control fact: an equal epoch confirms it, a higher one raises and
+/// confirms it, and a lower one is a replay that changes nothing.
+///
+/// This is the one path that may confirm an equal epoch: the console writes its current epoch on
+/// the channel, so a fact at the pinned epoch is the console's statement that the pin is current.
+/// A credential at the same epoch is not that statement and never confirms (see [`raise`]).
+pub(crate) fn confirm(
+    pin: &mut Option<WorkspacePin>,
+    workspace: &str,
+    epoch: u64,
+    now_ms: u64,
+) -> Result<bool, PinMismatch> {
+    if pin.is_none() {
+        *pin = Some(WorkspacePin {
+            workspace: workspace.to_owned(),
+            grant_epoch: epoch,
+            confirmed_at_ms: Some(now_ms),
+        });
+        return Ok(true);
+    }
+    let current = pin.as_mut().expect("the pin was just set");
+    if workspace != current.workspace() {
+        return Err(PinMismatch::Workspace);
+    }
+    if epoch < current.grant_epoch() {
+        return Ok(false);
+    }
+    let raised = epoch > current.grant_epoch();
+    if raised {
+        current.grant_epoch = epoch;
+    }
+    // The first confirmation stands: a replay of the same fact must not extend it.
+    let confirmed = raised || current.confirmed_at_ms.is_none();
+    if confirmed {
+        current.confirmed_at_ms = Some(now_ms);
+    }
+    Ok(raised || confirmed)
+}
+
 /// The one epoch admission both credential doors call.
 ///
 /// Epoch 0 means a signer that predates the field: the legacy grant is admitted exactly as before.
-/// With a pin, a lower epoch is stale; an equal or higher one is admitted. Only a signed control
-/// fact raises the pin — a token scope checked against it never does.
-pub(crate) fn admit_epoch(grant_epoch: u64, pin: Option<&WorkspacePin>) -> Result<(), StaleEpoch> {
+/// With a pin, a lower epoch is stale and a higher one is admitted (the caller confirms the pin to
+/// it). An equal epoch is admitted only once a signed fact has confirmed the pin; while it is
+/// unconfirmed, `enforce_confirm` turns it into [`EpochRefusal::Unconfirmed`]. The flag is the
+/// documented `SUMMRISE_C4_EPOCH_CONFIRM` rollback: off is today's admission.
+pub(crate) fn admit_epoch(
+    grant_epoch: u64,
+    pin: Option<&WorkspacePin>,
+    enforce_confirm: bool,
+) -> Result<(), EpochRefusal> {
     if grant_epoch == 0 {
         return Ok(());
     }
-    match pin {
-        Some(pin) => pin
-            .admits(pin.workspace(), grant_epoch)
-            .map_err(|_| StaleEpoch),
-        None => Ok(()),
+    let Some(pin) = pin else {
+        return Ok(());
+    };
+    if pin.admits(pin.workspace(), grant_epoch).is_err() {
+        return Err(EpochRefusal::Stale);
     }
+    if grant_epoch == pin.grant_epoch() && enforce_confirm && !pin.is_confirmed() {
+        return Err(EpochRefusal::Unconfirmed);
+    }
+    Ok(())
 }
 
 static EPOCH_PIN: OnceLock<Mutex<Option<WorkspacePin>>> = OnceLock::new();
@@ -379,9 +484,40 @@ pub(crate) fn current_pin() -> Option<WorkspacePin> {
 }
 
 /// Apply a verified control-state fact to the boot's pin. Silent on a mismatch or replay.
-pub(crate) fn raise_pin(workspace: &str, epoch: u64) -> bool {
+pub(crate) fn raise_pin(workspace: &str, epoch: u64, now_ms: u64) -> bool {
     let mut pin = pin_state().lock().expect("the epoch pin");
-    raise(&mut pin, workspace, epoch).unwrap_or(false)
+    raise(&mut pin, workspace, epoch, now_ms).unwrap_or(false)
+}
+
+/// Confirm the boot's pin from a signed control fact. Silent on a mismatch or replay.
+pub(crate) fn confirm_pin(workspace: &str, epoch: u64, now_ms: u64) -> bool {
+    let mut pin = pin_state().lock().expect("the epoch pin");
+    confirm(&mut pin, workspace, epoch, now_ms).unwrap_or(false)
+}
+
+/// Admit one credential epoch against the boot's pin and, when it is a higher signed fact, raise
+/// and confirm the pin to it in the same lock: the pin cannot move between the check and the raise.
+///
+/// This is the one admission the grant doors call. A caller that holds a copy of the pin (the
+/// principal door) keeps its own outcome path instead.
+pub(crate) fn admit_credential_epoch(
+    grant_epoch: u64,
+    enforce_confirm: bool,
+    now_ms: u64,
+) -> Result<(), EpochRefusal> {
+    let mut pin = pin_state().lock().expect("the epoch pin");
+    admit_epoch(grant_epoch, pin.as_ref(), enforce_confirm)?;
+    let Some((workspace, pinned)) = pin
+        .as_ref()
+        .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()))
+    else {
+        return Ok(());
+    };
+    if grant_epoch > pinned {
+        raise(&mut pin, &workspace, grant_epoch, now_ms)
+            .expect("the fact names the pinned workspace");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -597,17 +733,19 @@ mod tests {
     #[test]
     fn a_signed_control_state_raises_the_credential_pin() {
         let mut pin = None;
-        assert_eq!(raise(&mut pin, &"ab".repeat(16), 3), Ok(true));
-        assert_eq!(pin.expect("pinned").grant_epoch(), 3);
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 3, 1_000), Ok(true));
+        let pin = pin.expect("pinned");
+        assert_eq!(pin.grant_epoch(), 3);
+        assert_eq!(pin.confirmed_at_ms(), Some(1_000));
     }
 
     #[test]
     fn a_replayed_lower_epoch_never_lowers_the_pin() {
         let mut pin = Some(WorkspacePin::from_credential(&"ab".repeat(16), 3));
-        assert_eq!(raise(&mut pin, &"ab".repeat(16), 2), Ok(false));
-        assert_eq!(raise(&mut pin, &"ab".repeat(16), 3), Ok(false));
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 2, 1_000), Ok(false));
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 3, 1_000), Ok(false));
         assert_eq!(pin.as_ref().expect("pin kept").grant_epoch(), 3);
-        assert_eq!(raise(&mut pin, &"ab".repeat(16), 4), Ok(true));
+        assert_eq!(raise(&mut pin, &"ab".repeat(16), 4, 1_000), Ok(true));
         assert_eq!(pin.as_ref().expect("pin raised").grant_epoch(), 4);
     }
 
@@ -615,7 +753,7 @@ mod tests {
     fn a_different_workspace_is_refused_when_pinned() {
         let mut pin = Some(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert_eq!(
-            raise(&mut pin, &"cd".repeat(16), 9),
+            raise(&mut pin, &"cd".repeat(16), 9, 1_000),
             Err(PinMismatch::Workspace)
         );
         assert_eq!(pin.as_ref().expect("pin unchanged").grant_epoch(), 3);
@@ -623,20 +761,163 @@ mod tests {
 
     #[test]
     fn a_legacy_epoch_is_admitted_with_no_pin() {
-        assert_eq!(admit_epoch(0, None), Ok(()));
-        assert_eq!(admit_epoch(7, None), Ok(()));
+        assert_eq!(admit_epoch(0, None, true), Ok(()));
+        assert_eq!(admit_epoch(7, None, true), Ok(()));
     }
 
     #[test]
     fn a_grant_below_the_pin_is_stale_and_one_at_or_above_it_is_admitted() {
-        let pin = WorkspacePin::from_credential(&"ab".repeat(16), 3);
-        assert_eq!(admit_epoch(0, Some(&pin)), Ok(()), "legacy is dual-read");
-        assert_eq!(admit_epoch(2, Some(&pin)), Err(StaleEpoch));
-        assert_eq!(admit_epoch(3, Some(&pin)), Ok(()));
+        let mut pin = Some(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        confirm(&mut pin, &"ab".repeat(16), 3, 1_000).expect("the console confirms");
+        let pin = pin.expect("pinned");
         assert_eq!(
-            admit_epoch(9, Some(&pin)),
+            admit_epoch(0, Some(&pin), true),
+            Ok(()),
+            "legacy is dual-read"
+        );
+        assert_eq!(admit_epoch(2, Some(&pin), true), Err(EpochRefusal::Stale));
+        assert_eq!(admit_epoch(3, Some(&pin), true), Ok(()));
+        assert_eq!(
+            admit_epoch(9, Some(&pin), true),
             Ok(()),
             "a signed fact may raise"
+        );
+    }
+
+    // ---- C4-5: an enrollment pin is a floor, not a confirmation (RED first) ----
+
+    #[test]
+    fn a_pin_from_the_enrollment_credential_is_a_floor_not_a_confirmation() {
+        let workspace = "ab".repeat(16);
+        let pin = WorkspacePin::from_credential(&workspace, 3);
+        assert_eq!(pin.grant_epoch(), 3);
+        assert_eq!(pin.confirmed_at_ms(), None);
+        assert!(!pin.is_confirmed(), "a floor is not a confirmation");
+        assert_eq!(
+            admit_epoch(3, Some(&pin), true),
+            Err(EpochRefusal::Unconfirmed),
+            "an equal epoch proves nothing until a signed fact confirms the pin"
+        );
+        assert_eq!(
+            admit_epoch(4, Some(&pin), true),
+            Ok(()),
+            "a higher signed epoch is self-evidencing"
+        );
+    }
+
+    #[test]
+    fn a_higher_signed_epoch_raises_and_confirms() {
+        let workspace = "ab".repeat(16);
+        let mut pin = Some(WorkspacePin::from_credential(&workspace, 3));
+        assert_eq!(raise(&mut pin, &workspace, 5, 1_000), Ok(true));
+        let pin = pin.expect("pinned");
+        assert_eq!(pin.grant_epoch(), 5);
+        assert_eq!(pin.confirmed_at_ms(), Some(1_000));
+        assert!(pin.is_confirmed());
+        assert_eq!(admit_epoch(5, Some(&pin), true), Ok(()));
+    }
+
+    #[test]
+    fn an_equal_epoch_credential_is_refused_before_confirmation() {
+        let pin = WorkspacePin::from_credential(&"ab".repeat(16), 3);
+        assert_eq!(
+            admit_epoch(3, Some(&pin), true),
+            Err(EpochRefusal::Unconfirmed)
+        );
+        assert_eq!(
+            admit_epoch(3, Some(&pin), false),
+            Ok(()),
+            "the flag off path is today's admission"
+        );
+    }
+
+    #[test]
+    fn a_legacy_epoch_zero_credential_is_admitted_unconfirmed() {
+        let pin = WorkspacePin::from_credential(&"ab".repeat(16), 3);
+        assert!(!pin.is_confirmed());
+        assert_eq!(admit_epoch(0, Some(&pin), true), Ok(()), "dual-read");
+        assert_eq!(admit_epoch(0, None, true), Ok(()));
+    }
+
+    #[test]
+    fn a_replayed_lower_epoch_never_lowers_the_pin_or_confirms() {
+        let workspace = "ab".repeat(16);
+        let mut pin = Some(WorkspacePin::from_credential(&workspace, 3));
+        assert_eq!(raise(&mut pin, &workspace, 2, 1_000), Ok(false));
+        assert_eq!(
+            raise(&mut pin, &workspace, 3, 1_000),
+            Ok(false),
+            "an equal fact is a replay"
+        );
+        let pin = pin.expect("kept");
+        assert_eq!(pin.grant_epoch(), 3);
+        assert_eq!(pin.confirmed_at_ms(), None, "a replay confirms nothing");
+    }
+
+    #[test]
+    fn a_control_fact_confirms_an_equal_epoch_pin() {
+        let workspace = "ab".repeat(16);
+        let mut pin = Some(WorkspacePin::from_credential(&workspace, 3));
+        assert_eq!(confirm(&mut pin, &workspace, 3, 2_000), Ok(true));
+        let pin = pin.expect("confirmed");
+        assert_eq!(pin.grant_epoch(), 3, "an equal fact raises nothing");
+        assert_eq!(pin.confirmed_at_ms(), Some(2_000));
+        assert_eq!(admit_epoch(3, Some(&pin), true), Ok(()));
+        // A replay of the same fact does not extend the confirmation.
+        let mut replay = Some(pin);
+        assert_eq!(confirm(&mut replay, &workspace, 3, 9_000), Ok(false));
+        assert_eq!(
+            replay.expect("kept").confirmed_at_ms(),
+            Some(2_000),
+            "the first confirmation stands"
+        );
+    }
+
+    #[test]
+    fn a_stale_control_fact_never_lowers_a_pin() {
+        let workspace = "ab".repeat(16);
+        let mut pin = Some(WorkspacePin::from_credential(&workspace, 5));
+        assert_eq!(confirm(&mut pin, &workspace, 4, 2_000), Ok(false));
+        let pin = pin.expect("kept");
+        assert_eq!(pin.grant_epoch(), 5);
+        assert_eq!(pin.confirmed_at_ms(), None, "a stale fact confirms nothing");
+    }
+
+    #[test]
+    fn the_unconfirmed_refusal_is_typed_and_names_no_id_or_epoch() {
+        let workspace = "ab".repeat(16);
+        let refusal = EpochRefusal::Unconfirmed;
+        assert_eq!(refusal.code(), "epoch_unconfirmed");
+        assert_eq!(EpochRefusal::Stale.code(), "stale_epoch");
+        let message = refusal.to_string();
+        assert!(!message.contains(&workspace), "no workspace id: {message}");
+        assert!(!message.contains('3'), "no epoch number: {message}");
+    }
+
+    #[test]
+    fn an_offline_device_that_never_confirms_refuses_equal_epoch_and_the_rest_is_bounded_by_max_age(
+    ) {
+        use summrise_core::grant::{CLOCK_SKEW_MS, MAX_EPOCH_CREDENTIAL_AGE_MS};
+
+        // A device that was offline during a bump holds the enrollment floor. It refuses an
+        // equal-epoch credential (it cannot prove the pin is current) but admits a higher signed
+        // one, so the availability cost is exactly the equal-epoch case.
+        let pin = WorkspacePin::from_credential(&"ab".repeat(16), 3);
+        assert_eq!(
+            admit_epoch(3, Some(&pin), true),
+            Err(EpochRefusal::Unconfirmed)
+        );
+        assert_eq!(admit_epoch(4, Some(&pin), true), Ok(()));
+
+        // The residual for a device that never confirms: a credential minted before the bump can
+        // still run until the one maximum credential age (plus the expiry skew) has passed. The
+        // bound is measured here, not hidden: at the bound it is admitted, one millisecond past it
+        // the door refuses it as credential_age.
+        let residual = MAX_EPOCH_CREDENTIAL_AGE_MS + CLOCK_SKEW_MS as u64;
+        assert_eq!(crate::remote::admit_max_age_with(4, residual, true), Ok(()));
+        assert_eq!(
+            crate::remote::admit_max_age_with(4, residual + 1, true),
+            Err(crate::remote::GrantRefusal::CredentialAge)
         );
     }
 }
