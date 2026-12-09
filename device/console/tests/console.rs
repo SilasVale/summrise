@@ -7152,7 +7152,7 @@ async fn health_advertises_the_service_uri_capability() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body["features"],
-        json!({ "service_uri": 1, "cutover": 0, "data_plane": 0 }),
+        json!({ "service_uri": 1, "cutover": 0, "data_plane": 0, "presence_view": 1, "control_ack": 1 }),
         "the page compares the versioned number: {body}"
     );
     // Adding a member is the compatible direction: every field an older client reads is still

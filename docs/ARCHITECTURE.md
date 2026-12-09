@@ -279,6 +279,42 @@ on the build host:
 
 Until those are recorded, the table proves the code path, not a deployed fleet.
 
+## Presence and bounded credential age
+
+Presence and revocation answer one question: what may the console or a device still believe about a
+peer it cannot see? Three numbers bound it, and each is a constant in the code rather than a
+policy:
+
+| Bound | Value | Meaning |
+|---|---|---|
+| Presence window | 150 s (`PRESENCE_WINDOW`, `device/console/src/channels.rs`) | A device is online only while a frame arrives on its live channel inside the window. An open socket is not presence: a channel silent past the window is offline, its service-directory rows are dropped at read time, and it routes no call. |
+| Epoch gate | 60 s (`CONTROL_GATE`; retried every 10 s, `CONTROL_RETRY_INTERVAL`) | Every epoch bump is queued for each device of the workspace and re-sent until the device acknowledges the epoch it applied. A fact still unapplied after the gate is counted stuck, never silently dropped. |
+| Epoch credential age | 10 min (`MAX_EPOCH_CREDENTIAL_AGE_MS`) plus 5 min clock skew (`CLOCK_SKEW_MS`, `device/core/src/grant.rs`) | An epoch-bearing grant or assertion may not outlive the revocation window. The console refuses to sign one longer and clamps an assertion's TTL to it; a device refuses one whose remaining life or age proves it older, with the fieldless code `credential_age`. An epoch-0 credential keeps the legacy ceiling: it carries no revocation claim. |
+
+Presence is one fact per (workspace, device), held by the process that owns the device's
+WebSocket - the relay's `ChannelRegistry`. `online_for(workspace, device)` and
+`presence_view(workspace)` in `device/console/src/channels.rs` are the only reads. A workspace
+that does not own the channel gets the unknown device's answer - `online: false`, no services, no
+error - so a foreign id is never an existence oracle. The view is bounded (`MAX_PRESENCE_ROWS` =
+1024 rows; a larger fleet sets `truncated`), and `/fleet`/`/fleet/:id` serialise from it rather
+than from a second walk of the channel map. The service directory stays derived: a registration
+exists only while the channel is online.
+
+`/health` is unauthenticated by design, so it is aggregate-only: counts, the presence window
+(`presence_window_ms`), the epoch credential-age bound (`max_epoch_credential_age_ms`) and the
+control ledger's totals (`control_pending`, `control_stuck`) - never a workspace, device, service
+or principal name. The operator-scoped `/fleet` carries the per-device view: the epoch a device
+reported applying (`epoch`), when that pin was confirmed (`epoch_confirmed_at_ms`, omitted when the
+console never saw one) and whether a fact is still owed (`control_pending`).
+
+A refusal names nothing either. `stale_epoch` (the credential's epoch is below the device's pin),
+`epoch_unconfirmed` (equal to it, but no signed fact confirmed the pin after an offline bump) and
+`credential_age` are closed codes; the denial audit row carries the code as its `detail` and no
+principal id, workspace or epoch number. Control frames are not calls: they write no journal or
+audit row. The device-side halves of the age and unconfirmed rules are behind
+`SUMMRISE_C4_MAX_AGE=1` and `SUMMRISE_C4_EPOCH_CONFIRM=1`; `SUMMRISE_C4_CONTROL_ACK=0` is the
+console's documented rollback to one best-effort control write.
+
 **The C4 flags.** Two device flags bound what an epoch-bearing credential may claim, and both
 default off. `SUMMRISE_C4_MAX_AGE=1` holds every epoch-bearing grant and assertion this device
 admits to the console's one maximum age plus the clock skew (`MAX_EPOCH_CREDENTIAL_AGE_MS` +
