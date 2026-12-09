@@ -206,6 +206,24 @@ impl Fixture {
         authenticate_on(&self.console).await
     }
 
+    /// A real member session: mint a join code as the admin, then spend it on `/join`.
+    async fn member_session(&self) -> String {
+        let admin = self.authenticate().await;
+        let (status, body) = send(
+            self.app(),
+            post_json_bearer("/members/join-codes", &admin, json!({ "role": "member" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "join code: {body}");
+        let code = body["code"].as_str().expect("a join code").to_owned();
+        let (status, body) = send(self.app(), post_json("/join", json!({ "code": code }))).await;
+        assert_eq!(status, StatusCode::OK, "join: {body}");
+        body["token"]
+            .as_str()
+            .expect("a member session token")
+            .to_owned()
+    }
+
     /// `POST /enroll`, asserting the operator session is enough and returning the code.
     async fn enroll(&self, session: &str) -> (String, u64) {
         let (status, body) =
@@ -16881,6 +16899,7 @@ enum Door {
     OneTimeCode,
     Operator,
     OperatorAdmin,
+    OperatorRole,
     OperatorOps,
     OperatorTakeover,
     OperatorPage,
@@ -16915,6 +16934,8 @@ impl Door {
             Some(Door::OperatorOps)
         } else if cell.contains("takeover") {
             Some(Door::OperatorTakeover)
+        } else if cell.contains("operator role") {
+            Some(Door::OperatorRole)
         } else if cell.contains("admin") {
             Some(Door::OperatorAdmin)
         } else if cell.contains("OperatorSession") {
@@ -17093,6 +17114,7 @@ async fn exercise_documented_row(
         | Door::OperatorTakeover
         | Door::OperatorPage
         | Door::Heartbeat => verify_operator(fixture, session, row, &uri).await,
+        Door::OperatorRole => verify_operator_role(fixture, session, row, &uri).await,
         Door::DeviceToken => verify_device_token(fixture, session, row, &uri).await,
         Door::FleetToken | Door::DeviceTokenOrGrant => {
             verify_mcp_door(fixture, session, row, &uri).await
@@ -17390,6 +17412,8 @@ fn operator_body(row: &DocRow) -> Option<Value> {
     match row.path.as_str() {
         "/workspace/policy" => Some(json!({ "policy": "open" })),
         "/workspace/grants" => Some(json!({ "device_id": MATRIX_DEVICE })),
+        "/grants" => Some(json!({ "device_id": MATRIX_DEVICE, "tools": [], "expires_in_s": 60 })),
+        "/mcp" => Some(json!({ "device_id": MATRIX_DEVICE, "request": {} })),
         _ if row.method == "POST" => Some(json!({})),
         _ => None,
     }
@@ -17457,6 +17481,65 @@ async fn verify_operator(
     None
 }
 
+/// A row that needs the operator role: a member session is authenticated but read-only.
+///
+/// The member is a real one: a join code minted by the admin session, spent on `/join`.
+async fn verify_operator_role(
+    fixture: &Fixture,
+    session: &str,
+    row: &DocRow,
+    uri: &str,
+) -> Option<&'static str> {
+    let read = if matches!(row.path.as_str(), "/terminal/:device/:session/stream") {
+        BodyRead::Drop
+    } else {
+        BodyRead::Read
+    };
+    let anonymous = probe(
+        fixture.app(),
+        matrix_request(row.method, uri, None, operator_body(row)),
+        read,
+    )
+    .await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{} refuses an anonymous caller",
+        row.label()
+    );
+
+    let admin = probe(
+        fixture.app(),
+        matrix_request(row.method, uri, Some(session), operator_body(row)),
+        read,
+    )
+    .await;
+    assert_ne!(
+        admin.status,
+        StatusCode::UNAUTHORIZED,
+        "{} accepts a session (got {})",
+        row.label(),
+        admin.status
+    );
+
+    // Read-only is not enough for a service call: the operator line answers 403.
+    let member = fixture.member_session().await;
+    let refused = probe(
+        fixture.app(),
+        matrix_request(row.method, uri, Some(&member), operator_body(row)),
+        read,
+    )
+    .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::FORBIDDEN,
+        "{} refuses a member session (got {})",
+        row.label(),
+        refused.status
+    );
+    None
+}
+
 /// A device-token row: the channel takes a machine's token, so an operator session is refused too.
 ///
 /// The channel is a real WebSocket upgrade, which a tower `oneshot` cannot carry (axum's extractor
@@ -17521,7 +17604,7 @@ async fn verify_mcp_door(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 55 pairs as a set, not just a count.
+/// is registered) this pins the 60 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let fixture = Fixture::new("route-method-matrix");

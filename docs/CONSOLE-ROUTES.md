@@ -1,7 +1,7 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **55 pairs** at
-`origin/main` `0fb703a8` (2026-12-08) — 50 registered by the control role in
+The console's complete HTTP surface, one row per method and path: **60 pairs** at
+`origin/main` `7cb6fa6d` (2026-12-09) — 55 registered by the control role in
 `device/console/src/http.rs` (`router()`) and 5 by the page role in
 `device/console-page/src/lib.rs` (`router()`).
 
@@ -23,6 +23,7 @@ themselves, and the `/ops/*` namespace is gated by middleware.
 |---|---|---|
 | `OperatorSession` | One of: a Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`, when Access is configured); the trusted-proxy identity header, **only** when the connecting peer is exactly the configured `--trusted-proxy` address; a console session token (`Authorization: Bearer <64 hex chars>`); or the `summrise_session` cookie. | `OperatorSession` extractor → `Inner::operator_from` → `identity_from` |
 | `OperatorSession + admin` | A valid session, and the workspace principal is an admin. | `admin_principal` inside the handler |
+| `OperatorSession + operator role` | A valid session, and the workspace principal may call device services: an operator or an admin. A member is authenticated but read-only and is refused. | `require_operator` inside the handler |
 | `device token` | The channel token a machine received at enrollment (held in its registry hash, never re-served). | `AppState::device_authorized` inside the handler |
 | `fleet token` | A permanent API token (`srm_…`) scoped to several machines. Grants are refused on this door. | `crate::mcp::bearer_from_headers` + `live_token` |
 | `device token or grant` | A permanent device token, or a signed one-device grant envelope. | same, with `verify_presented` for grants |
@@ -67,11 +68,11 @@ authenticated principal and the server's ops policy, checked against the route
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| POST | `/grants` | `OperatorSession` | Mint a signed one-device grant envelope. | JSON `GrantEnvelope` |
+| POST | `/grants` | `OperatorSession + operator role` | Mint a signed one-device grant envelope. | JSON `GrantEnvelope` |
 | GET | `/tokens` | `OperatorSession` | List permanent API tokens (metadata only, no secrets). | JSON `Vec<TokenMeta>` |
-| POST | `/tokens` | `OperatorSession` | Create a permanent API token; the secret is shown once. | 201 JSON `CreatedToken` |
-| DELETE | `/tokens/:id` | `OperatorSession` | Revoke a token. | Status (no body) |
-| POST | `/tokens/:id/rotate` | `OperatorSession` | Replace a token's secret; the new one is shown once. | JSON `CreatedToken` |
+| POST | `/tokens` | `OperatorSession + admin` | Create a permanent API token; the secret is shown once. | 201 JSON `CreatedToken` |
+| DELETE | `/tokens/:id` | `OperatorSession + admin` | Revoke a token. | Status (no body) |
+| POST | `/tokens/:id/rotate` | `OperatorSession + admin` | Replace a token's secret; the new one is shown once. | JSON `CreatedToken` |
 
 ### Fleet, tools and workspace (18)
 
@@ -100,7 +101,7 @@ authenticated principal and the server's ops policy, checked against the route
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| POST | `/mcp` | `OperatorSession` (optional legacy grant in body) | The console's own MCP proxy for the page: `device_id` plus a JSON-RPC request. | JSON-RPC reply |
+| POST | `/mcp` | `OperatorSession + operator role` (optional legacy grant in body) | The console's own MCP proxy for the page: `device_id` plus a JSON-RPC request. | JSON-RPC reply |
 | POST | `/mcp/all` | `fleet token` | Aggregate MCP over every machine the token reaches; the `device` argument is injected into each tool schema. | JSON-RPC reply |
 | POST | `/mcp/:id` | `device token or grant` | Standard MCP for one machine; a token must be a device token for that machine. | JSON-RPC reply |
 
@@ -146,7 +147,7 @@ takeover grant, not just a read grant.
 |---|---|---|---|---|
 | GET | `/events` | `OperatorSession` (page gate) | The audit as server-sent events: one `snapshot`, then each appended line. | SSE (`snapshot` / `activity` / `device` / `lagged`) |
 | GET | `/activity/shot/:device/:id` | `OperatorSession` | The PNG behind an Activity row's screenshot event; memory-only store. | PNG (`private, max-age=60`) or JSON 404 |
-| GET | `/terminal/:device/:session/stream` | `OperatorSession` | The terminal's output as one open stream instead of long polls. | SSE (a `fault` event on refusal) |
+| GET | `/terminal/:device/:session/stream` | `OperatorSession + operator role` | The terminal's output as one open stream instead of long polls. | SSE (a `fault` event on refusal) |
 
 `/events` is the only page-role route that is not public: the page role cannot authenticate
 anyone, so the control role wraps it with `page_operator_gate`, which applies `OperatorSession`
