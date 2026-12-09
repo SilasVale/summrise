@@ -1227,7 +1227,7 @@ fn resolve_panel_target(app: &AppState) -> Result<Option<String>, ApiError> {
         Err(error) if error.status == StatusCode::NOT_FOUND => return Err(unknown_device(id)),
         Err(error) => return Err(error),
     }
-    if !app.channels.online(id) {
+    if !app.channels.online_for(&app.principal().workspace, id) {
         let now = (app.now)();
         return Err(LinkRefusal::from_state(app.link_state(id, now), now).into_api_error());
     }
