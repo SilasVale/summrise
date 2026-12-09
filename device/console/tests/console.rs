@@ -9612,6 +9612,10 @@ async fn an_old_shaped_token_begins_works_and_commits_through_the_console() {
             json!(["files.write"]),
             "the frame carries the old record's list"
         );
+        assert!(
+            frame["token"].get("v").is_none(),
+            "a token frame is the legacy shape: a 2.0.47 device reads it unchanged: {frame}"
+        );
         answer(
             &mut device,
             &frame,

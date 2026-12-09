@@ -243,6 +243,71 @@ mod tests {
             .expect("the flag is part of the signed message");
     }
 
+    /// `v2.0.47`'s canonical message (`device/core/src/grant.rs:89-104` at tag 197d6de4): four
+    /// fields, plus the nonce when it is non-empty. It has no epoch line.
+    fn canonical_2047(grant: &Grant) -> String {
+        let facts = format!(
+            "grant\n{}\n{}\n{}\n{}",
+            grant.device_id,
+            grant.tools.join(","),
+            grant.expires_at_ms,
+            grant.allow_destructive
+        );
+        if grant.nonce.is_empty() {
+            facts
+        } else {
+            format!("{facts}\n{}", grant.nonce)
+        }
+    }
+
+    /// **G8 mixed fleet, finding.** A 2.0.47 device verifies the five-line message above, while
+    /// this build signs the epoch as a sixth line whenever it is non-zero - and `POST /grants`
+    /// always passes the workspace epoch (`http.rs` `create_grant`). A grant minted here therefore
+    /// fails `grant::verify` on a 2.0.47 device with `BadSignature`. A legacy grant (epoch 0) is
+    /// byte-identical on both sides and still verifies: that is the shape a compatibility shim
+    /// would forward to a device that did not advertise the epoch pin.
+    #[test]
+    fn an_epoch_bearing_grant_is_unreadable_to_a_2_0_47_device() {
+        let key = SigningKey::from_bytes(&SEED);
+        let signed = sign(
+            &key,
+            "ab12",
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            1_000,
+            7,
+        )
+        .expect("a valid grant");
+        assert_ne!(
+            canonical_message(&signed.grant),
+            canonical_2047(&signed.grant),
+            "the epoch is a sixth signed line"
+        );
+        key.verifying_key()
+            .verify_strict(canonical_2047(&signed.grant).as_bytes(), &signed.signature)
+            .expect_err("a 2.0.47 device cannot verify an epoch-bearing grant");
+
+        let legacy = sign(
+            &key,
+            "ab12",
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            1_000,
+            0,
+        )
+        .expect("a legacy grant");
+        assert_eq!(
+            canonical_message(&legacy.grant),
+            canonical_2047(&legacy.grant),
+            "without an epoch both sides sign the same bytes"
+        );
+        key.verifying_key()
+            .verify_strict(canonical_2047(&legacy.grant).as_bytes(), &legacy.signature)
+            .expect("a legacy grant verifies on both sides");
+    }
+
     #[test]
     fn the_console_refuses_to_sign_an_epoch_grant_longer_than_the_max() {
         let key = SigningKey::from_bytes(&SEED);
