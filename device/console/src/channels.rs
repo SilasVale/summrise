@@ -750,6 +750,30 @@ impl ChannelRegistry {
         routed
     }
 
+    /// The peer door's one lookup: `name`'s online holders in `workspace`, kept only when
+    /// `admits` says this caller may reach that device.
+    ///
+    /// Presence is read first through [`Self::route_service`], so a half-open socket is never a
+    /// candidate; the admission rule is then applied under the directory's own lock. The
+    /// workspace key is the caller's console workspace, so another workspace's row is never a
+    /// candidate. An unadmitted holder is `Unknown`, exactly like a name nobody serves: the door
+    /// answers one bare refusal for both and never names what it did not admit.
+    pub(crate) fn resolve_peer<F>(
+        &self,
+        workspace: &WorkspaceId,
+        name: &ServiceName,
+        admits: F,
+    ) -> crate::directory::D2dResolution
+    where
+        F: Fn(&str) -> bool,
+    {
+        let holders = self.route_service(workspace, name);
+        let online: std::collections::BTreeSet<&str> = holders.iter().map(String::as_str).collect();
+        lock(&self.directory).resolve_admitted(workspace, name, |device_id| {
+            online.contains(device_id) && admits(device_id)
+        })
+    }
+
     /// One workspace's presence view: the fleet-wide read of the presence authority.
     ///
     /// Only channels this workspace owns are read, so a device of another workspace is absent

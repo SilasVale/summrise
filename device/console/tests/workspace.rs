@@ -472,6 +472,20 @@ impl Fixture {
             created["token"].as_str().expect("the plaintext").to_owned(),
         )
     }
+
+    /// A permanent token for one node with an explicit tool list: the credential a node calls a
+    /// peer service with. [`Self::create_device_token`] is the same record with one fixed tool.
+    async fn create_node_token(&self, session: &str, device_id: &str, tools: &[&str]) -> String {
+        let body = json!({
+            "name": "node",
+            "device_id": device_id,
+            "tools": tools,
+            "allow_destructive": false,
+        });
+        let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create token: {created}");
+        created["token"].as_str().expect("the plaintext").to_owned()
+    }
 }
 
 fn write_private(path: &Path, body: String) {
@@ -1053,6 +1067,163 @@ async fn the_workspace_policy_is_checked_after_the_credential_and_never_widens_i
         body["error"]["code"],
         json!(-32001),
         "the allow-list is still the rule that refused: {body}"
+    );
+}
+
+/// One peer-door call: a node token or a session, and the service it asks for.
+async fn peer_resolve(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+    send(
+        fixture.app(),
+        post_json_bearer("/peer/resolve", bearer, json!({ "service": service })),
+    )
+    .await
+}
+
+/// Retry the peer door until the serving node's registration reaches the directory: the first
+/// answer that is not the policy refusal is the settled one.
+async fn wait_for_peer(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+    for _ in 0..100 {
+        let answer = peer_resolve(fixture, bearer, service).await;
+        if answer.0 != StatusCode::FORBIDDEN {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the service registration never reached the directory");
+}
+
+/// **A NODE CALLS A NODE, AND A SHARE IS THE ONLY WAY ACROSS.**
+///
+/// The peer door is one tenancy decision: a service another node registered in the same
+/// workspace is callable by default under `open`, `strict` narrows that to the admin's service
+/// ACL, and the caller's own tool list narrows either. A share is the explicit cross-workspace
+/// object, audited and revocable; its admission rule is proven in `workspace`'s unit tests because
+/// a foreign principal cannot be a session of this console (the session store refuses a row owned
+/// by another workspace), so this HTTP test covers the same-workspace decision and the share's
+/// lifecycle.
+#[tokio::test]
+async fn same_workspace_devices_are_callable_by_default_and_shares_are_explicit() {
+    let fixture = Fixture::new("d2d");
+    let (caller_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (service_id, service_token) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let session = fixture.authenticate().await;
+    // The caller is a node: a permanent token naming exactly this machine, and both services.
+    let caller = fixture
+        .create_node_token(&session, &caller_id, &["files.read", "terminal.read"])
+        .await;
+
+    // The serving node comes online and registers what it offers.
+    let server = TestServer::start(&fixture.console).await;
+    let mut node = open_channel(&server, &service_id, &service_token).await;
+    node.send(WsMessage::Text(
+        json!({ "services": { "v": 1, "names": ["files.read", "terminal.read"] } }).to_string(),
+    ))
+    .await
+    .expect("the node registers its services");
+
+    // Open is the single-owner default: the peer's services are callable with no grant at all.
+    let (status, body) = wait_for_peer(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::OK, "open admits the peer: {body}");
+    assert_eq!(body["resolution"], json!("resolved"));
+    assert_eq!(
+        body["device"],
+        json!(service_id),
+        "the serving node answers"
+    );
+    assert!(body.get("name").is_none(), "no node label is disclosed");
+    let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+    assert_eq!(status, StatusCode::OK, "open admits both services: {body}");
+
+    // Strict narrows the default: the same call is refused until the ACL records the service.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+    let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+    assert_eq!(body["error"], json!("workspace_policy_denied"));
+    let text = body.to_string();
+    for secret in [service_id.as_str(), caller_id.as_str()] {
+        assert!(
+            !text.contains(secret),
+            "the refusal names no node ({secret}): {text}"
+        );
+    }
+
+    // The admin's service ACL admits exactly the service it names.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/services",
+            &session,
+            json!({ "device_id": service_id, "service": "files.read" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the admin grants the service: {body}"
+    );
+    let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::OK, "the ACL admits: {body}");
+    assert_eq!(body["device"], json!(service_id));
+    let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the ACL admits one service only: {body}"
+    );
+
+    // A share is the explicit cross-workspace object: one service, one peer, audited, revocable.
+    let peer = workspace_b_hex();
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/shares",
+            &session,
+            json!({ "peer": peer, "device_id": service_id, "service": "files.read" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin shares: {body}");
+    let share_id = body["shares"][0]["id"]
+        .as_str()
+        .expect("the share id")
+        .to_owned();
+    assert_eq!(body["shares"][0]["service"], json!("files.read"));
+    assert!(
+        body["shares"][0].get("peer").is_none(),
+        "the peer workspace is not on the wire: {body}"
+    );
+    let rows = audit_lines(&fixture).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == json!("workspace.share")),
+        "the share is audited: {rows:?}"
+    );
+
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/shares/revoke",
+            &session,
+            json!({ "id": share_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+    assert!(
+        body["shares"].as_array().expect("a list").is_empty(),
+        "the share is gone: {body}"
+    );
+    let rows = audit_lines(&fixture).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == json!("workspace.share_revoke")),
+        "the revocation is audited: {rows:?}"
     );
 }
 

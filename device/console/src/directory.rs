@@ -53,6 +53,21 @@ pub(crate) enum DirectoryError {
     },
 }
 
+/// What one node-to-node lookup decided: at most one admitted holder, the count when the
+/// admission rule left several, or nothing.
+///
+/// The set is closed and carries no name an admission rule refused: a holder the caller may not
+/// reach and a name nobody registered are the same `Unknown` answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum D2dResolution {
+    /// Exactly one admitted holder.
+    Resolved(String),
+    /// Several admitted holders: a count, never a guess between them.
+    Ambiguous(usize),
+    /// No admitted holder - also a name only another workspace has.
+    Unknown,
+}
+
 impl ServiceDirectory {
     /// An empty directory.
     pub(crate) fn new() -> Self {
@@ -179,6 +194,33 @@ impl ServiceDirectory {
             }
         }
         holders
+    }
+
+    /// Resolve `name` for a peer caller: the target workspace's holders, kept only when `admits`
+    /// says the caller may reach that device.
+    ///
+    /// The workspace key is the target's, so a foreign row is never a candidate; an unadmitted
+    /// holder is indistinguishable from an unknown name. The admission rule is the workspace's
+    /// one decision (profile, service ACL, share), passed in so the directory stays a lookup.
+    pub(crate) fn resolve_admitted<F>(
+        &self,
+        target: &WorkspaceId,
+        name: &ServiceName,
+        admits: F,
+    ) -> D2dResolution
+    where
+        F: Fn(&str) -> bool,
+    {
+        let admitted: Vec<&str> = self
+            .holders(target, name)
+            .into_iter()
+            .filter(|device_id| admits(device_id))
+            .collect();
+        match admitted.len() {
+            0 => D2dResolution::Unknown,
+            1 => D2dResolution::Resolved(admitted[0].to_owned()),
+            count => D2dResolution::Ambiguous(count),
+        }
     }
 
     /// How many names are registered over all devices.
@@ -470,5 +512,42 @@ mod tests {
         assert!(directory
             .holders(&ws(), &name("nobody-has-this"))
             .is_empty());
+    }
+
+    /// One node-to-node answer: the directory finds the workspace's holders and the admission
+    /// rule (the workspace's own decision) keeps at most the ones a caller may reach. Nothing
+    /// unadmitted is ever returned - a no-share answer is the same empty answer as an unknown
+    /// name, never a distinct "it exists but you may not".
+    #[test]
+    fn only_an_admitted_holder_resolves_and_an_unadmitted_one_stays_unknown() {
+        let mut directory = ServiceDirectory::new();
+        directory
+            .register(&ws(), "dev-b", &names(&["files.read"]))
+            .expect("under the caps");
+        directory
+            .register(&ws(), "dev-c", &names(&["files.read"]))
+            .expect("under the caps");
+
+        // No admission rule: the holders exist but none is reachable.
+        assert_eq!(
+            directory.resolve_admitted(&ws(), &name("files.read"), |_| false),
+            D2dResolution::Unknown
+        );
+        // Exactly one admitted: that one, and never the other.
+        assert_eq!(
+            directory.resolve_admitted(&ws(), &name("files.read"), |id| id == "dev-c"),
+            D2dResolution::Resolved("dev-c".to_owned())
+        );
+        // Both admitted: a count, never a guess between them.
+        assert_eq!(
+            directory.resolve_admitted(&ws(), &name("files.read"), |_| true),
+            D2dResolution::Ambiguous(2)
+        );
+        // A name registered only in another workspace is not a candidate here at all.
+        assert_eq!(
+            directory.resolve_admitted(&other_ws(), &name("files.read"), |_| true),
+            D2dResolution::Unknown,
+            "another workspace's rows are never this target's holders"
+        );
     }
 }
