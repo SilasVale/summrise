@@ -819,6 +819,7 @@ mod tests {
             mesh_broker_pin: None,
             mesh_broker_pin_next: None,
             mesh_broker_allow_insecure: false,
+            entry: crate::entry::EntryConfig::default(),
         };
         (dir, config)
     }

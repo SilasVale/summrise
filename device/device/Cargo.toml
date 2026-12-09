@@ -25,6 +25,12 @@ cap-std = "4.0.3"
 rand_core = { version = "0.6", features = ["getrandom"] }
 # `ws` carries the device-side `/ops/frames` publisher the console relay dials (M1-T4).
 axum = { version = "0.7", features = ["ws"] }
+# The entry door runs its own TLS accept loop; axum 0.7's `serve` is typed to a
+# `TcpListener`, so the HTTP/1.1 half comes from hyper and hyper-util directly.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+# `ServiceExt::map_request` adapts the axum router to hyper's request body type.
+tower = { version = "0.5", features = ["util"] }
 ed25519-dalek = "2"
 # The one new dependency of the downloader. A hand-rolled HTTPS client would be a TLS verifier
 # written from scratch; `reqwest` with `rustls-tls` and no default features is a verified TLS stack
@@ -81,6 +87,10 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
 # workspace's lock through rmcp; this states the one feature this crate uses.
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 summrise-core = { path = "../core" }
+summrise-console-page = { path = "../console-page" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls-pemfile = "2"
 # The mesh: the device's Ed25519 identity, its rendezvous registration, and the peer channel a
 # request arrives on. It is the same crate the broker and relay binaries ship from, so a device and
 # the services it meets speak one implementation of the wire.
@@ -141,4 +151,3 @@ rmcp = { version = "2", default-features = false, features = [
     "transport-streamable-http-client-reqwest",
 ] }
 summrise-launch = { path = "../launch" }
-tower = { version = "0.5", features = ["util"] }

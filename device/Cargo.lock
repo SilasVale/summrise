@@ -4306,6 +4306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-pemfile"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5045,6 +5054,8 @@ dependencies = [
  "chrono",
  "ed25519-dalek 2.2.0",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "maud",
  "nix 0.25.1",
  "portable-pty",
@@ -5052,11 +5063,14 @@ dependencies = [
  "reqwest 0.12.28",
  "rmcp",
  "russh",
+ "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "serialport",
  "sha2 0.10.9",
  "summrise-bus",
+ "summrise-console-page",
  "summrise-core",
  "summrise-launch",
  "summrise-mesh",
@@ -5067,6 +5081,7 @@ dependencies = [
  "summrise-winsec",
  "summrise-winsys",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tower",
  "zip",
