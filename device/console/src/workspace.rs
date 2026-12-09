@@ -44,7 +44,7 @@ impl WorkspaceId {
     }
 
     /// Read exactly sixteen bytes back out of the stored hex form.
-    fn from_hex(text: &str) -> Option<Self> {
+    pub(crate) fn from_hex(text: &str) -> Option<Self> {
         let bytes = crate::hex::decode_bytes(text)?;
         let id: [u8; 16] = bytes.try_into().ok()?;
         Some(Self(id))
@@ -165,6 +165,13 @@ struct StoredWorkspace {
     /// The member list. Absent in a file written before principals existed: one owner admin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     members: Vec<Member>,
+    /// Service-level grants: an admin's ACL over the same-workspace default. Absent in a file
+    /// written before the field existed, which reads as no ACL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    service_grants: Vec<ServiceGrant>,
+    /// Explicit cross-workspace shares. Absent in an old file, which reads as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shares: Vec<StoredShare>,
 }
 
 fn one_principal() -> usize {
@@ -173,6 +180,40 @@ fn one_principal() -> usize {
 
 fn one_epoch() -> u64 {
     1
+}
+
+/// One service an admin has explicitly allowed on one device: the ACL that narrows the
+/// same-workspace default under `strict`.
+///
+/// The service is a validated name from the protocol crate, stored as its string form so the
+/// workspace file stays plain JSON; the route parses it before a row exists.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ServiceGrant {
+    pub(crate) device_id: String,
+    pub(crate) service: String,
+}
+
+/// The on-disk shape of a share: the peer is hex, like every workspace id in a stored row.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct StoredShare {
+    id: String,
+    peer: String,
+    device_id: String,
+    service: String,
+}
+
+/// One explicit cross-workspace share: one service of one device of this workspace, for one peer
+/// workspace.
+///
+/// It is the only way a foreign caller is admitted. It is recorded and revoked by an admin (each
+/// write is one audit row), persisted with the workspace, and never returned on the wire with its
+/// peer id: a refusal names no foreign workspace and no node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Share {
+    pub(crate) id: String,
+    pub(crate) peer: WorkspaceId,
+    pub(crate) device_id: String,
+    pub(crate) service: String,
 }
 
 /// The workspace's trust profile.
@@ -256,6 +297,10 @@ pub(crate) struct Workspace {
     /// The persisted members. Empty means the legacy single-owner workspace; it is materialised on
     /// the first member write, never on load.
     pub(crate) members: Vec<Member>,
+    /// The admin's service ACL: each row admits one service on one device under `strict`.
+    pub(crate) service_grants: Vec<ServiceGrant>,
+    /// Explicit shares to other workspaces: each admits one service of one device.
+    pub(crate) shares: Vec<Share>,
 }
 
 impl Workspace {
@@ -288,6 +333,8 @@ impl Workspace {
             granted: Vec::new(),
             grant_epoch: 1,
             members: Vec::new(),
+            service_grants: Vec::new(),
+            shares: Vec::new(),
         };
         persist(&path, &workspace).map_err(|source| StartupError::Registry {
             path: path.clone(),
@@ -307,6 +354,8 @@ impl Workspace {
             granted: Vec::new(),
             grant_epoch: 1,
             members: Vec::new(),
+            service_grants: Vec::new(),
+            shares: Vec::new(),
         }
     }
 
@@ -385,6 +434,21 @@ fn load_existing(path: &Path) -> Option<Workspace> {
         // Zero is not an epoch any write can produce; a hand-edited file reads as the first one.
         grant_epoch: stored.grant_epoch.max(1),
         members: stored.members,
+        service_grants: stored.service_grants,
+        // A share row whose peer is not a valid id is dropped, not turned into a workspace-wide
+        // quarantine: the rest of the file is still this workspace's own record.
+        shares: stored
+            .shares
+            .into_iter()
+            .filter_map(|share| {
+                Some(Share {
+                    peer: WorkspaceId::from_hex(&share.peer)?,
+                    id: share.id,
+                    device_id: share.device_id,
+                    service: share.service,
+                })
+            })
+            .collect(),
     })
 }
 
@@ -400,6 +464,17 @@ fn persist(path: &Path, workspace: &Workspace) -> std::io::Result<()> {
             granted: workspace.granted.clone(),
             grant_epoch: workspace.grant_epoch,
             members: workspace.members.clone(),
+            service_grants: workspace.service_grants.clone(),
+            shares: workspace
+                .shares
+                .iter()
+                .map(|share| StoredShare {
+                    id: share.id.clone(),
+                    peer: share.peer.as_hex(),
+                    device_id: share.device_id.clone(),
+                    service: share.service.clone(),
+                })
+                .collect(),
         },
     )
 }
@@ -540,6 +615,38 @@ pub(crate) enum PolicyError {
     Persist(std::io::Error),
 }
 
+/// One audit row for a workspace ACL or share change.
+///
+/// The actor is the verified role, the device and service are this workspace's own, and no peer
+/// workspace id is ever written: the row is the operator's record of a local change, not a
+/// description of the foreign workspace it names elsewhere.
+async fn record_service_change(
+    audit: &Audit,
+    now_ms: u64,
+    kind: &'static str,
+    device_id: &str,
+    service: &str,
+    detail: &str,
+    actor: &'static str,
+) {
+    audit
+        .append(&crate::audit::Entry {
+            ts_ms: now_ms,
+            kind,
+            device_id: Some(device_id),
+            status: 200,
+            detail: Some(detail),
+            tool: Some(service),
+            token_id: None,
+            caller: None,
+            trace: None,
+            txn: None,
+            machine_seq: None,
+            actor: Some(actor),
+        })
+        .await;
+}
+
 impl Workspace {
     /// Admin-only: set the workspace profile, persist it with the workspace, and write the audit
     /// row naming the actor, the workspace and the old -> new profile.
@@ -630,6 +737,208 @@ impl Workspace {
                 actor: Some(principal.label()),
             })
             .await;
+        Ok(true)
+    }
+
+    /// Whether the workspace's service ACL records `service` for `device_id`.
+    pub(crate) fn has_service_grant(&self, device_id: &str, service: &str) -> bool {
+        self.service_grants
+            .iter()
+            .any(|grant| grant.device_id == device_id && grant.service == service)
+    }
+
+    /// Whether `caller` may reach `service` on `device_id`: the same-workspace default narrowed
+    /// by the profile and the service ACL, or exactly one explicit share for another workspace.
+    ///
+    /// This is the one tenancy decision the peer door asks. A foreign caller is never admitted by
+    /// the profile - `open` is a default between members, not a welcome - and a local caller is
+    /// never admitted by a share. The device the caller asks about is always one of this
+    /// workspace's own registry rows, so the answer never describes a foreign node.
+    pub(crate) fn admits_service(
+        &self,
+        caller: &WorkspaceId,
+        device_id: &str,
+        service: &str,
+    ) -> bool {
+        if *caller == self.id {
+            match self.effective_policy() {
+                WorkspacePolicy::Open => true,
+                // A legacy device grant is the coarser form and still admits every service of
+                // that device; a service grant admits exactly the one it names.
+                WorkspacePolicy::Strict => {
+                    self.has_grant(device_id) || self.has_service_grant(device_id, service)
+                }
+            }
+        } else {
+            self.shares.iter().any(|share| {
+                share.peer == *caller && share.device_id == device_id && share.service == service
+            })
+        }
+    }
+
+    /// Admin-only: add one service to the ACL, persist it, and write one audit row.
+    ///
+    /// The in-memory row changes only after the file write succeeds, exactly like
+    /// [`Workspace::grant_device`]: a grant that could not be persisted is not in force.
+    pub(crate) async fn grant_service(
+        &mut self,
+        principal: &Principal,
+        device_id: &str,
+        service: &str,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<bool, PolicyError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        if self.has_service_grant(device_id, service) {
+            return Ok(false);
+        }
+        self.service_grants.push(ServiceGrant {
+            device_id: device_id.to_owned(),
+            service: service.to_owned(),
+        });
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.service_grants.pop();
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!("service_grant added; grants={}", self.service_grants.len());
+        record_service_change(
+            audit,
+            now_ms,
+            "workspace.service_grant",
+            device_id,
+            service,
+            &detail,
+            principal.label(),
+        )
+        .await;
+        Ok(true)
+    }
+
+    /// Admin-only: remove one service from the ACL, persist it, and write one audit row.
+    pub(crate) async fn revoke_service(
+        &mut self,
+        principal: &Principal,
+        device_id: &str,
+        service: &str,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<bool, PolicyError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        let Some(index) = self
+            .service_grants
+            .iter()
+            .position(|grant| grant.device_id == device_id && grant.service == service)
+        else {
+            return Ok(false);
+        };
+        let removed = self.service_grants.remove(index);
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.service_grants.insert(index, removed);
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!(
+            "service_grant removed; grants={}",
+            self.service_grants.len()
+        );
+        record_service_change(
+            audit,
+            now_ms,
+            "workspace.service_revoke",
+            device_id,
+            service,
+            &detail,
+            principal.label(),
+        )
+        .await;
+        Ok(true)
+    }
+
+    /// Admin-only: share one service of one device with one peer workspace, persist it, audit it.
+    ///
+    /// A repeated share of the same triple is the same object: its id is returned and no second
+    /// row is written. The audit row carries the local device and service, never the peer id.
+    #[allow(clippy::too_many_arguments)] // the peer, the target pair, the store and the audit row
+    pub(crate) async fn share_service(
+        &mut self,
+        principal: &Principal,
+        peer: WorkspaceId,
+        device_id: &str,
+        service: &str,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<String, PolicyError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        if let Some(existing) = self.shares.iter().find(|share| {
+            share.peer == peer && share.device_id == device_id && share.service == service
+        }) {
+            return Ok(existing.id.clone());
+        }
+        // Eight bytes of the OS CSPRNG: an opaque handle to revoke by, never an authority.
+        let id = crate::hex::encode(&crate::auth::random_32()[..8]);
+        self.shares.push(Share {
+            id: id.clone(),
+            peer,
+            device_id: device_id.to_owned(),
+            service: service.to_owned(),
+        });
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.shares.pop();
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!("share added; shares={}", self.shares.len());
+        record_service_change(
+            audit,
+            now_ms,
+            "workspace.share",
+            device_id,
+            service,
+            &detail,
+            principal.label(),
+        )
+        .await;
+        Ok(id)
+    }
+
+    /// Admin-only: revoke one share by its opaque id, persist it, and write one audit row.
+    pub(crate) async fn revoke_share(
+        &mut self,
+        principal: &Principal,
+        id: &str,
+        data: &Path,
+        now_ms: u64,
+        audit: &Audit,
+    ) -> Result<bool, PolicyError> {
+        if !principal.role.may_administer() || principal.workspace != self.id {
+            return Err(PolicyError::NotAdmin);
+        }
+        let Some(index) = self.shares.iter().position(|share| share.id == id) else {
+            return Ok(false);
+        };
+        let removed = self.shares.remove(index);
+        if let Err(source) = persist(&data.join(WORKSPACE_FILE), self) {
+            self.shares.insert(index, removed);
+            return Err(PolicyError::Persist(source));
+        }
+        let detail = format!("share revoked; shares={}", self.shares.len());
+        record_service_change(
+            audit,
+            now_ms,
+            "workspace.share_revoke",
+            &removed.device_id,
+            &removed.service,
+            &detail,
+            principal.label(),
+        )
+        .await;
         Ok(true)
     }
 
@@ -1269,6 +1578,113 @@ mod tests {
         let reloaded = Workspace::local(&data).expect("the legacy file loads");
         assert_eq!(reloaded.id, workspace.id, "the id is kept, not re-minted");
         assert_eq!(reloaded.grant_epoch, 1, "an absent epoch is the first one");
+        fs::remove_dir_all(&data).ok();
+    }
+
+    /// A service ACL narrows the same-workspace default, and a share is the only way across the
+    /// workspace boundary: one service, one peer, audited, revocable, persisted.
+    #[test]
+    fn a_service_acl_narrows_strict_and_a_share_admits_exactly_one_foreign_service() {
+        let data = tempdir("service-share");
+        let mut workspace = Workspace::local(&data).expect("a workspace");
+        workspace.policy = Some(WorkspacePolicy::Strict);
+        let peer = Workspace::fixture(2).id;
+        let admin = Principal::admin(workspace.id);
+        let audit = audit(&data);
+
+        // Strict with no grant: the same-workspace default is narrowed to nothing.
+        assert!(
+            !workspace.admits_service(&workspace.id, "dev-1", "files.read"),
+            "strict with no grant refuses"
+        );
+        // A member cannot grant; the ACL is an admin write.
+        assert!(
+            matches!(
+                block_on(workspace.grant_service(
+                    &Principal::member(workspace.id),
+                    "dev-1",
+                    "files.read",
+                    &data,
+                    1,
+                    &audit
+                )),
+                Err(PolicyError::NotAdmin)
+            ),
+            "a member cannot grant a service"
+        );
+        assert!(
+            block_on(workspace.grant_service(&admin, "dev-1", "files.read", &data, 2, &audit))
+                .expect("an admin grants"),
+            "the first grant is a change"
+        );
+        assert!(workspace.admits_service(&workspace.id, "dev-1", "files.read"));
+        assert!(
+            !workspace.admits_service(&workspace.id, "dev-1", "terminal.read"),
+            "the service grant names one service, not every service of the device"
+        );
+        assert!(
+            !block_on(workspace.grant_service(&admin, "dev-1", "files.read", &data, 3, &audit))
+                .expect("a repeat"),
+            "a repeated grant is not a second change"
+        );
+
+        // Dual read: a legacy device grant still admits that device's services.
+        block_on(workspace.grant_device(&admin, "dev-2", &data, 4, &audit))
+            .expect("an admin grants a device");
+        assert!(
+            workspace.admits_service(&workspace.id, "dev-2", "terminal.read"),
+            "a device grant is the coarser legacy form and still admits"
+        );
+
+        // Cross-workspace: nothing without a share, even under `open`.
+        workspace.policy = Some(WorkspacePolicy::Open);
+        assert!(
+            !workspace.admits_service(&peer, "dev-1", "files.read"),
+            "another workspace is never admitted by the profile"
+        );
+        let id = block_on(workspace.share_service(
+            &admin,
+            peer,
+            "dev-1",
+            "files.read",
+            &data,
+            5,
+            &audit,
+        ))
+        .expect("an admin shares");
+        assert_eq!(id.len(), 16, "the share id is eight bytes of hex");
+        assert!(workspace.admits_service(&peer, "dev-1", "files.read"));
+        assert!(
+            !workspace.admits_service(&peer, "dev-1", "terminal.read"),
+            "the share admits exactly one service"
+        );
+        assert!(
+            !workspace.admits_service(&Workspace::fixture(3).id, "dev-1", "files.read"),
+            "a workspace with no share is refused"
+        );
+        assert!(
+            block_on(workspace.revoke_share(&admin, &id, &data, 6, &audit))
+                .expect("an admin revokes"),
+            "the share existed and is gone"
+        );
+        assert!(!workspace.admits_service(&peer, "dev-1", "files.read"));
+
+        // The share audit row is one row and names no peer workspace id.
+        let rows: Vec<serde_json::Value> = block_on(audit.newest(20));
+        let share_row = rows
+            .iter()
+            .find(|row| row["kind"] == "workspace.share")
+            .expect("the share is audited");
+        assert_eq!(share_row["actor"], "session");
+        assert!(
+            !share_row.to_string().contains(&peer.as_hex()),
+            "the row names no foreign workspace: {share_row}"
+        );
+
+        // Both lists are stored with the workspace, and a revocation is durable.
+        let reloaded = Workspace::local(&data).expect("reload");
+        assert!(reloaded.has_service_grant("dev-1", "files.read"));
+        assert!(reloaded.shares.is_empty(), "the revoked share is gone");
         fs::remove_dir_all(&data).ok();
     }
 }

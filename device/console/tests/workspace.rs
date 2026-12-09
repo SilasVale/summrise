@@ -472,6 +472,20 @@ impl Fixture {
             created["token"].as_str().expect("the plaintext").to_owned(),
         )
     }
+
+    /// A permanent token for one node with an explicit tool list: the credential a node calls a
+    /// peer service with. [`Self::create_device_token`] is the same record with one fixed tool.
+    async fn create_node_token(&self, session: &str, device_id: &str, tools: &[&str]) -> String {
+        let body = json!({
+            "name": "node",
+            "device_id": device_id,
+            "tools": tools,
+            "allow_destructive": false,
+        });
+        let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create token: {created}");
+        created["token"].as_str().expect("the plaintext").to_owned()
+    }
 }
 
 fn write_private(path: &Path, body: String) {
@@ -1053,6 +1067,163 @@ async fn the_workspace_policy_is_checked_after_the_credential_and_never_widens_i
         body["error"]["code"],
         json!(-32001),
         "the allow-list is still the rule that refused: {body}"
+    );
+}
+
+/// One peer-door call: a node token or a session, and the service it asks for.
+async fn peer_resolve(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+    send(
+        fixture.app(),
+        post_json_bearer("/peer/resolve", bearer, json!({ "service": service })),
+    )
+    .await
+}
+
+/// Retry the peer door until the serving node's registration reaches the directory: the first
+/// answer that is not the policy refusal is the settled one.
+async fn wait_for_peer(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+    for _ in 0..100 {
+        let answer = peer_resolve(fixture, bearer, service).await;
+        if answer.0 != StatusCode::FORBIDDEN {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the service registration never reached the directory");
+}
+
+/// **A NODE CALLS A NODE, AND A SHARE IS THE ONLY WAY ACROSS.**
+///
+/// The peer door is one tenancy decision: a service another node registered in the same
+/// workspace is callable by default under `open`, `strict` narrows that to the admin's service
+/// ACL, and the caller's own tool list narrows either. A share is the explicit cross-workspace
+/// object, audited and revocable; its admission rule is proven in `workspace`'s unit tests because
+/// a foreign principal cannot be a session of this console (the session store refuses a row owned
+/// by another workspace), so this HTTP test covers the same-workspace decision and the share's
+/// lifecycle.
+#[tokio::test]
+async fn same_workspace_devices_are_callable_by_default_and_shares_are_explicit() {
+    let fixture = Fixture::new("d2d");
+    let (caller_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (service_id, service_token) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let session = fixture.authenticate().await;
+    // The caller is a node: a permanent token naming exactly this machine, and both services.
+    let caller = fixture
+        .create_node_token(&session, &caller_id, &["files.read", "terminal.read"])
+        .await;
+
+    // The serving node comes online and registers what it offers.
+    let server = TestServer::start(&fixture.console).await;
+    let mut node = open_channel(&server, &service_id, &service_token).await;
+    node.send(WsMessage::Text(
+        json!({ "services": { "v": 1, "names": ["files.read", "terminal.read"] } }).to_string(),
+    ))
+    .await
+    .expect("the node registers its services");
+
+    // Open is the single-owner default: the peer's services are callable with no grant at all.
+    let (status, body) = wait_for_peer(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::OK, "open admits the peer: {body}");
+    assert_eq!(body["resolution"], json!("resolved"));
+    assert_eq!(
+        body["device"],
+        json!(service_id),
+        "the serving node answers"
+    );
+    assert!(body.get("name").is_none(), "no node label is disclosed");
+    let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+    assert_eq!(status, StatusCode::OK, "open admits both services: {body}");
+
+    // Strict narrows the default: the same call is refused until the ACL records the service.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+    let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+    assert_eq!(body["error"], json!("workspace_policy_denied"));
+    let text = body.to_string();
+    for secret in [service_id.as_str(), caller_id.as_str()] {
+        assert!(
+            !text.contains(secret),
+            "the refusal names no node ({secret}): {text}"
+        );
+    }
+
+    // The admin's service ACL admits exactly the service it names.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/services",
+            &session,
+            json!({ "device_id": service_id, "service": "files.read" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the admin grants the service: {body}"
+    );
+    let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::OK, "the ACL admits: {body}");
+    assert_eq!(body["device"], json!(service_id));
+    let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the ACL admits one service only: {body}"
+    );
+
+    // A share is the explicit cross-workspace object: one service, one peer, audited, revocable.
+    let peer = workspace_b_hex();
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/shares",
+            &session,
+            json!({ "peer": peer, "device_id": service_id, "service": "files.read" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin shares: {body}");
+    let share_id = body["shares"][0]["id"]
+        .as_str()
+        .expect("the share id")
+        .to_owned();
+    assert_eq!(body["shares"][0]["service"], json!("files.read"));
+    assert!(
+        body["shares"][0].get("peer").is_none(),
+        "the peer workspace is not on the wire: {body}"
+    );
+    let rows = audit_lines(&fixture).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == json!("workspace.share")),
+        "the share is audited: {rows:?}"
+    );
+
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/shares/revoke",
+            &session,
+            json!({ "id": share_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+    assert!(
+        body["shares"].as_array().expect("a list").is_empty(),
+        "the share is gone: {body}"
+    );
+    let rows = audit_lines(&fixture).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == json!("workspace.share_revoke")),
+        "the revocation is audited: {rows:?}"
     );
 }
 
@@ -3319,5 +3490,182 @@ async fn a_stale_epoch_refusal_keeps_one_pass_and_one_row() {
         call.is_err(),
         "the stale refusal reached the device: {:?}",
         call.ok()
+    );
+}
+
+/// G6: the migration record maps every legacy fact to its tenancy claim, and a rollback is a real
+/// backout - byte-identical legacy files, no post-snapshot residue, and a re-read that invents no
+/// ACL rows. The service-ACL half of the mapping is G5's shape and is not on this branch yet; the
+/// token row keeps the honest legacy allow-list claim.
+#[tokio::test]
+async fn a_legacy_fixture_maps_every_fact_and_rolls_back_to_a_clean_legacy_load() {
+    let dir = TempDir::new("g6-migration");
+    let data = dir.join("data");
+    fs::create_dir_all(&data).expect("the data directory is creatable");
+    let operator = dir.join("operator.token");
+    write_private(&operator, hex(&OPERATOR_TOKEN));
+    let grant_key = dir.join("grant.key");
+    write_private(&grant_key, hex(&GRANT_SEED));
+
+    let key = signing_key(DEVICE_A_KEY);
+    let device_id = public_hex(&key);
+    let workspace_id = "5a".repeat(16);
+    let legacy: Vec<(&str, Value)> = vec![
+        (
+            "workspace.json",
+            json!({ "id": workspace_id, "name": "legacy" }),
+        ),
+        (
+            "devices.json",
+            json!([{
+                "id": device_id,
+                "public_key": device_id,
+                "registered_at_ms": 1,
+                "last_seen_ms": 1,
+            }]),
+        ),
+        (
+            "sessions.json",
+            json!([{
+                "token_hash": "11".repeat(32),
+                "csrf": "22".repeat(32),
+                "expires_at_ms": u64::MAX,
+            }]),
+        ),
+        (
+            "tokens.json",
+            json!([{
+                "id": "aa".repeat(32),
+                "name": "legacy-machine",
+                "device_id": device_id,
+                "tools": ["files.read"],
+                "allow_destructive": false,
+                "created_at_ms": 1_000,
+                "hash": "33".repeat(32),
+            }]),
+        ),
+    ];
+    let before: Vec<(&str, Vec<u8>)> = legacy
+        .iter()
+        .map(|(name, value)| {
+            let bytes = serde_json::to_vec(value).expect("the fixture serializes");
+            write_private(
+                &data.join(name),
+                String::from_utf8(bytes.clone()).expect("JSON is UTF-8"),
+            );
+            (*name, bytes)
+        })
+        .collect();
+
+    // The migration pass records one row per legacy fact: the workspace object and its kept id
+    // space, and one row for each row of the three registries. No value is copied into a row.
+    let manifest = summrise_console::snapshot(&data).expect("the first migration pass snapshots");
+    let rows = |source: &str| {
+        manifest
+            .mappings
+            .iter()
+            .filter(|row| row.source == source)
+            .count()
+    };
+    assert_eq!(
+        rows("workspace.json"),
+        2,
+        "the workspace object and its kept id space: {:?}",
+        manifest.mappings
+    );
+    assert_eq!(rows("devices.json"), 1);
+    assert_eq!(rows("sessions.json"), 1);
+    assert_eq!(rows("tokens.json"), 1);
+    assert_eq!(
+        manifest.mappings.len(),
+        5,
+        "one row per legacy fact and no invented row: {:?}",
+        manifest.mappings
+    );
+    for row in &manifest.mappings {
+        assert!(
+            !format!("{row:?}").contains(&workspace_id),
+            "the recovery aid never carries a workspace id: {row:?}"
+        );
+    }
+
+    let config = Config {
+        operator_token_file: operator,
+        grant_key_file: grant_key,
+        data: data.clone(),
+        bind: Ipv4Addr::LOCALHOST.into(),
+        port: 0,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        access: None,
+        trusted_proxy: None,
+        ops_policy: OpsPolicy::default(),
+        mesh_broker: None,
+        ops_frame_upstream: None,
+        ops_device_token_file: None,
+        ops_frame_device: None,
+    };
+    let console = Console::load(&config).expect("the legacy fixture starts the console");
+    // Loading adopts the ownerless rows and rewrites those files in place; what they were is still
+    // recorded, one row per fact, so the backout below is the migration a later read can trust.
+    let recorded: Value = serde_json::from_slice(
+        &fs::read(data.join("p3-migration.json")).expect("the manifest survives the load"),
+    )
+    .expect("the manifest is JSON");
+    assert_eq!(
+        recorded["mappings"]
+            .as_array()
+            .expect("the mappings are an array")
+            .len(),
+        5,
+        "the load adds no mapping row: {recorded}"
+    );
+    drop(console);
+
+    // A store created after the snapshot: a clean legacy load must not leave it behind.
+    fs::write(data.join("join-codes.json"), b"[]").expect("a post-snapshot store is written");
+
+    summrise_console::rollback(&data).expect("the rollback restores the legacy load");
+    for (name, bytes) in &before {
+        assert_eq!(
+            &fs::read(data.join(name)).expect("the restored file is readable"),
+            bytes,
+            "{name} was not restored byte-identically"
+        );
+    }
+    assert!(
+        !data.join("join-codes.json").exists(),
+        "a post-snapshot file is not left in the legacy load"
+    );
+    assert!(
+        data.join("pre-p3/post-snapshot/join-codes.json").exists(),
+        "it is kept as evidence, not deleted"
+    );
+    assert!(
+        !data.join("p3-migration.json").exists(),
+        "the manifest is removed only after the restore"
+    );
+
+    // Re-reading the restored files works, and the second read mints no ACL row: the token keeps
+    // its legacy allow list and the workspace gains no service grant or share.
+    let reread = Console::load(&config).expect("the restored legacy files load again");
+    drop(reread);
+    for name in [
+        "workspace.json",
+        "tokens.json",
+        "sessions.json",
+        "devices.json",
+    ] {
+        let text = fs::read_to_string(data.join(name)).expect("the re-read file is readable");
+        assert!(
+            !text.contains("service_grants") && !text.contains("\"shares\""),
+            "{name} gained an ACL row on re-read: {text}"
+        );
+    }
+    let second = summrise_console::snapshot(&data).expect("a second migration pass snapshots");
+    assert_eq!(
+        second.mappings.len(),
+        5,
+        "the re-read adds no mapping row: {:?}",
+        second.mappings
     );
 }

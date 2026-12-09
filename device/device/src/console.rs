@@ -994,15 +994,13 @@ where
                     Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
                     None => crate::host::frame(data_dir),
                 };
-                // Advertise the control state this build understands. An old console ignores an
-                // additive member; a console that knows it sends signed epoch facts only here.
-                let text = match serde_json::from_str::<Value>(&text) {
-                    Ok(mut value) => {
-                        value["features"] = json!({ "control_state": 1 });
-                        value.to_string()
-                    }
-                    Err(_) => text,
-                };
+                // Advertise the control state this build understands and the epoch it applied.
+                // An old console ignores both additive members; a console that knows them sends
+                // signed epoch facts only here and clears the one this report acknowledges.
+                let text = status_frame(
+                    &text,
+                    crate::node::current_pin().map(|pin| pin.grant_epoch()),
+                );
                 let sent = socket.send(Message::text(text)).await;
                 match sent {
                     Ok(()) => {
@@ -1586,6 +1584,23 @@ fn busy_answer(text: &str) -> Option<(Value, String)> {
         "error": remote::jsonrpc_error(request_id, DEVICE_BUSY_CODE, DEVICE_BUSY_MESSAGE),
     });
     Some((answer, tool))
+}
+
+/// Add this build's advertised features and the epoch pin it applied to one host report.
+///
+/// Both members are additive: an old console reads the frame exactly as before, and a device with
+/// no pin sends no `epoch` at all rather than a zero that would read as a real epoch.
+fn status_frame(text: &str, epoch: Option<u64>) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut value) => {
+            value["features"] = json!({ "control_state": 1 });
+            if let Some(epoch) = epoch {
+                value["epoch"] = json!(epoch);
+            }
+            value.to_string()
+        }
+        Err(_) => text.to_owned(),
+    }
 }
 
 /// Apply a signed control-state fact, or say the frame is not a control-only one.
@@ -4794,5 +4809,20 @@ mod tests {
             1,
             "a malformed mixed frame does not move the pin"
         );
+    }
+    /// The status report is the acknowledgement's carrier: it advertises control state and names
+    /// the pin this device applied. No pin is no member, never epoch zero.
+    #[test]
+    fn the_status_frame_reports_the_applied_epoch() {
+        let text = json!({ "host": { "machine": "workshop" } }).to_string();
+
+        let pinned: Value = serde_json::from_str(&status_frame(&text, Some(7))).expect("json");
+        assert_eq!(pinned["epoch"], json!(7));
+        assert_eq!(pinned["features"], json!({ "control_state": 1 }));
+        assert_eq!(pinned["host"]["machine"], json!("workshop"));
+
+        let unpinned: Value = serde_json::from_str(&status_frame(&text, None)).expect("json");
+        assert!(unpinned.get("epoch").is_none(), "no pin is not epoch zero");
+        assert_eq!(unpinned["features"], json!({ "control_state": 1 }));
     }
 }

@@ -46,6 +46,7 @@ use crate::connections;
 use crate::control_plane;
 use crate::denials::{CredentialFacts, Denials};
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
+use crate::directory::D2dResolution;
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
 use crate::hex;
 use crate::joins::{IssueError as JoinIssueError, JoinCodes, RedeemError as JoinRedeemError};
@@ -59,7 +60,7 @@ use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceName, ServiceRef, ServiceUri,
     ServiceUriError, UriScheme,
 };
 
@@ -467,6 +468,15 @@ impl Console {
             .route("/workspace", get(read_workspace))
             .route("/workspace/policy", post(set_workspace_policy))
             .route("/workspace/grants", post(grant_workspace_device))
+            // The service ACL narrows the same-workspace default, and a share is the only
+            // cross-workspace path: four admin writes, each one audit row.
+            .route("/workspace/services", post(grant_workspace_service))
+            .route("/workspace/services/revoke", post(revoke_workspace_service))
+            .route("/workspace/shares", post(share_workspace_service))
+            .route("/workspace/shares/revoke", post(revoke_workspace_share))
+            // The peer door: one node asks to reach a service another node registered. One
+            // authentication, one tenancy decision, one audit row.
+            .route("/peer/resolve", post(resolve_peer))
             // P3-5 principals: one read for any member, admin-only member writes, and a join code
             // that needs no prior session. The flag off answers 404, as if none were registered.
             .route("/members", get(list_members))
@@ -2072,6 +2082,12 @@ struct HealthFeatures {
     /// additive, so a page that does not see it keeps today's behavior (P4-4).
     #[serde(skip_serializing_if = "Option::is_none")]
     resolve: Option<u32>,
+    /// The staged data-plane cutover: `0` legacy (the relay, and the rollback), `1` shadow
+    /// (the relay answers, a route is observed), `2` cutover.
+    cutover: u32,
+    /// The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh
+    /// route. It is `0` whenever no route can be issued, whatever the stage asks for.
+    data_plane: u32,
 }
 
 #[derive(Deserialize)]
@@ -2611,6 +2627,7 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         .iter()
         .filter(|device| app.channels.online_for(&device.owner, &device.id))
         .count();
+    let stage = crate::cutover::reported_stage();
     Json(Health {
         status: "ok",
         devices: devices.len(),
@@ -2622,6 +2639,12 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         features: HealthFeatures {
             service_uri: 1,
             resolve: crate::router::enabled().then_some(1),
+            cutover: stage.version(),
+            // With no route issuer in this build a call always takes the relay; a stage that
+            // asks for the mesh is reported as requested, never served as if it were.
+            data_plane: stage
+                .data_plane(crate::cutover::ROUTE_ISSUER_AVAILABLE)
+                .version(),
         },
     })
 }
@@ -3800,6 +3823,26 @@ struct WorkspaceView {
     policy: &'static str,
     principals: usize,
     granted: Vec<String>,
+    /// The service ACL: one row per admitted `(device, service)` pair.
+    service_grants: Vec<ServiceGrantView>,
+    /// The explicit cross-workspace shares. The peer workspace id is deliberately absent: the
+    /// admin entered it, and the wire answer never repeats a foreign workspace id.
+    shares: Vec<ShareView>,
+}
+
+/// One service ACL row on the wire: the local device and the service it may serve.
+#[derive(Serialize)]
+struct ServiceGrantView {
+    device_id: String,
+    service: String,
+}
+
+/// One share on the wire: its opaque revocation id and what it admits.
+#[derive(Serialize)]
+struct ShareView {
+    id: String,
+    device_id: String,
+    service: String,
 }
 
 fn workspace_view(workspace: &Workspace) -> WorkspaceView {
@@ -3809,6 +3852,23 @@ fn workspace_view(workspace: &Workspace) -> WorkspaceView {
         policy: workspace.effective_policy().as_str(),
         principals: workspace.principals,
         granted: workspace.granted.clone(),
+        service_grants: workspace
+            .service_grants
+            .iter()
+            .map(|grant| ServiceGrantView {
+                device_id: grant.device_id.clone(),
+                service: grant.service.clone(),
+            })
+            .collect(),
+        shares: workspace
+            .shares
+            .iter()
+            .map(|share| ShareView {
+                id: share.id.clone(),
+                device_id: share.device_id.clone(),
+                service: share.service.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -3967,6 +4027,419 @@ async fn grant_workspace_device(
             Err(app
                 .deny(None, ApiError::internal_code("workspace_persist_failed"))
                 .await)
+        }
+    }
+}
+
+/// The most service ACL rows one workspace may record.
+const MAX_WORKSPACE_SERVICE_GRANTS: usize = 64;
+
+/// The most cross-workspace shares one workspace may record.
+const MAX_WORKSPACE_SHARES: usize = 32;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceAclRequest {
+    device_id: String,
+    service: String,
+}
+
+/// The one validated `(device, service)` pair a service-ACL write names.
+///
+/// The device must be this workspace's own row - a foreign id is refused with a bare wire code
+/// and no device content - and the service is the protocol's validated name, so an ACL row can
+/// never hold a traversal-shaped or unbounded string.
+async fn service_acl_target(
+    app: &AppState,
+    principal: &Principal,
+    request: &ServiceAclRequest,
+) -> Result<(String, ServiceName), ApiError> {
+    let Some(device_id) = audit_device_id(&request.device_id) else {
+        return Err(app
+            .deny(None, ApiError::bad_request("invalid_device_id"))
+            .await);
+    };
+    let Ok(service) = ServiceName::parse(&request.service) else {
+        return Err(app
+            .deny(None, ApiError::bad_request("invalid_service"))
+            .await);
+    };
+    if let Err(error) = app.device_for(principal, &device_id, WS_DEVICE_DENIED) {
+        return Err(app.deny(Some(&device_id), error).await);
+    }
+    Ok((device_id, service))
+}
+
+/// `POST /workspace/services`: an admin narrows the same-workspace default with one ACL row.
+/// Under `strict` exactly the recorded services are callable; under `open` the row changes nothing
+/// yet and is kept for the profile that will read it.
+async fn grant_workspace_service(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<ServiceAclRequest>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    let (device_id, service) = service_acl_target(&app, &principal, &request).await?;
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    if workspace.service_grants.len() >= MAX_WORKSPACE_SERVICE_GRANTS
+        && !workspace.has_service_grant(&device_id, service.as_str())
+    {
+        return Err(app
+            .deny(
+                Some(&device_id),
+                ApiError::bad_request("grant_limit_reached"),
+            )
+            .await);
+    }
+    match workspace
+        .grant_service(
+            &principal,
+            &device_id,
+            service.as_str(),
+            &app.data,
+            (app.now)(),
+            &app.audit,
+        )
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the service grant was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+/// `POST /workspace/services/revoke`: an admin removes one ACL row. The epoch is not bumped: the
+/// decision reads the ACL on every call, so the next call already sees the removal.
+async fn revoke_workspace_service(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<ServiceAclRequest>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    let (device_id, service) = service_acl_target(&app, &principal, &request).await?;
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .revoke_service(
+            &principal,
+            &device_id,
+            service.as_str(),
+            &app.data,
+            (app.now)(),
+            &app.audit,
+        )
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the service grant was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareRequest {
+    peer: String,
+    device_id: String,
+    service: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareRevokeRequest {
+    id: String,
+}
+
+/// The peer workspace a share names: a canonical id that is not this workspace.
+fn share_peer(app: &AppState, value: &str) -> Result<WorkspaceId, ApiError> {
+    match WorkspaceId::from_hex(value) {
+        Some(peer) if peer != app.workspace_id() => Ok(peer),
+        // A malformed id and a share to oneself are the same refusal: neither names a peer.
+        _ => Err(ApiError::bad_request("invalid_peer")),
+    }
+}
+
+/// `POST /workspace/shares`: an admin records one explicit cross-workspace share. It is the only
+/// way a foreign workspace is admitted, and it admits exactly one service.
+async fn share_workspace_service(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<ShareRequest>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    let peer = match share_peer(&app, &request.peer) {
+        Ok(peer) => peer,
+        Err(error) => return Err(app.deny(None, error).await),
+    };
+    let (device_id, service) = service_acl_target(
+        &app,
+        &principal,
+        &ServiceAclRequest {
+            device_id: request.device_id,
+            service: request.service,
+        },
+    )
+    .await?;
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    let already = workspace.shares.iter().any(|share| {
+        share.peer == peer && share.device_id == device_id && share.service == service.as_str()
+    });
+    if workspace.shares.len() >= MAX_WORKSPACE_SHARES && !already {
+        return Err(app
+            .deny(
+                Some(&device_id),
+                ApiError::bad_request("share_limit_reached"),
+            )
+            .await);
+    }
+    match workspace
+        .share_service(
+            &principal,
+            peer,
+            &device_id,
+            service.as_str(),
+            &app.data,
+            (app.now)(),
+            &app.audit,
+        )
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the share was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+/// `POST /workspace/shares/revoke`: an admin revokes one share by its opaque id.
+async fn revoke_workspace_share(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<ShareRevokeRequest>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    if request.id.len() != 16
+        || !request
+            .id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
+        return Err(app
+            .deny(None, ApiError::bad_request("invalid_share_id"))
+            .await);
+    }
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .revoke_share(&principal, &request.id, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_view(&workspace)))
+        }
+        Err(PolicyError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(PolicyError::Persist(source)) => {
+            eprintln!("summrise-console: the share was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+/// The caller of the peer door: the one node a device token names, or an operator session.
+struct PeerCaller {
+    /// The workspace the caller acts in. A token's is this console's; a session carries its own
+    /// (which the session store already refused unless it is this workspace's).
+    workspace: WorkspaceId,
+    /// The role the credential carries: a member may not call a service.
+    role: Role,
+    /// The calling node, when the credential is a device token scoped to exactly one machine.
+    node: Option<String>,
+    /// The permanent token record that authenticated the call, when one did.
+    token_id: Option<String>,
+    /// The token's own tool list: it narrows the services this caller may ask for. `None` for a
+    /// session, whose role is the whole question.
+    tools: Option<Vec<String>>,
+}
+
+#[axum::async_trait]
+impl axum::extract::FromRequestParts<AppState> for PeerCaller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(token) = crate::mcp::bearer_value(&parts.headers) {
+            if token.starts_with(crate::tokens::TOKEN_PREFIX) {
+                let record = match live_token(state, token) {
+                    Ok(record) => record,
+                    Err(TokenRefusal::Unauthenticated(detail)) => {
+                        return Err(state
+                            .refuse_as(None, ApiError::unauthorized(), detail)
+                            .await)
+                    }
+                    Err(_) => {
+                        return Err(state
+                            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
+                            .await)
+                    }
+                };
+                let ids = record
+                    .device_ids
+                    .clone()
+                    .unwrap_or_else(|| vec![record.device_id.clone()]);
+                // A node is exactly one machine. An aggregate token is an operator credential,
+                // not a caller that could be told apart from the node it names.
+                if ids.len() != 1 {
+                    return Err(state
+                        .deny(None, ApiError::forbidden("caller_not_a_node"))
+                        .await);
+                }
+                return Ok(Self {
+                    workspace: state.workspace_id(),
+                    role: record.role.unwrap_or(Role::Operator),
+                    node: ids.into_iter().next(),
+                    token_id: Some(record.id),
+                    tools: Some(record.tools),
+                });
+            }
+        }
+        if let Some(session) = state.session_from(&parts.headers) {
+            return Ok(Self {
+                workspace: session.workspace,
+                role: session.role,
+                node: None,
+                token_id: None,
+                tools: None,
+            });
+        }
+        Err(state
+            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
+            .await)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerResolve {
+    service: String,
+}
+
+/// `POST /peer/resolve`: one node asks to reach a service another node registered.
+///
+/// One authentication, one tenancy decision ([`Workspace::admits_service`]), one audit row. The
+/// directory resolves the name inside this console's workspace only; the workspace admits the
+/// caller by profile and service ACL (same workspace) or by exactly one explicit share (another
+/// workspace); the credential's own tool list narrows either. A refusal is a bare wire code - it
+/// names no node, no service it did not receive and no workspace.
+async fn resolve_peer(
+    State(app): State<AppState>,
+    caller: PeerCaller,
+    Json(request): Json<PeerResolve>,
+) -> Response {
+    let Ok(service) = ServiceName::parse(&request.service) else {
+        return app
+            .deny(None, ApiError::bad_request("invalid_service"))
+            .await
+            .into_response();
+    };
+    let tool_allows = caller
+        .tools
+        .as_ref()
+        .is_none_or(|tools| tools.iter().any(|tool| tool == service.as_str()));
+    let workspace = app.workspace();
+    let decided: Result<String, &'static str> = if !caller.role.may_call_services() {
+        Err("operator_required")
+    } else if !tool_allows {
+        Err("tool_not_permitted")
+    } else {
+        match app
+            .channels
+            .resolve_peer(&workspace.id, &service, |device_id| {
+                workspace.admits_service(&caller.workspace, device_id, service.as_str())
+            }) {
+            D2dResolution::Resolved(device_id) => Ok(device_id),
+            D2dResolution::Ambiguous(_) => Err("ambiguous_service"),
+            // An unadmitted holder and an unknown name are the same answer.
+            D2dResolution::Unknown => Err("workspace_policy_denied"),
+        }
+    };
+    match decided {
+        Ok(device_id) => {
+            app.record_facts(AuditFacts {
+                kind: "peer.resolve",
+                device_id: Some(&device_id),
+                status: StatusCode::OK,
+                detail: Some("resolved"),
+                tool: Some(service.as_str()),
+                token_id: caller.token_id.as_deref(),
+                caller: Some(if caller.node.is_some() {
+                    Caller::Client
+                } else {
+                    Caller::Console
+                }),
+                trace: None,
+                txn: None,
+                machine_seq: None,
+            })
+            .await;
+            Json(json!({ "resolution": "resolved", "device": device_id })).into_response()
+        }
+        Err(code) => {
+            app.record_facts(AuditFacts {
+                kind: "denied",
+                device_id: None,
+                status: StatusCode::FORBIDDEN,
+                detail: Some(code),
+                tool: Some(service.as_str()),
+                token_id: caller.token_id.as_deref(),
+                caller: Some(if caller.node.is_some() {
+                    Caller::Client
+                } else {
+                    Caller::Console
+                }),
+                trace: None,
+                txn: None,
+                machine_seq: None,
+            })
+            .await;
+            ApiError::forbidden(code).into_response()
         }
     }
 }
@@ -4192,6 +4665,7 @@ async fn set_member_role(
     let principal = admin_principal(&app, &session).await?;
     let _write = app.workspace_write.lock().await;
     let mut workspace = app.workspace();
+    let workspace_id = workspace.id.to_string();
     match workspace
         .set_member_role(
             &principal,
@@ -4203,8 +4677,9 @@ async fn set_member_role(
         )
         .await
     {
-        Ok(_) => {
+        Ok(epoch) => {
             *lock(&app.workspace) = workspace.clone();
+            broadcast_epoch(&app, &workspace_id, epoch);
             drop_sessions_for(&app, &target);
             Ok(Json(members_view(&workspace)))
         }
@@ -4225,12 +4700,14 @@ async fn remove_member(
     let principal = admin_principal(&app, &session).await?;
     let _write = app.workspace_write.lock().await;
     let mut workspace = app.workspace();
+    let workspace_id = workspace.id.to_string();
     match workspace
         .remove_member(&principal, &target, &app.data, (app.now)(), &app.audit)
         .await
     {
-        Ok(_) => {
+        Ok(epoch) => {
             *lock(&app.workspace) = workspace;
+            broadcast_epoch(&app, &workspace_id, epoch);
             drop_sessions_for(&app, &target);
             Ok(StatusCode::NO_CONTENT)
         }
@@ -4576,19 +5053,53 @@ async fn device_channel(
         }
     }
 
-    // Queue the current epoch for this join. It is sent as soon as the device's status frame
+    // Owe this join the current epoch. It is written as soon as the device's status frame
     // advertises `features.control_state`; an old device never receives the unknown frame.
     let workspace = app.workspace();
     if let Some(frame) =
         signed_control_frame(&app, &workspace.id.to_string(), workspace.grant_epoch)
     {
-        app.channels.queue_control(&device_id, frame.clone());
-        app.channels.send_control(&device_id, frame);
+        app.channels
+            .offer_epoch(&device_id, workspace.grant_epoch, frame);
     }
+    start_control_retry(&app);
 
     upgrade.on_upgrade(move |socket| async move {
         app.channels.serve(device_id, socket).await;
     })
+}
+
+/// Start this process's one control-retry task, if it is not running.
+///
+/// The task is the delivery obligation's clock: it ticks once a second and
+/// [`ChannelRegistry::retry_pending_control`] decides per device whether ten seconds have passed.
+/// One task per process is enough because the ledger lives in the one registry; the first device
+/// join starts it and it lives as long as the process.
+fn start_control_retry(app: &AppState) {
+    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut last_stuck = 0;
+        loop {
+            tick.tick().await;
+            let now = (app.now)();
+            app.channels.retry_pending_control(now);
+            // Until the observability slice serves these on /health, the console's own log is
+            // where a stuck fact is visible: one line when the count changes, not one a second.
+            let stuck = app.channels.control_stuck(now);
+            if stuck != last_stuck {
+                eprintln!(
+                    "summrise-console: control delivery: {} pending, {stuck} stuck past the gate",
+                    app.channels.control_pending()
+                );
+                last_stuck = stuck;
+            }
+        }
+    });
 }
 
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
@@ -4612,6 +5123,17 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         control: Some(control),
     })
     .ok()
+}
+
+/// Tell every connected device about the workspace's new epoch.
+///
+/// Every bump site calls this right after it persists the bump: the bump is the revocation and the
+/// broadcast is how a connected device learns it inside the 60 s gate instead of at a reconnect.
+fn broadcast_epoch(app: &AppState, workspace_id: &str, epoch: u64) {
+    if let Some(frame) = signed_control_frame(app, workspace_id, epoch) {
+        app.channels
+            .broadcast_epoch(&app.workspace_id(), epoch, frame);
+    }
 }
 
 #[derive(Deserialize)]
@@ -8099,11 +8621,9 @@ async fn remove_device(
     {
         Ok(epoch) => {
             *lock(&app.workspace) = workspace;
-            // A live device that advertised control state learns the bump now; one whose status
-            // frame has not arrived yet gets the fact queued for its next one.
-            if let Some(frame) = signed_control_frame(&app, &workspace_id, epoch) {
-                app.channels.broadcast_control(frame);
-            }
+            // The one bump path: a live device learns the epoch now, and an unacknowledged fact
+            // is retried instead of waiting for the device's next reconnect.
+            broadcast_epoch(&app, &workspace_id, epoch);
         }
         Err(error) => eprintln!(
             "summrise-console: the grant epoch was not bumped after removing {device_id}: {error:?}"
@@ -12727,6 +13247,36 @@ mod ops_http_tests {
         assert_eq!(legacy_events.status(), StatusCode::UNAUTHORIZED);
     }
 
+    /// `/health` reports the staged cutover: the requested stage and the plane a call takes. With
+    /// no route issuer in this build the plane is always the relay, whatever stage is requested.
+    #[tokio::test]
+    async fn health_reports_the_cutover_stage_and_the_plane_a_call_takes() {
+        let console = real_console();
+        let response = console
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let features = &value["features"];
+        let stage = features["cutover"].as_u64().expect("the stage is reported");
+        assert!(stage <= 2, "0 legacy, 1 shadow, 2 cutover: {value}");
+        assert_eq!(
+            features["data_plane"],
+            json!(0),
+            "no route issuer means the relay: {value}"
+        );
+    }
+
     /// Local mounts the ops reads without relay, and the takeover door is authenticated,
     /// confirmed and audited before any receipt is returned.
     #[tokio::test]
@@ -13751,5 +14301,107 @@ mod ops_http_tests {
             response["result"]["structuredContent"]["txn"],
             json!("txn-1")
         );
+    }
+
+    // ---- C4-4: one bump path, acknowledged delivery ----
+
+    /// One console with a live control-capable device channel, an admin bearer and a member to
+    /// revoke. Every bump site starts from a fresh one.
+    async fn bump_site_console() -> (
+        Console,
+        String,
+        crate::channels::TestChannel,
+        HeaderValue,
+        PrincipalId,
+    ) {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the console")
+            .p3_principals = true;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let device_id = hex::encode(&key.verifying_key().to_bytes());
+        lock(&console.inner.devices)
+            .register(&device_id, &device_id, None, &[3u8; 32], 1_000)
+            .expect("the test device registers");
+        console
+            .inner
+            .channels
+            .admit_for(&device_id, &console.inner.workspace_id());
+        console.inner.channels.announce_control_state(&device_id, 1);
+        let channel = console.inner.channels.open_for_test(&device_id).await;
+        let bearer = session_bearer(&console).await;
+        let target = PrincipalId::from_hex(&"cd".repeat(16)).expect("a principal id");
+        assert!(
+            lock(&console.inner.workspace)
+                .join_member(
+                    Member {
+                        principal: target,
+                        role: Role::Member,
+                        joined_at_ms: 1_000,
+                        label: None,
+                    },
+                    &console.inner.data,
+                )
+                .is_ok(),
+            "the member joins"
+        );
+        (console, device_id, channel, bearer, target)
+    }
+
+    /// Every epoch bump reaches the connected device: the bump and the broadcast are one act.
+    #[tokio::test]
+    async fn every_bump_site_broadcasts_the_new_epoch() {
+        #[derive(Clone, Copy, Debug)]
+        enum Bump {
+            DeviceRemoved,
+            MemberRoleChanged,
+            MemberRemoved,
+        }
+
+        for bump in [
+            Bump::DeviceRemoved,
+            Bump::MemberRoleChanged,
+            Bump::MemberRemoved,
+        ] {
+            let (console, device_id, mut channel, bearer, target) = bump_site_console().await;
+            let router = console.router();
+            let before = lock(&console.inner.workspace).grant_epoch;
+            let request = match bump {
+                Bump::DeviceRemoved => Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/fleet/{device_id}"))
+                    .header(header::AUTHORIZATION, bearer.clone())
+                    .body(Body::empty())
+                    .expect("a request"),
+                Bump::MemberRoleChanged => Request::builder()
+                    .method("POST")
+                    .uri(format!("/members/{}/role", target.as_hex()))
+                    .header(header::AUTHORIZATION, bearer.clone())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "role": "operator" }).to_string()))
+                    .expect("a request"),
+                Bump::MemberRemoved => Request::builder()
+                    .method("POST")
+                    .uri(format!("/members/{}/remove", target.as_hex()))
+                    .header(header::AUTHORIZATION, bearer.clone())
+                    .body(Body::empty())
+                    .expect("a request"),
+            };
+            let response = router.oneshot(request).await.expect("the router answers");
+            assert!(
+                response.status().is_success(),
+                "{bump:?}: {}",
+                response.status()
+            );
+
+            let frame = tokio::time::timeout(Duration::from_secs(2), channel.next_control_frame())
+                .await
+                .unwrap_or_else(|_| panic!("{bump:?} wrote no control frame"));
+            assert_eq!(
+                frame["control"]["grant_epoch"].as_u64(),
+                Some(before + 1),
+                "{bump:?}: the frame carries the new epoch"
+            );
+        }
     }
 }

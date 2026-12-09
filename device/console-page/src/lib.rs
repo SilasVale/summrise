@@ -22,10 +22,12 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Value};
+
+mod compression;
 
 /// What the page role may read.
 ///
@@ -262,6 +264,8 @@ pub struct Page {
     /// An operator-supplied directory to read the page from at request time. `None` serves the
     /// embedded build above, so a bare binary behaves exactly as before.
     page_dir: Option<PathBuf>,
+    /// The page's compressed variants, one cached content per coding.
+    variants: compression::Variants,
 }
 
 impl Page {
@@ -277,6 +281,7 @@ impl Page {
             page: stamped_page(),
             icon: assets::ICON,
             page_dir: None,
+            variants: compression::Variants::default(),
         }
     }
 
@@ -331,7 +336,7 @@ pub fn router(page: Arc<Page>) -> Router {
 /// puts a one-time code there and the React page does not redeem it; dropping the query would
 /// turn a working link into a page with no explanation. Every other query stays on the React
 /// page: a cache-bust or a shared link must not become a redirect.
-async fn root(State(page): State<Arc<Page>>, uri: Uri) -> Response {
+async fn root(State(page): State<Arc<Page>>, uri: Uri, headers: HeaderMap) -> Response {
     let login_code = uri.query().is_some_and(|query| {
         query
             .split('&')
@@ -341,7 +346,12 @@ async fn root(State(page): State<Arc<Page>>, uri: Uri) -> Response {
         Redirect::to(&format!("/next?{}", uri.query().unwrap_or_default())).into_response()
     } else {
         match page.page_html() {
-            Ok(html) => Html(html).into_response(),
+            Ok(html) => compression::respond(
+                &page.variants,
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+                &headers,
+            ),
             Err(error) => {
                 eprintln!("console page unreadable: {error}");
                 (
@@ -356,9 +366,14 @@ async fn root(State(page): State<Arc<Page>>, uri: Uri) -> Response {
 
 /// `GET /app`: the React console page, one embedded file. It carries no data of its own; the page
 /// authenticates with the console's own session and calls the JSON routes that already exist.
-async fn react_page(State(page): State<Arc<Page>>) -> Response {
+async fn react_page(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
     match page.page_html() {
-        Ok(html) => Html(html).into_response(),
+        Ok(html) => compression::respond(
+            &page.variants,
+            "text/html; charset=utf-8",
+            html.as_bytes(),
+            &headers,
+        ),
         Err(error) => {
             eprintln!("console page unreadable: {error}");
             (
@@ -371,9 +386,9 @@ async fn react_page(State(page): State<Arc<Page>>) -> Response {
 }
 
 /// `GET /favicon.ico`: the brand mark, as PNG, at the path a browser asks for on its own.
-async fn favicon(State(page): State<Arc<Page>>) -> Response {
+async fn favicon(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
     match page.icon() {
-        Ok(bytes) => ([(header::CONTENT_TYPE, "image/png")], bytes).into_response(),
+        Ok(bytes) => compression::respond(&page.variants, "image/png", &bytes, &headers),
         Err(error) => {
             eprintln!("console icon unreadable: {error}");
             (
@@ -386,16 +401,18 @@ async fn favicon(State(page): State<Arc<Page>>) -> Response {
 }
 
 /// `GET /assets/icon.png`: the brand mark the built page points at.
-async fn icon(State(page): State<Arc<Page>>) -> Response {
+async fn icon(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
     match page.icon() {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=86400"),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => {
+            let mut response = compression::respond(&page.variants, "image/png", &bytes, &headers);
+            // The page's own asset URL is immutable for a day; the console's global no-store
+            // layer still wins over this where it is mounted.
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            response
+        }
         Err(error) => {
             eprintln!("console icon unreadable: {error}");
             (
@@ -583,8 +600,11 @@ fn next_event_id() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
     use axum::http::{StatusCode, Uri};
     use futures_util::StreamExt;
+    use tower::ServiceExt;
 
     /// A page source the handlers can read without a console: the routes under test read only the
     /// values below and the static assets, and nothing here writes a line.
@@ -640,6 +660,249 @@ mod tests {
         Arc::new(Page::new(Arc::new(source), "", ""))
     }
 
+    /// One request through the page router, exactly as the console mounts it (without the
+    /// console's own operator gate, which the page role does not own).
+    async fn page_request(page: Arc<Page>, path: &str, headers: &[(&str, &str)]) -> Response {
+        let mut request = Request::builder().uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        router(page)
+            .oneshot(request.body(Body::empty()).expect("a request"))
+            .await
+            .expect("the page router answers")
+    }
+
+    /// The body of a response, read to the end.
+    async fn body_bytes(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the body is readable")
+            .to_vec()
+    }
+
+    fn gunzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes)
+            .read_to_end(&mut out)
+            .expect("valid gzip");
+        out
+    }
+
+    fn unbrotli(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        brotli::Decompressor::new(bytes, 4096)
+            .read_to_end(&mut out)
+            .expect("valid brotli");
+        out
+    }
+
+    fn vary_is_accept_encoding(response: &Response) {
+        assert_eq!(
+            response
+                .headers()
+                .get(header::VARY)
+                .expect("a Vary header")
+                .to_str()
+                .unwrap()
+                .to_ascii_lowercase(),
+            "accept-encoding",
+            "a negotiated answer must vary on the one header it read"
+        );
+    }
+
+    /// **THE MEGABYTE IS THE DEFECT.** The page is one embedded 1.28 MB file and the console
+    /// answers it uncompressed; a browser that offers gzip gets the bytes it can read.
+    #[tokio::test]
+    async fn the_page_is_gzipped_when_the_client_offers_gzip() {
+        let page = test_page(TestSource::empty());
+        let html = page.page_html().expect("the embedded page");
+
+        let response = page_request(page, "/", &[("accept-encoding", "gzip")]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        vary_is_accept_encoding(&response);
+        let body = body_bytes(response).await;
+        assert_eq!(
+            gunzip(&body),
+            html.as_bytes(),
+            "the gzipped page decompresses byte-identically"
+        );
+        assert!(
+            body.len() < html.len(),
+            "gzip must be smaller: {} < {}",
+            body.len(),
+            html.len()
+        );
+    }
+
+    /// Brotli is offered as well, and a client that offers both gets the better one.
+    #[tokio::test]
+    async fn the_page_is_brotli_when_the_client_offers_both() {
+        let page = test_page(TestSource::empty());
+        let html = page.page_html().expect("the embedded page");
+
+        let response =
+            page_request(page, "/app", &[("accept-encoding", "gzip, deflate, br")]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "br"
+        );
+        vary_is_accept_encoding(&response);
+        let body = body_bytes(response).await;
+        assert_eq!(unbrotli(&body), html.as_bytes());
+        assert!(body.len() < html.len());
+    }
+
+    /// The quality values decide, not the order the codings are listed in.
+    #[tokio::test]
+    async fn a_quality_value_picks_the_coding_and_zero_refuses_it() {
+        let page = test_page(TestSource::empty());
+        let html = page.page_html().expect("the embedded page");
+
+        let response = page_request(
+            page.clone(),
+            "/",
+            &[("accept-encoding", "gzip;q=0.5, br;q=0.9")],
+        )
+        .await;
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "br"
+        );
+
+        let response = page_request(page, "/", &[("accept-encoding", "gzip;q=0, br;q=0")]).await;
+        assert!(
+            response.headers().get(header::CONTENT_ENCODING).is_none(),
+            "a refused coding is not served"
+        );
+        assert_eq!(body_bytes(response).await, html.as_bytes());
+    }
+
+    /// A client that offers nothing gets exactly today's bytes, and still learns the answer varies.
+    #[tokio::test]
+    async fn the_page_is_unchanged_when_no_encoding_is_offered() {
+        let page = test_page(TestSource::empty());
+        let html = page.page_html().expect("the embedded page");
+
+        let response = page_request(page, "/", &[]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+        vary_is_accept_encoding(&response);
+        assert_eq!(body_bytes(response).await, html.as_bytes());
+    }
+
+    /// **THE VALIDATOR IS THE CONTENT, NOT THE ENCODING.** One strong ETag over the uncompressed
+    /// page revalidates to a 304 with no body, whichever coding the request asks for.
+    #[tokio::test]
+    async fn the_etag_is_a_strong_hash_of_the_page_and_revalidates_to_304() {
+        let page = test_page(TestSource::empty());
+        let first = page_request(page.clone(), "/", &[("accept-encoding", "gzip")]).await;
+        let etag = first
+            .headers()
+            .get(header::ETAG)
+            .expect("a validator")
+            .clone();
+        assert!(
+            etag.to_str().unwrap().starts_with('"'),
+            "a strong validator is quoted: {etag:?}"
+        );
+        assert!(
+            !etag.to_str().unwrap().starts_with("W/"),
+            "the validator is strong: {etag:?}"
+        );
+
+        let again = page_request(
+            page.clone(),
+            "/",
+            &[
+                ("accept-encoding", "gzip"),
+                ("if-none-match", etag.to_str().unwrap()),
+            ],
+        )
+        .await;
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(again.headers().get(header::ETAG), Some(&etag));
+        vary_is_accept_encoding(&again);
+        assert!(body_bytes(again).await.is_empty(), "a 304 carries no body");
+
+        // The same validator, offered a different coding, is still the same representation.
+        let identity = page_request(page, "/", &[("if-none-match", etag.to_str().unwrap())]).await;
+        assert_eq!(identity.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    /// **A DEPLOY MUST NOT BE VALIDATED AS THE OLD PAGE.** The content changes, so the ETag
+    /// changes, so an old If-None-Match gets the new page and never a 304.
+    #[tokio::test]
+    async fn a_redeployed_page_never_revalidates_to_304() {
+        let dir = std::env::temp_dir().join(format!("console-page-etag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // Long enough that gzip is smaller than the page, so the compressed path is the one under test.
+        std::fs::write(dir.join("index.html"), "PAGE-ONE ".repeat(512)).expect("write page");
+        let page = Arc::new(
+            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone())),
+        );
+        let first = page_request(page.clone(), "/", &[("accept-encoding", "gzip")]).await;
+        let etag = first
+            .headers()
+            .get(header::ETAG)
+            .expect("a validator")
+            .clone();
+
+        std::fs::write(dir.join("index.html"), "PAGE-TWO ".repeat(512)).expect("rewrite page");
+        let second = page_request(
+            page,
+            "/",
+            &[
+                ("accept-encoding", "gzip"),
+                ("if-none-match", etag.to_str().unwrap()),
+            ],
+        )
+        .await;
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_ne!(second.headers().get(header::ETAG), Some(&etag));
+        assert_eq!(
+            second.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip",
+            "the new page is served through the same compressed path"
+        );
+        assert_eq!(
+            gunzip(&body_bytes(second).await),
+            "PAGE-TWO ".repeat(512).as_bytes(),
+            "the body is the new page, not the cached old one"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The icon gets the same validator. A 3 kB PNG that does not compress smaller is served as
+    /// it is: an encoding that grows the bytes is never a saving.
+    #[tokio::test]
+    async fn the_icon_is_validated_and_never_encoded_larger() {
+        let page = test_page(TestSource::empty());
+        let response = page_request(page, "/assets/icon.png", &[("accept-encoding", "gzip")]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/png"
+        );
+        assert!(response.headers().get(header::ETAG).is_some());
+        vary_is_accept_encoding(&response);
+        let encoded = response.headers().get(header::CONTENT_ENCODING).is_some();
+        let body = body_bytes(response).await;
+        if encoded {
+            assert_eq!(gunzip(&body), assets::ICON);
+            assert!(body.len() < assets::ICON.len(), "never larger encoded");
+        } else {
+            assert_eq!(body, assets::ICON);
+        }
+    }
+
     type FrameStream = std::pin::Pin<Box<axum::body::BodyDataStream>>;
 
     async fn read_frame(stream: &mut FrameStream) -> String {
@@ -651,14 +914,24 @@ mod tests {
     async fn root_sends_only_login_codes_to_the_login_link() {
         let page = test_page(TestSource::empty());
 
-        let answer = root(State(page.clone()), Uri::from_static("/")).await;
+        let answer = root(State(page.clone()), Uri::from_static("/"), HeaderMap::new()).await;
         assert_eq!(answer.status(), StatusCode::OK);
 
         // A cache-bust or any other query is still the React page.
-        let cache_bust = root(State(page.clone()), Uri::from_static("/?v=236")).await;
+        let cache_bust = root(
+            State(page.clone()),
+            Uri::from_static("/?v=236"),
+            HeaderMap::new(),
+        )
+        .await;
         assert_eq!(cache_bust.status(), StatusCode::OK);
 
-        let code = root(State(page), Uri::from_static("/?code=abc&next=%2F")).await;
+        let code = root(
+            State(page),
+            Uri::from_static("/?code=abc&next=%2F"),
+            HeaderMap::new(),
+        )
+        .await;
         assert_eq!(code.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             code.headers().get("location").unwrap(),
@@ -919,7 +1192,8 @@ mod tests {
     /// The needles are assembled from fragments so this test does not itself mention them.
     #[test]
     fn the_page_holds_nothing_secret() {
-        let source = include_str!("lib.rs");
+        // Every file the page role is built from: a module is not exempt from the boundary.
+        let source = [include_str!("lib.rs"), include_str!("compression.rs")].concat();
         let forbidden = [
             ["grant", "_key"].concat(),
             ["operator", "_", "token"].concat(),
