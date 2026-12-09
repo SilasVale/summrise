@@ -11,10 +11,18 @@
 
 use std::ffi::OsStr;
 
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::Value;
-use summrise_protocol::{
-    Resolution, ResolveHolder, ResolveReply, ResolveRequest, ResolveWireError,
+use summrise_protocol::route::{
+    RouteCandidate, RouteError, RouteGrantEnvelope, RouteGrantV1, MAX_ROUTE_CANDIDATES,
+    MAX_ROUTE_TTL_MS, ROUTE_VERSION,
 };
+use summrise_protocol::{
+    Resolution, ResolveHolder, ResolveReply, ResolveRequest, ResolveWireError, ServiceRef,
+    UriScheme,
+};
+
+use crate::hex;
 
 /// One in-scope machine the caller may reach, as the registry sees it.
 #[derive(Clone, Debug)]
@@ -271,6 +279,110 @@ pub fn route(input: RouteInput<'_>) -> RouteDecision {
         // The seam never writes this resolution; a reader still handles it.
         Resolution::PolicyDenied => RouteDecision::PolicyDenied(reply),
     }
+}
+
+/// The facts one [`issue_route`] reads: the router's decision plus what the door verified.
+///
+/// None of it comes from the request body except `service`, which is the parsed wire value: the
+/// caller, workspace, epoch, id and candidates are the door's verified facts.
+pub struct GrantInput<'a> {
+    /// The decision [`route`] made for this call. Only a `Resolved` one names a device.
+    pub decision: &'a RouteDecision,
+    /// The service the caller asked to reach, from the parsed request.
+    pub service: ServiceRef,
+    /// The caller's workspace, 32 lowercase hex.
+    pub workspace: &'a str,
+    /// The caller device's mesh peer id, 64 lowercase hex (the id the mesh authenticates).
+    pub caller: &'a str,
+    /// The workspace's grant epoch at issue.
+    pub grant_epoch: u64,
+    /// The one-shot route id, 16 lowercase hex. The caller refuses a second use.
+    pub id: &'a str,
+    /// The ordered candidates the target's registration named, signed as one list.
+    pub candidates: &'a [RouteCandidate],
+    /// The issue instant, Unix milliseconds.
+    pub now_ms: u64,
+    /// How long the route may live; at most [`MAX_ROUTE_TTL_MS`].
+    pub ttl_ms: u64,
+}
+
+/// Why no route grant was issued. Closed set, and no variant carries a device id or a label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantRefusal {
+    /// The router did not resolve exactly one admitted device (legacy, ambiguous, unknown,
+    /// out of scope, policy-denied or refused).
+    NotResolved,
+    /// The service is not this door's: only `mcp://` travels a mesh route.
+    WrongDoor,
+    /// More candidates than one grant may name.
+    TooManyCandidates,
+    /// The ttl is zero or longer than a route may live.
+    BadTtl,
+    /// The assembled grant is not a valid v1 value: an id, epoch, expiry or address rule failed.
+    Wire(RouteError),
+}
+
+impl std::fmt::Display for GrantRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotResolved => f.write_str("the route did not resolve one device"),
+            Self::WrongDoor => f.write_str("the route names another door"),
+            Self::TooManyCandidates => f.write_str("the route names too many candidates"),
+            Self::BadTtl => f.write_str("the route's lifetime is not a route's"),
+            Self::Wire(error) => write!(f, "the route grant is not valid: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for GrantRefusal {}
+
+/// Turn one resolved decision into a signed `RouteGrant v1`.
+///
+/// This is a routing fact, never an authorization decision: it says *where* the caller may dial
+/// the device the router picked, and the target still admits the call under its one pass. The
+/// console grant key signs the canonical message; the caller and the callee both verify it against
+/// the key they already pin. A decision that is not [`RouteDecision::Resolved`] issues nothing.
+pub fn issue_route(
+    input: GrantInput<'_>,
+    key: &SigningKey,
+) -> Result<RouteGrantEnvelope, GrantRefusal> {
+    // The door is a property of the request, not of the decision: a panel call is wrong-door even
+    // when the router already refused it for another reason.
+    if input.service.scheme != UriScheme::Mcp {
+        return Err(GrantRefusal::WrongDoor);
+    }
+    let reply = match input.decision {
+        RouteDecision::Resolved(reply) => reply,
+        _ => return Err(GrantRefusal::NotResolved),
+    };
+    let target = reply.device.clone().ok_or(GrantRefusal::NotResolved)?;
+    if input.candidates.len() > MAX_ROUTE_CANDIDATES {
+        return Err(GrantRefusal::TooManyCandidates);
+    }
+    if input.ttl_ms == 0 || input.ttl_ms > MAX_ROUTE_TTL_MS {
+        return Err(GrantRefusal::BadTtl);
+    }
+    let assembled = RouteGrantV1 {
+        v: ROUTE_VERSION,
+        id: input.id.to_owned(),
+        workspace: input.workspace.to_owned(),
+        caller: input.caller.to_owned(),
+        target,
+        service: input.service,
+        grant_epoch: input.grant_epoch,
+        issued_at_ms: input.now_ms,
+        expires_at_ms: input.now_ms.saturating_add(input.ttl_ms),
+        candidates: input.candidates.to_vec(),
+    };
+    // Re-apply the wire rules to the assembled value: one validator, not a second copy here.
+    let value =
+        serde_json::to_value(&assembled).map_err(|_| GrantRefusal::Wire(RouteError::Malformed))?;
+    let route_grant = RouteGrantV1::from_value(&value).map_err(GrantRefusal::Wire)?;
+    let signature = key.sign(route_grant.canonical_message().as_bytes());
+    Ok(RouteGrantEnvelope {
+        route_grant,
+        signature: hex::encode(&signature.to_bytes()),
+    })
 }
 
 #[cfg(test)]
@@ -805,5 +917,212 @@ mod route_tests {
         assert!(!router_enabled(Some(OsStr::new("0"))));
         assert!(!router_enabled(Some(OsStr::new("true"))));
         assert!(router_enabled(Some(OsStr::new("1"))));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // P5-2: the RouteGrant issuer.
+    // ---------------------------------------------------------------------------------------
+
+    use ed25519_dalek::Signature;
+    use summrise_protocol::route::{
+        CandidateKind, RouteCandidate, RouteGrantEnvelope, MAX_ROUTE_TTL_MS,
+    };
+
+    use super::{issue_route, GrantInput, GrantRefusal};
+    use crate::hex;
+
+    const WORKSPACE: &str = "0123456789abcdef0123456789abcdef";
+    const ROUTE_ID: &str = "0123456789abcdef";
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn caller() -> String {
+        id(0xb2)
+    }
+
+    fn signing() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[0x51; 32])
+    }
+
+    fn candidate(addr: &str) -> RouteCandidate {
+        RouteCandidate::new(CandidateKind::Udp, addr).expect("a candidate")
+    }
+
+    /// The decision for one device holding `terminal`.
+    fn resolved(target: &str) -> (RouteDecision, ResolveRequest) {
+        let devices = [device(target, Some("alpha"))];
+        let allowed = [target.to_owned()];
+        let request = v1("terminal");
+        let decision = route_v1(
+            &request,
+            &scope(&allowed, &devices),
+            std::slice::from_ref(&target.to_owned()),
+            &|_| true,
+        );
+        (decision, request)
+    }
+
+    fn service(request: &ResolveRequest) -> summrise_protocol::ServiceRef {
+        match request {
+            ResolveRequest::V1(request) => request.service.clone(),
+            ResolveRequest::Legacy(_) => unreachable!("the fixture asks v1"),
+        }
+    }
+
+    fn issue(
+        decision: &RouteDecision,
+        service: summrise_protocol::ServiceRef,
+        candidates: &[RouteCandidate],
+        ttl_ms: u64,
+    ) -> Result<RouteGrantEnvelope, GrantRefusal> {
+        issue_route(
+            GrantInput {
+                decision,
+                service,
+                workspace: WORKSPACE,
+                caller: &caller(),
+                grant_epoch: 7,
+                id: ROUTE_ID,
+                candidates,
+                now_ms: NOW,
+                ttl_ms,
+            },
+            &signing(),
+        )
+    }
+
+    #[test]
+    fn a_resolved_route_issues_a_signed_grant_naming_the_caller_and_target() {
+        let target = id(0xa1);
+        let (decision, request) = resolved(&target);
+        let candidates = [candidate("10.0.0.2:51820"), candidate("10.0.0.3:51820")];
+
+        let grant = issue(&decision, service(&request), &candidates, 60_000)
+            .expect("a resolved route issues a grant");
+
+        assert_eq!(grant.route_grant.caller, caller());
+        assert_eq!(grant.route_grant.target, target);
+        assert_eq!(grant.route_grant.workspace, WORKSPACE);
+        assert_eq!(grant.route_grant.id, ROUTE_ID);
+        assert_eq!(grant.route_grant.grant_epoch, 7);
+        assert_eq!(grant.route_grant.issued_at_ms, NOW);
+        assert_eq!(grant.route_grant.expires_at_ms, NOW + 60_000);
+        assert_eq!(grant.route_grant.candidates, candidates.to_vec());
+        assert_eq!(grant.route_grant.service.name.as_str(), "terminal");
+
+        let signature = hex::decode_64(&grant.signature).expect("a 128-hex signature");
+        signing()
+            .verifying_key()
+            .verify_strict(
+                grant.canonical_message().as_bytes(),
+                &Signature::from_bytes(&signature),
+            )
+            .expect("the console grant key signed the canonical message");
+    }
+
+    #[test]
+    fn an_unresolved_route_issues_no_grant() {
+        let target = id(0xa1);
+        let other = id(0xc3);
+        let devices = [device(&target, Some("alpha")), device(&other, Some("beta"))];
+        let allowed = [target.clone(), other.clone()];
+        let request = v1("terminal");
+        let holders = [target.clone(), other.clone()];
+        let decisions = [
+            // more than one holder: bounded, counted, never a guess
+            route_v1(&request, &scope(&allowed, &devices), &holders, &|_| true),
+            // nothing this token reaches
+            route_v1(&request, &scope(&allowed, &devices), &[], &|_| true),
+            // the profile refuses the one device
+            route_v1(
+                &request,
+                &scope(std::slice::from_ref(&target), &devices),
+                std::slice::from_ref(&target),
+                &|_| false,
+            ),
+        ];
+        for decision in decisions {
+            assert_eq!(
+                issue(&decision, service(&request), &[], 60_000),
+                Err(GrantRefusal::NotResolved),
+                "{decision:?} names no single device, so no route is issued"
+            );
+        }
+        // A bare name keeps the inline path: no v1 route is minted for it either.
+        let legacy = route_v1(
+            &ResolveRequest::Legacy(json!(target)),
+            &scope(&allowed, &devices),
+            &holders,
+            &|_| true,
+        );
+        assert_eq!(
+            issue(&legacy, service(&request), &[], 60_000),
+            Err(GrantRefusal::NotResolved)
+        );
+    }
+
+    #[test]
+    fn a_grant_over_sixty_seconds_or_too_many_candidates_is_refused() {
+        let target = id(0xa1);
+        let (decision, request) = resolved(&target);
+        let service = service(&request);
+
+        assert_eq!(
+            issue(&decision, service.clone(), &[], MAX_ROUTE_TTL_MS + 1),
+            Err(GrantRefusal::BadTtl),
+            "a route is not a seven-day grant"
+        );
+        assert_eq!(
+            issue(&decision, service.clone(), &[], 0),
+            Err(GrantRefusal::BadTtl)
+        );
+        let nine = (0..9)
+            .map(|port| candidate(&format!("10.0.0.2:{}", 51820 + port)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            issue(&decision, service.clone(), &nine, 60_000),
+            Err(GrantRefusal::TooManyCandidates)
+        );
+
+        // The panel door never travels a mesh route.
+        let panel_request = panel("frames");
+        let panel_decision = route_v1(
+            &panel_request,
+            &scope(std::slice::from_ref(&target), &[device(&target, None)]),
+            std::slice::from_ref(&target),
+            &|_| true,
+        );
+        assert_eq!(
+            issue(
+                &panel_decision,
+                summrise_protocol::ServiceRef::new(
+                    UriScheme::Panel,
+                    ServiceName::parse("frames").expect("a service name"),
+                ),
+                &[],
+                60_000,
+            ),
+            Err(GrantRefusal::WrongDoor)
+        );
+    }
+
+    #[test]
+    fn the_issued_grant_round_trips_as_v1() {
+        let target = id(0xa1);
+        let (decision, request) = resolved(&target);
+        let grant = issue(
+            &decision,
+            service(&request),
+            &[candidate("10.0.0.2:51820")],
+            30_000,
+        )
+        .expect("a grant");
+
+        assert!(grant.understood());
+        let value = serde_json::to_value(&grant).expect("the grant is JSON");
+        assert_eq!(
+            RouteGrantEnvelope::from_value(&value).expect("the wire reader accepts it"),
+            grant,
+            "the issuer writes exactly the shape the P5-1 reader validates"
+        );
     }
 }
