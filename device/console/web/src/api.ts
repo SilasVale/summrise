@@ -1,6 +1,21 @@
 // The console's HTTP surface, typed. Every call carries the session token once there is one; the
 // Cloudflare Access path needs no token, and /session says which of the two answered.
 
+import {
+  acceptAssertion,
+  assertionStale,
+  credentialFor,
+  ensureHolder,
+  forgetPrincipal,
+  holderState,
+  principalState,
+  PRINCIPAL_CREDENTIAL_HEADER,
+  rotateHolder,
+  type AssertionEnvelope,
+  type HolderRefusal,
+  type PrincipalState
+} from "./principal";
+
 export type Session = {
   authenticated: boolean;
   email?: string;
@@ -620,7 +635,28 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   // the operator the 64-character token again.
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
+  // The principal credential is the page's second, optional authority: no holder started is
+  // today's cookie path, a stale assertion is re-minted first, and a ready one is proven for
+  // exactly this method, path and body.
+  //
+  // The mint itself carries no credential: it is asked with the session that is being upgraded,
+  // and presenting a near-expiry assertion to it would prove the old holder instead of asking
+  // for a new one.
+  if (path !== MINT_PATH) {
+    await refreshIfStale();
+    const credential = await credentialFor({
+      method: init.method ?? "GET",
+      path,
+      body: requestBody(init.body)
+    });
+    if (credential.kind === "credential") {
+      headers[PRINCIPAL_CREDENTIAL_HEADER] = JSON.stringify(credential.credential);
+    }
+  }
   const response = await fetch(path, { ...init, headers });
+  // A 401 ends the page's principal with the session: the key and assertion are wiped, not kept
+  // for a retry the server already refused.
+  if (response.status === 401) forgetPrincipal();
   const text = await response.text();
   let body: T | { error?: string } | null;
   try {
@@ -636,6 +672,71 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
+/// The route the console mints a principal assertion on (mounted only under its flag).
+const MINT_PATH = "/principal/assertion";
+
+/// The body of a request as the canonical-JSON hash sees it: the parsed JSON the server reads,
+/// `undefined` for no body, and the raw string when it is not JSON (the server refuses it anyway).
+function requestBody(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") return undefined;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
+}
+
+/// One mint in flight: a page that needs a fresh assertion from several requests at once asks once.
+let minting: Promise<PrincipalState | HolderRefusal> | null = null;
+
+/// Ask the console for an assertion for this page's holder key.
+///
+/// Explicit (`api.principal.prepare`) on page load and after a silent session re-mint, and implicit
+/// when a held assertion is close to expiry. A mint refusal is a typed state, never a bearer
+/// fallback; the console's own refusal sentence is kept in `reason`.
+async function prepareAssertion(
+  options: { audience?: string; ttlMs?: number } = {}
+): Promise<PrincipalState | HolderRefusal> {
+  const key = await ensureHolder();
+  if (key.kind !== "ready") return key;
+  if (minting) return minting;
+  if (principalState().assertion.present && !assertionStale()) return principalState();
+  const started = (async (): Promise<PrincipalState | HolderRefusal> => {
+    try {
+      const body: Record<string, unknown> = {
+        holder: key.publicHex,
+        audience: options.audience ?? "workspace"
+      };
+      if (options.ttlMs !== undefined) body.ttl_ms = options.ttlMs;
+      const envelope = await call<AssertionEnvelope>(MINT_PATH, {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+      return (await acceptAssertion(envelope)) ?? principalState();
+    } catch (error) {
+      return {
+        kind: "refused",
+        code: "mint_refused",
+        reason: error instanceof Error ? error.message : "the console did not mint an assertion"
+      };
+    }
+  })();
+  minting = started;
+  try {
+    return await started;
+  } finally {
+    minting = null;
+  }
+}
+
+/// Re-mint silently when the held assertion is close to expiry; do nothing when no principal runs.
+async function refreshIfStale(): Promise<void> {
+  if (holderState().kind !== "ready") return;
+  if (!principalState().assertion.present) return;
+  if (!assertionStale()) return;
+  await prepareAssertion().catch(() => undefined);
+}
+
 export const api = {
   session: () => call<Session>("/session"),
   signIn: (credential: { token: string } | { code: string }) =>
@@ -647,7 +748,25 @@ export const api = {
   // logout: clearing only the console cookie is undone by the next request the edge authenticates,
   // so the page follows `access_logout` when it is there. Best effort as the page signs out; a
   // failure is not a reason to keep the in-memory session alive in the tab.
-  logout: () => call<{ access_logout: string | null }>("/logout", { method: "POST" }),
+  logout: async () => {
+    try {
+      return await call<{ access_logout: string | null }>("/logout", { method: "POST" });
+    } finally {
+      forgetPrincipal();
+    }
+  },
+  // The holder-key lifecycle (C1-6): start it on page load, read its state, rotate it, or drop it.
+  // It never persists anything and never falls back to a bearer.
+  principal: {
+    prepare: prepareAssertion,
+    state: principalState,
+    rotate: async (options: { audience?: string; ttlMs?: number } = {}) => {
+      const rotated = await rotateHolder();
+      if (rotated.kind !== "ready") return rotated;
+      return prepareAssertion(options);
+    },
+    forget: forgetPrincipal
+  },
   // `/fleet`, not `/devices`: the device namespace is behind Cloudflare Access's bypass (a
   // device has no email login), and a bypassed request carries no identity for the page to use.
   devices: () => call<Device[]>("/fleet"),

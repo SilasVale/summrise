@@ -20,6 +20,7 @@ use axum::http::{header, Request, StatusCode};
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use summrise_console::{AccessConfig, Config, Console, OpsPolicy, ACCESS_HEADER};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -2606,6 +2607,56 @@ async fn the_page_door_dual_reads_assertion_then_cookie() {
     let (status, body) = send(fixture.app(), both).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "one authority: {body}");
     assert_eq!(body["error"], json!("multiple_authorities"));
+}
+
+/// C1-6: the holder key a client generates is the key the mint binds, and the proof that client
+/// signs verifies against the assertion's public half - the private key never reaches the console.
+#[tokio::test]
+async fn a_client_holder_key_round_trips_through_the_mint_route() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-holder-round-trip");
+    let session = fixture.authenticate().await;
+    let holder = holder_key();
+    let holder_hex = public_hex(&holder);
+
+    let (status, body) = mint(
+        &fixture,
+        &session,
+        mint_request(&holder_hex, "workspace", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "mint: {body}");
+    let envelope = verified_assertion(&body);
+    assert_eq!(
+        envelope.assertion.holder, holder_hex,
+        "the mint names the client's key"
+    );
+
+    // The client half: one proof for one page request, signed in memory by the holder key over
+    // the hash a peer computes from the envelope it was handed (canonical message, newline,
+    // signature hex).
+    let mut hasher = Sha256::new();
+    hasher.update(envelope.assertion.canonical_message().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(envelope.signature.as_bytes());
+    let assertion_hash = hex(&hasher.finalize());
+    let proof = summrise_protocol::HolderProof {
+        v: summrise_protocol::PROOF_VERSION,
+        assertion_hash,
+        nonce: "bb".repeat(16),
+        issued_at_ms: fixture.now_ms(),
+        target: format!("page:{}", "cc".repeat(16)),
+        request_hash: "dd".repeat(32),
+    };
+    let signature = holder.sign(proof.canonical_message().as_bytes());
+    let holder_bytes: [u8; 32] = unhex(&envelope.assertion.holder)
+        .try_into()
+        .expect("an Ed25519 public key is 32 bytes");
+    let verifier = ed25519_dalek::VerifyingKey::from_bytes(&holder_bytes)
+        .expect("the minted holder is a curve point");
+    verifier
+        .verify_strict(proof.canonical_message().as_bytes(), &signature)
+        .expect("the assertion's holder verifies the client's proof");
 }
 
 #[tokio::test]
