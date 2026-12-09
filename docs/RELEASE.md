@@ -18,6 +18,53 @@ page role). The workspace's unit-test and clippy jobs name every crate, and the 
 `makensis` runs. `verify-release.sh` is the tool that keeps those
 facts straight (see "Proving it landed").
 
+## Release 2.0.49 (2026-12-08) — PUBLISHED (canary / pre-release)
+
+The canary (pre-release) that carries the round-48 architecture wave (the console/device namespace, P2 node
+view, P3 control plane and P4 resolve router), the security fixes merged since 2.0.47, and the dependency-audit
+reductions: `cargo audit` on the device lockfile went **27 → 5 vulnerabilities** (27 → 14 with russh 0.65,
+14 → 6 with zip 9.9.0, 6 → 5 with rusqlite 0.41), with no new advisory introduced at any step. It is the
+**re-cut of 2.0.48**, which was blocked at GO because `main` advanced past its pushed tag, making the
+finalizer's authority tuple stale; the S3 pointer phase never ran (no lock, pointer untouched). The v2.0.48 tag
+and draft `473406270` are kept as superseded artifacts and were **never published**; the public pointer moved
+from 2.0.47 straight to 2.0.49. Frozen source `3db1b358644a4fb5739f99f256ce88527c3bad31`, annotated `v2.0.49`
+tag object `c429149eb6f2bff07f3ec64fafcfaacabc772462` (**not signed**), CI `48141414454`, installer
+`48145169773`, draft/finalize `474259758` / `E/evidence-2.0.49/release-final-umw9t4xm/` and public pointer
+`9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27` / `605` are all produced by the release
+lane and were live-read after publish. Every one of the **16** asset pins below is 2.0.49's own live-read pin;
+no 2.0.47 pin is reused. The bilingual release notes are in the
+[2.0.49 canary release notes](release-notes-2026-12-08-2.0.49-canary.md); scope and verification are in
+`E/round18/release-2.0.49-record.md` (`E/` = `.superpowers/sdd/round36-release/`, local draft evidence, not
+part of the published docs tree).
+
+| item | value |
+|---|---|
+| source / tag | `3db1b358644a4fb5739f99f256ce88527c3bad31`; annotated `v2.0.49` tag object `c429149eb6f2bff07f3ec64fafcfaacabc772462` (peeled = source; **not signed**) |
+| CI / installer | `48141414454` (final main `ci.yml`, attempt-1 5/5 incl. Windows lifecycle) / `48145169773` (installer.yml push, attempt 1 success 19:57:44Z) |
+| draft / release | `474259758`, 16/16 assets; draft receipt `E/evidence-2.0.49/release-final-jefq2q1b/` (`DRAFT_VERIFIED`, `published:false`); finalize receipt `E/evidence-2.0.49/release-final-umw9t4xm/` (`PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true`); published as pre-release 20:28:49Z |
+| public pointer | `9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27`, `605`, channel `canary`; `pointer_previous` = 2.0.47 raw 605 B sha `f8bf19708260c606b83d4af7a4b95398b78c3aa0cd2e0c219ab62ceb1f56293c`, never hand-edited |
+| deployment / verdict | `console 9VH single swap 2.0.48→2.0.49 at 20:48:20Z (exe 07aadbca…c266f, page a5b4ac3b…47109, one planned restart, rollback not used); devices auto-applied 2.0.49 (84T 20:37:36Z pid 5748, 9VH 20:48:33Z pid 63128), current/previous 2.0.49/2.0.47 on both, rolledBack=[]`; `wire matrix §(a)–(f) NOT RUN`; `41 PASS / 0 FAIL` / `PASS` (S6 public verifier); `SOAK-GREEN 5 rounds / 71.08 min` (S8); CPH4KB2 `offline/unupgraded, fleet version 2.0.0, not part of this release` |
+| known limits | `G0.5 local O1 gates, G7b wrapper self-test and G10 wire matrix not run; G11 notes page not verified; 5 cargo-audit advisories remain (rmcp ×2, url, cookie, curve25519-dalek); broker control plane still plaintext (mesh TLS is design only); O1 default off with the real-frame witness UNVERIFIED; P3/C1 features behind default-off gates; no natural 41 m gap witness; Windows runtime not exercised on the Linux host (A1 PowerShell mechanics UNVERIFIED); CPH4KB2 offline 2.0.0; /audit/source within 34–291 B of its 8 MiB cap during soak` |
+
+| asset (16) | bytes | sha256 |
+|---|---:|---|
+| `READY` | `65` | `ede6e93916ae15172b0d336c328fa5fe6ba865c73e07ca98ad1113d273482b13` |
+| `SHA256SUMS` | `1405` | `7a5a6ebbfb76510c97f6b601a6f4bb02147fbb2f222f128a213432700a9821bd` |
+| `SummriseSetup-2.0.49-canary.exe` | `217570790` | `dcf07e4dd629ea28223b5da8194293d7f28c64ba339d4ea55448477ae26bd75a` |
+| `SummriseSetup-2.0.49-canary.sidecar.json` | `276` | `1df92baddb021e4d5dc70f628e6de7e159ec9ee82b44a3531113f05ef8641c2b` |
+| `inventory.json` | `3134` | `c8157bbf993643b3c2810bac6ad9d47514679e53eb5e60182695121d4a162457` |
+| `inventory.sidecar.json` | `276` | `1d1642574419e9339c16614c896d1750bb7b0dd58cc5cf30ebd0601b3a838180` |
+| `release-2.0.49-canary.json` | `605` | `9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27` |
+| `release-2.0.49-canary.sidecar.json` | `276` | `d14ded3d5b0668fe450192c0c62df92c39e191b12a9999bf0f35daed45c7102b` |
+| `summrise-console-2.0.49-canary.exe` | `12454400` | `96c9b3420e121e9eb4d2ed13eb916e699094ffd41a6b39eada7c26a715ba99db` |
+| `summrise-console-2.0.49-canary.sidecar.json` | `276` | `ea227f5c02d648d73b2a48d140ca9043d3adfe55ea0c45b7329f404d0b5cf6a2` |
+| `summrise-device-2.0.49-canary.exe` | `27244032` | `ebd17ae32c73deeeccf8866db88b8eb1ac86a75d2898c206bccd45ef8fbf48bc` |
+| `summrise-device-2.0.49-canary.sidecar.json` | `276` | `2e8031d1042fee93f21b3f25018f1e78441f0ac5c449727dca95c6692823c4a0` |
+| `summrise-launch-2.0.49-canary.exe` | `1140736` | `65ab0f6fa294d8287fb771d7a41d00325798c211559b9bbf6344279dad8aac95` |
+| `summrise-launch-2.0.49-canary.sidecar.json` | `276` | `48381f8636154803a45ce375c1d0eb92bbdc4885173da2352aa86b13d611b5c0` |
+| `summrise-shell-2.0.49-canary.exe` | `1800192` | `3561e09fb84457e7684ddf17eb26e2c46caadebeb7c840b7f19b9028a059a791` |
+| `summrise-shell-2.0.49-canary.sidecar.json` | `276` | `aeeac68f15e75faa6e65c4da852e6b88b2a3d506948d663e0fe4376a39e0c242` |
+
 ## Release 2.0.47 (2026-12-06) — PUBLISHED (canary / pre-release)
 
 The canary (pre-release) that collects the CI and release-tooling fixes merged since 2.0.46: the
