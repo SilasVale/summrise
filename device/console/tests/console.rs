@@ -16880,7 +16880,7 @@ mod recovery_gap {
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 60 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 61 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -16907,6 +16907,7 @@ enum Door {
     FleetToken,
     DeviceTokenOrGrant,
     Heartbeat,
+    C1Mint,
 }
 
 impl Door {
@@ -16916,6 +16917,8 @@ impl Door {
     fn from_cell(cell: &str) -> Option<Self> {
         if cell.contains("public") {
             Some(Door::Public)
+        } else if cell.contains("C1 mint") {
+            Some(Door::C1Mint)
         } else if cell.contains("credential in body") {
             Some(Door::CredentialInBody)
         } else if cell.contains("one-time code in query") {
@@ -17064,16 +17067,49 @@ fn matrix_request(
     builder.body(payload).expect("the request builds")
 }
 
+// ---- the C1 mint's flag -----------------------------------------------------------------------
+//
+// `SUMMRISE_C1_ASSERTIONS` is process-wide and read once at console load. The tests below hold
+// this lock for their whole fixture lifetime, so no two of them load a console under two values.
+// (`workspace.rs` has its own lock for the same variable; test binaries are separate processes.)
+
+static C1_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct C1Env {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for C1Env {
+    fn drop(&mut self) {
+        std::env::remove_var("SUMMRISE_C1_ASSERTIONS");
+    }
+}
+
+/// Set (or clear) the mint flag before a fixture loads; the guard restores it on drop.
+fn c1_assertions(on: bool) -> C1Env {
+    let lock = C1_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if on {
+        std::env::set_var("SUMMRISE_C1_ASSERTIONS", "1");
+    } else {
+        std::env::remove_var("SUMMRISE_C1_ASSERTIONS");
+    }
+    C1Env { _lock: lock }
+}
+
 #[tokio::test]
 async fn every_documented_route_enforces_its_documented_auth_class() {
     // The P3-5 routes are flag-gated at load; the matrix must prove them, not their 404 fallback.
     std::env::set_var("SUMMRISE_P3_PRINCIPALS", "1");
+    // The C1 mint is flag-gated too; the flag-off half is the test right below.
+    let _c1 = c1_assertions(true);
     let fixture = Fixture::new("route-auth-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 60, "the doc names 60 method+path pairs");
+    assert_eq!(rows.len(), 61, "the doc names 61 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -17094,6 +17130,49 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
         "UNVERIFIED rows are not done:\n{}",
         unverified.join("\n")
     );
+}
+
+/// The flag-off half of the C1 row: the doc still documents it, but the router mounts nothing.
+///
+/// The path is not merely a handler answering 404: it falls to the console's page-shaped
+/// fallback, and a registered path would answer 405 to the wrong method and name its methods in
+/// `Allow`. Both are asserted, so "absent" means absent from the router.
+#[tokio::test]
+async fn the_c1_mint_row_is_absent_when_its_flag_is_off() {
+    let _c1 = c1_assertions(false);
+    let fixture = Fixture::new("route-auth-matrix-c1-off");
+    let row = documented_route_rows()
+        .into_iter()
+        .find(|row| row.door == Door::C1Mint)
+        .expect("the doc names the C1 mint");
+    for method in ["POST", "PUT"] {
+        let reply = probe(
+            fixture.app(),
+            matrix_request(method, &row.uri(), None, None),
+            BodyRead::Read,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::SEE_OTHER,
+            "{} {method} is not a route",
+            row.label()
+        );
+        assert_eq!(
+            reply
+                .headers
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/#principal/assertion"),
+            "{} {method} falls to the page fallback",
+            row.label()
+        );
+        assert!(
+            reply.headers.get(header::ALLOW).is_none(),
+            "{} {method}: a registered path would name its methods",
+            row.label()
+        );
+    }
 }
 
 /// Drive one documented row. Every branch asserts the class the doc names; a row that cannot be
@@ -17119,6 +17198,7 @@ async fn exercise_documented_row(
         Door::FleetToken | Door::DeviceTokenOrGrant => {
             verify_mcp_door(fixture, session, row, &uri).await
         }
+        Door::C1Mint => verify_c1_mint(fixture, session, row, &uri).await,
     }
 }
 
@@ -17602,11 +17682,54 @@ async fn verify_mcp_door(
     None
 }
 
+/// The C1 mint row: the gate takes one authority, and only a verified caller reaches the handler.
+///
+/// The flag-on half lives here; the flag-off half is
+/// [`the_c1_mint_row_is_absent_when_its_flag_is_off`]. The token half of the dual read is proved in
+/// `workspace.rs` (`a_token_backed_request_projects_its_services_and_a_session_omits_them`).
+async fn verify_c1_mint(
+    fixture: &Fixture,
+    session: &str,
+    row: &DocRow,
+    uri: &str,
+) -> Option<&'static str> {
+    let anonymous = probe(
+        fixture.app(),
+        matrix_request(row.method, uri, None, Some(json!({}))),
+        BodyRead::Read,
+    )
+    .await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{} refuses an anonymous caller",
+        row.label()
+    );
+
+    // A session passes the gate; the empty mint body is then refused by its shape, never as
+    // anonymous.
+    let signed_in = probe(
+        fixture.app(),
+        matrix_request(row.method, uri, Some(session), Some(json!({}))),
+        BodyRead::Read,
+    )
+    .await;
+    assert_eq!(
+        signed_in.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{} accepts a session and refuses an empty mint body: {}",
+        row.label(),
+        signed_in.json()
+    );
+    None
+}
+
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 60 pairs as a set, not just a count.
+/// is registered) this pins the 61 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
+    let _c1 = c1_assertions(true);
     let fixture = Fixture::new("route-method-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
@@ -17676,12 +17799,27 @@ async fn the_router_has_exactly_the_documented_methods_for_each_path() {
 /// above prove the other direction, so together the doc and the routers name the same pairs.
 #[test]
 fn every_registered_route_path_is_documented() {
+    /// The value of the private `assertion::MINT_PATH`, read from its own source: the mint is
+    /// mounted through that constant behind a flag, so a literal scan cannot see it otherwise.
+    fn c1_mint_path() -> &'static str {
+        const SOURCE: &str = include_str!("../src/assertion.rs");
+        const MARKER: &str = "const MINT_PATH: &str = \"";
+        let start = SOURCE.find(MARKER).expect("assertion.rs defines MINT_PATH") + MARKER.len();
+        let end = start + SOURCE[start..].find('"').expect("a closed literal");
+        &SOURCE[start..end]
+    }
+
     fn registered_paths(source: &str) -> std::collections::BTreeSet<String> {
         let mut paths = std::collections::BTreeSet::new();
         let mut rest = source;
         while let Some(index) = rest.find(".route(") {
             rest = rest[index + ".route(".len()..].trim_start();
-            if let Some(literal) = rest.strip_prefix('"') {
+            if rest.starts_with("assertion::MINT_PATH") {
+                // Flag-gated: mounted only when `SUMMRISE_C1_ASSERTIONS=1`. The runtime halves are
+                // `every_documented_route_enforces_its_documented_auth_class` (on) and
+                // `the_c1_mint_row_is_absent_when_its_flag_is_off` (off).
+                paths.insert(c1_mint_path().to_owned());
+            } else if let Some(literal) = rest.strip_prefix('"') {
                 let end = literal.find('"').expect("a closed path literal");
                 paths.insert(literal[..end].to_owned());
             }
@@ -17700,7 +17838,7 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 58, "60 method+path pairs over 58 paths");
+    assert_eq!(registered.len(), 59, "61 method+path pairs over 59 paths");
 }
 
 /// **ROUTER WIRE, NOT A NEW DOOR.** The resolver is a library seam: it reads the caller's

@@ -1,9 +1,10 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **60 pairs** at
-`origin/main` `7cb6fa6d` (2026-12-09) — 55 registered by the control role in
-`device/console/src/http.rs` (`router()`) and 5 by the page role in
-`device/console-page/src/lib.rs` (`router()`).
+The console's complete HTTP surface, one row per method and path: **61 pairs** (recounted
+2026-12-09) — 56 registered by the control role in `device/console/src/http.rs` (`router()`)
+and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 61 is
+flag-gated: the C1 mint row is mounted only when `SUMMRISE_C1_ASSERTIONS=1` (and is not a route
+at all when it is off).
 
 This file is the map; the source is the contract. When a route is added, removed or re-gated,
 change the router and this table together. [ARCHITECTURE.md](ARCHITECTURE.md) keeps the short
@@ -24,6 +25,7 @@ themselves, and the `/ops/*` namespace is gated by middleware.
 | `OperatorSession` | One of: a Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`, when Access is configured); the trusted-proxy identity header, **only** when the connecting peer is exactly the configured `--trusted-proxy` address; a console session token (`Authorization: Bearer <64 hex chars>`); or the `summrise_session` cookie. | `OperatorSession` extractor → `Inner::operator_from` → `identity_from` |
 | `OperatorSession + admin` | A valid session, and the workspace principal is an admin. | `admin_principal` inside the handler |
 | `OperatorSession + operator role` | A valid session, and the workspace principal may call device services: an operator or an admin. A member is authenticated but read-only and is refused. | `require_operator` inside the handler |
+| `C1 mint` (flag-gated) | A console session (the cookie or a bearer session token), or a permanent API token (`srm_…`); one authority per request, never both. | `MintCaller` extractor in `http.rs`; the route exists only when `SUMMRISE_C1_ASSERTIONS=1` |
 | `device token` | The channel token a machine received at enrollment (held in its registry hash, never re-served). | `AppState::device_authorized` inside the handler |
 | `fleet token` | A permanent API token (`srm_…`) scoped to several machines. Grants are refused on this door. | `crate::mcp::bearer_from_headers` + `live_token` |
 | `device token or grant` | A permanent device token, or a signed one-device grant envelope. | same, with `verify_presented` for grants |
@@ -55,6 +57,19 @@ authenticated principal and the server's ops policy, checked against the route
 | GET | `/next` | one-time code in query | Redeem the `--login-link` code, set the session cookie and land on `/`; no code just goes home. | 303 → `/` + `Set-Cookie`; 401 text for a spent/unknown code |
 | GET | `/session` | public | Identity probe for the sign-in UI: who, if anyone, this request is. | JSON `{authenticated, email?, via?, access:{configured, header, error?}}` |
 | POST | `/logout` | `OperatorSession` | End the session and clear the cookie. | JSON `{access_logout: url\|null}` + clearing `Set-Cookie` |
+
+### Principal assertion (1, flag-gated)
+
+`POST /principal/assertion` is the C1 mint: the console is the one holder of the workspace root
+key, so it is the one place that can say *who a caller is* in a form a device verifies offline.
+It is additive and optional — mounted only when `SUMMRISE_C1_ASSERTIONS=1`; with the flag off
+the path is not a route at all (the page-shaped fallback answers 303 and no method is allowed).
+Nothing is persisted: the response is the credential's only copy, and the client keeps its
+holder key.
+
+| Method | Path | Auth | Purpose | Response |
+|---|---|---|---|---|
+| POST | `/principal/assertion` | `OperatorSession` or `srm_` token (C1 mint) | Mint one root-signed portable assertion for the verified caller; the claims come from console state, never from the request body. | JSON `AssertionEnvelope` `{assertion, signature}`; 401 anonymous, 422 malformed body, 400/403 named refusals |
 
 ### Enrollment and device channel (3)
 

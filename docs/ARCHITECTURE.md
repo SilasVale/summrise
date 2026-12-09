@@ -208,10 +208,57 @@ navigation; the old names are bookmarks, not a second rail.
 
 The console serves one HTTP surface from two roles: the control role in
 `device/console/src/http.rs` and the page role in `device/console-page/src/lib.rs`. The complete
-table — 55 method+path pairs, each with its auth class, purpose and response shape, grouped by
+table — 61 method+path pairs, each with its auth class, purpose and response shape, grouped by
 area, plus every public route and its justification (including the intentional unauthenticated
 diagnostic exemption `/ops/health`) — is [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the
 contract; that page is the map, kept in step with it.
+
+## The C1 principal assertion
+
+The console holds the workspace root key; a device holds the pin. C1 lets the console hand a
+caller a short-lived, portable credential the device verifies offline, so a call can name a
+principal without a second round trip and without the console deciding the call. It is additive
+and optional: `SUMMRISE_C1_ASSERTIONS=1` mounts the mint (`POST /principal/assertion`), and
+`SUMMRISE_C1_VERIFY=1` makes a device read the credential frame member. With either flag off the
+legacy path is byte-identical, and the session, token and grant paths are untouched.
+
+The end-to-end chain and the tests that prove each hop:
+
+| Hop | What moves | Proving tests | Command |
+|---|---|---|---|
+| **mint** | A verified console session or `srm_` token becomes one root-signed `AssertionEnvelope`; claims come from console state, never the request; one `auth` audit row, nothing persisted. | `a_session_principal_gets_a_signed_assertion_for_its_workspace`, `a_member_assertion_names_member_and_an_operator_names_operator`, `the_assertion_carries_the_current_grant_epoch_and_policy`, `an_assertion_is_never_written_to_audit_or_disk`, `a_token_backed_request_projects_its_services_and_a_session_omits_them` | `cargo test -p summrise-console --test workspace assertion` + `cargo test -p summrise-console --test workspace a_token_backed` |
+| **forward** | The console carries the credential in one bounded header on both outbound frame senders, and never as a second local authority. | `a_principal_credential_is_forwarded_on_the_standard_mcp_frame`, `a_principal_request_carries_the_credential_and_no_grant_or_token`, `a_principal_follow_carries_the_credential_too`, `a_principal_header_is_read_whole_and_bound_to_its_holder`, `two_credential_values_are_refused_not_ranked`, `a_malformed_or_doubled_authority_is_refused_before_any_frame` | `cargo test -p summrise-console --lib a_principal` + `cargo test -p summrise-console --lib two_credential_values` + `cargo test -p summrise-console --lib a_malformed_or_doubled` |
+| **verify** | The device checks the root signature, the holder proof, the pin and the claims offline; each refusal is a distinct fieldless code. | `a_root_signed_assertion_with_a_holder_proof_is_admitted`, `an_assertion_signed_by_another_key_is_refused`, `a_tampered_claim_breaks_the_signature`, `a_proof_for_another_assertion_is_refused`, `a_proof_signed_by_another_holder_key_is_refused`, `a_grant_signature_does_not_verify_as_an_assertion`, `every_refusal_has_a_distinct_code_and_no_id` | `cargo test -p summrise-device --bin summrise-device principal` |
+| **audit pair** | One admitted call is one `authorize` pass, one journal pair (`call.started`/`call.finished`) and one audit pair (`begin`/`end`) at the callee; no credential or principal id is written. | `an_assertion_frame_is_one_policy_pass_and_one_call_record`, `a_principal_credential_is_not_a_second_local_authorize`, `the_principal_credential_is_never_written_to_the_audit_or_the_denial_log` | `cargo test -p summrise-device --bin summrise-device an_assertion_frame_is_one_policy_pass_and_one_call_record` + `cargo test -p summrise-console --lib principal_credential` |
+
+The flag-off half is a route that is not registered (`the_flag_off_route_is_not_registered` in
+`workspace.rs`, `the_c1_mint_row_is_absent_when_its_flag_is_off` in `console.rs`) and a frame
+member an old device ignores (`the_legacy_dual_read_is_unchanged_by_the_principal_path` in
+`device/device/src/principal.rs`, `the_flag_off_ignores_the_principal_header_and_answers_exactly_as_today`
+in `device/console/src/http.rs`). Each runs alone:
+
+```bash
+cargo test -p summrise-console --test workspace the_flag_off_route_is_not_registered
+cargo test -p summrise-console --test console the_c1_mint_row_is_absent_when_its_flag_is_off
+cargo test -p summrise-console --lib the_flag_off_ignores_the_principal_header_and_answers_exactly_as_today
+cargo test -p summrise-device --bin summrise-device the_legacy_dual_read_is_unchanged_by_the_principal_path
+```
+
+[CONSOLE-ROUTES.md](CONSOLE-ROUTES.md) carries the mint's row; the router-auth matrix in
+`device/console/tests/console.rs` drives every documented row with the flag on and proves the row
+absent with it off.
+
+**UNVERIFIED.** Three parts of C1 need a live operator window or a browser, and neither can run
+on the build host:
+
+- **epoch** (C1-5) - raising and revoking a principal's epoch end to end; only the pure
+  `epoch_outcome` tests exist today.
+- **holder** (C1-6) - the browser's in-memory WebCrypto holder key; the browser gate cannot run
+  here (Chrome starts, CDP never answers).
+- **operator** (C1-8) - a real two-device lab call with a live console flag restart, signed
+  device binaries, node re-enrollment, a live epoch bump and the flags-off rollback.
+
+Until those are recorded, the table proves the code path, not a deployed fleet.
 
 ## Looking at the page without a live console
 
