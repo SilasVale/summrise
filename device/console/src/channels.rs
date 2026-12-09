@@ -653,7 +653,10 @@ impl ChannelRegistry {
     /// Send a bumped epoch to every device that advertised support, and leave a queued fact for
     /// those whose status frame has not arrived yet.
     pub(crate) fn broadcast_control(&self, frame: String) {
-        for device_id in lock(&self.live).keys().cloned().collect::<Vec<_>>() {
+        // Collect first: a `lock(..)` guard in a `for` head lives for the whole loop, and the
+        // body locks `self.live` again through `send_control` (a std mutex is not reentrant).
+        let devices = lock(&self.live).keys().cloned().collect::<Vec<_>>();
+        for device_id in devices {
             if self.supports_control(&device_id) {
                 self.send_control(&device_id, frame.clone());
             } else {
