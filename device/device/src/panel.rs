@@ -526,10 +526,14 @@ pub(crate) const FINAL_S5: &str = r##"
     --ink:#f5f5f7; --muted:#a8a8ad; --faint:#8e8e94;
     --disabled-fg:#aaaab0; --disabled-bg:#3a3a3c;
     --line:#343438; --line-strong:#48484e; --line-soft:#343438;
+    /* The S5 source tokens are authored for dark as well: `:root` carries the light literals, and
+       without these the dark layer inherits `--s5-bg:#fff` and the light card inset. */
+    --s5-bg:#121214; --s5-line:#343438;
+    --s5-shadow:0 8px 30px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06);
     /* Radius is not a colour: the contract keeps it identical in both schemes. */
     --card-radius:var(--s5-card-radius);
     --radius:var(--s5-card-radius);
-    --shadow:0 8px 30px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06);
+    --shadow:var(--s5-shadow);
     --accent:#f5f5f7; --accent-hover:#4a4a4c; --accent-solid:#3a3a3c; --accent-fg:#f5f5f7;
     --accent-soft:#3a3a3c; --accent-on-soft:#f5f5f7; --focus-ring:#f5f5f7;
     --sidebar-selected:#3a3a3c; --sidebar-focus:#f5f5f7; --nav-hover:rgba(255,255,255,.06);
@@ -4971,6 +4975,70 @@ mod final_view_tests {
         assert!(
             ratio >= 4.5,
             "primary button hover text must reach AA: {fg} on {hover} = {ratio:.2}:1"
+        );
+    }
+
+    /// The S5 dark layer must author the S5 dark contract's own source tokens instead of
+    /// inheriting the light `:root` literals: a browser witness measured `--s5-bg` still `#fff`
+    /// and `.final-card` still carrying the light card inset under
+    /// `prefers-color-scheme: dark`. `design-system-s5.md` §1 changes only colour and shadow in
+    /// dark, so the radius stays inherited from the light layer rather than re-authored.
+    #[test]
+    fn s5_dark_layer_authors_the_s5_dark_tokens() {
+        let dark = FINAL_S5
+            .split("@media (prefers-color-scheme: dark)")
+            .nth(1)
+            .expect("the final dark block")
+            .split("body.local-workspace {")
+            .nth(1)
+            .expect("the dark workspace scope")
+            .split('}')
+            .next()
+            .unwrap();
+        // Comments mention token names, so drop them before reading declarations.
+        let mut scope = String::new();
+        let mut rest = dark;
+        while let Some(start) = rest.find("/*") {
+            scope.push_str(&rest[..start]);
+            match rest[start + 2..].find("*/") {
+                Some(end) => rest = &rest[start + 2 + end + 2..],
+                None => {
+                    rest = "";
+                    break;
+                }
+            }
+        }
+        scope.push_str(rest);
+        let declared = |name: &str| -> String {
+            let at = scope
+                .find(&format!("{name}:"))
+                .unwrap_or_else(|| panic!("{name} is declared in the dark S5 scope: {scope}"));
+            scope[at + name.len() + 1..]
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        // The contract's dark canvas and hairline, not the light `:root` values.
+        assert_eq!(declared("--s5-bg"), "#121214");
+        assert_eq!(declared("--s5-line"), "#343438");
+        // The card shadow is the dark variant: neutral-black ambient plus the 6% inner highlight.
+        let shadow = declared("--s5-shadow");
+        assert_eq!(
+            shadow,
+            "0 8px 30px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06)"
+        );
+        assert!(
+            !shadow.contains("rgba(17,17,26"),
+            "the light ambient leaked into dark: {shadow}"
+        );
+        // `.final-card` paints `--shadow`; in dark it resolves through the dark S5 token.
+        assert_eq!(declared("--shadow"), "var(--s5-shadow)");
+        // Geometry is not a theme value: it stays inherited from the light layer.
+        assert!(
+            !scope.contains("--s5-card-radius:"),
+            "the dark layer must not re-author geometry"
         );
     }
 
