@@ -75,7 +75,8 @@ holder key.
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| POST | `/enroll` | `OperatorSession` | Mint a one-time code a machine may enroll with. | JSON `{code, expires_at_ms}` |
+| POST | `/enroll` | `OperatorSession` | Mint a one-time code a machine may enroll with. | JSON `{code, expires_at_ms, outstanding_codes, earliest_expires_at_ms}`; a full store answers 429 `too_many_codes` with the same capacity fields and `retry_after_ms` |
+| GET | `/enroll/status` | `OperatorSession` | The live, non-secret pairing-code capacity: how many codes are outstanding and when the first slot frees. | JSON `{outstanding_codes, earliest_expires_at_ms}` |
 | POST | `/devices` | credential in body | A machine proves its Ed25519 key and spends the one-time code; it receives the token its channel uses. | JSON `RegisterResponse` (flattened `Device` + one-time `token`) |
 | GET | `/devices/:id/channel` | `device token` | The machine's WebSocket channel; query carries `v` (version), `a`/`e` (last attempt), `n` (name). | WebSocket upgrade (101); 401 JSON on a bad token |
 

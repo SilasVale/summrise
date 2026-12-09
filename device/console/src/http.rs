@@ -38,7 +38,9 @@ use crate::auth::{
 use crate::channels::{
     Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
 };
-use crate::codes::{ConsumeError, EnrollmentCodes, IssueError};
+use crate::codes::{
+    ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
+};
 use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
 };
@@ -429,6 +431,7 @@ impl Console {
             .route("/session", get(session_probe))
             .route("/logout", post(logout))
             .route("/enroll", post(enroll))
+            .route("/enroll/status", get(enroll_status))
             // Two namespaces, because two audiences with different gates. `/devices…` is what a
             // DEVICE calls: it registers and then holds a channel, and Cloudflare Access must let it
             // through without an email login (the `console.saisi.online/devices` bypass application).
@@ -1816,6 +1819,8 @@ pub(crate) struct ApiError {
     /// Present only when nothing was written and a retry is safe: the body's `retry_after_ms`
     /// and the HTTP `Retry-After` header carry the same fact.
     retry_after_ms: Option<u64>,
+    /// Present only on the enrollment-cap refusal: live capacity, never a code or hash.
+    enrollment_status: Option<EnrollmentStatus>,
     /// Set only by a transport failure that proved no frame was sent.
     not_sent: bool,
     /// The `WWW-Authenticate` challenge, on the 401s whose credential is a bearer.
@@ -1835,6 +1840,7 @@ impl ApiError {
             code: "unauthorized",
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1846,6 +1852,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1857,6 +1864,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1868,6 +1876,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1879,6 +1888,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1890,6 +1900,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1901,6 +1912,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1912,6 +1924,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1923,6 +1936,7 @@ impl ApiError {
             code: "internal",
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1934,6 +1948,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1948,6 +1963,12 @@ impl ApiError {
     /// Mark the refusal as safe to retry, and say how long the caller should wait.
     fn retrying(mut self, retry_after_ms: u64) -> Self {
         self.retry_after_ms = Some(retry_after_ms);
+        self
+    }
+
+    /// Attach the live code count and earliest expiry. The type has no code or hash field.
+    fn with_enrollment_status(mut self, status: EnrollmentStatus) -> Self {
+        self.enrollment_status = Some(status);
         self
     }
 
@@ -1981,6 +2002,10 @@ impl IntoResponse for ApiError {
         }
         if let Some(retry_after_ms) = self.retry_after_ms {
             body["retry_after_ms"] = json!(retry_after_ms);
+        }
+        if let Some(status) = self.enrollment_status {
+            body["outstanding_codes"] = json!(status.outstanding_codes);
+            body["earliest_expires_at_ms"] = json!(status.earliest_expires_at_ms);
         }
         let mut response = (self.status, Json(body)).into_response();
         if let Some(retry_after_ms) = self.retry_after_ms {
@@ -2036,6 +2061,8 @@ struct AuthResponse {
 struct EnrollResponse {
     code: String,
     expires_at_ms: u64,
+    #[serde(flatten)]
+    status: EnrollmentStatus,
 }
 
 #[derive(Serialize)]
@@ -3538,6 +3565,32 @@ fn refuses_wait_ms(sentence: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+/// The refusal for a console that already holds [`crate::codes::MAX_OUTSTANDING_CODES`] pairing codes.
+///
+/// The machine code stays `too_many_codes`; what changes is that a person reading the answer is
+/// told **when a slot frees**. The wait is the earliest live code's expiry, rounded up to whole
+/// minutes in the sentence and carried exactly in `retry_after_ms` / `Retry-After`.
+///
+/// The expiry is the fact the codes module found when it refused to mint: there is always a live
+/// code at that point, so the sentence always names a real moment rather than a fallback.
+fn too_many_codes(now_ms: u64, status: EnrollmentStatus) -> ApiError {
+    let wait_ms = status
+        .earliest_expires_at_ms
+        .map_or(ENROLLMENT_TTL_MS, |earliest| {
+            earliest.saturating_sub(now_ms).max(1)
+        });
+    let minutes = wait_ms.div_ceil(60_000).max(1);
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    ApiError::too_many("too_many_codes")
+        .saying(format!(
+            "the console already holds {} pairing codes that no machine has spent; it keeps only their hashes, so a reloaded page cannot list or release them; the next one frees in about {minutes} {unit}, or sooner if a machine spends one",
+            status.outstanding_codes
+        ))
+        .with_enrollment_status(status)
+        // Nothing was issued, so waiting and asking again is safe.
+        .retrying(wait_ms)
+}
+
 /// `POST /enroll`: the operator mints one one-time code for a device.
 async fn enroll(
     State(app): State<AppState>,
@@ -3545,11 +3598,19 @@ async fn enroll(
 ) -> Result<Json<EnrollResponse>, ApiError> {
     // The code carries the verified principal's issuer workspace, never anything from the request.
     let principal = app.principal();
-    let issued = lock(&app.codes).issue_for((app.now)(), &principal.workspace);
+    let now = (app.now)();
+    let (issued, status) = {
+        let mut codes = lock(&app.codes);
+        let issued = codes.issue_for(now, &principal.workspace);
+        let status = codes.status(now);
+        (issued, status)
+    };
     let (code, expires_at_ms) = match issued {
         Ok(issued) => issued,
         Err(IssueError::TooMany) => {
-            return Err(app.deny(None, ApiError::too_many("too_many_codes")).await)
+            // The cap is not a fault the operator can fix by pressing again; the sentence says when
+            // a slot frees, so the page can offer a wait instead of a dead end.
+            return Err(app.deny(None, too_many_codes(now, status)).await);
         }
         Err(IssueError::Storage) => return Err(app.deny(None, ApiError::internal()).await),
     };
@@ -3559,7 +3620,14 @@ async fn enroll(
     Ok(Json(EnrollResponse {
         code,
         expires_at_ms,
+        status,
     }))
+}
+
+/// `GET /enroll/status`: the live, non-secret capacity facts for an authenticated operator.
+async fn enroll_status(State(app): State<AppState>, _: OperatorSession) -> Json<EnrollmentStatus> {
+    let now = (app.now)();
+    Json(lock(&app.codes).status(now))
 }
 
 /// `POST /devices`: a device proves possession of a key and a one-time code, then receives the token
