@@ -1,5 +1,7 @@
 //! Dedicated native child: deliberately includes no tray, window or application event loop.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// The Win32 surface in this crate documents every unsafe block with its invariant; keep it that way.
+#![deny(clippy::undocumented_unsafe_blocks)]
 #[cfg(windows)]
 mod helper;
 #[cfg(windows)]

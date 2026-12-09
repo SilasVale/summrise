@@ -16,6 +16,8 @@
 
 #![cfg(windows)]
 #![allow(unsafe_code)]
+// Every unsafe block below documents the Win32 invariant it relies on; keep it that way.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::c_void;
 use std::io;
@@ -62,6 +64,8 @@ pub fn processes() -> io::Result<Vec<Process>> {
         return Err(io::Error::last_os_error());
     }
 
+    // SAFETY: PROCESSENTRY32W is plain-old-data (integers and a u16 array), so an all-zero value is
+    // valid; `dwSize` is set before the call that reads it.
     let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
 
@@ -124,6 +128,8 @@ impl KillOnCloseJob {
             return Err(io::Error::last_os_error());
         }
 
+        // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION is plain-old-data (nested integer structs),
+        // so an all-zero value is a valid one; the fields used are set below.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: `limits` is the struct the class names and `cb` is its exact size.
@@ -208,6 +214,8 @@ impl MemoryLimitedJob {
             return Err(io::Error::last_os_error());
         }
 
+        // SAFETY: as in `KillOnCloseJob::assign`: the struct is plain-old-data and all-zero is a
+        // valid value; the fields used are set below.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             | JOB_OBJECT_LIMIT_PROCESS_MEMORY
@@ -291,6 +299,8 @@ fn working_set_kb(pid: u32) -> u64 {
         return 0;
     }
 
+    // SAFETY: PROCESS_MEMORY_COUNTERS is plain-old-data (integers), so an all-zero value is valid;
+    // `cb` is set to the struct's size before the call reads it.
     let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
     counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     // SAFETY: the struct is the size its `cb` declares and the handle has query rights.
@@ -670,6 +680,8 @@ fn os_version() -> io::Result<String> {
     // `RtlGetVersion` is the authoritative call; `GetVersionEx` reports 6.2 for an executable without
     // a compatibility manifest, which is every build of this binary.
     type RtlGetVersion = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32;
+    // SAFETY: OSVERSIONINFOW is plain-old-data (integers and a u16 array), so an all-zero value is
+    // valid; `dwOSVersionInfoSize` is set before the call.
     let mut info: OSVERSIONINFOW = unsafe { zeroed() };
     info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
     // SAFETY: `ntdll` is loaded in every process, and the symbol has the documented signature.
@@ -731,6 +743,8 @@ fn uptime_seconds() -> u64 {
 fn memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+    // SAFETY: MEMORYSTATUSEX is plain-old-data (integers), so an all-zero value is valid;
+    // `dwLength` is set to the struct's size before the call.
     let mut status: MEMORYSTATUSEX = unsafe { zeroed() };
     status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: the structure is sized and initialized as the call expects.
@@ -823,6 +837,9 @@ fn session_user(session: u32) -> Option<String> {
     if ok == 0 || buffer.is_null() || bytes == 0 {
         return None;
     }
+    // SAFETY: the call above succeeded with a non-null `buffer` and `bytes` bytes allocated, so
+    // `bytes / 2` u16 elements lie inside that allocation; the slice is used only before the free
+    // below, and a u16 buffer is 2-byte aligned.
     let name = String::from_utf16_lossy(unsafe {
         std::slice::from_raw_parts(buffer, (bytes / 2) as usize)
     });

@@ -18,6 +18,8 @@
 
 #![cfg(windows)]
 #![allow(unsafe_code)]
+// Every unsafe block below documents the Win32 invariant it relies on; keep it that way.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::c_void;
 use std::io;
@@ -99,6 +101,10 @@ fn protect(path: &Path, directory: bool) -> Result<(), String> {
 
     // `PROTECTED_DACL_SECURITY_INFORMATION` stops the parent directory's inheritable entries from
     // applying to this object; the two ACEs below are then the whole DACL.
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer that outlives the call, and `acl` is a live
+    // ACL in 1024-byte, DWORD-aligned storage whose two ACEs were built by `build_acl`; the DACL is
+    // the only descriptor field passed (the others are NULL, which the API allows), and the call
+    // only reads the ACL for the duration.
     let status = unsafe {
         SetNamedSecurityInfoW(
             wide.as_ptr(),
@@ -130,6 +136,9 @@ fn verify_against(
     let wide = wide(path);
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer, and `dacl`/`descriptor` are live locals the
+    // call writes; on success `descriptor` is a LocalAlloc'd descriptor (freed below with
+    // `LocalFree`) and `dacl` points into it, so both outlive every read that follows.
     let status = unsafe {
         GetNamedSecurityInfoW(
             wide.as_ptr(),
@@ -155,6 +164,8 @@ fn verify_against(
     let checked = (|| {
         let mut present = 0;
         let mut defaulted = 0;
+        // SAFETY: `descriptor` is the live descriptor returned above; the three out-pointers are
+        // valid locals, and any DACL reported is owned by `descriptor`, which outlives its uses.
         if unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) }
             == FALSE
         {
@@ -171,7 +182,12 @@ fn verify_against(
             ));
         }
 
+        // SAFETY: `ACL_SIZE_INFORMATION` is plain-old-data (integers only, no invalid bit pattern),
+        // so an all-zero value is valid and is overwritten by the call below.
         let mut information: ACL_SIZE_INFORMATION = unsafe { zeroed() };
+        // SAFETY: `dacl` is non-null and is the DACL inside the live descriptor; `information` is a
+        // live local and the byte length passed matches its type, as does the AclSizeInformation
+        // class.
         if unsafe {
             GetAclInformation(
                 dacl,
@@ -192,6 +208,8 @@ fn verify_against(
         let mut saw_administrators = false;
         for index in 0..information.AceCount {
             let mut ace: *mut c_void = ptr::null_mut();
+            // SAFETY: `dacl` is the live DACL and `index` is below the AceCount just read from it;
+            // `ace` is a live out-pointer and any ACE it returns points into `dacl`.
             if unsafe { GetAce(dacl, index, &mut ace) } == FALSE {
                 return Err(format!(
                     "cannot read ACE {index} of {}: {}",
@@ -199,6 +217,9 @@ fn verify_against(
                     io::Error::last_os_error()
                 ));
             }
+            // SAFETY: `ace` points at an ACE inside the live DACL, which begins with an ACE_HEADER
+            // at the ACE's DWORD alignment; the shared reference is read-only and lives no longer
+            // than `descriptor`.
             let header = unsafe { &*(ace as *const ACE_HEADER) };
             if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE {
                 return Err(format!(
@@ -206,9 +227,17 @@ fn verify_against(
                     path.display()
                 ));
             }
+            // SAFETY: the header read above said this ACE's type is ACCESS_ALLOWED_ACE_TYPE, so the
+            // ACE is an ACCESS_ALLOWED_ACE (its header is the common prefix) inside the live DACL;
+            // the shared reference is read-only.
             let allowed = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
             let sid = &allowed.SidStart as *const u32 as PSID;
+            // SAFETY: `sid` points at the ACE's SidStart, a valid SID inside the live ACE, and
+            // `system.0` holds a SID that CreateWellKnownSid filled successfully (a failed creation
+            // returned before this function was called); EqualSid only reads both.
             let is_system = unsafe { EqualSid(sid, system.0.as_ptr() as PSID) } != FALSE;
+            // SAFETY: as above, with `administrators.0`, also a SID filled by a checked
+            // CreateWellKnownSid call.
             let is_administrators =
                 unsafe { EqualSid(sid, administrators.0.as_ptr() as PSID) } != FALSE;
             if is_system {
@@ -234,6 +263,9 @@ fn verify_against(
         Ok(())
     })();
 
+    // SAFETY: `descriptor` is the pointer GetNamedSecurityInfoW allocated with LocalAlloc on the
+    // success path, the only path that reaches here; it is freed exactly once, after every read.
+    // `HLOCAL` is the same opaque handle the allocator returned.
     unsafe {
         LocalFree(descriptor as HLOCAL);
     }
@@ -243,6 +275,9 @@ fn verify_against(
 fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<SidStorage, String> {
     let mut sid = SidStorage([0; MAX_SID_SIZE]);
     let mut size = MAX_SID_SIZE as u32;
+    // SAFETY: `sid.0` is a 68-byte (SECURITY_MAX_SID_SIZE), DWORD-aligned buffer and `size` starts
+    // at its length, as the call expects; a NULL domain SID is documented as allowed for a
+    // well-known SID, and `kind` is a valid enum value.
     if unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid.0.as_mut_ptr() as PSID, &mut size) }
         == FALSE
     {
@@ -260,6 +295,8 @@ fn build_acl(
     directory: bool,
 ) -> Result<AclStorage, String> {
     let mut acl = AclStorage([0; ACL_STORAGE_BYTES]);
+    // SAFETY: `acl.0` is 1024 bytes of DWORD-aligned storage (what the ACL functions require) and
+    // the length passed is exactly its size; InitializeAcl only writes within that buffer.
     if unsafe {
         InitializeAcl(
             acl.0.as_mut_ptr() as *mut ACL,
@@ -282,6 +319,8 @@ fn build_acl(
         0
     };
     for sid in [system, administrators] {
+        // SAFETY: `acl` was initialized above with room for two ACEs in 1024 bytes; `sid.0` is a
+        // valid SID from `create_sid`, and the call only reads it while copying the ACE into `acl`.
         if unsafe {
             AddAccessAllowedAceEx(
                 acl.0.as_mut_ptr() as *mut ACL,

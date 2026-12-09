@@ -664,6 +664,9 @@ impl SupervisorLock {
             .chain(std::iter::once(0))
             .collect();
 
+        // SAFETY: `wide` is a NUL-terminated UTF-16 string (the name is built from a digest and
+        // cannot contain an interior NUL), and a NULL security descriptor is allowed; the handle
+        // is checked below and closed on the failure path.
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
         if handle == 0 {
             return Err(format!(
@@ -673,7 +676,11 @@ impl SupervisorLock {
         }
         // `CreateMutexW` opens an existing mutex as well as creating a new one; the error code is
         // the only way to tell the two apart.
+        // SAFETY: no arguments; read immediately after CreateMutexW, before any other Win32 call
+        // could overwrite this thread's last-error value.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            // SAFETY: `handle` is the live mutex handle just returned (non-zero, checked above); it
+            // is closed exactly once here and never used again.
             unsafe { CloseHandle(handle) };
             return Err(format!(
                 "another supervisor already owns {name} for this install ({}). One supervisor per \
@@ -688,6 +695,8 @@ impl SupervisorLock {
 
 impl Drop for SupervisorLock {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the mutex handle this struct owns; Drop runs once, so the handle is
+        // closed exactly once and never used afterwards.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -937,6 +946,10 @@ impl ChildJob {
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         };
 
+        // SAFETY: CreateJobObjectW takes no pointers and its handle is checked; the zeroed limits
+        // struct is plain-old-data, and the pointer/size pair handed to SetInformationJobObject is
+        // exactly that struct with its matching information class; the handle is closed on the
+        // failure path and, on success, owned by `ChildJob` (closed once in its Drop).
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if handle == 0 {
@@ -970,6 +983,9 @@ impl ChildJob {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
+        // SAFETY: both handles are live for the duration of the call - `self.0` is owned by
+        // `self`, and `child.as_raw_handle()` is borrowed from `child` and not closed here - and
+        // the call transfers neither ownership.
         let assigned = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) };
         if assigned == 0 {
             Err(io::Error::last_os_error())
@@ -981,6 +997,8 @@ impl ChildJob {
 
 impl Drop for ChildJob {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the job handle this struct owns; Drop runs once, so it is closed
+        // exactly once and never used afterwards.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -2188,6 +2206,8 @@ fn read_pid(path: &Path) -> Option<u32> {
 }
 
 fn open_process(access: u32, pid: u32) -> Option<HANDLE> {
+    // SAFETY: no pointers are passed; the call only opens a process handle, which is either valid
+    // or 0, and the caller takes ownership of a non-zero one.
     let handle = unsafe { OpenProcess(access, 0, pid) };
     if handle == 0 {
         None
@@ -2199,6 +2219,8 @@ fn open_process(access: u32, pid: u32) -> Option<HANDLE> {
 fn image_path(handle: HANDLE) -> Option<PathBuf> {
     let mut buffer = [0u16; 1024];
     let mut length = buffer.len() as u32;
+    // SAFETY: `handle` is a live process handle with query access (from `open_process`), `buffer`
+    // is 1024 u16 elements, and `length` starts as that capacity in UTF-16 units.
     let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
     if ok == 0 {
         return None;
@@ -2214,6 +2236,8 @@ fn process_name(pid: u32) -> Option<String> {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
     });
+    // SAFETY: `handle` came from `open_process` and is closed exactly once here, after its last
+    // use; `image_path` only borrowed it.
     unsafe { CloseHandle(handle) };
     name
 }
@@ -2232,6 +2256,8 @@ fn terminate_verified(pid: u32, expected: &[PathBuf]) -> Result<(), String> {
         .as_deref()
         .is_some_and(|actual| expected.iter().any(|wanted| same_image(actual, wanted)));
     if !is_ours {
+        // SAFETY: `handle` is still owned here and is closed exactly once on this early-return
+        // path; nothing uses it afterwards.
         unsafe { CloseHandle(handle) };
         return Err(format!(
             "pid {pid} is not {} (found {}); refusing to stop it",
@@ -2246,7 +2272,11 @@ fn terminate_verified(pid: u32, expected: &[PathBuf]) -> Result<(), String> {
                 .unwrap_or_else(|| "<unreadable>".to_owned())
         ));
     }
+    // SAFETY: `handle` is a live process handle opened with PROCESS_TERMINATE, and the call takes
+    // no pointers.
     let terminated = unsafe { TerminateProcess(handle, 1) };
+    // SAFETY: `handle` was also opened with PROCESS_SYNCHRONIZE and is still owned here; the wait
+    // only reads it, and CloseHandle ends that ownership exactly once, after the last use.
     unsafe {
         WaitForSingleObject(handle, 5_000);
         CloseHandle(handle);
@@ -2270,6 +2300,8 @@ fn wait_for_process_exit(pid: u32, expected: &[PathBuf], timeout: Duration) -> R
         .as_deref()
         .is_some_and(|actual| expected.iter().any(|wanted| same_image(actual, wanted)));
     if !is_ours {
+        // SAFETY: `handle` is still owned here and is closed exactly once on this early-return
+        // path; nothing uses it afterwards.
         unsafe { CloseHandle(handle) };
         return Err(format!(
             "pid {pid} is not {} (found {}); refusing to wait on it",
@@ -2284,7 +2316,10 @@ fn wait_for_process_exit(pid: u32, expected: &[PathBuf], timeout: Duration) -> R
                 .unwrap_or_else(|| "<unreadable>".to_owned())
         ));
     }
+    // SAFETY: `handle` was opened with PROCESS_SYNCHRONIZE and is live here; the timeout value
+    // only bounds the wait.
     let waited = unsafe { WaitForSingleObject(handle, timeout.as_millis() as u32) };
+    // SAFETY: `handle` is closed exactly once here, after the wait; it is not used afterwards.
     unsafe { CloseHandle(handle) };
     if waited == WAIT_OBJECT_0 {
         Ok(())
@@ -2470,6 +2505,8 @@ fn random_token_bytes(bytes: &mut [u8; TOKEN_BYTES]) -> Result<(), String> {
         BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     };
 
+    // SAFETY: with BCRYPT_USE_SYSTEM_PREFERRED_RNG the algorithm handle must be NULL (documented),
+    // and `bytes` is a live 32-byte array whose pointer and length match.
     let status = unsafe {
         BCryptGenRandom(
             std::ptr::null_mut(),
