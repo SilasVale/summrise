@@ -1495,8 +1495,13 @@ impl ChannelRegistry {
         // A removed device's last-seen moment belonged to a registration that no longer exists; a
         // later registration under the same key must not inherit it.
         lock(&self.last_frames).remove(device_id);
-        // A revoked device is owed nothing: the next join offers the current epoch again.
-        lock(&self.control).pending.remove(device_id);
+        // A revoked device is owed nothing and has applied nothing this registry still knows: the
+        // next join offers the current epoch again, and the ledger keeps no entry per dead id.
+        {
+            let mut delivery = lock(&self.control);
+            delivery.pending.remove(device_id);
+            delivery.applied.remove(device_id);
+        }
     }
 
     /// Wait for a live channel and claim a waiter slot on it, or `None` when the bound expires.
@@ -1622,8 +1627,13 @@ impl ChannelRegistry {
                 .unwrap_or(self.local);
             lock(&self.directory).remove(&owner, device_id);
             // An owed fact for a channel that is gone is not stuck, it is offline: the next join
-            // offers the workspace's current epoch again.
-            lock(&self.control).pending.remove(device_id);
+            // offers the workspace's current epoch again. The applied record goes with the
+            // registration that reported it, so the ledger does not grow one row per dead id.
+            {
+                let mut delivery = lock(&self.control);
+                delivery.pending.remove(device_id);
+                delivery.applied.remove(device_id);
+            }
             self.record_boundary(device_id, audit::DEVICE_LEFT, left_at)
                 .await;
         }
@@ -3281,6 +3291,36 @@ mod tests {
         assert!(!registry.online_for(&a, &id));
         assert!(registry.services(&a, &id).is_empty());
         assert!(lock(&registry.directory).list(&a, &id).is_empty());
+    }
+
+    /// The applied-epoch ledger belongs to a registration, not to a device id for the process
+    /// lifetime: a channel that ends takes its entry with it.
+    #[tokio::test]
+    async fn a_closed_channel_leaves_no_applied_epoch() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        registry.admit_for(&id, &registry.local);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.record_applied_epoch(&id, 7);
+        assert_eq!(registry.applied_epoch(&id), Some(7));
+
+        registry.close(&id, open.generation, &open.pending).await;
+        assert_eq!(registry.applied_epoch(&id), None);
+    }
+
+    /// A revoked device's entry goes with the registration the operator removed.
+    #[tokio::test]
+    async fn a_revoked_channel_leaves_no_applied_epoch() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let id = device_id();
+        registry.admit_for(&id, &registry.local);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.record_applied_epoch(&id, 3);
+
+        registry.disconnect(&id);
+        assert_eq!(registry.applied_epoch(&id), None);
     }
 
     /// The view is one workspace's: its own devices are rows, another workspace's channel is not

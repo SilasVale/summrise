@@ -288,6 +288,14 @@ epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
 `SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
 been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
 
+The console's one C4 flag points the other way: `SUMMRISE_C4_CONTROL_ACK` is **on by default**,
+because the epoch-delivery obligation (write the signed control frame, retry it every
+`CONTROL_RETRY_INTERVAL`, stop once the device's status frame reports the epoch applied) is what
+C4-4 promises. `SUMMRISE_C4_CONTROL_ACK=0` is the rollback: no retry, each fact written once as
+before, while the device's status epoch member stays additive and ignored. The owed/applied
+ledger is bounded by registration, not by process lifetime: a channel that closes or a device
+that is revoked drops its entries (`device/console/src/channels.rs`).
+
 ## Looking at the page without a live console
 
 The screenshot harness serves the built file from loopback, answers the JSON routes with fixtures,
