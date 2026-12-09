@@ -601,6 +601,32 @@ fn session_required(name: &str) -> String {
     )
 }
 
+// How many times the one decision function was called on this thread. Test-only instrumentation
+// for the single-pass invariant: the count is asserted, never read by production code. A
+// thread-local keeps one test's count out of another's (the test runtime is current-thread, so a
+// call and its assertion share one).
+#[cfg(test)]
+thread_local! {
+    static AUTHORIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Start counting from zero for this thread.
+#[cfg(test)]
+pub(crate) fn reset_authorize_calls() {
+    AUTHORIZE_CALLS.with(|calls| calls.set(0));
+}
+
+/// The authorize calls since the last reset on this thread.
+#[cfg(test)]
+pub(crate) fn authorize_calls() -> usize {
+    AUTHORIZE_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn record_authorize_call() {
+    AUTHORIZE_CALLS.with(|calls| calls.set(calls.get() + 1));
+}
+
 impl DeviceServer {
     /// The live terminals, so the console's channel can follow one without a tool call per chunk.
     ///
@@ -1229,6 +1255,8 @@ impl DeviceServer {
             },
         };
         let call = ToolCall::new(name.to_owned(), destructive);
+        #[cfg(test)]
+        record_authorize_call();
         match authorize(&context, &call) {
             Decision::Allow => {}
             Decision::Deny { reason } => {

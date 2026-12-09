@@ -54,7 +54,7 @@ use crate::config::{Config, MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG};
 use crate::console;
 use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
-use crate::remote::{self, RemoteFrame};
+use crate::remote::{self, RemoteFrame, RouteDoor};
 
 /// How long one authenticated QUIC handshake may take before the connection is closed.
 ///
@@ -113,6 +113,11 @@ pub(crate) struct MeshLink {
     /// Off is the default, and off is byte-for-byte today's serving link: no second session is
     /// joined and no route is read.
     dial: bool,
+    /// Whether `SUMMRISE_P5_MESH=1`: a served frame's `route` member is read and bound.
+    ///
+    /// Off is the default, and off is byte-for-byte today's serving link: the member is ignored
+    /// and the existing console-channel grant path decides, exactly as a device that predates P5.
+    route: bool,
     /// The data directory. A dial happens outside any MCP dispatch, so it writes its one
     /// ingress/routing row to the same append-only audit log through a second [`crate::mcp::Audit`]
     /// handle - the same thing the HTTP surface already does.
@@ -251,6 +256,7 @@ impl MeshLink {
             lookup_timeout_ms: summrise_mesh::LOOKUP_TIMEOUT_MS,
             trust,
             dial: crate::config::p5_dial_enabled(),
+            route: crate::remote::p5_mesh_enabled(),
             data: config.data.clone(),
         }))
     }
@@ -527,13 +533,16 @@ pub(crate) async fn serve(
     server: DeviceServer,
     key: VerifyingKey,
     device_id: String,
+    route_enabled: bool,
 ) -> Result<(), MeshError> {
     session
         .serve(HANDSHAKE_TIMEOUT, move |peer, channel| {
             let server = server.clone();
             let device_id = device_id.clone();
             let key = key;
-            async move { handle_channel(&server, &key, &device_id, peer, channel).await }
+            async move {
+                handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
+            }
         })
         .await
         .map_err(MeshError::Session)
@@ -549,6 +558,7 @@ async fn handle_channel(
     device_id: &str,
     peer: String,
     mut channel: Channel,
+    route_enabled: bool,
 ) {
     while let Ok(frame) = channel.recv_frame().await {
         // Only a request is answered. A frame that is not one is ignored rather than refused: the
@@ -557,7 +567,27 @@ async fn handle_channel(
         if frame.kind != Kind::Req {
             continue;
         }
-        let Some(reply) = answer(server, key, device_id, &peer, &frame.payload).await else {
+        // The route is a member of the payload this transport authenticated, so it is read here
+        // with the peer the channel proved. With the flag off no route door is built at all: the
+        // member is ignored, byte-for-byte the pre-P5 serving path.
+        let route = route_enabled
+            .then(|| frame.payload.get("route"))
+            .flatten()
+            .map(|value| RouteDoor {
+                route: value,
+                peer: &peer,
+                pin: crate::node::current_pin(),
+            });
+        let Some(reply) = answer(
+            server,
+            key,
+            device_id,
+            &peer,
+            &frame.payload,
+            route.as_ref(),
+        )
+        .await
+        else {
             continue;
         };
         let response = Frame {
@@ -581,6 +611,7 @@ async fn answer(
     device_id: &str,
     peer: &str,
     payload: &Value,
+    route: Option<&RouteDoor<'_>>,
 ) -> Option<Value> {
     let frame: RemoteFrame = match serde_json::from_value(payload.clone()) {
         Ok(frame) => frame,
@@ -609,14 +640,14 @@ async fn answer(
         replay: server.principal_replay(),
         root_key: Some(*key),
     };
-    let admitted = match remote::admit_with_principal(
+    let admitted = match remote::admit_mesh(
         &frame,
         device_id,
         Some(key),
         crate::http::now_ms(),
-        remote::Transport::Mesh,
         server.nonces(),
         server.c1_verify().then_some(&principal),
+        route,
     ) {
         Ok(envelope) => envelope,
         Err(refusal) => {
@@ -695,7 +726,8 @@ async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey) {
                 // rather than resuming where an earlier outage left it.
                 attempt = 1;
                 let device_id = link.peer_id();
-                if let Err(error) = serve(session, server.clone(), key, device_id).await {
+                if let Err(error) = serve(session, server.clone(), key, device_id, link.route).await
+                {
                     eprintln!("summrise-device: the mesh link is down: {error}");
                 }
             }
@@ -723,7 +755,9 @@ mod tests {
     use summrise_mesh::relay::RelayServer;
     use summrise_mesh::rendezvous::{now_ms, Candidate, CandidateKind, Rendezvous};
     use summrise_mesh::REGISTRATION_TTL_MS;
-    use summrise_protocol::route::{RouteCandidate, RouteGrantEnvelope, RouteGrantV1};
+    use summrise_protocol::route::{
+        CandidateKind as RouteCandidateKind, RouteCandidate, RouteGrantEnvelope, RouteGrantV1,
+    };
     use summrise_protocol::{ServiceName, ServiceRef, UriScheme};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, UdpSocket};
@@ -908,6 +942,7 @@ mod tests {
             target.server.clone(),
             signing().verifying_key(),
             target.peer_id(),
+            target.link.route,
         ));
         let mut session = dialer.link.join().await.expect("the dialer joins the mesh");
         let channel = timeout(PATIENCE, session.connect(&target.peer_id(), now_ms()))
@@ -1050,6 +1085,7 @@ mod tests {
             device.server.clone(),
             signing().verifying_key(),
             device.peer_id(),
+            device.link.route,
         ))
     }
 
@@ -2039,6 +2075,7 @@ mod tests {
             target.server.clone(),
             signing().verifying_key(),
             target.peer_id(),
+            target.link.route,
         ));
 
         // The target still answers on its bound address, but the candidate it publishes is a UDP
@@ -2096,5 +2133,218 @@ mod tests {
         let lines = audit_lines(&target.config);
         assert_eq!(lines[0]["decision"], "allow");
         assert_eq!(lines[0]["transport"], "mesh");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // P5-3: the callee binds the route inside the one admission pass.
+    // ---------------------------------------------------------------------------------------
+
+    /// A well-formed v1 route with an explicit epoch, signed by the pinned console key.
+    fn route_with_epoch(caller: &str, target: &str, grant_epoch: u64) -> RouteGrantEnvelope {
+        let now = now_ms();
+        route_signed(
+            &signing(),
+            RouteGrantV1 {
+                v: 1,
+                id: "fedcba9876543210".to_owned(),
+                workspace: "ab".repeat(16),
+                caller: caller.to_owned(),
+                target: target.to_owned(),
+                service: ServiceRef::new(
+                    UriScheme::Mcp,
+                    ServiceName::parse("state.get").expect("a service name"),
+                ),
+                grant_epoch,
+                issued_at_ms: now,
+                expires_at_ms: now + 30_000,
+                // A route with nothing to dial is refused by the wire reader; the callee binds
+                // the route but never dials its candidates.
+                candidates: vec![RouteCandidate::new(RouteCandidateKind::Tcp, "127.0.0.1:9")
+                    .expect("a loopback candidate")],
+            },
+        )
+    }
+
+    /// Drive the callee's `answer` with an explicit route door, as `handle_channel` builds one.
+    async fn answer_routed(
+        device: &Device,
+        device_id: &str,
+        caller: &str,
+        payload: Value,
+        route: Option<(&RouteGrantEnvelope, Option<crate::node::WorkspacePin>)>,
+    ) -> Option<Value> {
+        let (route, pin) = match route {
+            Some((route, pin)) => (Some(route), pin),
+            None => (None, None),
+        };
+        let value = route.map(|route| serde_json::to_value(route).expect("the route serializes"));
+        let door = value.as_ref().map(|value| crate::remote::RouteDoor {
+            route: value,
+            peer: caller,
+            pin,
+        });
+        answer(
+            &device.server,
+            &signing().verifying_key(),
+            device_id,
+            caller,
+            &payload,
+            door.as_ref(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_valid_route_and_grant_yield_exactly_one_authorize_and_one_audit_pair() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, mut target) = ordered(
+            device("mesh-route-valid-a", &broker, Some(relay)),
+            device("mesh-route-valid-b", &broker, Some(relay)),
+        );
+        target.link.route = true;
+        let _target_serving = start_serving(&target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        // The highest epoch: other tests move the process-wide pin and this fixture must never be
+        // stale because of them. The floor itself is tested with an explicit pin.
+        let route = route_with_epoch(&dialer_device.peer_id(), &target.peer_id(), u64::MAX);
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        crate::mcp::reset_authorize_calls();
+        let dialed = timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(301),
+                Some(grant),
+                "call-301",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("a valid route and grant reach the target");
+        assert_eq!(dialed.answer["result"]["id"], 301, "{}", dialed.answer);
+
+        assert_eq!(
+            crate::mcp::authorize_calls(),
+            1,
+            "one authorize for one call"
+        );
+        let lines = audit_lines(&target.config);
+        assert_eq!(lines.len(), 2, "one begin and one end: {lines:?}");
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["decision"], "allow");
+        assert_eq!(lines[0]["transport"], "mesh");
+        assert_eq!(lines[1]["event"], "end");
+        assert_eq!(lines[1]["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn a_stale_epoch_refusal_writes_one_row_and_no_tool_run() {
+        let device = device("mesh-route-stale", "http://127.0.0.1:1", None);
+        let device_id = "ab".repeat(32);
+        let caller = "cd".repeat(32);
+        let route = route_with_epoch(&caller, &device_id, 1);
+        let grant = grant_for(&device_id, &["state.get"], now_ms() + 60_000);
+        let payload = json!({
+            "id": 7,
+            "mcp": state_call(302),
+            "grant": grant,
+            "route": serde_json::to_value(&route).expect("the route serializes"),
+        });
+        let pin = crate::node::WorkspacePin::from_credential(&"ab".repeat(16), 3);
+
+        crate::mcp::reset_authorize_calls();
+        let reply = answer_routed(
+            &device,
+            &device_id,
+            &caller,
+            payload,
+            Some((&route, Some(pin))),
+        )
+        .await
+        .expect("a refused call is still answered");
+        assert_eq!(reply["error"]["error"]["code"], -32001, "{reply}");
+        assert_eq!(
+            crate::mcp::authorize_calls(),
+            0,
+            "the route refusal is before any authorization"
+        );
+        let lines = audit_lines(&device.config);
+        assert_eq!(lines.len(), 2, "one refusal pair: {lines:?}");
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["decision"], "deny");
+        assert_eq!(lines[1]["event"], "end");
+        assert_eq!(lines[1]["error_kind"], "stale_epoch");
+        assert!(
+            lines.iter().all(|line| line["decision"] != "allow"),
+            "no tool run was authorized"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_follow_over_mesh_still_authorizes_one_terminal_read() {
+        // The mesh door answers MCP calls only: a follow's `subscribe` is the console channel's,
+        // so the read the follow performs is the `terminal.read` this frame carries.
+        let device = device("mesh-route-terminal", "http://127.0.0.1:1", None);
+        let device_id = "ab".repeat(32);
+        let caller = "cd".repeat(32);
+        let route = route_with_epoch(&caller, &device_id, 1);
+        let grant = grant_for(&device_id, &["terminal.read"], now_ms() + 60_000);
+        let read = json!({
+            "jsonrpc": "2.0",
+            "id": 303,
+            "method": "tools/call",
+            "params": { "name": "terminal.read", "arguments": { "id": "not-a-session" } },
+        });
+        let payload = json!({
+            "id": 7,
+            "mcp": read,
+            "grant": grant,
+            "route": serde_json::to_value(&route).expect("the route serializes"),
+        });
+
+        crate::mcp::reset_authorize_calls();
+        let reply = answer_routed(&device, &device_id, &caller, payload, Some((&route, None)))
+            .await
+            .expect("the read is answered");
+        assert_eq!(
+            crate::mcp::authorize_calls(),
+            1,
+            "one terminal read, one authorize"
+        );
+        let lines = audit_lines(&device.config);
+        assert_eq!(lines.len(), 2, "one pair: {lines:?}");
+        assert_eq!(lines[0]["tool"], "terminal.read");
+        assert_eq!(lines[1]["event"], "end");
+        // The read cleared the one authorization; the refusal that follows is the transaction
+        // gate (the mesh call rode no session), never a second authorization.
+        assert_eq!(lines[1]["error_kind"], "session_required", "{reply}");
+    }
+
+    #[tokio::test]
+    async fn the_route_member_is_ignored_when_the_flag_is_off() {
+        // With the flag off `handle_channel` passes no route door, so a frame that carries one is
+        // admitted exactly as a legacy frame: here the grant is the authority.
+        let device = device("mesh-route-off", "http://127.0.0.1:1", None);
+        let device_id = "ab".repeat(32);
+        let caller = "cd".repeat(32);
+        // A route for another caller would be refused if it were read.
+        let route = route_with_epoch(&"ef".repeat(32), &device_id, 1);
+        let grant = grant_for(&device_id, &["state.get"], now_ms() + 60_000);
+        let payload = json!({
+            "id": 7,
+            "mcp": state_call(304),
+            "grant": grant,
+            "route": serde_json::to_value(&route).expect("the route serializes"),
+        });
+
+        let reply = answer_routed(&device, &device_id, &caller, payload, None)
+            .await
+            .expect("the call runs");
+        assert_eq!(reply["result"]["id"], 304, "{reply}");
+        assert_eq!(audit_lines(&device.config).len(), 2);
     }
 }
