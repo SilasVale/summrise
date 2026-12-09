@@ -2119,6 +2119,11 @@ struct HealthFeatures {
     /// The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh
     /// route. It is `0` whenever no route can be issued, whatever the stage asks for.
     data_plane: u32,
+    /// `1` = the console mints principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so a page may
+    /// start its holder key and prove its requests. Absent when the flag is off: the member is
+    /// additive, so a page that does not see it keeps today's cookie path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assertion: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -2676,6 +2681,9 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
             data_plane: stage
                 .data_plane(crate::cutover::ROUTE_ISSUER_AVAILABLE)
                 .version(),
+            // The mint route is mounted exactly when this is set; the page asks only when it sees
+            // the capability, so a console without it never receives a holder start.
+            assertion: app.c1_assertions.then_some(1),
         },
     })
 }
