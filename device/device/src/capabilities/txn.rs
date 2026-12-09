@@ -8,6 +8,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use summrise_core::capabilities::txn::CAPABILITY;
 use summrise_core::txn::{Txn, TxnError, TxnId, TxnState};
 use summrise_core::{Goal, Holder, SessionRef};
 
@@ -16,16 +17,18 @@ use crate::capabilities::Ctx;
 use crate::mcp::{parse, ToolError};
 use crate::txns::{BeginError, TxnRegistry};
 
-/// The tools this capability implements.
-pub const NAMES: &[&str] = &["txn.begin", "txn.commit", "txn.abort"];
-
+/// Whether `tool` is one this capability declares.
 pub fn owns(tool: &str) -> bool {
-    NAMES.contains(&tool)
+    CAPABILITY
+        .tools
+        .iter()
+        .any(|declared| declared.name == tool)
 }
 
+/// Every tool this capability declares, for the registry-alignment test.
 #[cfg(test)]
 pub fn names() -> impl Iterator<Item = &'static str> {
-    NAMES.iter().copied()
+    CAPABILITY.tools.iter().map(|tool| tool.name)
 }
 
 #[derive(Deserialize)]
@@ -998,12 +1001,31 @@ mod tests {
     }
 
     #[test]
-    fn the_router_names_exactly_the_three_transaction_tools() {
+    fn the_router_names_exactly_the_registrys_transaction_tools() {
+        // A source-reading test on purpose: the module kept a second, hand-maintained copy of the
+        // registry's list, and a behavioural assertion cannot see a duplicate that currently agrees
+        // with it. Reading the real file makes a reintroduced copy fail the suite.
+        let source = include_str!("txn.rs");
+        // Built at run time so this guard never plants the token it forbids.
+        let second_copy = ["pub const ", "NAMES"].concat();
+        assert!(
+            !source.contains(second_copy.as_str()),
+            "the registry is the single source of the transaction tool names"
+        );
+
+        let declared: Vec<&str> = summrise_core::capabilities::txn::CAPABILITY
+            .tools
+            .iter()
+            .map(|tool| tool.name)
+            .collect();
         assert_eq!(
             names().collect::<Vec<_>>(),
-            ["txn.begin", "txn.commit", "txn.abort"]
+            declared,
+            "the router reads the registry's list, not a second copy"
         );
-        assert!(owns("txn.begin"));
+        for tool in &declared {
+            assert!(owns(tool), "{tool}: the router runs every declared tool");
+        }
         assert!(!owns("txn"));
         assert!(!owns("terminal.write"));
     }
