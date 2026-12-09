@@ -56,6 +56,26 @@ pub const MESH_BROKERS_FLAG: &str = "--mesh-brokers";
 /// The flag naming the mesh relay floors, comma-separated.
 pub const MESH_RELAYS_FLAG: &str = "--mesh-relays";
 
+/// The flag naming the broker's pinned Ed25519 public key (64 hex characters).
+///
+/// A pin is what makes an `https://` broker trustworthy without a CA: the client accepts the
+/// certificate carrying exactly this key and nothing else. Without one the broker must stay on the
+/// plaintext local/tailnet boundary.
+pub const MESH_BROKER_PIN_FLAG: &str = "--mesh-broker-pin";
+
+/// The flag naming the broker's NEXT pin, trusted during a rotation.
+///
+/// It is trusted *in addition* to the current pin, never instead of it: a rotation window where
+/// only the new key is accepted would refuse the broker that has not switched yet.
+pub const MESH_BROKER_PIN_NEXT_FLAG: &str = "--mesh-broker-pin-next";
+
+/// The flag explicitly allowing plaintext HTTP to a non-local broker.
+///
+/// Off by default: plaintext to a public address leaks the lookup metadata and invites a man in
+/// the middle. It exists for a broker behind an external TLS terminator, where the last hop is
+/// trusted and plaintext.
+pub const MESH_BROKER_ALLOW_INSECURE_FLAG: &str = "--mesh-broker-allow-insecure";
+
 /// The environment flag that lets this device dial a peer over the mesh (P5-2). Off unless `1`.
 ///
 /// It is an environment variable rather than a command-line flag because it gates one caller-side
@@ -187,6 +207,15 @@ pub struct Config {
     /// It is kept as the operator wrote it and parsed where the link is built, like the relay.
     /// `None` publishes the bound address only.
     pub mesh_stun: Option<String>,
+    /// The broker's pinned Ed25519 public key as 64 hex characters, when one is configured.
+    ///
+    /// Kept as the operator wrote it (a flag, the environment, or `<data>/console.json`) and
+    /// validated where the link is built: the mesh crate owns what a usable pin is.
+    pub mesh_broker_pin: Option<String>,
+    /// The broker's next pin (a rotation), trusted before the broker presents it.
+    pub mesh_broker_pin_next: Option<String>,
+    /// Whether plaintext HTTP to a non-local broker was explicitly allowed.
+    pub mesh_broker_allow_insecure: bool,
 }
 
 /// Why a command line could not produce a [`Config`].
@@ -286,6 +315,9 @@ impl Config {
         let mut mesh_relay: Option<String> = None;
         let mut mesh_relays: Option<String> = None;
         let mut mesh_stun: Option<String> = None;
+        let mut mesh_broker_pin: Option<String> = None;
+        let mut mesh_broker_pin_next: Option<String> = None;
+        let mut mesh_broker_allow_insecure = false;
 
         // The launcher's own mark, not an inference from the argv: a hand-started process given the
         // launcher's release flags is still not supervised, and must not exit after an enrollment.
@@ -298,9 +330,16 @@ impl Config {
             let flag = argument.to_str().and_then(Flag::parse).ok_or_else(|| {
                 ConfigError::UnknownArgument(argument.to_string_lossy().into_owned())
             })?;
-            let value = arguments
-                .next()
-                .ok_or(ConfigError::MissingValue(flag.name()))?;
+            let value = match flag {
+                // The one switch: bare, so it is answered before a value is read.
+                Flag::MeshBrokerAllowInsecure => {
+                    mesh_broker_allow_insecure = true;
+                    continue;
+                }
+                _ => arguments
+                    .next()
+                    .ok_or(ConfigError::MissingValue(flag.name()))?,
+            };
             match flag {
                 Flag::Install => install = Some(PathBuf::from(value)),
                 Flag::Data => data = Some(PathBuf::from(value)),
@@ -318,6 +357,11 @@ impl Config {
                 Flag::MeshRelay => mesh_relay = Some(text_value(&value, flag.name())?),
                 Flag::MeshRelays => mesh_relays = Some(text_value(&value, flag.name())?),
                 Flag::MeshStun => mesh_stun = Some(text_value(&value, flag.name())?),
+                Flag::MeshBrokerPin => mesh_broker_pin = Some(text_value(&value, flag.name())?),
+                Flag::MeshBrokerPinNext => {
+                    mesh_broker_pin_next = Some(text_value(&value, flag.name())?)
+                }
+                Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
             }
         }
 
@@ -419,6 +463,9 @@ impl Config {
             mesh_broker,
             mesh_relay,
             mesh_stun,
+            mesh_broker_pin,
+            mesh_broker_pin_next,
+            mesh_broker_allow_insecure,
         })
     }
 
@@ -561,9 +608,27 @@ impl Config {
                             detail: "the mesh_stun is empty".to_owned(),
                         });
                     }
+                    for (name, pin) in [
+                        ("mesh_broker_pin", link.mesh_broker_pin.as_deref()),
+                        ("mesh_broker_pin_next", link.mesh_broker_pin_next.as_deref()),
+                    ] {
+                        if pin.is_some_and(|pin| pin.trim().is_empty()) {
+                            return Err(ConfigError::ConsoleFile {
+                                path: path.clone(),
+                                detail: format!("the {name} is empty"),
+                            });
+                        }
+                    }
                     self.mesh_broker = Some(broker.clone());
                     self.mesh_relay = relay.clone();
                     self.mesh_stun = stun.clone();
+                    if self.mesh_broker_pin.is_none() {
+                        self.mesh_broker_pin = link.mesh_broker_pin.clone();
+                    }
+                    if self.mesh_broker_pin_next.is_none() {
+                        self.mesh_broker_pin_next = link.mesh_broker_pin_next.clone();
+                    }
+                    self.mesh_broker_allow_insecure |= link.mesh_broker_allow_insecure;
                 }
                 // The same rule the command line enforces: a relay is the floor a rendezvous
                 // leads to, and a STUN reflector only names the address the rendezvous
@@ -657,6 +722,15 @@ struct ConsoleLinkFile {
     mesh_relays: Option<String>,
     #[serde(default)]
     mesh_stun: Option<String>,
+    /// The broker's pinned key (64 hex), trusted instead of a CA.
+    #[serde(default)]
+    mesh_broker_pin: Option<String>,
+    /// The broker's next pin, trusted during a rotation.
+    #[serde(default)]
+    mesh_broker_pin_next: Option<String>,
+    /// Whether plaintext HTTP to a non-local broker is explicitly allowed.
+    #[serde(default)]
+    mesh_broker_allow_insecure: bool,
     /// A second files root the operator configured, e.g. `H:\\tmp`.
     #[serde(default)]
     files_shared_root: Option<PathBuf>,
@@ -681,6 +755,9 @@ enum Flag {
     MeshRelay,
     MeshRelays,
     MeshStun,
+    MeshBrokerPin,
+    MeshBrokerPinNext,
+    MeshBrokerAllowInsecure,
 }
 
 impl Flag {
@@ -702,6 +779,9 @@ impl Flag {
             MESH_RELAY_FLAG => Some(Flag::MeshRelay),
             MESH_RELAYS_FLAG => Some(Flag::MeshRelays),
             MESH_STUN_FLAG => Some(Flag::MeshStun),
+            MESH_BROKER_PIN_FLAG => Some(Flag::MeshBrokerPin),
+            MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
+            MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
             _ => None,
         }
     }
@@ -724,6 +804,9 @@ impl Flag {
             Flag::MeshRelay => MESH_RELAY_FLAG,
             Flag::MeshRelays => MESH_RELAYS_FLAG,
             Flag::MeshStun => MESH_STUN_FLAG,
+            Flag::MeshBrokerPin => MESH_BROKER_PIN_FLAG,
+            Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
+            Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
         }
     }
 }
@@ -818,7 +901,9 @@ mod tests {
     }
 
     #[test]
-    fn all_sixteen_flags_are_parsed() {
+    fn all_nineteen_flags_are_parsed() {
+        let pin = "ab".repeat(32);
+        let pin_next = "cd".repeat(32);
         let config = parse(
             &[
                 "--install",
@@ -849,6 +934,11 @@ mod tests {
                 "127.0.0.1:9000",
                 MESH_STUN_FLAG,
                 "203.0.113.10:3478",
+                MESH_BROKER_PIN_FLAG,
+                pin.as_str(),
+                MESH_BROKER_PIN_NEXT_FLAG,
+                pin_next.as_str(),
+                MESH_BROKER_ALLOW_INSECURE_FLAG,
             ],
             &[],
         )
@@ -873,6 +963,9 @@ mod tests {
                 mesh_broker: Some("http://127.0.0.1:8080".to_owned()),
                 mesh_relay: Some("127.0.0.1:9000".to_owned()),
                 mesh_stun: Some("203.0.113.10:3478".to_owned()),
+                mesh_broker_pin: Some(pin),
+                mesh_broker_pin_next: Some(pin_next),
+                mesh_broker_allow_insecure: true,
             }
         );
         assert_eq!(
@@ -1227,6 +1320,9 @@ mod tests {
                 mesh_broker: None,
                 mesh_relay: None,
                 mesh_stun: None,
+                mesh_broker_pin: None,
+                mesh_broker_pin_next: None,
+                mesh_broker_allow_insecure: false,
             }
         );
     }

@@ -243,7 +243,9 @@ summrise-launch — repair, supervise and swap summrise-device.exe
   summrise-launch run [--install DIR] [--data DIR] [--port N]
                       [--files-shared-root PATH]
                       [--console-url URL --console-token-file PATH]
-                      [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]]
+                      [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]
+                       [--mesh-broker-pin HEX [--mesh-broker-pin-next HEX]]
+                       [--mesh-broker-allow-insecure]]
   summrise-launch service [--service-name NAME]
   summrise-launch --install-version <version-dir> <sidecar> [--restart]
                       [--install DIR] [--data DIR] [--port N]
@@ -256,7 +258,9 @@ summrise-launch — repair, supervise and swap summrise-device.exe
                       [--install DIR] [--data DIR] [--port N]
                       [--files-shared-root PATH]
                       [--console-url URL --console-token-file PATH]
-                      [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]]
+                      [--mesh-broker ORIGIN [--mesh-relay ADDR] [--mesh-stun ADDR]
+                       [--mesh-broker-pin HEX [--mesh-broker-pin-next HEX]]
+                       [--mesh-broker-allow-insecure]]
   summrise-launch --uninstall-service
 
 The port defaults to SUMMRISE_PORT, then {}. The install directory defaults to the
@@ -264,11 +268,12 @@ launcher's own directory, and the data directory to <install>/data. The service 
 SummriseLaunch; a service registered under another name must pass that name to `service`.
 
 --files-shared-root, --console-url/--console-token-file and
---mesh-broker/--mesh-relay/--mesh-stun are persisted as <data>/console.json for the app to read;
-the service argv carries none of them. A broker must be an
-http://host:port origin, a relay or STUN reflector must be host:port, and either without a broker
-is refused. Running without these flags leaves an existing link in place; remove the file to disarm
-it.
+--mesh-broker/--mesh-relay/--mesh-stun and the three broker pin flags are persisted as
+<data>/console.json for the app to read; the service argv carries none of them. A broker must be
+an http:// or https:// host:port origin, a relay or STUN reflector must be host:port, and either
+without a broker is refused. An https broker needs --mesh-broker-pin (64 hex); a pin needs an
+https broker; --mesh-broker-allow-insecure permits plaintext to a non-local broker. Running
+without these flags leaves an existing link in place; remove the file to disarm it.
 
 --install-service seeds <install>/baseline/current when the tree has no baseline: it migrates the
 pre-generation flat pair (baseline/summrise-device.exe + baseline/summrise-device.json), or copies

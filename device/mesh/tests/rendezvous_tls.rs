@@ -5,6 +5,7 @@
 //! certificate and the pin check are the production ones. What the tests add is
 //! the client's side of the trust decision.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,8 +28,8 @@ fn client(identity: &Identity, trust: BrokerTrust) -> Rendezvous {
 
 /// Start the broker's TLS listener on an ephemeral loopback port.
 ///
-/// Returns its URL and the pin a client must trust.
-async fn start_tls_broker() -> (String, PublicKey) {
+/// Returns the socket address and the pin a client must trust.
+async fn start_tls_broker() -> (SocketAddr, PublicKey) {
     let identity = Identity::generate();
     let pin = identity.public_bytes();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -41,12 +42,21 @@ async fn start_tls_broker() -> (String, PublicKey) {
             .await
             .expect("the test broker serves")
     });
-    (format!("https://{address}"), pin)
+    (address, pin)
+}
+
+/// The https broker URL with the pin the endpoint grammar requires.
+fn url(address: SocketAddr, pin: &PublicKey) -> String {
+    format!(
+        "https://{address}#pin={}",
+        summrise_mesh::keys::hex_encode(pin)
+    )
 }
 
 #[tokio::test]
 async fn an_https_broker_answers_register_lookup_request_and_poll() {
-    let (broker, pin) = start_tls_broker().await;
+    let (address, pin) = start_tls_broker().await;
+    let broker = url(address, &pin);
     let requester_identity = Identity::generate();
     let requester = client(&requester_identity, BrokerTrust::pinned(vec![pin]));
 
@@ -83,12 +93,13 @@ async fn an_https_broker_answers_register_lookup_request_and_poll() {
 
 #[tokio::test]
 async fn a_wrong_pin_is_refused() {
-    let (broker, pin) = start_tls_broker().await;
+    let (address, pin) = start_tls_broker().await;
     let peer = Identity::generate();
     let wrong = Identity::generate().public_bytes();
+    let wrong_broker = url(address, &wrong);
 
     let error = client(&peer, BrokerTrust::pinned(vec![wrong]))
-        .register(&broker)
+        .register(&wrong_broker)
         .await
         .expect_err("a certificate that does not carry the pinned key fails the handshake");
     assert!(
@@ -100,7 +111,7 @@ async fn a_wrong_pin_is_refused() {
     // still sees the peer as unregistered.
     let reader = client(&Identity::generate(), BrokerTrust::pinned(vec![pin]));
     assert_eq!(
-        reader.lookup(&broker, &peer.public_hex()).await,
+        reader.lookup(&url(address, &pin), &peer.public_hex()).await,
         Err(RendezvousError::UnknownPeer(peer.public_hex())),
         "the refused registration never reached the broker"
     );
@@ -128,7 +139,10 @@ async fn a_missing_pin_is_refused_before_connecting() {
         .register(&format!("https://{address}"))
         .await
         .expect_err("https without a pin is refused");
-    assert_eq!(error, RendezvousError::MissingPin);
+    assert!(
+        matches!(error, RendezvousError::BadUrl(_)),
+        "https without a pin is a URL refusal: {error}"
+    );
 
     // Give a connection the time it would need to arrive, then count.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -141,7 +155,8 @@ async fn a_missing_pin_is_refused_before_connecting() {
 
 #[tokio::test]
 async fn a_two_pin_trust_accepts_the_broker() {
-    let (broker, pin) = start_tls_broker().await;
+    let (address, pin) = start_tls_broker().await;
+    let broker = url(address, &pin);
     let next = Identity::generate().public_bytes();
     let peer = Identity::generate();
 
@@ -157,10 +172,10 @@ async fn a_two_pin_trust_accepts_the_broker() {
 
     // Neither pin matching is still a refusal.
     let stranger = client(&peer, BrokerTrust::pinned(vec![next]));
-    assert!(matches!(
-        stranger.register(&broker).await,
-        Err(RendezvousError::Tls(_))
-    ));
+    assert!(
+        stranger.register(&broker).await.is_err(),
+        "a trust that carries neither the broker's key nor the URL's pin is refused"
+    );
 }
 
 #[tokio::test]

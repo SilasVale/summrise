@@ -3007,6 +3007,7 @@ mod tests {
             stun_server: None,
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         };
         let error = config.validate().expect_err("a mesh needs a broker");
         assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
@@ -3022,6 +3023,7 @@ mod tests {
             stun_server: None,
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         };
         let error = config
             .validate()

@@ -45,12 +45,12 @@ use tokio::task::JoinHandle;
 use summrise_core::mesh::backoff;
 use summrise_mesh::keys::hex_decode;
 use summrise_mesh::{
-    parse_broker_list, parse_relay_list, BrokerEndpoint, Channel, Frame, Identity, Kind,
-    MeshConfig, MeshSession, SessionError,
+    parse_relay_list, BrokerEndpoint, BrokerTrust, Channel, Frame, Identity, Kind, MeshConfig,
+    MeshSession, SessionError,
 };
 use summrise_protocol::route::{RouteError, RouteGrantEnvelope};
 
-use crate::config::Config;
+use crate::config::{Config, MESH_BROKER_PIN_FLAG, MESH_BROKER_PIN_NEXT_FLAG};
 use crate::console;
 use crate::identity;
 use crate::mcp::{Arrival, Caller, DeviceServer};
@@ -106,6 +106,8 @@ pub(crate) struct MeshLink {
     punch_timeout_ms: u64,
     /// How long one broker exchange may take, in milliseconds.
     lookup_timeout_ms: u64,
+    /// What this device trusts about the broker: its pins and the insecure opt-in.
+    trust: BrokerTrust,
     /// Whether `SUMMRISE_P5_DIAL=1`: this device may dial a peer on a second session.
     ///
     /// Off is the default, and off is byte-for-byte today's serving link: no second session is
@@ -122,6 +124,7 @@ impl std::fmt::Debug for MeshLink {
         f.debug_struct("MeshLink")
             .field("peer_id", &self.identity.public_hex())
             .field("brokers", &self.brokers)
+            .field("pinned", &!self.trust.pins().is_empty())
             .field("relays", &self.relays)
             .field("stun_server", &self.stun_server)
             .field("bind", &self.bind)
@@ -132,8 +135,17 @@ impl std::fmt::Debug for MeshLink {
 /// Why the mesh link could not be built, joined or served.
 #[derive(Debug)]
 pub(crate) enum MeshError {
-    /// `--mesh-broker` is not the `http://host:port` origin the rendezvous speaks.
-    BadBroker(String),
+    /// `--mesh-broker` is not an origin the rendezvous can dial with the configured trust.
+    BadBroker {
+        /// The value as the operator wrote it.
+        broker: String,
+        /// Why it cannot be used, in the rendezvous's own words.
+        detail: String,
+    },
+    /// The broker pin facts cannot make a trust; the flag that named them is the payload.
+    BadPin(&'static str),
+    /// A broker pin is configured but no broker is: nothing would ever use it.
+    PinWithoutBroker,
     /// `--mesh-relay` is not a socket address.
     BadRelay(String),
     /// `--mesh-stun` is not a socket address.
@@ -147,9 +159,21 @@ pub(crate) enum MeshError {
 impl std::fmt::Display for MeshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MeshError::BadBroker(broker) => {
-                write!(f, "the mesh broker is not a usable endpoint: {broker}")
+            MeshError::BadBroker { broker, detail } => {
+                write!(
+                    f,
+                    "the mesh broker {broker:?} is not a usable endpoint: {detail}"
+                )
             }
+            MeshError::BadPin(flag) => write!(
+                f,
+                "{flag} is not a usable broker pin: it is 64 hex naming an Ed25519 key, at \
+                 most two distinct pins, and a next pin only with a current one"
+            ),
+            MeshError::PinWithoutBroker => f.write_str(
+                "a broker pin is configured but no broker is: nothing would ever use it - \
+                 name --mesh-broker as well",
+            ),
             MeshError::BadRelay(relay) => write!(
                 f,
                 "the mesh relay '{relay}' is not an address such as 127.0.0.1:9000"
@@ -179,11 +203,20 @@ impl MeshLink {
     /// than on the first frame: a broker URL the rendezvous cannot use and an identity file that is
     /// not this device's key are both facts an operator must fix, not conditions to retry.
     pub(crate) fn from_config(config: &Config) -> Result<Option<MeshLink>, MeshError> {
+        let trust = broker_trust(config)?;
         let Some(brokers) = config.mesh_broker.as_deref() else {
+            if !trust.pins().is_empty() || trust.allows_insecure_plaintext() {
+                return Err(MeshError::PinWithoutBroker);
+            }
             return Ok(None);
         };
-        let brokers = parse_broker_list(brokers)
-            .map_err(|error| MeshError::BadBroker(format!("{brokers}: {error}")))?;
+        let brokers =
+            summrise_mesh::parse_broker_list_trusted(brokers, &trust).map_err(|error| {
+                MeshError::BadBroker {
+                    broker: brokers.trim().to_owned(),
+                    detail: error.to_string(),
+                }
+            })?;
         let relays = match config.mesh_relay.as_deref() {
             Some(relays) => parse_relay_list(relays)
                 .map_err(|_| MeshError::BadRelay(relays.trim().to_owned()))?,
@@ -216,6 +249,7 @@ impl MeshLink {
             bind,
             punch_timeout_ms: PUNCH_TIMEOUT_MS,
             lookup_timeout_ms: summrise_mesh::LOOKUP_TIMEOUT_MS,
+            trust,
             dial: crate::config::p5_dial_enabled(),
             data: config.data.clone(),
         }))
@@ -235,7 +269,7 @@ impl MeshLink {
             stun_server: self.stun_server,
             punch_timeout_ms: self.punch_timeout_ms,
             lookup_timeout_ms: self.lookup_timeout_ms,
-            broker_trust: summrise_mesh::BrokerTrust::default(),
+            broker_trust: self.trust.clone(),
         }
     }
 
@@ -254,6 +288,22 @@ impl MeshLink {
             .collect::<Vec<_>>()
             .join(",")
     }
+}
+
+/// The broker trust the pin facts name, or the typed refusal for a set that cannot be one.
+///
+/// The pin rules are the mesh crate's ([`BrokerTrust::from_hex`]): 64 hex naming an Ed25519
+/// key, at most two distinct pins, and a next pin only with a current one.
+fn broker_trust(config: &Config) -> Result<BrokerTrust, MeshError> {
+    if config.mesh_broker_pin.is_none() && config.mesh_broker_pin_next.is_some() {
+        return Err(MeshError::BadPin(MESH_BROKER_PIN_NEXT_FLAG));
+    }
+    BrokerTrust::from_hex(
+        config.mesh_broker_pin.as_deref(),
+        config.mesh_broker_pin_next.as_deref(),
+        config.mesh_broker_allow_insecure,
+    )
+    .map_err(|_| MeshError::BadPin(MESH_BROKER_PIN_FLAG))
 }
 
 /// Why a route could not be dialed. Closed set: no variant carries an address, a workspace or a
@@ -766,6 +816,9 @@ mod tests {
             mesh_broker: broker.map(str::to_owned),
             mesh_relay: relay.map(str::to_owned),
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: false,
         };
         (dir, config)
     }
@@ -1489,7 +1542,7 @@ mod tests {
             let error = MeshLink::from_config(&config)
                 .expect_err("a URL the rendezvous cannot use is refused at startup");
             assert!(
-                matches!(error, MeshError::BadBroker(_)),
+                matches!(error, MeshError::BadBroker { .. }),
                 "{broker:?} must be a typed refusal: {error}"
             );
         }
@@ -1503,6 +1556,89 @@ mod tests {
             "http://127.0.0.1:8080",
             "the origin is what the rendezvous client dials; `Uri` spells its empty path as /"
         );
+    }
+
+    #[test]
+    fn a_bad_pin_is_a_startup_refusal_named_by_its_flag() {
+        let (_dir, mut config) = device_config("mesh-bad-pin", Some("http://127.0.0.1:8080"), None);
+        config.mesh_broker_pin = Some("not-a-pin".to_owned());
+        let error = MeshLink::from_config(&config).expect_err("a bad pin is refused at startup");
+        assert!(matches!(error, MeshError::BadPin(_)), "{error}");
+        assert!(
+            error.to_string().contains(MESH_BROKER_PIN_FLAG),
+            "the refusal names the flag: {error}"
+        );
+    }
+
+    #[test]
+    fn a_pin_next_without_a_primary_pin_is_refused() {
+        let (_dir, mut config) =
+            device_config("mesh-pin-next", Some("http://127.0.0.1:8080"), None);
+        config.mesh_broker_pin_next = Some(Identity::generate().public_hex());
+        let error = MeshLink::from_config(&config).expect_err("a rotation pin needs a current pin");
+        assert!(matches!(error, MeshError::BadPin(_)), "{error}");
+        assert!(
+            error.to_string().contains(MESH_BROKER_PIN_NEXT_FLAG),
+            "the refusal names the flag: {error}"
+        );
+    }
+
+    #[test]
+    fn a_pin_with_a_plaintext_broker_is_refused() {
+        let (_dir, mut config) =
+            device_config("mesh-pin-http", Some("http://127.0.0.1:8080"), None);
+        config.mesh_broker_pin = Some(Identity::generate().public_hex());
+        let error = MeshLink::from_config(&config)
+            .expect_err("a pin that can never be used is refused, not ignored");
+        assert!(matches!(error, MeshError::BadBroker { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_https_broker_needs_a_pin_and_builds_the_trust() {
+        let (_dir, mut config) =
+            device_config("mesh-https", Some("https://broker.example.test:8443"), None);
+        let error =
+            MeshLink::from_config(&config).expect_err("an https broker without a pin is refused");
+        assert!(matches!(error, MeshError::BadBroker { .. }), "{error}");
+
+        let pin = Identity::generate().public_hex();
+        config.mesh_broker_pin = Some(pin.clone());
+        let link = MeshLink::from_config(&config)
+            .expect("https with a pin builds")
+            .expect("the broker flag is present");
+        assert_eq!(link.brokers[0].origin.scheme_str(), Some("https"));
+        assert_eq!(
+            link.mesh_config().broker_trust.pins().len(),
+            1,
+            "the link hands the pin to the session instead of dropping it"
+        );
+        assert_eq!(
+            link.mesh_config().broker_trust.pins()[0],
+            Identity::public_from_hex(&pin).expect("the pin is a public key")
+        );
+    }
+
+    #[test]
+    fn a_public_plaintext_broker_needs_the_insecure_opt_in() {
+        let (_dir, mut config) =
+            device_config("mesh-public", Some("http://203.0.113.9:8080"), None);
+        let error = MeshLink::from_config(&config)
+            .expect_err("plaintext to a public address is refused by default");
+        assert!(matches!(error, MeshError::BadBroker { .. }), "{error}");
+
+        config.mesh_broker_allow_insecure = true;
+        MeshLink::from_config(&config)
+            .expect("the operator's explicit opt-in allows it")
+            .expect("the broker flag is present");
+    }
+
+    #[test]
+    fn pins_without_a_broker_are_refused() {
+        let (_dir, mut config) = device_config("mesh-pin-no-broker", None, None);
+        config.mesh_broker_pin = Some(Identity::generate().public_hex());
+        let error =
+            MeshLink::from_config(&config).expect_err("a pin the app never dials is a half-fact");
+        assert!(matches!(error, MeshError::PinWithoutBroker), "{error}");
     }
 
     #[test]
@@ -1557,7 +1693,7 @@ mod tests {
         let error = MeshLink::from_config(&config)
             .expect_err("plaintext to the public internet is not the broker's boundary");
         assert!(
-            matches!(error, MeshError::BadBroker(_)),
+            matches!(error, MeshError::BadBroker { .. }),
             "the refusal names the broker flag's fact: {error}"
         );
     }

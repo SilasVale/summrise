@@ -253,6 +253,7 @@ impl Fixture {
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
             ops_frame_upstream: None,
             ops_device_token_file: None,
             ops_frame_device: None,

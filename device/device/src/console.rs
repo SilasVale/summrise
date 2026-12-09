@@ -1954,6 +1954,9 @@ mod tests {
             mesh_broker: None,
             mesh_relay: None,
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: false,
         };
         let server = DeviceServer::new(&config, terminal::Limits::default());
         (server, config, dir)
@@ -2362,6 +2365,9 @@ mod tests {
             mesh_broker: None,
             mesh_relay: None,
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: false,
         };
 
         let loaded = ConsoleEndpoint::from_config(&config)
@@ -2460,6 +2466,9 @@ mod tests {
             mesh_broker: None,
             mesh_relay: None,
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: false,
         };
         (dir, config, node_id)
     }
