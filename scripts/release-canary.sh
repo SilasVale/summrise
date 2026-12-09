@@ -9,6 +9,7 @@
 #   export SUMMRISE_LAUNCHER_PUBKEY=… SUMMRISE_RELEASE_PUBKEY=… SUMMRISE_CONSOLE_GRANT_KEY=…
 #   export SUMMRISE_MIRROR=http://<dev-box>:18100
 #   export SUMMRISE_MIRROR_DIR=/tmp/canary-repo
+#   export SUMMRISE_KEYS_DIR=…                   # defaults to the canary-kit archive
 #   export SUMMRISE_CONSOLE=http://<canary>:19000
 #   export SUMMRISE_CONSOLE_VERSION=0.3.25        # what you deployed, if you deployed it
 #   scripts/release-canary.sh 0.3.26
@@ -19,7 +20,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 : "${SUMMRISE_MIRROR:?set SUMMRISE_MIRROR to the public mirror URL}"
 : "${SUMMRISE_MIRROR_DIR:?set SUMMRISE_MIRROR_DIR to the directory that mirror serves}"
-keys="$HOME/summrise/canary-kit/keys"
+keys="${SUMMRISE_KEYS_DIR:-$HOME/canary-kit-archive-2026-10-22/keys}"
 
 args=(
     --version "$version" --channel canary --port 18090
