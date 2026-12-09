@@ -775,17 +775,9 @@ impl ChannelRegistry {
                     .last_frame_ms
                     .is_some_and(|at| now.saturating_sub(at) <= window_ms)
             });
-            let services = if online {
-                lock(&self.directory)
-                    .list(workspace, &device_id)
-                    .into_iter()
-                    .cloned()
-                    .collect()
-            } else {
-                // Presence is the evidence a name is served; without it the row expires here.
-                lock(&self.directory).remove(workspace, &device_id);
-                Vec::new()
-            };
+            // The one services read: online it is the registration, offline the stale row expires
+            // here. The id is already this workspace's, so the read cannot cross a workspace.
+            let services = self.services(workspace, &device_id);
             devices.push(PresenceRow {
                 last_frame_ms: lock(&self.last_frames).get(&device_id).copied(),
                 last_left_ms: None,

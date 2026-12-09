@@ -636,7 +636,7 @@ mod route_tests {
         let name = ServiceName::parse("terminal").expect("a service name");
 
         let holders = registry.route_service(&workspace, &name);
-        assert_eq!(holders, [target.clone()]);
+        assert_eq!(holders, std::slice::from_ref(&target));
         let decision = route_v1(&request, &scope(&allowed, &devices), &holders, &|_| true);
         assert!(
             matches!(decision, RouteDecision::Resolved(_)),
