@@ -179,6 +179,22 @@ broker down does not fail a join, lookup, relay request or poll: a failed endpoi
 registration, and a session whose brokers are all down keeps serving direct connections. Each broker
 keeps its own table, so one peer occupies one slot per broker.
 
+A relay entry is a `host:port` socket address, and the relay set is ordered. A connect probes the
+entries from its cursor with a bounded TCP connect, leaves **one** signed note naming the first
+reachable relay, and pairs there; a failed pairing advances the cursor to the next entry. The relay
+choice travels inside the signed session id (`<32 hex>@<relay>`), so the requester's key
+authenticates it: a target refuses a relay it does not configure (one typed log line, no dial)
+instead of dialing outside its operator's set. The relay stays opaque — no relay identity or pin is
+added, and the peers still pin each other inside the splice.
+
+Both ends of a pair must configure the same relay set. With drifted sets the target can refuse the
+note and the dialer sees its request expire; there is no negotiation. Mixed fleets: an old requester
+sends no suffix and a new target meets it at the primary relay; a new requester and an old target
+work while the primary relay is reachable, because the probe tries the primary first and the old
+target ignores the suffix, pairing on the primary under the whole string as the name.
+`SUMMRISE_C2_RELAY_SET=0` restores the legacy random session id and the primary relay; nothing is
+deleted.
+
 Resolution is per feature, and the order is **flag → environment → file**:
 
 | feature | flag | environment |

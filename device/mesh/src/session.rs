@@ -102,6 +102,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -657,6 +658,9 @@ pub struct MeshSession {
     brokers: Arc<BrokerSet>,
     /// The relay set, in preference order. Empty is a direct-only session.
     relays: Vec<SocketAddr>,
+    /// Where the next relay attempt starts: advanced when a pairing fails so a
+    /// dead relay is not tried forever.
+    relay_cursor: AtomicUsize,
     punch_timeout_ms: u64,
     lookup_timeout_ms: u64,
     /// What the broker currently holds for this session, served locally too.
@@ -856,6 +860,7 @@ impl MeshSession {
             registration,
             brokers,
             relays: config.relays,
+            relay_cursor: AtomicUsize::new(0),
             punch_timeout_ms: config.punch_timeout_ms,
             lookup_timeout_ms: config.lookup_timeout_ms,
             candidates,
@@ -1319,6 +1324,21 @@ impl MeshSession {
         self.relays.first().copied()
     }
 
+    /// The relay the next connect attempt starts from.
+    fn relay_cursor(&self) -> usize {
+        self.relay_cursor.load(Ordering::Relaxed)
+    }
+
+    /// Leave a relay that failed to pair: the next connect starts after it.
+    fn advance_relay_cursor(&self) {
+        self.relay_cursor.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Probe the relay set from the cursor and return the relay to use.
+    async fn choose_relay(&self) -> Option<SocketAddr> {
+        choose_relay(&self.relays, self.relay_cursor()).await
+    }
+
     /// Ask every broker where the peer said it was, bounded by the deadline
     /// `Path` armed for the rendezvous.
     ///
@@ -1566,12 +1586,25 @@ impl MeshSession {
         peer_key: &PublicKey,
         peer_id: &str,
     ) -> Result<Channel, SessionError> {
-        let relay = self.relay_addr().ok_or(SessionError::RelayUnavailable)?;
+        // The operator's rollback: one relay and the legacy random id.
+        let relay_set = relay_set_enabled_from(std::env::var(RELAY_SET_ENV).ok().as_deref());
+        let relay = if relay_set {
+            self.choose_relay().await
+        } else {
+            self.relay_addr()
+        }
+        .ok_or(SessionError::RelayUnavailable)?;
         // THE SESSION ID IS RANDOM, not the two public keys concatenated. A derivable id let anyone
         // who can reach the relay open two connections under a pair's id and sit on the splice,
         // denying that pair the floor for as long as they cared to try. The id travels in the signed
         // request below, so the serving peer still learns it — from the requester, not from the keys.
-        let session_id = random_session_id();
+        // In the set form the id also names the relay this pair meets on: the suffix is inside the
+        // signed request, so a target can refuse a relay it does not configure.
+        let session_id = if relay_set {
+            relay_session_id(relay)
+        } else {
+            random_session_id()
+        };
 
         // Publish the meeting before joining the relay: the serving peer
         // learns the session id only from this request, so the note must exist
@@ -1581,11 +1614,23 @@ impl MeshSession {
         let request = self.leave_request_everywhere(peer_id, &session_id).await?;
         let patience = Duration::from_millis(request.ttl_ms).min(RELAY_PATIENCE);
 
-        let stream = tokio::time::timeout(patience, RelayClient::connect(relay, &session_id))
-            .await
-            .map_err(|_| SessionError::RequestExpired)?
-            .map_err(SessionError::from)?
-            .into_inner();
+        let stream =
+            match tokio::time::timeout(patience, RelayClient::connect(relay, &session_id)).await {
+                Ok(Ok(client)) => client.into_inner(),
+                Ok(Err(error)) => {
+                    // The relay never paired; the next connect starts at the next one.
+                    if relay_set {
+                        self.advance_relay_cursor();
+                    }
+                    return Err(SessionError::from(error));
+                }
+                Err(_) => {
+                    if relay_set {
+                        self.advance_relay_cursor();
+                    }
+                    return Err(SessionError::RequestExpired);
+                }
+            };
 
         // The server side of `for_peer` resolves the client's hex key; both
         // sessions already know that key, so one entry is the whole directory.
@@ -1675,7 +1720,11 @@ impl MeshSession {
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let relay = self.relay_addr()?;
+        // A relay gates the poller; the exact relay for each request comes from
+        // its signed session id, because a target refuses one it does not
+        // configure.
+        self.relay_addr()?;
+        let relays = self.relays.clone();
         let registration = self.registration.clone();
         let brokers = Arc::clone(&self.brokers);
         let identity = self.identity.clone();
@@ -1700,6 +1749,14 @@ impl MeshSession {
                     let Some(requester) = servable_requester(&request, &my_id, &my_key) else {
                         // A request for another target, one that no longer
                         // verifies, or our own key: refuse it, keep polling.
+                        continue;
+                    };
+                    let Some(relay) = target_relay(&relays, &request.session_id) else {
+                        if let (_, Some(named)) = split_relay_session(&request.session_id) {
+                            eprintln!(
+                                "[summrise-mesh] dropping a relay request naming {named}: not in this session's relay set"
+                            );
+                        }
                         continue;
                     };
                     // THE INBOX IS NOT A WAY AROUND THE CAP: a relayed session takes the same permit
@@ -1798,16 +1855,86 @@ async fn meet_at_relay(
     })
 }
 
-/// The relay session id for a pair: the two public keys in hex, lower key first.
+/// The legacy relay session id: 16 random bytes in hex.
 ///
-/// The relay caps a session id at 128 bytes and two 64-character keys
-/// concatenated are exactly that, so the pair names the session without a
-/// truncation or a collision-prone hash. Both peers compute the same id from
-/// the same two keys, whichever argument order they pass.
+/// It is random, not derived from the two public keys: a derivable id would let
+/// anyone who can reach the relay sit on a pair's splice. The id travels in the
+/// signed connect request, so the serving peer learns it from the requester.
 fn random_session_id() -> String {
     let mut bytes = [0u8; 16];
     rand::fill(&mut bytes);
     keys::hex_encode(&bytes)
+}
+
+/// The environment flag that restores the legacy single-relay path.
+const RELAY_SET_ENV: &str = "SUMMRISE_C2_RELAY_SET";
+
+/// Whether the relay set is enabled: on unless the operator sets `0`.
+///
+/// The rollback is one relay and the legacy random session id, exactly the path
+/// before this slice; nothing is deleted and an old target is unaffected.
+fn relay_set_enabled_from(value: Option<&str>) -> bool {
+    !matches!(value, Some("0"))
+}
+
+/// The relay session id for a set: the legacy random base plus the relay the
+/// pair meets on.
+///
+/// The suffix travels inside the signed [`ConnectRequest`], so the requester's
+/// key authenticates the relay choice. The relay treats the id as opaque bytes;
+/// only the peers parse it. Worst case `[<45-char IPv6>]:65535` is 47 bytes, so
+/// 32 + 1 + 47 = 80 is under the relay's 128-byte cap.
+fn relay_session_id(relay: SocketAddr) -> String {
+    format!("{}@{relay}", random_session_id())
+}
+
+/// Split a relay session id into its base and the relay it names.
+///
+/// A suffix that is not a socket address is treated as no suffix: the legacy id
+/// was hex only, so this can only come from a malformed or foreign writer, and
+/// the primary is then the safe meeting point.
+fn split_relay_session(session_id: &str) -> (&str, Option<SocketAddr>) {
+    match session_id.rsplit_once('@') {
+        Some((base, suffix)) => match suffix.parse() {
+            Ok(relay) => (base, Some(relay)),
+            Err(_) => (session_id, None),
+        },
+        None => (session_id, None),
+    }
+}
+
+/// The relay a target may meet one request on.
+///
+/// `None` is a refusal: the request names a relay this target does not
+/// configure, so dialing it would be a hop outside the operator's set. No
+/// suffix is the primary, the legacy meeting point.
+fn target_relay(relays: &[SocketAddr], session_id: &str) -> Option<SocketAddr> {
+    match split_relay_session(session_id).1 {
+        Some(relay) if relays.contains(&relay) => Some(relay),
+        Some(_) => None,
+        None => relays.first().copied(),
+    }
+}
+
+/// Probe the relays in cursor order and return the first reachable one.
+///
+/// A probe is a bounded TCP connect ([`RelayClient::probe`]), so a dead relay
+/// costs at most its bound instead of a pairing timeout. When none answers, the
+/// first in order is returned: the pairing then fails typed and rotates the
+/// cursor, which is better than claiming no relay is configured.
+async fn choose_relay(relays: &[SocketAddr], start: usize) -> Option<SocketAddr> {
+    let count = relays.len();
+    if count == 0 {
+        return None;
+    }
+    let start = start % count;
+    for offset in 0..count {
+        let relay = relays[(start + offset) % count];
+        if RelayClient::probe(relay).await {
+            return Some(relay);
+        }
+    }
+    Some(relays[start])
 }
 
 /// How long one candidate gets out of the punch budget still remaining.
@@ -1996,6 +2123,28 @@ mod tests {
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
             broker_trust: BrokerTrust::default(),
         }
+    }
+
+    /// The same config with an explicit relay set, in preference order.
+    fn config_with_relays(
+        broker: &str,
+        relays: Vec<SocketAddr>,
+        punch_timeout_ms: u64,
+    ) -> MeshConfig {
+        MeshConfig {
+            relays,
+            ..config(broker, None, punch_timeout_ms)
+        }
+    }
+
+    /// An address that refuses connections: bound once, then closed.
+    async fn start_dead_relay() -> SocketAddr {
+        let listener = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let address = listener.local_addr().expect("the bound address");
+        drop(listener);
+        address
     }
 
     /// A fake STUN reflector: it answers one binding request with the source
@@ -3244,6 +3393,227 @@ mod tests {
 
         serve.abort();
         drop(dead);
+    }
+
+    /// The grammar: a set id is the random legacy base plus the relay it names.
+    #[test]
+    fn a_suffixed_relay_session_id_round_trips_through_the_grammar() {
+        let relay: SocketAddr = "10.0.0.7:9000".parse().expect("an address");
+        let id = relay_session_id(relay);
+        let (base, parsed) = split_relay_session(&id);
+        assert_eq!(base.len(), 32, "the base stays the legacy 32 hex: {id}");
+        assert!(base.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(parsed, Some(relay));
+
+        let legacy = "0123456789abcdef0123456789abcdef";
+        assert_eq!(split_relay_session(legacy), (legacy, None));
+    }
+
+    /// The rollback flag: on by default, off only for the exact value `0`.
+    #[test]
+    fn the_relay_set_flag_is_on_unless_the_operator_sets_zero() {
+        assert!(relay_set_enabled_from(None));
+        assert!(relay_set_enabled_from(Some("1")));
+        assert!(!relay_set_enabled_from(Some("0")));
+    }
+
+    /// A suffix outside the target's configured set is a refusal; a suffix
+    /// inside it is that relay; no suffix is the primary.
+    #[test]
+    fn a_target_refuses_a_relay_it_does_not_configure() {
+        let primary: SocketAddr = "127.0.0.1:9000".parse().expect("an address");
+        let second: SocketAddr = "127.0.0.1:9001".parse().expect("an address");
+        let outside: SocketAddr = "127.0.0.1:9002".parse().expect("an address");
+        let base = "0123456789abcdef0123456789abcdef";
+
+        assert_eq!(
+            target_relay(&[primary, second], &format!("{base}@{second}")),
+            Some(second)
+        );
+        assert_eq!(
+            target_relay(&[primary, second], &format!("{base}@{outside}")),
+            None,
+            "a target must never dial a relay it does not configure"
+        );
+    }
+
+    #[test]
+    fn a_session_id_without_a_suffix_uses_the_primary() {
+        let primary: SocketAddr = "127.0.0.1:9000".parse().expect("an address");
+        let second: SocketAddr = "127.0.0.1:9001".parse().expect("an address");
+        let legacy = "0123456789abcdef0123456789abcdef";
+        assert_eq!(target_relay(&[primary, second], legacy), Some(primary));
+        assert_eq!(target_relay(&[], legacy), None);
+    }
+
+    /// The first relay that answers a probe is chosen; the second is never
+    /// connected.
+    #[tokio::test]
+    async fn the_first_reachable_relay_is_chosen_without_connecting_the_second() {
+        let first = start_relay().await;
+        let second_listener = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let second = second_listener.local_addr().expect("the bound address");
+        assert_eq!(choose_relay(&[first, second], 0).await, Some(first));
+        assert!(
+            timeout(Duration::from_millis(100), second_listener.accept())
+                .await
+                .is_err(),
+            "the second relay must not be probed once the first answered"
+        );
+    }
+
+    /// A dead first relay is skipped by the probe, so the note that follows
+    /// names the second one.
+    #[tokio::test]
+    async fn an_unreachable_first_relay_falls_to_the_second_before_the_note_is_left() {
+        let dead = start_dead_relay().await;
+        let live = start_relay().await;
+        assert_eq!(choose_relay(&[dead, live], 0).await, Some(live));
+    }
+
+    /// A relay that answers the probe but refuses the pairing is left behind:
+    /// the cursor advances and the next connect starts from the next relay.
+    #[tokio::test]
+    async fn a_failed_pairing_rotates_the_next_connect() {
+        let broker = start_broker().await;
+        let live = start_relay().await;
+        // A listener that accepts and immediately closes: the probe succeeds
+        // (the TCP connect does), the pairing handshake does not.
+        let refusing = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let refusing_address = refusing.local_addr().expect("the bound address");
+        tokio::spawn(async move {
+            loop {
+                if let Ok((stream, _)) = refusing.accept().await {
+                    drop(stream);
+                }
+            }
+        });
+
+        let target = Identity::generate();
+        Rendezvous::new(target.clone(), Vec::new(), REGISTRATION_TTL_MS)
+            .register(&broker)
+            .await
+            .expect("the target registers");
+
+        let mut dialer = MeshSession::join(
+            Identity::generate(),
+            config_with_relays(&broker, vec![refusing_address, live], FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+
+        let error = timeout(PATIENCE, dialer.connect(&target.public_hex(), now_ms()))
+            .await
+            .expect("the dead pairing hung")
+            .expect_err("a relay that never pairs cannot open a channel");
+        assert!(
+            matches!(error, SessionError::Relay(_)),
+            "expected a typed relay error, got {error:?}"
+        );
+        assert_eq!(
+            dialer.relay_cursor(),
+            1,
+            "the pairing failure advances the cursor"
+        );
+        assert_eq!(dialer.choose_relay().await, Some(live));
+    }
+
+    #[tokio::test]
+    async fn no_relay_is_still_relay_unavailable() {
+        let broker = start_broker().await;
+        let target = Identity::generate();
+        Rendezvous::new(target.clone(), Vec::new(), REGISTRATION_TTL_MS)
+            .register(&broker)
+            .await
+            .expect("the target registers");
+        let mut dialer = MeshSession::join(
+            Identity::generate(),
+            config(&broker, None, FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+        let error = timeout(PATIENCE, dialer.connect(&target.public_hex(), now_ms()))
+            .await
+            .expect("the connect hung")
+            .expect_err("no relay cannot produce a channel");
+        assert!(
+            matches!(error, SessionError::RelayUnavailable),
+            "expected RelayUnavailable, got {error:?}"
+        );
+    }
+
+    /// Two peers with the same relay set meet on the relay the note names,
+    /// even when the first configured relay is dead.
+    #[tokio::test]
+    async fn two_peers_meet_on_the_relay_named_in_the_note() {
+        let broker = start_broker().await;
+        let dead = start_dead_relay().await;
+        let live = start_relay().await;
+        let relays = vec![dead, live];
+        let listener_identity = Identity::generate();
+        let listener_peer = listener_identity.public_hex();
+
+        let listener = Arc::new(
+            MeshSession::join(
+                listener_identity.clone(),
+                config_with_relays(&broker, relays.clone(), FALLBACK_TIMEOUT_MS),
+            )
+            .await
+            .expect("the listener joins"),
+        );
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<String>();
+        let serve = spawn_serve(&listener, move |peer_id, channel| {
+            let seen_tx = seen_tx.clone();
+            async move {
+                let _ = seen_tx.send(peer_id);
+                echo_frames(channel).await;
+            }
+        });
+
+        // A published candidate nobody answers: the direct punch must fail so
+        // the path orders the relay.
+        let dead_udp = UdpSocket::bind(loopback()).await.expect("a dead UDP port");
+        Rendezvous::new(
+            listener_identity.clone(),
+            vec![Candidate::new(
+                CandidateKind::Udp,
+                dead_udp.local_addr().expect("the dead address").to_string(),
+                now_ms(),
+            )],
+            REGISTRATION_TTL_MS,
+        )
+        .register(&broker)
+        .await
+        .expect("the dead candidate is registered");
+
+        let dialer_identity = dialer_for(&listener_identity.public_bytes());
+        let dialer_peer = dialer_identity.public_hex();
+        let mut dialer = MeshSession::join(
+            dialer_identity,
+            config_with_relays(&broker, relays, FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+
+        let mut channel = timeout(PATIENCE, dialer.connect(&listener_peer, now_ms()))
+            .await
+            .expect("the relay connect timed out")
+            .expect("the pair meets on the relay named in the note");
+        assert!(!channel.is_direct(), "there is no live direct candidate");
+        assert_eq!(dialer.path(), PathState::Relayed);
+
+        let seen = timeout(PATIENCE, seen_rx.recv())
+            .await
+            .expect("the relay handler was never called")
+            .expect("the handler reports the dialer");
+        assert_eq!(seen, dialer_peer);
+        echo_once(&mut channel, 52).await;
+        serve.abort();
+        drop(dead_udp);
     }
 
     #[tokio::test]

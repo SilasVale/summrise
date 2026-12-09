@@ -2386,4 +2386,25 @@ mod tests {
             );
         }
     }
+
+    /// The relay suffix travels inside `session_id`, so the requester's
+    /// signature covers it: moving a request to another relay breaks it.
+    #[test]
+    fn a_relay_suffix_is_part_of_the_signed_request() {
+        let identity = Identity::generate();
+        let target = Identity::generate().public_hex();
+        let session = "0123456789abcdef0123456789abcdef@127.0.0.1:9000";
+        let request = ConnectRequest::sign(&identity, &target, session, 1000, 500);
+        request
+            .verify_self()
+            .expect("the suffix is signed with the request");
+
+        let mut moved = request;
+        moved.session_id = "0123456789abcdef0123456789abcdef@127.0.0.1:9001".to_owned();
+        assert_eq!(
+            moved.verify_self(),
+            Err(RendezvousError::BadSignature),
+            "the relay choice is authenticated, not just carried"
+        );
+    }
 }
