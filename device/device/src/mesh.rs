@@ -26,22 +26,29 @@
 //! address the kernel would use to reach the reflector, or publishes nothing and leaves the relay
 //! as the floor.
 //!
-//! **What is not here yet.** A serving session cannot also dial: `MeshSession::serve` borrows what
+//! **The caller side.** A serving session cannot also dial: `MeshSession::serve` borrows what
 //! `connect` mutates, so a device that wants to open a channel of its own holds a second session
-//! with the same key. Nothing in this module needs one — the device serves, and the peer dials.
+//! with the same identity ([`Dialer`]). The dial is gated by `SUMMRISE_P5_DIAL=1` and consumes a
+//! signed [`RouteGrantEnvelope`]: the grant names the peer to dial, and the channel's authenticated
+//! key must be that peer before a frame is sent. The caller decides nothing: it writes one
+//! ingress/routing row and the target's own admission pass makes the authorization decision.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use summrise_core::mesh::backoff;
+use summrise_mesh::keys::hex_decode;
 use summrise_mesh::{
     parse_broker_list, parse_relay_list, BrokerEndpoint, Channel, Frame, Identity, Kind,
     MeshConfig, MeshSession, SessionError,
 };
+use summrise_protocol::route::{RouteError, RouteGrantEnvelope};
 
 use crate::config::Config;
 use crate::console;
@@ -58,6 +65,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The one timeout `Path` uses for both the rendezvous wait and the punch.
 const PUNCH_TIMEOUT_MS: u64 = 5_000;
+
+/// How long one dialed call waits for its answer.
+///
+/// The console channel's reply budget is the same order (30 s): a dial is one request and one
+/// answer, and a peer that cannot answer in this window is a typed timeout, never a blind retry.
+const DIAL_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The local UDP address the QUIC endpoint binds when no STUN reflector is configured.
 ///
@@ -93,6 +106,15 @@ pub(crate) struct MeshLink {
     punch_timeout_ms: u64,
     /// How long one broker exchange may take, in milliseconds.
     lookup_timeout_ms: u64,
+    /// Whether `SUMMRISE_P5_DIAL=1`: this device may dial a peer on a second session.
+    ///
+    /// Off is the default, and off is byte-for-byte today's serving link: no second session is
+    /// joined and no route is read.
+    dial: bool,
+    /// The data directory. A dial happens outside any MCP dispatch, so it writes its one
+    /// ingress/routing row to the same append-only audit log through a second [`crate::mcp::Audit`]
+    /// handle - the same thing the HTTP surface already does.
+    data: PathBuf,
 }
 
 impl std::fmt::Debug for MeshLink {
@@ -194,6 +216,8 @@ impl MeshLink {
             bind,
             punch_timeout_ms: PUNCH_TIMEOUT_MS,
             lookup_timeout_ms: summrise_mesh::LOOKUP_TIMEOUT_MS,
+            dial: crate::config::p5_dial_enabled(),
+            data: config.data.clone(),
         }))
     }
 
@@ -231,6 +255,219 @@ impl MeshLink {
     }
 }
 
+/// Why a route could not be dialed. Closed set: no variant carries an address, a workspace or a
+/// peer id, so a refusal never becomes a directory of who is where.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug)]
+pub(crate) enum DialError {
+    /// `SUMMRISE_P5_DIAL` is not `1`: nothing was opened, read or written.
+    Disabled,
+    /// The route value is not a v1 grant this build reads whole.
+    Route(RouteError),
+    /// The grant's signature is not the pinned console key's.
+    BadSignature,
+    /// The grant names another caller than this device's own peer id.
+    CallerMismatch,
+    /// The grant has expired.
+    Expired,
+    /// The grant names this device as its own target.
+    SamePeer,
+    /// This one-shot route id was already dialed.
+    Reused,
+    /// The channel authenticated a peer other than the grant's target.
+    TargetMismatch,
+    /// The second session could not be joined or the peer could not be reached.
+    Session(SessionError),
+    /// The peer did not answer within [`DIAL_ANSWER_TIMEOUT`].
+    Timeout,
+    /// The peer answered with something that is not a response frame.
+    UnexpectedAnswer,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl std::fmt::Display for DialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("the mesh dial is disabled (SUMMRISE_P5_DIAL is not 1)"),
+            Self::Route(error) => write!(f, "the route grant is not usable: {error}"),
+            Self::BadSignature => f.write_str("the route grant is not signed by the pinned key"),
+            Self::CallerMismatch => f.write_str("the route grant names another caller"),
+            Self::Expired => f.write_str("the route grant has expired"),
+            Self::SamePeer => f.write_str("the route grant names this device as its target"),
+            Self::Reused => f.write_str("the route grant was already used"),
+            Self::TargetMismatch => {
+                f.write_str("the channel authenticated a peer other than the grant's target")
+            }
+            Self::Session(error) => write!(f, "{error}"),
+            Self::Timeout => f.write_str("the dialed peer did not answer in time"),
+            Self::UnexpectedAnswer => f.write_str("the dialed peer did not answer with a response"),
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl std::error::Error for DialError {}
+
+impl From<SessionError> for DialError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+/// One completed dial: who the channel authenticated, how it got there, and the peer's answer.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug)]
+pub(crate) struct Dialed {
+    /// The peer the channel authenticated. It is the grant's target: a channel to anyone else is
+    /// refused before this value exists.
+    pub(crate) peer_id: String,
+    /// Whether the path was direct; `false` means the relay floor carried it.
+    pub(crate) direct: bool,
+    /// The answer frame's payload, today's `{id,result|error}` shape.
+    pub(crate) answer: Value,
+}
+
+/// The caller side of the mesh: a second session with the same identity, used only to dial.
+///
+/// A device that serves cannot also dial from that session (`serve` borrows what `connect`
+/// mutates), so this holds its own. The session is joined lazily, on the first dial that passes
+/// every check, and kept for the next call; the route ids it has used are kept with it, because a
+/// route is one-shot.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Dialer {
+    link: MeshLink,
+    session: Option<MeshSession>,
+    used: HashSet<String>,
+    next_frame: u64,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Dialer {
+    /// A dialer over `link`. Nothing is opened until a dial needs it.
+    pub(crate) fn new(link: MeshLink) -> Dialer {
+        Dialer {
+            link,
+            session: None,
+            used: HashSet::new(),
+            next_frame: 1,
+        }
+    }
+
+    /// Whether the second session has been joined. `false` after a disabled or refused dial.
+    pub(crate) fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Dial the peer one signed route names, send one call frame and return its answer.
+    ///
+    /// The checks are facts, in this order: the flag, the grant's version and signature against
+    /// `key` (the same pinned console key the callee checks), the caller it names against this
+    /// device's peer id, its target against this device's, its expiry, and its one-shot id. Only
+    /// then is the ingress row written and the second session opened. The caller makes no
+    /// authorization decision: `mcp` runs at the target, under the target's one admission pass.
+    pub(crate) async fn dial(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        mcp: Value,
+        grant: Option<summrise_core::grant::GrantEnvelope>,
+        call: &str,
+    ) -> Result<Dialed, DialError> {
+        // One gate, first: with the flag off nothing is read, opened or written.
+        if !self.link.dial {
+            return Err(DialError::Disabled);
+        }
+        // The signature first: nothing in the grant is believed before its bytes are the key's.
+        if !route.understood() {
+            return Err(DialError::Route(RouteError::UnsupportedVersion));
+        }
+        let signature = hex_decode(&route.signature).map_err(|_| DialError::BadSignature)?;
+        let signature = Signature::from_slice(&signature).map_err(|_| DialError::BadSignature)?;
+        key.verify_strict(route.canonical_message().as_bytes(), &signature)
+            .map_err(|_| DialError::BadSignature)?;
+
+        let body = &route.route_grant;
+        let own = self.link.peer_id();
+        if body.caller != own {
+            return Err(DialError::CallerMismatch);
+        }
+        if body.target == own {
+            return Err(DialError::SamePeer);
+        }
+        let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+        if now >= body.expires_at_ms {
+            return Err(DialError::Expired);
+        }
+        if !self.used.insert(body.id.clone()) {
+            return Err(DialError::Reused);
+        }
+
+        // One ingress/routing row, and no authorization row: the target decides.
+        let audit = crate::mcp::Audit::new(&self.link.data);
+        crate::ops_console::ingress_row(&audit, &body.target, call).await;
+
+        if self.session.is_none() {
+            let joined = MeshSession::join(self.link.identity.clone(), self.link.mesh_config())
+                .await
+                .map_err(DialError::Session)?;
+            self.session = Some(joined);
+        }
+        let session = self.session.as_mut().expect("the session was just joined");
+        let mut channel = session
+            .connect(&body.target, now)
+            .await
+            .map_err(DialError::Session)?;
+        let direct = channel.is_direct();
+        let peer_id = channel.peer_id().to_owned();
+        if peer_id != body.target {
+            return Err(DialError::TargetMismatch);
+        }
+
+        // Today's `{id,mcp,grant}` plus the optional `route` member; an absent grant is omitted,
+        // not sent as null, so a legacy frame's bytes do not change.
+        //
+        // The frame id is the call's own JSON-RPC id when it has one: the answer echoes it, so a
+        // reader can join the caller's row and the target's answer without a second counter.
+        let frame_id = mcp
+            .get("id")
+            .and_then(Value::as_u64)
+            .unwrap_or(self.next_frame);
+        self.next_frame = self.next_frame.saturating_add(1);
+        let mut payload = serde_json::Map::new();
+        payload.insert(
+            "id".to_owned(),
+            mcp.get("id").cloned().unwrap_or(Value::Null),
+        );
+        payload.insert("mcp".to_owned(), mcp);
+        if let Some(grant) = grant {
+            let grant = serde_json::to_value(grant).map_err(|_| DialError::UnexpectedAnswer)?;
+            payload.insert("grant".to_owned(), grant);
+        }
+        let route = serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
+        payload.insert("route".to_owned(), route);
+        let request = Frame {
+            kind: Kind::Req,
+            id: frame_id,
+            payload: Value::Object(payload),
+        };
+        channel
+            .send_frame(&request)
+            .await
+            .map_err(DialError::Session)?;
+        let answer = tokio::time::timeout(DIAL_ANSWER_TIMEOUT, channel.recv_frame())
+            .await
+            .map_err(|_| DialError::Timeout)?
+            .map_err(DialError::Session)?;
+        if answer.kind != Kind::Res {
+            return Err(DialError::UnexpectedAnswer);
+        }
+        Ok(Dialed {
+            peer_id,
+            direct,
+            answer: answer.payload,
+        })
+    }
+}
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
 ///
 /// `device_id` is the id a frame's grant must name: this device's peer id.
@@ -425,6 +662,7 @@ async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::{Arc, Mutex};
 
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
@@ -434,6 +672,9 @@ mod tests {
     use summrise_mesh::relay::RelayServer;
     use summrise_mesh::rendezvous::{now_ms, Candidate, CandidateKind, Rendezvous};
     use summrise_mesh::REGISTRATION_TTL_MS;
+    use summrise_protocol::route::{RouteCandidate, RouteGrantEnvelope, RouteGrantV1};
+    use summrise_protocol::{ServiceName, ServiceRef, UriScheme};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, UdpSocket};
     use tokio::time::timeout;
 
@@ -698,6 +939,528 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => panic!("the audit log is readable: {error}"),
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // P5-2: the caller-side dial.
+    // ---------------------------------------------------------------------------------------
+
+    /// The v1 route the router would have signed, signed by `key`.
+    fn route_signed(key: &SigningKey, route_grant: RouteGrantV1) -> RouteGrantEnvelope {
+        let signature = key.sign(route_grant.canonical_message().as_bytes());
+        RouteGrantEnvelope {
+            route_grant,
+            signature: hex(&signature.to_bytes()),
+        }
+    }
+
+    /// A well-formed v1 route from `caller` to `target`, signed by the pinned console key.
+    fn route_for(
+        caller: &str,
+        target: &str,
+        candidates: Vec<RouteCandidate>,
+    ) -> RouteGrantEnvelope {
+        let now = now_ms();
+        route_signed(
+            &signing(),
+            RouteGrantV1 {
+                v: 1,
+                id: "0123456789abcdef".to_owned(),
+                workspace: "ab".repeat(16),
+                caller: caller.to_owned(),
+                target: target.to_owned(),
+                service: ServiceRef::new(
+                    UriScheme::Mcp,
+                    ServiceName::parse("state.get").expect("a service name"),
+                ),
+                grant_epoch: 1,
+                issued_at_ms: now,
+                expires_at_ms: now + 30_000,
+                candidates,
+            },
+        )
+    }
+
+    /// A dialer over `device`'s link, with the dial flag set explicitly.
+    fn dialer(device: &Device, dial: bool) -> Dialer {
+        let mut link = device.link.clone();
+        link.dial = dial;
+        Dialer::new(link)
+    }
+
+    /// Start a device's serving session, keeping the task alive for the fixture's lifetime.
+    async fn start_serving(device: &Device) -> JoinHandle<Result<(), MeshError>> {
+        let session = device.link.join().await.expect("the device joins the mesh");
+        tokio::spawn(serve(
+            session,
+            device.server.clone(),
+            signing().verifying_key(),
+            device.peer_id(),
+        ))
+    }
+
+    /// Overwrite `target`'s broker row with a UDP address that reads nothing.
+    ///
+    /// This is the "tampered lookup" the identity pin must survive: the broker is a meeting place
+    /// on plaintext HTTP, never an authority for who may be called.
+    async fn poison_candidate(broker: &str, target: &Device) -> UdpSocket {
+        let dead = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("a dead UDP port");
+        let address = dead.local_addr().expect("the dead address");
+        Rendezvous::new(
+            target.link.identity.clone(),
+            vec![Candidate::new(
+                CandidateKind::Udp,
+                address.to_string(),
+                now_ms(),
+            )],
+            REGISTRATION_TTL_MS,
+        )
+        .register(broker)
+        .await
+        .expect("the dead candidate is registered");
+        // The socket is returned and held by the test: a dropped one would free the port for a
+        // real listener, and the fixture needs an address that reads nothing.
+        dead
+    }
+
+    /// A TCP tee in front of `upstream`: every byte the client writes is captured and forwarded.
+    ///
+    /// The relay is a blind splice, so what a client sends it is the only thing this fixture can
+    /// observe; capturing it is how "opaque ciphertext" becomes an assertion rather than a claim.
+    async fn tee(upstream: SocketAddr) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a tee listener");
+        let address = listener.local_addr().expect("the tee address");
+        let captured: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&captured);
+        tokio::spawn(async move {
+            loop {
+                let Ok((inbound, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(outbound) = tokio::net::TcpStream::connect(upstream).await else {
+                    return;
+                };
+                let sink = Arc::clone(&sink);
+                tokio::spawn(async move {
+                    let (mut read_in, mut write_in) = inbound.into_split();
+                    let (mut read_out, mut write_out) = outbound.into_split();
+                    let up = tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            let n = read_in.read(&mut buf).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            if let Ok(mut captured) = sink.lock() {
+                                captured.extend_from_slice(&buf[..n]);
+                            }
+                            if write_out.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let down = tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            let n = read_out.read(&mut buf).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            if write_in.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let _ = up.await;
+                    let _ = down.await;
+                });
+            }
+        });
+        (address, captured)
+    }
+
+    #[tokio::test]
+    async fn a_serving_device_can_also_dial_on_a_second_session_with_the_same_key() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-serve-a", &broker, Some(relay)),
+            device("mesh-dial-serve-b", &broker, Some(relay)),
+        );
+        // This device is already serving on its first session: `serve` borrows it, so a second
+        // session with the same identity is the only way it can also dial.
+        let _own_serving = start_serving(&dialer_device).await;
+        let _target_serving = start_serving(&target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        let dialed = timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(201),
+                Some(grant),
+                "call-201",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("the second session dials while the first serves");
+
+        assert_eq!(dialed.answer["result"]["id"], 201, "{}", dialed.answer);
+        assert!(dialer.has_session(), "the dial opened its own session");
+    }
+
+    #[tokio::test]
+    async fn a_route_grant_names_the_peer_the_channel_authenticated() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-name-a", &broker, Some(relay)),
+            device("mesh-dial-name-b", &broker, Some(relay)),
+        );
+        let _target_serving = start_serving(&target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        let dialed = timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(202),
+                Some(grant),
+                "call-202",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("the route dials");
+
+        assert_eq!(
+            dialed.peer_id, route.route_grant.target,
+            "the channel's authenticated key is the peer the grant names"
+        );
+        assert_eq!(dialed.peer_id, target.peer_id());
+    }
+
+    #[tokio::test]
+    async fn a_tampered_broker_lookup_cannot_change_the_target() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-tamper-a", &broker, Some(relay)),
+            device("mesh-dial-tamper-b", &broker, Some(relay)),
+        );
+        let _target_serving = start_serving(&target).await;
+        let _dead = poison_candidate(&broker, &target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        let dialed = timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(203),
+                Some(grant),
+                "call-203",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("the relay floor still reaches the peer the grant names");
+
+        assert_eq!(
+            dialed.peer_id,
+            target.peer_id(),
+            "the authenticated key is the grant's target even though the lookup lied"
+        );
+        assert!(
+            !dialed.direct,
+            "the lie costs the direct path, never the target"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_pin_fails_without_fallback() {
+        let broker = start_broker().await;
+        let dialer_device = device("mesh-dial-pin", &broker, None);
+        let other = SigningKey::from_bytes(&[0x77; 32]);
+        let now = now_ms();
+        let route = route_signed(
+            &other,
+            RouteGrantV1 {
+                v: 1,
+                id: "fedcba9876543210".to_owned(),
+                workspace: "ab".repeat(16),
+                caller: dialer_device.peer_id(),
+                target: "11".repeat(32),
+                service: ServiceRef::new(
+                    UriScheme::Mcp,
+                    ServiceName::parse("state.get").expect("a service name"),
+                ),
+                grant_epoch: 1,
+                issued_at_ms: now,
+                expires_at_ms: now + 30_000,
+                candidates: Vec::new(),
+            },
+        );
+
+        let mut dialer = dialer(&dialer_device, true);
+        let error = dialer
+            .dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(204),
+                None,
+                "call-204",
+            )
+            .await
+            .expect_err("a route signed by an unpinned key is refused");
+
+        assert!(matches!(error, DialError::BadSignature), "{error}");
+        assert!(
+            !dialer.has_session(),
+            "a bad signature is refused before any session or relay fallback"
+        );
+        assert!(
+            audit_lines(&dialer_device.config).is_empty(),
+            "a refused route writes no ingress row"
+        );
+    }
+
+    #[tokio::test]
+    async fn with_no_relay_a_direct_failure_is_relay_unavailable() {
+        let broker = start_broker().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-norelay-a", &broker, None),
+            device("mesh-dial-norelay-b", &broker, None),
+        );
+        let _target_serving = start_serving(&target).await;
+        let _dead = poison_candidate(&broker, &target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        let error = timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(205),
+                Some(grant),
+                "call-205",
+            ),
+        )
+        .await
+        .expect("the dial is bounded")
+        .expect_err("a failed direct path with no relay floor cannot open");
+
+        assert!(
+            matches!(error, DialError::Session(SessionError::RelayUnavailable)),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relayed_call_carries_opaque_ciphertext() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-opaque-a", &broker, Some(relay)),
+            device("mesh-dial-opaque-b", &broker, Some(relay)),
+        );
+        let _target_serving = start_serving(&target).await;
+        let _dead = poison_candidate(&broker, &target).await;
+        let (tee_address, captured) = tee(relay).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.relays = vec![tee_address];
+        dialer.link.punch_timeout_ms = DEAD_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        let dialed = timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(206),
+                Some(grant),
+                "call-206",
+            ),
+        )
+        .await
+        .expect("the relayed dial timed out")
+        .expect("the relay floor answers");
+
+        assert!(!dialed.direct, "this fixture must exercise the relay");
+        assert_eq!(dialed.answer["result"]["id"], 206);
+        let bytes = captured.lock().expect("the capture").clone();
+        assert!(
+            !bytes.is_empty(),
+            "the relay connection carried bytes the fixture saw"
+        );
+        for marker in [
+            b"state.get".as_slice(),
+            b"jsonrpc".as_slice(),
+            b"mesh.dial".as_slice(),
+            b"route_grant".as_slice(),
+        ] {
+            assert!(
+                !bytes.windows(marker.len()).any(|window| window == marker),
+                "the relay must never see plaintext {:?}",
+                String::from_utf8_lossy(marker)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_caller_writes_an_ingress_row_and_no_authorization_row() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-dial-row-a", &broker, Some(relay)),
+            device("mesh-dial-row-b", &broker, Some(relay)),
+        );
+        let _target_serving = start_serving(&target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(207),
+                Some(grant),
+                "call-207",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("the route dials");
+
+        let lines = audit_lines(&dialer_device.config);
+        assert_eq!(
+            lines.len(),
+            1,
+            "the caller writes one ingress/routing row: {lines:?}"
+        );
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["tool"], "mesh.dial");
+        assert_eq!(
+            lines[0]["decision"], "defer",
+            "the caller decides nothing: authorization is the target's: {lines:?}"
+        );
+        assert_eq!(
+            lines[0]["call"], "call-207",
+            "the row shares the request id"
+        );
+        assert_eq!(lines[0]["peer"], target.peer_id());
+        assert_eq!(lines[0]["transport"], "mesh");
+    }
+
+    #[tokio::test]
+    async fn the_flags_off_path_never_opens_a_second_session() {
+        let broker = start_broker().await;
+        let dialer_device = device("mesh-dial-off", &broker, None);
+        let route = route_for(&dialer_device.peer_id(), &"11".repeat(32), Vec::new());
+        let mut dialer = dialer(&dialer_device, false);
+
+        let error = dialer
+            .dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(208),
+                None,
+                "call-208",
+            )
+            .await
+            .expect_err("the flag is off");
+
+        assert!(matches!(error, DialError::Disabled), "{error}");
+        assert!(
+            !dialer.has_session(),
+            "no second session is opened when the flag is off"
+        );
+        assert!(audit_lines(&dialer_device.config).is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_inbound_port_is_opened() {
+        // The device's one inbound TCP surface is its HTTP port. A dial is outbound, so after it
+        // that port must still be free: the caller opened no second door into itself. The port is
+        // fixed and outside the ephemeral range so a parallel test's `:0` bind cannot take it
+        // between the probe and the assertion.
+        const PORT: u16 = 61_337;
+        let probe = std::net::TcpListener::bind(("127.0.0.1", PORT))
+            .expect("the fixture port is free before the dial");
+        drop(probe);
+
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (mut dialer_device, target) = ordered(
+            device("mesh-dial-port-a", &broker, Some(relay)),
+            device("mesh-dial-port-b", &broker, Some(relay)),
+        );
+        // Point the fixture's HTTP port at the probed one: if the dial started the inbound
+        // surface, something would listen there.
+        dialer_device.config.port = PORT;
+        dialer_device.link = MeshLink::from_config(&dialer_device.config)
+            .expect("the fixture's facts build a link")
+            .expect("the fixture names a broker");
+        let _target_serving = start_serving(&target).await;
+
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        timeout(
+            PATIENCE,
+            dialer.dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(209),
+                Some(grant),
+                "call-209",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("the route dials");
+
+        // The port scan: a connect is refused and the port is bindable again, so nothing the
+        // dial did is listening on it.
+        assert!(
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], PORT)),
+                Duration::from_millis(500)
+            )
+            .is_err(),
+            "the dial opened no inbound port on the caller"
+        );
+        std::net::TcpListener::bind(("127.0.0.1", PORT))
+            .expect("nothing holds the caller's HTTP port after a dial");
+        assert!(
+            dialer.link.bind.ip().is_loopback(),
+            "the dial's endpoint binds loopback, never a wildcard: {}",
+            dialer.link.bind
+        );
     }
 
     #[test]

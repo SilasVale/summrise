@@ -56,6 +56,25 @@ pub const MESH_BROKERS_FLAG: &str = "--mesh-brokers";
 /// The flag naming the mesh relay floors, comma-separated.
 pub const MESH_RELAYS_FLAG: &str = "--mesh-relays";
 
+/// The environment flag that lets this device dial a peer over the mesh (P5-2). Off unless `1`.
+///
+/// It is an environment variable rather than a command-line flag because it gates one caller-side
+/// capability, not a deployment fact: the dialing session reuses the broker, relay and identity the
+/// mesh flags already name. Off is byte-for-byte today's serving link.
+pub const P5_DIAL_FLAG: &str = "SUMMRISE_P5_DIAL";
+
+/// Whether one `SUMMRISE_P5_DIAL` value enables the dial: exactly `1`, and nothing else.
+///
+/// The pure parse is what the tests pin, without mutating the process environment.
+pub fn p5_dial(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Whether this process may dial a peer over the mesh.
+pub fn p5_dial_enabled() -> bool {
+    p5_dial(std::env::var_os(P5_DIAL_FLAG).as_deref())
+}
+
 /// The file `--install-service` / `run` persist the remote link into, under `<data>`.
 ///
 /// The SCM starts the app from a fixed argv and its environment is not settable from
@@ -1893,5 +1912,19 @@ mod tests {
             config.console_token_file.as_deref(),
             Some(std::path::Path::new("/tmp/flag-token.json"))
         );
+    }
+
+    #[test]
+    fn the_p5_dial_flag_is_on_only_for_exactly_one() {
+        use std::ffi::OsStr;
+
+        assert!(p5_dial(Some(OsStr::new("1"))), "exactly `1` enables it");
+        for value in ["0", "true", "yes", "", "01", "2"] {
+            assert!(
+                !p5_dial(Some(OsStr::new(value))),
+                "{value:?} must not enable the dial"
+            );
+        }
+        assert!(!p5_dial(None), "an unset flag is off");
     }
 }
