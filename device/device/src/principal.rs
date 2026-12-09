@@ -42,6 +42,10 @@ pub(crate) struct AssertionContext<'a> {
     pub(crate) now_ms: u64,
     /// `SUMMRISE_C4_MAX_AGE=1`: hold an epoch-bearing assertion to the one maximum age.
     pub(crate) enforce_max_age: bool,
+    /// `SUMMRISE_C4_EPOCH_CONFIRM=1`: an equal-epoch claim needs a pin a signed fact confirmed.
+    pub(crate) enforce_confirm: bool,
+    /// Whether a signed fact has confirmed the pin. Only read when `enforce_confirm` is set.
+    pub(crate) pin_confirmed: bool,
 }
 
 /// What an assertion's signed epoch means against the caller's pin.
@@ -93,6 +97,10 @@ pub(crate) enum PrincipalRefusal {
     Expired,
     /// The assertion is epoch-bearing and older than the one maximum credential age allows.
     CredentialAge,
+    /// The assertion's epoch equals the pin, but no signed fact has confirmed that pin: a device
+    /// that was offline during a bump holds a pin that may be behind, so an equal epoch proves
+    /// nothing on its own.
+    EpochUnconfirmed,
     /// The workspace policy does not allow this audience at this door.
     PolicyDenied,
     /// The assertion predates the pinned epoch.
@@ -122,6 +130,7 @@ impl PrincipalRefusal {
             PrincipalRefusal::NotYetValid => "not_yet_valid",
             PrincipalRefusal::Expired => "expired",
             PrincipalRefusal::CredentialAge => "credential_age",
+            PrincipalRefusal::EpochUnconfirmed => "epoch_unconfirmed",
             PrincipalRefusal::PolicyDenied => "policy_denied",
             PrincipalRefusal::StaleEpoch => "stale_epoch",
             PrincipalRefusal::RoleDenied => "role_denied",
@@ -147,6 +156,9 @@ impl fmt::Display for PrincipalRefusal {
             PrincipalRefusal::Expired => "the assertion has expired",
             PrincipalRefusal::CredentialAge => {
                 "the assertion is older than the allowed maximum age"
+            }
+            PrincipalRefusal::EpochUnconfirmed => {
+                "this device has not confirmed the console's epoch yet"
             }
             PrincipalRefusal::PolicyDenied => "the workspace policy refuses this audience",
             PrincipalRefusal::StaleEpoch => "the assertion predates this device's epoch",
@@ -403,6 +415,16 @@ pub(crate) fn verify_with_key(
     if epoch_outcome == EpochOutcome::Stale {
         return Err(PrincipalRefusal::StaleEpoch);
     }
+    // C4-5: an equal epoch is not proof that the pin is current while no signed fact has
+    // confirmed it - a device that was offline during a bump holds a pin that may be behind.
+    // A higher epoch is reported as Raised and the caller raises and confirms the pin to it.
+    if ctx.enforce_confirm
+        && claims.grant_epoch != 0
+        && epoch_outcome == EpochOutcome::Unchanged
+        && !ctx.pin_confirmed
+    {
+        return Err(PrincipalRefusal::EpochUnconfirmed);
+    }
 
     // 9. Role and the signed service narrowing: the door's own capability check still runs in the
     // one `authorize` pass; this is the claim's default-deny ceiling, nothing more.
@@ -545,6 +567,8 @@ mod tests {
             target,
             now_ms,
             enforce_max_age: false,
+            enforce_confirm: false,
+            pin_confirmed: false,
         }
     }
 
@@ -556,6 +580,31 @@ mod tests {
     ) -> AssertionContext<'a> {
         AssertionContext {
             enforce_max_age: true,
+            ..context(pin, target, now_ms)
+        }
+    }
+
+    /// The same context with the C4-5 equal-epoch read turned on and the pin unconfirmed.
+    fn context_unconfirmed<'a>(
+        pin: Option<(&'a str, u64)>,
+        target: &'a str,
+        now_ms: u64,
+    ) -> AssertionContext<'a> {
+        AssertionContext {
+            enforce_confirm: true,
+            ..context(pin, target, now_ms)
+        }
+    }
+
+    /// The same context with the pin confirmed by a signed fact.
+    fn context_confirmed<'a>(
+        pin: Option<(&'a str, u64)>,
+        target: &'a str,
+        now_ms: u64,
+    ) -> AssertionContext<'a> {
+        AssertionContext {
+            enforce_confirm: true,
+            pin_confirmed: true,
             ..context(pin, target, now_ms)
         }
     }
@@ -891,6 +940,41 @@ mod tests {
             epoch, 9,
             "the pin is the caller's; this module only compares it"
         );
+    }
+
+    #[test]
+    fn an_equal_epoch_assertion_is_refused_before_confirmation_and_admitted_after() {
+        let target = format!("ops:{}", device());
+        let (credential, root, _holder) = valid(&target);
+        let (workspace, epoch) = pinned();
+        // The pin seeded from the enrollment credential is a floor: no signed fact confirmed it.
+        assert_eq!(
+            verify_with_key(
+                &credential,
+                context_unconfirmed(Some((&workspace, epoch)), &target, NOW),
+                &ReplayLog::new(),
+                Some(&root.verifying_key()),
+            )
+            .err(),
+            Some(PrincipalRefusal::EpochUnconfirmed)
+        );
+        // The same credential is admitted once the console's control fact confirmed the pin.
+        let admitted = verify_with_key(
+            &credential,
+            context_confirmed(Some((&workspace, epoch)), &target, NOW),
+            &ReplayLog::new(),
+            Some(&root.verifying_key()),
+        )
+        .expect("a confirmed pin admits an equal epoch");
+        assert_eq!(admitted.epoch_outcome, EpochOutcome::Unchanged);
+        // The flag off keeps today's admission, confirmation or not.
+        assert!(verify_with_key(
+            &credential,
+            context(Some((&workspace, epoch)), &target, NOW),
+            &ReplayLog::new(),
+            Some(&root.verifying_key()),
+        )
+        .is_ok());
     }
 
     #[test]

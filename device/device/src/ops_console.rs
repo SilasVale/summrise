@@ -74,6 +74,8 @@ pub(crate) enum Refusal {
     Replay,
     /// The grant predates the epoch this device pinned from a signed control fact.
     StaleEpoch,
+    /// The grant's epoch equals the pin, but no signed fact has confirmed that pin yet.
+    EpochUnconfirmed,
     /// The grant is epoch-bearing and older than the one maximum credential age allows.
     CredentialAge,
     /// The principal credential was refused; only its closed code may escape.
@@ -114,8 +116,14 @@ pub(crate) fn authorize_with_principal(
             return Err(Refusal::PrincipalDenied("malformed"));
         }
         let (Some(door), true) = (principal, auth.c1_verify) else {
-            return authorize_legacy(headers, auth, now_ms, crate::remote::c4_max_age_enabled())
-                .map(|()| Admission::Legacy);
+            return authorize_legacy(
+                headers,
+                auth,
+                now_ms,
+                crate::remote::c4_max_age_enabled(),
+                crate::remote::c4_epoch_confirm_enabled(),
+            )
+            .map(|()| Admission::Legacy);
         };
         if headers.contains_key(CONSOLE_GRANT_HEADER) {
             return Err(Refusal::PrincipalDenied("malformed"));
@@ -140,8 +148,14 @@ pub(crate) fn authorize_with_principal(
         )?;
         return Ok(Admission::Principal(admitted));
     }
-    authorize_legacy(headers, auth, now_ms, crate::remote::c4_max_age_enabled())
-        .map(|()| Admission::Legacy)
+    authorize_legacy(
+        headers,
+        auth,
+        now_ms,
+        crate::remote::c4_max_age_enabled(),
+        crate::remote::c4_epoch_confirm_enabled(),
+    )
+    .map(|()| Admission::Legacy)
 }
 
 fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
@@ -157,6 +171,7 @@ fn authorize_legacy(
     auth: &ConsoleAuth,
     now_ms: u64,
     enforce_max_age: bool,
+    enforce_confirm: bool,
 ) -> Result<(), Refusal> {
     let mut values = headers.get_all(CONSOLE_GRANT_HEADER).iter();
     let Some(value) = values.next() else {
@@ -184,11 +199,11 @@ fn authorize_legacy(
     };
 
     grant::verify(&envelope.grant, &envelope.signature, key).map_err(|_| Refusal::BadSignature)?;
-    crate::node::admit_epoch(
-        envelope.grant.grant_epoch,
-        crate::node::current_pin().as_ref(),
-    )
-    .map_err(|_| Refusal::StaleEpoch)?;
+    crate::node::admit_credential_epoch(envelope.grant.grant_epoch, enforce_confirm, now_ms)
+        .map_err(|refusal| match refusal {
+            crate::node::EpochRefusal::Stale => Refusal::StaleEpoch,
+            crate::node::EpochRefusal::Unconfirmed => Refusal::EpochUnconfirmed,
+        })?;
     crate::remote::admit_max_age_with(
         envelope.grant.grant_epoch,
         envelope.grant.expires_at_ms.saturating_sub(now_ms),
@@ -457,6 +472,13 @@ mod tests {
     #[test]
     fn a_stale_epoch_refusal_is_typed_and_names_no_id_or_number() {
         let refusal = Refusal::StaleEpoch;
+        assert!(!format!("{refusal:?}").contains("abab"));
+        assert!(!format!("{refusal:?}").contains('3'));
+    }
+
+    #[test]
+    fn an_unconfirmed_epoch_refusal_is_typed_and_names_no_id_or_number() {
+        let refusal = Refusal::EpochUnconfirmed;
         assert!(!format!("{refusal:?}").contains("abab"));
         assert!(!format!("{refusal:?}").contains('3'));
     }
