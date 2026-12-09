@@ -8,6 +8,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use summrise_core::capabilities::txn::CAPABILITY;
 use summrise_core::txn::{Txn, TxnError, TxnId, TxnState};
 use summrise_core::{Goal, Holder, SessionRef};
 
@@ -16,16 +17,18 @@ use crate::capabilities::Ctx;
 use crate::mcp::{parse, ToolError};
 use crate::txns::{BeginError, TxnRegistry};
 
-/// The tools this capability implements.
-pub const NAMES: &[&str] = &["txn.begin", "txn.commit", "txn.abort"];
-
+/// Whether `tool` is one this capability declares.
 pub fn owns(tool: &str) -> bool {
-    NAMES.contains(&tool)
+    CAPABILITY
+        .tools
+        .iter()
+        .any(|declared| declared.name == tool)
 }
 
+/// Every tool this capability declares, for the registry-alignment test.
 #[cfg(test)]
 pub fn names() -> impl Iterator<Item = &'static str> {
-    NAMES.iter().copied()
+    CAPABILITY.tools.iter().map(|tool| tool.name)
 }
 
 #[derive(Deserialize)]
