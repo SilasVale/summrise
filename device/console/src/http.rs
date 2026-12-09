@@ -2091,6 +2091,11 @@ struct HealthFeatures {
     /// `1` = the aggregate `device` argument accepts `mcp://<service>` (ADR
     /// `arch-a3-namespace-design.md` N3).
     service_uri: u32,
+    /// `1` = the aggregate MCP door resolves a `mcp://<service>` argument through the P4
+    /// router (`SUMMRISE_P4_ROUTER=1`). Absent when the flag is off: the member is
+    /// additive, so a page that does not see it keeps today's behavior (P4-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolve: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -2638,7 +2643,10 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         access_configured: app.access.is_some(),
         max_queued_frames: app.channels.peak_queued_frames(),
         version: app.version.clone(),
-        features: HealthFeatures { service_uri: 1 },
+        features: HealthFeatures {
+            service_uri: 1,
+            resolve: crate::router::enabled().then_some(1),
+        },
     })
 }
 
