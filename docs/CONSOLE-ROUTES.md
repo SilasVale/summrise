@@ -1,8 +1,8 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **61 pairs** (recounted
-2026-12-09) — 56 registered by the control role in `device/console/src/http.rs` (`router()`)
-and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 61 is
+The console's complete HTTP surface, one row per method and path: **66 pairs** (recounted
+2026-12-09) — 61 registered by the control role in `device/console/src/http.rs` (`router()`)
+and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 66 is
 flag-gated: the C1 mint row is mounted only when `SUMMRISE_C1_ASSERTIONS=1` (and is not a route
 at all when it is off).
 
@@ -123,6 +123,21 @@ holder key.
 All three require JSON content type and an `Accept` that allows JSON, and forward the call to the
 device's own MCP server. `docs/mcp-endpoint.md` covers the public door, `docs/CONNECT-MCP.md` the
 client's long form.
+
+### Peer routing and shares (5)
+
+The node-to-node door and the workspace objects that narrow or open it. Same-workspace services are
+callable by default under `open`; `strict` admits only the service ACL rows; another workspace is
+admitted only by one explicit share, which is audited when recorded and revoked. A refusal is a
+bare wire code and names no node, service or workspace beyond what the caller sent.
+
+| Method | Path | Auth | Purpose | Response |
+|---|---|---|---|---|
+| POST | `/peer/resolve` | `OperatorSession` (a node's permanent token is also accepted) | One node asks to reach a service another node registered in this workspace. | JSON `{resolution, device}` or a bare wire code |
+| POST | `/workspace/services` | `OperatorSession + admin` | Add one `(device, service)` row to the workspace ACL. | JSON `WorkspaceView` |
+| POST | `/workspace/services/revoke` | `OperatorSession + admin` | Remove one `(device, service)` row from the workspace ACL. | JSON `WorkspaceView` |
+| POST | `/workspace/shares` | `OperatorSession + admin` | Share one service of one local device with one peer workspace. | JSON `WorkspaceView` |
+| POST | `/workspace/shares/revoke` | `OperatorSession + admin` | Revoke one share by its opaque id. | JSON `WorkspaceView` |
 
 ### Ops (9)
 
