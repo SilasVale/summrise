@@ -16,10 +16,13 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use serde::Deserialize;
 use summrise_release::Channel;
+
+use crate::entry::EntryConfig;
 
 /// Port the app serves on when neither `--port` nor `SUMMRISE_PORT` is set. `7737` since 2026-11-04
 /// (the operator's fleet convention; `18080` before it).
@@ -75,6 +78,34 @@ pub const MESH_BROKER_PIN_NEXT_FLAG: &str = "--mesh-broker-pin-next";
 /// the middle. It exists for a broker behind an external TLS terminator, where the last hop is
 /// trusted and plaintext.
 pub const MESH_BROKER_ALLOW_INSECURE_FLAG: &str = "--mesh-broker-allow-insecure";
+
+/// The flag naming the entry door's public bind address (for example `0.0.0.0:7738`).
+///
+/// Absent means the door is off: no certificate is read, no identity is loaded and no listener is
+/// created. It is a flag and a file fact, never an environment variable, because a public listener
+/// should be a deliberate operator instruction.
+pub const ENTRY_BIND_FLAG: &str = "--entry-bind";
+
+/// The flag naming the entry door's PEM certificate chain (leaf first).
+pub const ENTRY_CERT_FLAG: &str = "--entry-cert";
+
+/// The flag naming the entry door's PEM private key.
+pub const ENTRY_KEY_FLAG: &str = "--entry-key";
+
+/// The flag naming one allowed `Host` value for the entry door; it may repeat.
+pub const ENTRY_HOST_FLAG: &str = "--entry-host";
+
+/// The flag naming the one proxy address whose forwarded identity headers the door believes.
+pub const ENTRY_TRUSTED_PROXY_FLAG: &str = "--entry-trusted-proxy";
+
+/// The flag naming an operator-supplied page directory for the entry door.
+pub const ENTRY_PAGE_DIR_FLAG: &str = "--entry-page-dir";
+
+/// The file the entry door's facts are persisted in, under `<data>`.
+///
+/// The launcher and the operator write it; the app refuses a file that is not private to its
+/// owner, because it names the certificate and key of a public listener.
+pub const ENTRY_FILE: &str = "entry.json";
 
 /// The environment flag that lets this device dial a peer over the mesh (P5-2). Off unless `1`.
 ///
@@ -216,6 +247,8 @@ pub struct Config {
     pub mesh_broker_pin_next: Option<String>,
     /// Whether plaintext HTTP to a non-local broker was explicitly allowed.
     pub mesh_broker_allow_insecure: bool,
+    /// The public entry door's facts. The default is the door off.
+    pub entry: EntryConfig,
 }
 
 /// Why a command line could not produce a [`Config`].
@@ -251,6 +284,13 @@ pub enum ConfigError {
         /// Why it was refused (an I/O or parse error, an insecure mode, a missing field).
         detail: String,
     },
+    /// The persisted entry door configuration could not be used.
+    EntryFile {
+        /// `<data>/entry.json`.
+        path: PathBuf,
+        /// Why it was refused (an I/O or parse error, an insecure mode, an invalid value).
+        detail: String,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -273,6 +313,13 @@ impl fmt::Display for ConfigError {
                     path.display()
                 )
             }
+            ConfigError::EntryFile { path, detail } => {
+                write!(
+                    f,
+                    "cannot use the entry door configuration {}: {detail}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -288,6 +335,7 @@ impl Config {
     pub fn from_args() -> Result<Config, ConfigError> {
         let mut config = Config::parse(std::env::args_os().skip(1), |name| std::env::var_os(name))?;
         config.resolve_console_file()?;
+        config.resolve_entry_file()?;
         Ok(config)
     }
 
@@ -318,6 +366,7 @@ impl Config {
         let mut mesh_broker_pin: Option<String> = None;
         let mut mesh_broker_pin_next: Option<String> = None;
         let mut mesh_broker_allow_insecure = false;
+        let mut entry = EntryConfig::default();
 
         // The launcher's own mark, not an inference from the argv: a hand-started process given the
         // launcher's release flags is still not supervised, and must not exit after an enrollment.
@@ -361,6 +410,16 @@ impl Config {
                 Flag::MeshBrokerPinNext => {
                     mesh_broker_pin_next = Some(text_value(&value, flag.name())?)
                 }
+                Flag::EntryBind => {
+                    entry.public_bind = Some(parse_socket_addr(&value, ENTRY_BIND_FLAG)?)
+                }
+                Flag::EntryCert => entry.tls_cert_file = Some(PathBuf::from(value)),
+                Flag::EntryKey => entry.tls_key_file = Some(PathBuf::from(value)),
+                Flag::EntryHost => entry.allowed_hosts.push(text_value(&value, flag.name())?),
+                Flag::EntryTrustedProxy => {
+                    entry.trusted_proxy = Some(parse_ip_addr(&value, ENTRY_TRUSTED_PROXY_FLAG)?)
+                }
+                Flag::EntryPageDir => entry.page_dir = Some(PathBuf::from(value)),
                 Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
             }
         }
@@ -466,6 +525,7 @@ impl Config {
             mesh_broker_pin,
             mesh_broker_pin_next,
             mesh_broker_allow_insecure,
+            entry,
         })
     }
 
@@ -695,6 +755,106 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Read `<data>/entry.json` for every entry door fact the `--entry-*` flags did not name.
+    ///
+    /// Absent is the normal case and a no-op: the door stays off. A file that exists must be
+    /// private (0600 on Unix, a protected DACL on Windows) because it names the certificate and
+    /// key of a public listener. Flags win over the file fact by fact, so a development override
+    /// does not have to restate the whole door.
+    pub fn resolve_entry_file(&mut self) -> Result<(), ConfigError> {
+        let path = self.data.join(ENTRY_FILE);
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(ConfigError::EntryFile {
+                    path,
+                    detail: error.to_string(),
+                })
+            }
+        };
+        if !metadata.is_file() {
+            return Err(ConfigError::EntryFile {
+                path,
+                detail: "not a regular file".to_owned(),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = metadata.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(ConfigError::EntryFile {
+                    path,
+                    detail: format!(
+                        "mode {mode:04o}; it names the entry door's certificate and key and must \
+                         be 0600"
+                    ),
+                });
+            }
+        }
+        #[cfg(windows)]
+        {
+            summrise_winsec::verify(&path).map_err(|detail| ConfigError::EntryFile {
+                path: path.clone(),
+                detail,
+            })?;
+        }
+        let text = fs::read_to_string(&path).map_err(|error| ConfigError::EntryFile {
+            path: path.clone(),
+            detail: error.to_string(),
+        })?;
+        let file: EntryDoorFile =
+            serde_json::from_str(&text).map_err(|error| ConfigError::EntryFile {
+                path: path.clone(),
+                detail: error.to_string(),
+            })?;
+        if self.entry.public_bind.is_none() {
+            if let Some(bind) = &file.public_bind {
+                self.entry.public_bind =
+                    Some(bind.parse().map_err(|_| ConfigError::EntryFile {
+                        path: path.clone(),
+                        detail: format!("public_bind '{bind}' is not an address:port"),
+                    })?);
+            }
+        }
+        if self.entry.tls_cert_file.is_none() {
+            self.entry.tls_cert_file = file.tls_cert_file;
+        }
+        if self.entry.tls_key_file.is_none() {
+            self.entry.tls_key_file = file.tls_key_file;
+        }
+        if self.entry.allowed_hosts.is_empty() {
+            self.entry.allowed_hosts = file.allowed_hosts;
+        }
+        if self.entry.trusted_proxy.is_none() {
+            if let Some(proxy) = &file.trusted_proxy {
+                self.entry.trusted_proxy =
+                    Some(proxy.parse().map_err(|_| ConfigError::EntryFile {
+                        path: path.clone(),
+                        detail: format!("trusted_proxy '{proxy}' is not an IP address"),
+                    })?);
+            }
+        }
+        for host in &self.entry.allowed_hosts {
+            if host.trim().is_empty() {
+                return Err(ConfigError::EntryFile {
+                    path,
+                    detail: "allowed_hosts names an empty host".to_owned(),
+                });
+            }
+        }
+        self.entry.allowed_hosts = self
+            .entry
+            .allowed_hosts
+            .iter()
+            .map(|host| host.trim().to_ascii_lowercase())
+            .collect();
+        Ok(())
+    }
+}
+
 /// The shape the launcher persists at `<data>/console.json`.
 ///
 /// The file keeps its name and now carries both remote facts a supervised install cannot put on
@@ -736,7 +896,27 @@ struct ConsoleLinkFile {
     files_shared_root: Option<PathBuf>,
 }
 
-/// The sixteen flags the app accepts, so an unknown argument can be refused by name.
+/// The shape an operator writes at `<data>/entry.json`.
+///
+/// `deny_unknown_fields`: a field this build does not understand is a door configuration written
+/// by a newer build, and ignoring it would start a public listener with a fact the operator did
+/// choose silently dropped.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryDoorFile {
+    #[serde(default)]
+    public_bind: Option<String>,
+    #[serde(default)]
+    tls_cert_file: Option<PathBuf>,
+    #[serde(default)]
+    tls_key_file: Option<PathBuf>,
+    #[serde(default)]
+    allowed_hosts: Vec<String>,
+    #[serde(default)]
+    trusted_proxy: Option<String>,
+}
+
+/// The flags the app accepts, so an unknown argument can be refused by name.
 #[derive(Clone, Copy)]
 enum Flag {
     Install,
@@ -758,6 +938,12 @@ enum Flag {
     MeshBrokerPin,
     MeshBrokerPinNext,
     MeshBrokerAllowInsecure,
+    EntryBind,
+    EntryCert,
+    EntryKey,
+    EntryHost,
+    EntryTrustedProxy,
+    EntryPageDir,
 }
 
 impl Flag {
@@ -782,6 +968,12 @@ impl Flag {
             MESH_BROKER_PIN_FLAG => Some(Flag::MeshBrokerPin),
             MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
             MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
+            ENTRY_BIND_FLAG => Some(Flag::EntryBind),
+            ENTRY_CERT_FLAG => Some(Flag::EntryCert),
+            ENTRY_KEY_FLAG => Some(Flag::EntryKey),
+            ENTRY_HOST_FLAG => Some(Flag::EntryHost),
+            ENTRY_TRUSTED_PROXY_FLAG => Some(Flag::EntryTrustedProxy),
+            ENTRY_PAGE_DIR_FLAG => Some(Flag::EntryPageDir),
             _ => None,
         }
     }
@@ -807,6 +999,12 @@ impl Flag {
             Flag::MeshBrokerPin => MESH_BROKER_PIN_FLAG,
             Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
             Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
+            Flag::EntryBind => ENTRY_BIND_FLAG,
+            Flag::EntryCert => ENTRY_CERT_FLAG,
+            Flag::EntryKey => ENTRY_KEY_FLAG,
+            Flag::EntryHost => ENTRY_HOST_FLAG,
+            Flag::EntryTrustedProxy => ENTRY_TRUSTED_PROXY_FLAG,
+            Flag::EntryPageDir => ENTRY_PAGE_DIR_FLAG,
         }
     }
 }
@@ -853,6 +1051,33 @@ fn parse_port(value: &OsString) -> Result<u16, ConfigError> {
         option: "--port",
         value: text.to_owned(),
         expected: "a number between 0 and 65535",
+    })
+}
+
+fn parse_socket_addr(value: &OsString, option: &'static str) -> Result<SocketAddr, ConfigError> {
+    let text = value.to_str().ok_or_else(|| ConfigError::Invalid {
+        option,
+        value: value.to_string_lossy().into_owned(),
+        expected: "an address:port, like 0.0.0.0:7738",
+    })?;
+    text.parse::<SocketAddr>()
+        .map_err(|_| ConfigError::Invalid {
+            option,
+            value: text.to_owned(),
+            expected: "an address:port, like 0.0.0.0:7738",
+        })
+}
+
+fn parse_ip_addr(value: &OsString, option: &'static str) -> Result<IpAddr, ConfigError> {
+    let text = value.to_str().ok_or_else(|| ConfigError::Invalid {
+        option,
+        value: value.to_string_lossy().into_owned(),
+        expected: "an IP address",
+    })?;
+    text.parse::<IpAddr>().map_err(|_| ConfigError::Invalid {
+        option,
+        value: text.to_owned(),
+        expected: "an IP address",
     })
 }
 
@@ -966,6 +1191,7 @@ mod tests {
                 mesh_broker_pin: Some(pin),
                 mesh_broker_pin_next: Some(pin_next),
                 mesh_broker_allow_insecure: true,
+                entry: crate::entry::EntryConfig::default(),
             }
         );
         assert_eq!(
@@ -1323,6 +1549,7 @@ mod tests {
                 mesh_broker_pin: None,
                 mesh_broker_pin_next: None,
                 mesh_broker_allow_insecure: false,
+                entry: crate::entry::EntryConfig::default(),
             }
         );
     }
@@ -2022,5 +2249,218 @@ mod tests {
             );
         }
         assert!(!p5_dial(None), "an unset flag is off");
+    }
+
+    /// The entry door's flags parse into the entry facts, one flag per fact.
+    #[test]
+    fn the_entry_flags_parse_into_the_entry_config() {
+        let config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                "/var/lib/summrise",
+                ENTRY_BIND_FLAG,
+                "127.0.0.1:7738",
+                ENTRY_CERT_FLAG,
+                "/etc/summrise/leaf.pem",
+                ENTRY_KEY_FLAG,
+                "/etc/summrise/leaf-key.pem",
+                ENTRY_HOST_FLAG,
+                "9vh.summrise.internal",
+                ENTRY_HOST_FLAG,
+                "summrise.internal",
+                ENTRY_TRUSTED_PROXY_FLAG,
+                "100.85.163.159",
+                ENTRY_PAGE_DIR_FLAG,
+                "/srv/page",
+            ],
+            &[],
+        )
+        .expect("the flags parse");
+        assert_eq!(
+            config.entry.public_bind,
+            Some("127.0.0.1:7738".parse().expect("an address"))
+        );
+        assert_eq!(
+            config.entry.tls_cert_file,
+            Some(PathBuf::from("/etc/summrise/leaf.pem"))
+        );
+        assert_eq!(
+            config.entry.tls_key_file,
+            Some(PathBuf::from("/etc/summrise/leaf-key.pem"))
+        );
+        assert_eq!(
+            config.entry.allowed_hosts,
+            vec![
+                "9vh.summrise.internal".to_owned(),
+                "summrise.internal".to_owned()
+            ]
+        );
+        assert_eq!(
+            config.entry.trusted_proxy,
+            Some("100.85.163.159".parse().expect("an address"))
+        );
+        assert_eq!(config.entry.page_dir, Some(PathBuf::from("/srv/page")));
+    }
+
+    /// A bad entry address is refused by name, like every other typed flag value.
+    #[test]
+    fn an_invalid_entry_bind_is_a_typed_error() {
+        let error = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                "/var/lib/summrise",
+                ENTRY_BIND_FLAG,
+                "not-an-address",
+            ],
+            &[],
+        )
+        .expect_err("not an address");
+        assert!(
+            matches!(&error, ConfigError::Invalid { option, .. } if *option == ENTRY_BIND_FLAG),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn entry_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "summrise-entry-config-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("a temporary directory");
+        dir
+    }
+
+    /// **A PUBLIC DOOR'S CONFIGURATION FILE IS A PRIVATE FACT.** It names the certificate and key,
+    /// so a mode any other user can read is refused by name, exactly like the console link.
+    #[cfg(unix)]
+    #[test]
+    fn the_entry_config_file_must_be_private_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = entry_dir("private");
+        let path = dir.join(ENTRY_FILE);
+        std::fs::write(
+            &path,
+            r#"{"public_bind":"127.0.0.1:7738","tls_cert_file":"leaf.pem","tls_key_file":"leaf-key.pem","allowed_hosts":["9vh.summrise.internal"]}"#,
+        )
+        .expect("the entry file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("a world-readable file");
+
+        let mut config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                dir.to_str().expect("UTF-8"),
+            ],
+            &[],
+        )
+        .expect("the command line is valid");
+        let error = config
+            .resolve_entry_file()
+            .expect_err("a world-readable entry file is refused");
+        assert!(matches!(error, ConfigError::EntryFile { .. }), "{error:?}");
+        assert!(error.to_string().contains("0600"), "{error}");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("a private file");
+        config.resolve_entry_file().expect("0600 is private");
+        assert_eq!(
+            config.entry.public_bind,
+            Some("127.0.0.1:7738".parse().expect("an address"))
+        );
+        assert_eq!(
+            config.entry.allowed_hosts,
+            vec!["9vh.summrise.internal".to_owned()]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Flags win over the file fact by fact: a development override does not restate the door.
+    #[cfg(unix)]
+    #[test]
+    fn the_entry_flags_win_over_the_file_fact_by_fact() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = entry_dir("flags");
+        let path = dir.join(ENTRY_FILE);
+        std::fs::write(
+            &path,
+            r#"{"public_bind":"0.0.0.0:7738","tls_cert_file":"file-leaf.pem","tls_key_file":"file-key.pem","allowed_hosts":["File.Host"],"trusted_proxy":"100.85.163.159"}"#,
+        )
+        .expect("the entry file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("a private file");
+        let mut config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                dir.to_str().expect("UTF-8"),
+                ENTRY_BIND_FLAG,
+                "127.0.0.1:9000",
+                ENTRY_HOST_FLAG,
+                "Flag.Host",
+            ],
+            &[],
+        )
+        .expect("the command line is valid");
+        config.resolve_entry_file().expect("the file is read");
+        assert_eq!(
+            config.entry.public_bind,
+            Some("127.0.0.1:9000".parse().expect("an address"))
+        );
+        assert_eq!(
+            config.entry.allowed_hosts,
+            vec!["flag.host".to_owned()],
+            "the flag's list wins and is normalized"
+        );
+        // Facts the flags did not name still come from the file.
+        assert_eq!(
+            config.entry.tls_cert_file,
+            Some(PathBuf::from("file-leaf.pem"))
+        );
+        assert_eq!(
+            config.entry.tls_key_file,
+            Some(PathBuf::from("file-key.pem"))
+        );
+        assert_eq!(
+            config.entry.trusted_proxy,
+            Some("100.85.163.159".parse().expect("an address"))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file with no `public_bind` is a door that stays off; its other facts are read but unused.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_file_without_public_bind_leaves_the_door_off() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = entry_dir("off");
+        let path = dir.join(ENTRY_FILE);
+        std::fs::write(&path, r#"{"allowed_hosts":["9vh.summrise.internal"]}"#)
+            .expect("the entry file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("a private file");
+        let mut config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                dir.to_str().expect("UTF-8"),
+            ],
+            &[],
+        )
+        .expect("the command line is valid");
+        config.resolve_entry_file().expect("the file is read");
+        assert_eq!(config.entry.public_bind, None, "no bind, no door");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

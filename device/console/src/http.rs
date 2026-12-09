@@ -2188,6 +2188,11 @@ struct HealthFeatures {
     presence_view: u32,
     /// `1` = the delivery ledger acknowledges applied epochs and retries owed facts (C4-4).
     control_ack: u32,
+    /// `1` = the console mints principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so a page may
+    /// start its holder key and prove its requests. Absent when the flag is off: the member is
+    /// additive, so a page that does not see it keeps today's cookie path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assertion: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -2751,6 +2756,9 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
                 .version(),
             presence_view: 1,
             control_ack: 1,
+            // The mint route is mounted exactly when this is set; the page asks only when it sees
+            // the capability, so a console without it never receives a holder start.
+            assertion: app.c1_assertions.then_some(1),
         },
     })
 }

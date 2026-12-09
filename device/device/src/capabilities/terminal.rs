@@ -3504,6 +3504,7 @@ mod tests {
             mesh_broker_pin: None,
             mesh_broker_pin_next: None,
             mesh_broker_allow_insecure: false,
+            entry: crate::entry::EntryConfig::default(),
         };
         let audit = Arc::new(crate::mcp::Audit::new(&config.data));
         let plugins = Arc::new(crate::plugins::host::PluginHost::load(&config.data));

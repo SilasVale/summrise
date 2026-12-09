@@ -883,13 +883,14 @@ export const api = {
   // `features` is what the page may rely on, as versioned capability numbers: a page reads the
   // capability it knows and ignores the rest, and absence means the console predates it, so the
   // page takes its older path. `service_uri: 1` = the aggregate `device` argument accepts
-  // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3).
+  // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). `assertion: 1` = the console mints
+  // principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so the page may start its holder key.
   health: () =>
     call<{
       version: string;
       devices: number;
       uptime_s?: number;
-      features?: { service_uri?: number };
+      features?: { service_uri?: number; assertion?: number };
     }>("/health"),
   // The static registry, with each tool's destructive flag. The console reads it for the grant
   // form: the fleet scope has no selected machine, so this is the only catalogue it can count.
