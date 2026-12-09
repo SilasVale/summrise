@@ -1,8 +1,8 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **61 pairs** (recounted
-2026-12-09) — 56 registered by the control role in `device/console/src/http.rs` (`router()`)
-and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 61 is
+The console's complete HTTP surface, one row per method and path: **66 pairs** (recounted
+2026-12-09) — 61 registered by the control role in `device/console/src/http.rs` (`router()`)
+and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 66 is
 flag-gated: the C1 mint row is mounted only when `SUMMRISE_C1_ASSERTIONS=1` (and is not a route
 at all when it is off).
 
@@ -124,6 +124,21 @@ All three require JSON content type and an `Accept` that allows JSON, and forwar
 device's own MCP server. `docs/mcp-endpoint.md` covers the public door, `docs/CONNECT-MCP.md` the
 client's long form.
 
+### Peer routing and shares (5)
+
+The node-to-node door and the workspace objects that narrow or open it. Same-workspace services are
+callable by default under `open`; `strict` admits only the service ACL rows; another workspace is
+admitted only by one explicit share, which is audited when recorded and revoked. A refusal is a
+bare wire code and names no node, service or workspace beyond what the caller sent.
+
+| Method | Path | Auth | Purpose | Response |
+|---|---|---|---|---|
+| POST | `/peer/resolve` | `OperatorSession` (a node's permanent token is also accepted) | One node asks to reach a service another node registered in this workspace. | JSON `{resolution, device}` or a bare wire code |
+| POST | `/workspace/services` | `OperatorSession + admin` | Add one `(device, service)` row to the workspace ACL. | JSON `WorkspaceView` |
+| POST | `/workspace/services/revoke` | `OperatorSession + admin` | Remove one `(device, service)` row from the workspace ACL. | JSON `WorkspaceView` |
+| POST | `/workspace/shares` | `OperatorSession + admin` | Share one service of one local device with one peer workspace. | JSON `WorkspaceView` |
+| POST | `/workspace/shares/revoke` | `OperatorSession + admin` | Revoke one share by its opaque id. | JSON `WorkspaceView` |
+
 ### Ops (9)
 
 Every `/ops/*` route passes `ops_capability_gate` first. Except for `/ops/health` (public) and
@@ -172,7 +187,7 @@ to that path only.
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| GET | `/health` | public | Liveness for a supervisor or a person before any credential exists. | JSON `Health{status, devices, online, uptime_s, access_configured, max_queued_frames, version, features{service_uri}}` |
+| GET | `/health` | public | Liveness for a supervisor or a person before any credential exists. | JSON `Health{status, devices, online, uptime_s, access_configured, max_queued_frames, version, features{service_uri, resolve?}}` |
 | GET | `/installer` | `OperatorSession` | Facts about the staged Windows installer the Add-a-machine flow offers. | JSON `{available:false}` or `{available, filename, version, size_bytes, sha256}` |
 | GET | `/installer/download` | `OperatorSession` | The staged installer bytes as an attachment. | `application/octet-stream` `.exe`; JSON 404 `no_installer` if none |
 
@@ -183,7 +198,7 @@ bounded in what it may say:
 
 | Route | Why it is public | What it exposes |
 |---|---|---|
-| `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, whether Access is configured, the page capabilities it advertises. No device details, no secrets. |
+| `GET /health` | A supervisor and a person need one route that answers before any credential has been presented. | Counts, liveness, uptime, version, queue high-water mark, whether Access is configured, the page capabilities it advertises (`service_uri` always; `resolve` only while `SUMMRISE_P4_ROUTER=1`). No device details, no secrets. |
 | `GET /ops/health` | The ops diagnostic shape: the first question about a dark stream is "is it deliberately dark?" — so it must answer even at `off`. See [below](#opshealth). | Ops mode and state, buffer counts, configured frame target, uptime, source states. No viewer, no credential, no event payloads. |
 | `GET /session` | The sign-in UI must be able to ask "am I signed in?" before it can draw a login box; it reports `authenticated:false` rather than refusing. | The caller's own identity on this request, and Access configuration facts. Never another caller's data. |
 | `GET /next` | It *is* the credential exchange: the one-time code in the query is the secret, and it is spent atomically. | A session cookie on success, a 401 sentence on failure. |

@@ -63,12 +63,22 @@ default; `SUMMRISE_CONSOLE_PAGE_DIR` points it at a runtime directory instead, s
 version and ops mode. A UI change deploys without rebuilding or restarting the console, and an
 unreadable configured directory is an error at request time, never a silent fallback (#178).
 
+**The data-plane cutover is staged.** A node-to-node call can travel the console relay (the
+console forwards every frame) or a mesh route (the caller dials the callee with a signed
+`RouteGrant v1`; the route says *where*, and the callee still makes the one authorization
+decision and writes the one audit row). `SUMMRISE_P6_CUTOVER` names the stage: `legacy` (the
+rollback, and the default), `shadow` (the relay answers, a route is observed beside it) or
+`cutover` (a route when one can be issued, the relay otherwise, so one call always falls back).
+`GET /health` reports both the stage (`features.cutover`) and the plane a call actually takes
+(`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
+call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
+
 ## Console roles (A2)
 
 The console process plays four roles - page host, directory, token minting and relay (the
 architecture design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
-§8 A2). They share one process, one `Console` value (`device/console/src/http.rs:126`), one
-router (`http.rs:328`) and one audit record; the boundary below is who owns which state, not yet
+§8 A2). They share one process, one `Console` value (`device/console/src/http.rs:136`), one
+router (`http.rs:409`) and one audit record; the boundary below is who owns which state, not yet
 a process boundary.
 
 | Role | What it answers | State it owns | Persisted |
@@ -81,9 +91,9 @@ a process boundary.
 - **Page host.** The routes are the page crate: `device/console-page/src/lib.rs:318` `router`,
   `:334` `root`, `:359` `react_page`, `:374` `favicon`, `:389` `icon`, `:415` `event_stream`;
   `Page` is `:256`, and the runtime page directory is read at `:294`/`:305`. The console mounts it
-  at `device/console/src/http.rs:461`, and the glue it cannot own lives in
+  at `device/console/src/http.rs:555`, and the glue it cannot own lives in
   `device/console/src/http/page_host.rs`: the `PageSource` reads, the version/ops stamp and the
-  operator gate over `/events` (installed at `http.rs:466`). The page is handed those reads and
+  operator gate over `/events` (installed at `http.rs:560`). The page is handed those reads and
   nothing else - not the workspace registry, not the tokens, not the signing key.
 - **Directory.** `device/console/src/directory.rs:33` is the in-memory map keyed by
   `(workspace, device)`; `register`/`replace`/`remove`/`resolve`/`list`/`holders` are
@@ -259,6 +269,15 @@ on the build host:
   device binaries, node re-enrollment, a live epoch bump and the flags-off rollback.
 
 Until those are recorded, the table proves the code path, not a deployed fleet.
+
+**The C4 flags.** Two device flags bound what an epoch-bearing credential may claim, and both
+default off. `SUMMRISE_C4_MAX_AGE=1` holds every epoch-bearing grant and assertion this device
+admits to the console's one maximum age plus the clock skew (`MAX_EPOCH_CREDENTIAL_AGE_MS` +
+`CLOCK_SKEW_MS`, `summrise-core::grant`), checked at the grant doors and the assertion and
+ops/panel doors (`device/device/src/remote.rs`, `principal.rs`, `ops_console.rs`). A legacy
+epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
+`SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
+been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
 
 ## Looking at the page without a live console
 

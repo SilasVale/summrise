@@ -473,6 +473,20 @@ impl Fixture {
             created["token"].as_str().expect("the plaintext").to_owned(),
         )
     }
+
+    /// A permanent token for one node with an explicit tool list: the credential a node calls a
+    /// peer service with. [`Self::create_device_token`] is the same record with one fixed tool.
+    async fn create_node_token(&self, session: &str, device_id: &str, tools: &[&str]) -> String {
+        let body = json!({
+            "name": "node",
+            "device_id": device_id,
+            "tools": tools,
+            "allow_destructive": false,
+        });
+        let (status, created) = send(self.app(), post_json_bearer("/tokens", session, body)).await;
+        assert_eq!(status, StatusCode::CREATED, "create token: {created}");
+        created["token"].as_str().expect("the plaintext").to_owned()
+    }
 }
 
 fn write_private(path: &Path, body: String) {
@@ -1054,6 +1068,163 @@ async fn the_workspace_policy_is_checked_after_the_credential_and_never_widens_i
         body["error"]["code"],
         json!(-32001),
         "the allow-list is still the rule that refused: {body}"
+    );
+}
+
+/// One peer-door call: a node token or a session, and the service it asks for.
+async fn peer_resolve(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+    send(
+        fixture.app(),
+        post_json_bearer("/peer/resolve", bearer, json!({ "service": service })),
+    )
+    .await
+}
+
+/// Retry the peer door until the serving node's registration reaches the directory: the first
+/// answer that is not the policy refusal is the settled one.
+async fn wait_for_peer(fixture: &Fixture, bearer: &str, service: &str) -> (StatusCode, Value) {
+    for _ in 0..100 {
+        let answer = peer_resolve(fixture, bearer, service).await;
+        if answer.0 != StatusCode::FORBIDDEN {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the service registration never reached the directory");
+}
+
+/// **A NODE CALLS A NODE, AND A SHARE IS THE ONLY WAY ACROSS.**
+///
+/// The peer door is one tenancy decision: a service another node registered in the same
+/// workspace is callable by default under `open`, `strict` narrows that to the admin's service
+/// ACL, and the caller's own tool list narrows either. A share is the explicit cross-workspace
+/// object, audited and revocable; its admission rule is proven in `workspace`'s unit tests because
+/// a foreign principal cannot be a session of this console (the session store refuses a row owned
+/// by another workspace), so this HTTP test covers the same-workspace decision and the share's
+/// lifecycle.
+#[tokio::test]
+async fn same_workspace_devices_are_callable_by_default_and_shares_are_explicit() {
+    let fixture = Fixture::new("d2d");
+    let (caller_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (service_id, service_token) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let session = fixture.authenticate().await;
+    // The caller is a node: a permanent token naming exactly this machine, and both services.
+    let caller = fixture
+        .create_node_token(&session, &caller_id, &["files.read", "terminal.read"])
+        .await;
+
+    // The serving node comes online and registers what it offers.
+    let server = TestServer::start(&fixture.console).await;
+    let mut node = open_channel(&server, &service_id, &service_token).await;
+    node.send(WsMessage::Text(
+        json!({ "services": { "v": 1, "names": ["files.read", "terminal.read"] } }).to_string(),
+    ))
+    .await
+    .expect("the node registers its services");
+
+    // Open is the single-owner default: the peer's services are callable with no grant at all.
+    let (status, body) = wait_for_peer(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::OK, "open admits the peer: {body}");
+    assert_eq!(body["resolution"], json!("resolved"));
+    assert_eq!(
+        body["device"],
+        json!(service_id),
+        "the serving node answers"
+    );
+    assert!(body.get("name").is_none(), "no node label is disclosed");
+    let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+    assert_eq!(status, StatusCode::OK, "open admits both services: {body}");
+
+    // Strict narrows the default: the same call is refused until the ACL records the service.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin sets strict: {body}");
+    let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "strict refuses: {body}");
+    assert_eq!(body["error"], json!("workspace_policy_denied"));
+    let text = body.to_string();
+    for secret in [service_id.as_str(), caller_id.as_str()] {
+        assert!(
+            !text.contains(secret),
+            "the refusal names no node ({secret}): {text}"
+        );
+    }
+
+    // The admin's service ACL admits exactly the service it names.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/services",
+            &session,
+            json!({ "device_id": service_id, "service": "files.read" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the admin grants the service: {body}"
+    );
+    let (status, body) = peer_resolve(&fixture, &caller, "files.read").await;
+    assert_eq!(status, StatusCode::OK, "the ACL admits: {body}");
+    assert_eq!(body["device"], json!(service_id));
+    let (status, body) = peer_resolve(&fixture, &caller, "terminal.read").await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the ACL admits one service only: {body}"
+    );
+
+    // A share is the explicit cross-workspace object: one service, one peer, audited, revocable.
+    let peer = workspace_b_hex();
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/shares",
+            &session,
+            json!({ "peer": peer, "device_id": service_id, "service": "files.read" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin shares: {body}");
+    let share_id = body["shares"][0]["id"]
+        .as_str()
+        .expect("the share id")
+        .to_owned();
+    assert_eq!(body["shares"][0]["service"], json!("files.read"));
+    assert!(
+        body["shares"][0].get("peer").is_none(),
+        "the peer workspace is not on the wire: {body}"
+    );
+    let rows = audit_lines(&fixture).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == json!("workspace.share")),
+        "the share is audited: {rows:?}"
+    );
+
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer(
+            "/workspace/shares/revoke",
+            &session,
+            json!({ "id": share_id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin revokes: {body}");
+    assert!(
+        body["shares"].as_array().expect("a list").is_empty(),
+        "the share is gone: {body}"
+    );
+    let rows = audit_lines(&fixture).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == json!("workspace.share_revoke")),
+        "the revocation is audited: {rows:?}"
     );
 }
 
@@ -3042,5 +3213,283 @@ async fn a_ttl_over_the_one_hour_cap_is_refused_and_the_epoch_max_is_minted() {
         claims.expires_at_ms - claims.issued_at_ms,
         summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
         "the one-hour request is clamped to the epoch credential max"
+    );
+}
+
+// --------------------------------------------------------------------------------------------
+// P4-4: router acceptance across two workspaces and across a revocation.
+// --------------------------------------------------------------------------------------------
+
+static ROUTER_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// `SUMMRISE_P4_ROUTER` is process-wide: hold the lock for the test and clear it on drop.
+struct RouterFlag {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl RouterFlag {
+    fn on() -> Self {
+        let lock = ROUTER_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::env::set_var("SUMMRISE_P4_ROUTER", "1");
+        Self { _lock: lock }
+    }
+}
+
+impl Drop for RouterFlag {
+    fn drop(&mut self) {
+        std::env::remove_var("SUMMRISE_P4_ROUTER");
+    }
+}
+
+/// Register `names` on a device's channel, as a real device does.
+async fn register_services(socket: &mut DeviceSocket, names: &[&str]) {
+    socket
+        .send(WsMessage::Text(
+            json!({ "services": { "v": 1, "names": names } }).to_string(),
+        ))
+        .await
+        .expect("the registration is sent");
+}
+
+/// Wait until `/fleet` serves exactly `expected` as the device's services.
+async fn wait_for_services(
+    fixture: &Fixture,
+    session: &str,
+    device_id: &str,
+    expected: Option<&[&str]>,
+) {
+    let expected: Option<Vec<String>> =
+        expected.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+    for _ in 0..100 {
+        let (status, fleet) = send(fixture.app(), get_bearer("/fleet", session)).await;
+        assert_eq!(status, StatusCode::OK, "the fleet reads: {fleet}");
+        let served: Option<Vec<String>> = fleet
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == json!(device_id)))
+            .and_then(|row| {
+                row.get("services").and_then(Value::as_array).map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            });
+        if served == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("services never became {expected:?} for {device_id}");
+}
+
+/// One aggregate `tools/call` whose `device` argument is `device`.
+fn aggregate_call(token: &str, id: u64, device: &str) -> Request<Body> {
+    post_json_bearer(
+        "/mcp/all",
+        token,
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "files.read", "arguments": {"path": "routed", "device": device}}
+        }),
+    )
+}
+
+/// Answer the console's transaction probe, then the one forwarded `files.read`.
+async fn answer_next_call(socket: &mut DeviceSocket) {
+    loop {
+        let frame = next_frame(socket).await;
+        match frame.pointer("/mcp/params/name").and_then(Value::as_str) {
+            Some("txn.begin") => {
+                answer_frame(
+                    socket,
+                    &frame,
+                    json!({"jsonrpc": "2.0", "result": {
+                        "content": [{"type": "text", "text": r#"{"txn":"p4-acceptance"}"#}],
+                        "isError": false,
+                    }}),
+                )
+                .await;
+            }
+            Some("files.read") => {
+                answer_frame(
+                    socket,
+                    &frame,
+                    json!({"jsonrpc": "2.0", "result": {
+                        "content": [{"type": "text", "text": "ok"}],
+                        "isError": false,
+                    }}),
+                )
+                .await;
+                return;
+            }
+            _ => continue,
+        }
+    }
+}
+
+/// **THE SAME NAME IN TWO WORKSPACES NEVER CROSSES.** Workspace A and workspace B each hold a
+/// device offering `files`; A's call reaches A's holder only, and neither A's answer nor A's
+/// audit ever names B's device, B's label or B's workspace id - with A's holder online or gone.
+#[tokio::test]
+async fn a_foreign_workspace_name_never_appears_in_a_body_or_audit() {
+    let _flag = RouterFlag::on();
+    let a = Fixture::new("router-foreign-a");
+    let b = Fixture::new("router-foreign-b");
+    let a_server = TestServer::start(&a.console).await;
+    let b_server = TestServer::start(&b.console).await;
+    let (a_id, a_token) = a.register(&signing_key(DEVICE_A_KEY)).await;
+    let (b_id, b_token) = b.register(&signing_key(DEVICE_B_KEY)).await;
+    let mut a_socket = open_channel(&a_server, &a_id, &a_token).await;
+    let mut b_socket = open_channel(&b_server, &b_id, &b_token).await;
+    let a_session = a.authenticate().await;
+    let b_session = b.authenticate().await;
+    // The same service name is registered in both workspaces.
+    register_services(&mut a_socket, &["files"]).await;
+    register_services(&mut b_socket, &["files"]).await;
+    wait_for_services(&a, &a_session, &a_id, Some(&["files"])).await;
+    wait_for_services(&b, &b_session, &b_id, Some(&["files"])).await;
+    // B's holder carries a label only B's workspace knows.
+    let (status, body) = send(
+        b.app(),
+        post_json_bearer(
+            &format!("/fleet/{b_id}/name"),
+            &b_session,
+            json!({ "name": "b-foreign-desk" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "B names its device: {body}");
+
+    let a_hex = a.workspace_hex();
+    let b_hex = b.workspace_hex();
+    assert_ne!(a_hex, b_hex, "two independent workspaces");
+    let token = a
+        .create_aggregate_token(&a_session, std::slice::from_ref(&a_id))
+        .await;
+
+    // A resolves its own holder: the call is forwarded once.
+    let http = send(a.app(), aggregate_call(&token, 1, "mcp://files"));
+    let device_side = async {
+        answer_next_call(&mut a_socket).await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // B's holder stays silent: the same name in the other workspace is not a candidate here.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), next_frame(&mut b_socket))
+            .await
+            .is_err(),
+        "B's holder received A's call"
+    );
+    let rows: Vec<Value> = audit_lines(&a)
+        .await
+        .into_iter()
+        .filter(|row| row["kind"] == json!("mcp"))
+        .collect();
+    assert_eq!(rows.len(), 1, "one call row at A: {rows:?}");
+    assert_eq!(rows[0]["device_id"], json!(a_id));
+    let everything = format!("{body} {rows:?}");
+    for foreign in [b_id.as_str(), b_hex.as_str(), "b-foreign-desk"] {
+        assert!(
+            !everything.contains(foreign),
+            "foreign {foreign} crossed into A: {everything}"
+        );
+    }
+
+    // With A's holder gone, the name is unknown at A - the answer and the row still name no B fact.
+    drop(a_socket);
+    wait_for_services(&a, &a_session, &a_id, None).await;
+    let (status, body) = send(a.app(), aggregate_call(&token, 2, "mcp://files")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let rows: Vec<Value> = audit_lines(&a)
+        .await
+        .into_iter()
+        .filter(|row| row["kind"] == json!("denied"))
+        .collect();
+    assert_eq!(rows.len(), 1, "one denial row at A: {rows:?}");
+    assert_eq!(rows[0]["detail"], json!("unknown_device"));
+    let everything = format!("{body} {rows:?}");
+    for foreign in [b_id.as_str(), b_hex.as_str(), "b-foreign-desk"] {
+        assert!(
+            !everything.contains(foreign),
+            "foreign {foreign} crossed into A: {everything}"
+        );
+    }
+}
+
+/// **A STALE EPOCH KEEPS ONE ROW AND NO DEVICE CALL.** Revoking a device bumps the workspace
+/// epoch; an aggregate token minted before it is refused at the door before any forward, with
+/// exactly one console row - the same answer the pre-router arm gave.
+#[tokio::test]
+async fn a_stale_epoch_refusal_keeps_one_pass_and_one_row() {
+    let _flag = RouterFlag::on();
+    let fixture = Fixture::new("p4-stale-epoch");
+    let (device_id, device_token) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (other_id, _) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let mut socket = open_channel(&server, &device_id, &device_token).await;
+    // The connect path subscribes to the journal first.
+    let welcome = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("a device channel is opened")
+        .expect("the socket stays open")
+        .expect("a frame");
+    assert!(
+        format!("{welcome:?}").contains("events"),
+        "the connect path subscribes first: {welcome:?}"
+    );
+    let session = fixture.authenticate().await;
+    let aggregate = fixture
+        .create_aggregate_token(&session, std::slice::from_ref(&device_id))
+        .await;
+
+    // Removing the other device is the revocation: the epoch this token was minted at is stale.
+    let (status, body) = send(
+        fixture.app(),
+        delete_bearer(&format!("/fleet/{other_id}"), &session),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the device is removed: {body}"
+    );
+
+    let (status, body) = send(fixture.app(), aggregate_call(&aggregate, 1, "mcp://files")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a stale token: {body}");
+    assert_eq!(body["error"], json!("unauthorized"));
+    // A credential refusal is a denial line, not an audit line: read the door's own record.
+    let (status, denials) = send(fixture.app(), get_bearer("/denials?limit=50", &session)).await;
+    assert_eq!(status, StatusCode::OK, "the denial log reads: {denials}");
+    let stale: Vec<Value> = denials
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row["detail"] == json!("stale_epoch"))
+        .collect();
+    assert_eq!(
+        stale.len(),
+        1,
+        "exactly one row for the one refusal: {stale:?}; all denials: {denials}; body: {body}"
+    );
+    // No device call: the credential was refused before the router or a forward. Bookkeeping
+    // frames (journal events) are not calls, so drain them for the whole window.
+    let call = tokio::time::timeout(Duration::from_millis(250), async {
+        loop {
+            let frame = next_frame(&mut socket).await;
+            if frame.pointer("/mcp/method").and_then(Value::as_str) == Some("tools/call") {
+                return frame;
+            }
+        }
+    })
+    .await;
+    assert!(
+        call.is_err(),
+        "the stale refusal reached the device: {:?}",
+        call.ok()
     );
 }

@@ -994,15 +994,13 @@ where
                     Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
                     None => crate::host::frame(data_dir),
                 };
-                // Advertise the control state this build understands. An old console ignores an
-                // additive member; a console that knows it sends signed epoch facts only here.
-                let text = match serde_json::from_str::<Value>(&text) {
-                    Ok(mut value) => {
-                        value["features"] = json!({ "control_state": 1 });
-                        value.to_string()
-                    }
-                    Err(_) => text,
-                };
+                // Advertise the control state this build understands and the epoch it applied.
+                // An old console ignores both additive members; a console that knows them sends
+                // signed epoch facts only here and clears the one this report acknowledges.
+                let text = status_frame(
+                    &text,
+                    crate::node::current_pin().map(|pin| pin.grant_epoch()),
+                );
                 let sent = socket.send(Message::text(text)).await;
                 match sent {
                     Ok(()) => {
@@ -1588,6 +1586,23 @@ fn busy_answer(text: &str) -> Option<(Value, String)> {
     Some((answer, tool))
 }
 
+/// Add this build's advertised features and the epoch pin it applied to one host report.
+///
+/// Both members are additive: an old console reads the frame exactly as before, and a device with
+/// no pin sends no `epoch` at all rather than a zero that would read as a real epoch.
+fn status_frame(text: &str, epoch: Option<u64>) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut value) => {
+            value["features"] = json!({ "control_state": 1 });
+            if let Some(epoch) = epoch {
+                value["epoch"] = json!(epoch);
+            }
+            value.to_string()
+        }
+        Err(_) => text.to_owned(),
+    }
+}
+
 /// Apply a signed control-state fact, or say the frame is not a control-only one.
 ///
 /// A control frame is not a call: it is verified against the console key this device pins, raises
@@ -1604,6 +1619,7 @@ fn handle_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
         || frame.unsubscribe.is_some()
         || frame.grant.is_some()
         || frame.token.is_some()
+        || frame.principal.is_some()
         || frame.trace.is_some()
     {
         return true;
@@ -4326,7 +4342,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn the_control_fact_is_applied_before_a_later_call_frame() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let (server, config, _dir) = fixture("console-control-order");
         fs::write(config.files_root.join("notes.txt"), "ordered").expect("the fixture is written");
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
@@ -4588,10 +4604,16 @@ mod tests {
         }
     }
 
-    static CONTROL_PIN_LOCK: Mutex<()> = Mutex::new(());
+    // The process-wide pin is shared with the assertion tests in `remote`, so both modules take
+    // the one lock `node` declares rather than each keeping its own.
+    use crate::node::EPOCH_TEST_LOCK;
 
     fn control_frame(epoch: u64, signer: &SigningKey) -> RemoteFrame {
-        let mut body = ControlStateV1::new(&"ab".repeat(16), epoch, 1_000, &"00".repeat(64))
+        control_frame_for(&"ab".repeat(16), epoch, signer)
+    }
+
+    fn control_frame_for(workspace: &str, epoch: u64, signer: &SigningKey) -> RemoteFrame {
+        let mut body = ControlStateV1::new(workspace, epoch, 1_000, &"00".repeat(64))
             .expect("a valid control state");
         let signature = signer.sign(body.canonical_message().as_bytes());
         body.signature = hex(&signature.to_bytes());
@@ -4611,7 +4633,7 @@ mod tests {
 
     #[test]
     fn a_signed_control_state_raises_the_pin() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 0));
         assert!(handle_control(
@@ -4628,7 +4650,7 @@ mod tests {
 
     #[test]
     fn a_replayed_lower_epoch_never_lowers_the_pin() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert!(handle_control(
@@ -4642,7 +4664,7 @@ mod tests {
 
     #[test]
     fn a_control_frame_confirms_the_pin_and_the_credential_is_admitted() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert_eq!(
@@ -4663,7 +4685,7 @@ mod tests {
 
     #[test]
     fn a_restart_forgets_the_confirmation_and_requires_a_new_fact() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert!(handle_control(
@@ -4689,7 +4711,7 @@ mod tests {
 
     #[test]
     fn a_bad_signature_control_frame_changes_nothing() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         let other = SigningKey::from_bytes(&[0x77; 32]);
         let before = node::current_pin();
@@ -4706,5 +4728,110 @@ mod tests {
         assert!(frame.mcp.is_none());
         // `handle_control` takes no server, audit or journal: it cannot write a row.
         assert!(handle_control(&frame, None));
+    }
+
+    // ---- C1-5: epoch and revocation ----
+
+    const EPOCH_NOW: u64 = 1_700_000_000_000;
+
+    fn principal_call_frame(credential: summrise_protocol::PrincipalCredential) -> RemoteFrame {
+        RemoteFrame {
+            id: 7,
+            mcp: Some(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "state.get", "arguments": {} },
+            })),
+            subscribe: None,
+            events: None,
+            unsubscribe: None,
+            grant: None,
+            token: None,
+            principal: Some(credential),
+            trace: None,
+            control: None,
+        }
+    }
+
+    /// The control fact is applied before the next call is admitted, so a call that follows it
+    /// is decided against the raised epoch.
+    #[test]
+    fn a_control_state_frame_raises_before_the_next_call() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+
+        assert!(handle_control(
+            &control_frame_for(&"07".repeat(16), 6, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 6);
+
+        let target = format!("mcp:{}", "ab".repeat(32));
+        let pin = node::current_pin().expect("pinned");
+        let replay = crate::principal::ReplayLog::new();
+        let door = crate::remote::tests::principal_door(&target, &pin, &replay);
+        let frame = principal_call_frame(crate::remote::tests::signed_principal_with_epoch(
+            &target,
+            summrise_protocol::Role::Operator,
+            None,
+            EPOCH_NOW,
+            5,
+            EPOCH_NOW + 60_000,
+        ));
+        assert_eq!(
+            crate::remote::admit_with_principal(
+                &frame,
+                &"ab".repeat(32),
+                Some(&signer.verifying_key()),
+                EPOCH_NOW as i64,
+                crate::remote::Transport::Console,
+                &crate::remote::NonceLog::new(),
+                Some(&door),
+            ),
+            Err(crate::remote::GrantRefusal::PrincipalDenied("stale_epoch")),
+            "the call after the control fact sees epoch 6, not 5"
+        );
+    }
+
+    /// A frame that mixes control with a call is malformed and has no effect at all.
+    #[test]
+    fn a_control_frame_mixed_with_a_principal_is_not_applied() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the epoch test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 1));
+        let target = format!("mcp:{}", "ab".repeat(32));
+        let mut frame = control_frame_for(&"07".repeat(16), 9, &signer);
+        frame.principal = Some(crate::remote::tests::signed_principal(
+            &target,
+            summrise_protocol::Role::Operator,
+            None,
+        ));
+
+        assert!(
+            handle_control(&frame, Some(&signer.verifying_key())),
+            "a mixed frame is dropped, never treated as a call"
+        );
+        assert_eq!(
+            node::current_pin().expect("pinned").grant_epoch(),
+            1,
+            "a malformed mixed frame does not move the pin"
+        );
+    }
+    /// The status report is the acknowledgement's carrier: it advertises control state and names
+    /// the pin this device applied. No pin is no member, never epoch zero.
+    #[test]
+    fn the_status_frame_reports_the_applied_epoch() {
+        let text = json!({ "host": { "machine": "workshop" } }).to_string();
+
+        let pinned: Value = serde_json::from_str(&status_frame(&text, Some(7))).expect("json");
+        assert_eq!(pinned["epoch"], json!(7));
+        assert_eq!(pinned["features"], json!({ "control_state": 1 }));
+        assert_eq!(pinned["host"]["machine"], json!("workshop"));
+
+        let unpinned: Value = serde_json::from_str(&status_frame(&text, None)).expect("json");
+        assert!(unpinned.get("epoch").is_none(), "no pin is not epoch zero");
+        assert_eq!(unpinned["features"], json!({ "control_state": 1 }));
     }
 }

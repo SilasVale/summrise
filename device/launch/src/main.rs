@@ -5,6 +5,9 @@
 //! Windows service can be exercised from a build machine. `cargo xwin check` is what proves the
 //! other half compiles.
 
+// The Win32 surface in `win` documents every unsafe block with its invariant; keep it that way.
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 #[cfg(windows)]
 mod win;
 

@@ -15,6 +15,8 @@
 //! surface.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// The Win32 surface in this crate documents every unsafe block with its invariant; keep it that way.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(not(windows))]
 fn main() {

@@ -469,6 +469,14 @@ pub(crate) fn admit_epoch(
 
 static EPOCH_PIN: OnceLock<Mutex<Option<WorkspacePin>>> = OnceLock::new();
 
+/// The one lock for tests that read or move the process-wide pin.
+///
+/// The pin is a process global, so tests in different modules of this binary (the console's
+/// control frames, the remote assertion doors) would otherwise race: one test's raise is
+/// another's stale refusal. Test-only; no production path takes it.
+#[cfg(test)]
+pub(crate) static EPOCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 fn pin_state() -> &'static Mutex<Option<WorkspacePin>> {
     EPOCH_PIN.get_or_init(|| Mutex::new(None))
 }

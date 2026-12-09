@@ -22,6 +22,7 @@ E=/home/zss/summrise-product/.superpowers/sdd/round36-release        # local evi
 EV=$E/evidence-$VERSION
 CFG=$E/finalize-config-$VERSION.json
 LOCK=$E/finalize-publish.lock
+FREEZE=/home/zss/summrise-product/.superpowers/sdd/release-freeze.json   # merge-freeze lock
 FIN=$WT/scripts/finalize-release.py
 MAIN=$(git -C "$WT" rev-parse origin/main)
 ARTIFACT_BASE=https://console.saisi.online/installers/releases/$TAG/$CHANNEL
@@ -94,6 +95,39 @@ finalizer's receipt directory is `$EV/release-final-<random>/` (mode 0700), one 
 `same-host-files.json`, `same-host-revocations.json`, `authority-before-publish.json`, `publish.json`,
 `public-asset-source.json`, `authority-public.json`, `pointer-promote.json`, `pointer-public.json`,
 `result.json`; a refusal writes `failure.json`.
+
+### The merge freeze is an enforced lock
+
+The 2.0.48/2.0.49 retrospective found the freeze was advisory: other lanes kept merging while the
+release waited, `main` moved eight times in 90 minutes, and a merge after the tag made
+`main != tag(peeled)`, which the finalizer refuses. `scripts/release-freeze.sh` turns the notice into
+a checked lock that every merge lane and merge script honors before merging:
+
+```bash
+scripts/release-freeze.sh begin "$MAIN" "$VERSION" --reason "release $VERSION"
+scripts/release-freeze.sh status          # frozen sha, version, age, stale flag
+scripts/release-freeze.sh guard           # merge lanes: exit 75 while frozen, 0 otherwise
+scripts/release-freeze.sh end             # Lead only, after the pointer CAS is verified
+```
+
+The order is **freeze -> tag -> finalize -> pointer CAS -> end**. From `begin` until `end` no PR is
+merged and no commit is pushed to `main` - a docs-only PR is still a push. The docs PR (S10) waits
+for `end`.
+
+- `begin` refuses if a freeze is already active or if a publication lock
+  (`$LOCK`/`finalize-publish.lock`) exists; it records the full 40-hex frozen sha, the version, the
+  start time and the owner as JSON.
+- `guard` exits 75 (`EX_TEMPFAIL`) while frozen and fails closed on an unreadable or foreign lock, so
+  a corrupt lock blocks merges instead of allowing them.
+- `status` reports the frozen sha, version and age. A freeze older than
+  `RELEASE_FREEZE_STALE_AFTER` (default 6 h) is reported as `stale: true` - it is never auto-cleared,
+  because a stale freeze still means the release is mid-flight and only the Lead can decide to lift
+  it.
+- `end` is the Lead's explicit action; `--sha` verifies it ends the expected freeze, and it refuses
+  while a finalize lock is live (`--force` only on an explicit Lead decision).
+- The lock lives in the main worktree's `.superpowers/sdd/` (gitignored), so all worktrees of the
+  checkout share it. `RELEASE_FREEZE_LOCK`, `RELEASE_FINALIZE_LOCK` and `RELEASE_FREEZE_ROOT`
+  override the paths for a different evidence root.
 
 ## The procedure at a glance
 

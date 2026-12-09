@@ -618,6 +618,8 @@ fn profile_dir() -> Option<std::path::PathBuf> {
 #[cfg(windows)]
 fn current_session_id() -> Option<u32> {
     let mut session = 0u32;
+    // SAFETY: this process's own id is always a live process, and `session` is a valid out-parameter
+    // the call writes on success.
     let ok = unsafe {
         windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
             std::process::id(),
@@ -1436,7 +1438,11 @@ pub fn signal_wake() -> bool {
     if handle == 0 {
         return false;
     }
+    // SAFETY: `handle` is the live event handle opened above with EVENT_MODIFY_STATE, the access
+    // SetEvent requires; it is closed below and not used afterwards.
     let signalled = unsafe { windows_sys::Win32::System::Threading::SetEvent(handle) } != 0;
+    // SAFETY: `handle` was returned by OpenEventW and is closed exactly once, here, after the last
+    // use; no other owner exists.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
     signalled
 }
