@@ -203,8 +203,9 @@ the file is how the operator disarms it.
 The same boundary decides which broker URLs are accepted: a plaintext `http://` broker must be a
 loopback or private/tailnet address literal (or `localhost`), because the rendezvous is unauthenticated
 plaintext; a public plaintext broker is a startup refusal. A host name is refused for plaintext because
-its address is not known before it is resolved. `https://` brokers need a pin, and are a config fact
-only until phase 2b serves TLS.
+its address is not known before it is resolved. `https://` brokers need a pin, and the client speaks
+TLS 1.3 to them: the pin is checked against the broker certificate's Ed25519 subject public key, with
+no CA store and no hostname check.
 
 The broker itself (`summrise-broker`) listens on loopback by default (`127.0.0.1:0`, an ephemeral
 port). While it is plaintext, it refuses a bind outside the local boundary: loopback, RFC 1918
@@ -219,10 +220,9 @@ the control plane is no longer plaintext. `--init-identity <path>` mints an iden
 overwriting an existing file) and prints its pin; `--print-pin --tls-identity <path>` prints an
 existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 lowercase hex), and
 a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
-exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. Until the
-client side of phase 2b lands, `https://` broker URLs are still refused by the console and the
-mesh client (`rendezvous::origin`), even though a pinned `https://` endpoint is accepted as
-configuration.
+exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. A client of a
+pinned `https://` broker uses no CA store and no hostname check: a certificate that does not carry
+the pin fails the handshake as a typed pin mismatch, and a TLS failure never retries plaintext.
 
 ## Health is readiness, not liveness
 
@@ -361,8 +361,8 @@ the launcher key cannot be applied as an update. That split is the point of the 
 - **The broker is plaintext by default.** `summrise-broker` speaks HTTP unless it is given
   `--tls-identity`, and a plaintext bind outside
   loopback/private/link-local/unique-local/tailnet needs `--allow-public-bind` and a TLS
-  terminator. The client side of phase 2b is not wired yet: `https://` broker URLs are still
-  refused by both the console and the mesh client.
+  terminator. The pinned TLS client is wired: the console and the mesh client accept
+  `https://` broker URLs that name the broker's key, and refuse one that does not.
 - **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
   configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
   peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
