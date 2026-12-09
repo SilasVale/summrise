@@ -281,7 +281,12 @@ impl RouteGrantV1 {
         let grant_epoch = u64_member(object, "grant_epoch")?;
         let issued_at_ms = u64_member(object, "issued_at_ms")?;
         let expires_at_ms = u64_member(object, "expires_at_ms")?;
-        if expires_at_ms.saturating_sub(issued_at_ms) > MAX_ROUTE_TTL_MS {
+        // Mirror `PrincipalAssertion::validate`: an inverted or empty lifetime is malformed before
+        // the TTL is measured, so a later consumer computing `expires - issued` cannot underflow.
+        if issued_at_ms >= expires_at_ms {
+            return Err(RouteError::Malformed);
+        }
+        if expires_at_ms - issued_at_ms > MAX_ROUTE_TTL_MS {
             return Err(RouteError::Malformed);
         }
 
