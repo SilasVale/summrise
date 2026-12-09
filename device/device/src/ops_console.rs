@@ -116,13 +116,23 @@ pub(crate) async fn ingress_row(audit: &crate::mcp::Audit, target: &str, call: &
 }
 
 /// Verify the grant on one `/ops/frames` request, or say why not. Flag off is today's path.
+///
+/// The legacy test entry point: it has no principal door, so the binding it passes is never read.
+/// Production doors call [`authorize_with_principal`] with the request they serve.
 #[cfg(test)]
 pub(crate) fn authorize(
     headers: &HeaderMap,
     auth: &ConsoleAuth,
     now_ms: u64,
 ) -> Result<(), Refusal> {
-    authorize_with_principal(headers, auth, now_ms, None).map(|_| ())
+    authorize_with_principal(
+        headers,
+        auth,
+        now_ms,
+        None,
+        &crate::principal::RequestBinding::WsOpen("/ops/frames"),
+    )
+    .map(|_| ())
 }
 
 /// The C1 dual-read: one authority per request, assertion first, then today's grant header.
@@ -130,11 +140,16 @@ pub(crate) fn authorize(
 /// The order is [`crate::remote::admit`]'s: the signature first, because nothing in the grant is
 /// believed before the bytes are the console's; then the device it names; then its expiry; then the
 /// tool; and last the nonce, which is only meaningful once the grant is authentic and live.
+///
+/// `request` is the call this door is serving (the ops handshake's path, or a page API call's
+/// method, path and body): the assertion is verified against it, so a proof for another call is
+/// refused inside the same one pass. A door never passes a hash it computed itself.
 pub(crate) fn authorize_with_principal(
     headers: &HeaderMap,
     auth: &ConsoleAuth,
     now_ms: u64,
     principal: Option<&crate::remote::PrincipalDoor<'_>>,
+    request: &crate::principal::RequestBinding<'_>,
 ) -> Result<Admission, Refusal> {
     let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
     if let Some(value) = values.next() {
@@ -164,14 +179,13 @@ pub(crate) fn authorize_with_principal(
             serde_json::from_str(text).map_err(|_| Refusal::PrincipalDenied("malformed"))?;
         let credential = PrincipalCredential::from_value(&body)
             .map_err(|error| Refusal::PrincipalDenied(error_code(error)))?;
-        let admitted = crate::remote::admit_principal(&credential, door, now_ms as i64).map_err(
-            |refusal| match refusal {
+        let admitted = crate::remote::admit_principal(&credential, door, request, now_ms as i64)
+            .map_err(|refusal| match refusal {
                 crate::remote::GrantRefusal::PrincipalDenied(code) => {
                     Refusal::PrincipalDenied(code)
                 }
                 _ => Refusal::PrincipalDenied("malformed"),
-            },
-        )?;
+            })?;
         return Ok(Admission::Principal(admitted));
     }
     authorize_legacy(
@@ -542,9 +556,29 @@ mod tests {
         }
     }
 
-    fn principal_text(role: summrise_protocol::Role, target: &str) -> String {
-        serde_json::to_string(&crate::remote::tests::signed_principal(target, role, None))
-            .expect("a credential value")
+    /// The binding of the `/ops/frames` handshake the ops door serves.
+    fn ops_request(path: &str) -> crate::principal::RequestBinding<'_> {
+        crate::principal::RequestBinding::WsOpen(path)
+    }
+
+    /// The binding of one page API call.
+    fn page_request<'a>(
+        method: &'a str,
+        path: &'a str,
+        body: Option<&'a serde_json::Value>,
+    ) -> crate::principal::RequestBinding<'a> {
+        crate::principal::RequestBinding::PageApi { method, path, body }
+    }
+
+    fn principal_text(
+        role: summrise_protocol::Role,
+        target: &str,
+        request: &crate::principal::RequestBinding<'_>,
+    ) -> String {
+        serde_json::to_string(&crate::remote::tests::signed_principal_bound_to(
+            target, role, None, request,
+        ))
+        .expect("a credential value")
     }
 
     #[test]
@@ -552,14 +586,16 @@ mod tests {
         let target = format!("ops:{}", device_id());
         let replay = crate::principal::ReplayLog::new();
         let door = principal_door(&target, &replay);
-        let text = principal_text(summrise_protocol::Role::Admin, &target);
+        let request = ops_request("/ops/frames");
+        let text = principal_text(summrise_protocol::Role::Admin, &target, &request);
 
         assert!(matches!(
             authorize_with_principal(
                 &principal_headers(&text),
                 &principal_auth(),
                 NOW,
-                Some(&door)
+                Some(&door),
+                &request,
             ),
             Ok(Admission::Principal(_))
         ));
@@ -570,7 +606,7 @@ mod tests {
             text.parse().expect("a second header value"),
         );
         assert_eq!(
-            authorize_with_principal(&repeated, &principal_auth(), NOW, Some(&door)),
+            authorize_with_principal(&repeated, &principal_auth(), NOW, Some(&door), &request),
             Err(Refusal::PrincipalDenied("malformed"))
         );
 
@@ -581,6 +617,7 @@ mod tests {
                 &principal_auth(),
                 NOW,
                 Some(&door),
+                &request,
             ),
             Err(Refusal::PrincipalDenied("malformed"))
         );
@@ -591,7 +628,8 @@ mod tests {
         let target = format!("ops:{}", device_id());
         let replay = crate::principal::ReplayLog::new();
         let door = principal_door(&target, &replay);
-        let member = principal_text(summrise_protocol::Role::Member, &target);
+        let request = ops_request("/ops/frames");
+        let member = principal_text(summrise_protocol::Role::Member, &target, &request);
         // A fresh replay log isolates the role check from the proof already spent above.
         let member_replay = crate::principal::ReplayLog::new();
         let member_door = principal_door(&target, &member_replay);
@@ -600,7 +638,8 @@ mod tests {
                 &principal_headers(&member),
                 &principal_auth(),
                 NOW,
-                Some(&member_door)
+                Some(&member_door),
+                &request,
             ),
             Err(Refusal::PrincipalDenied("role_denied"))
         );
@@ -611,7 +650,7 @@ mod tests {
             valid().parse().expect("a grant value"),
         );
         assert_eq!(
-            authorize_with_principal(&both, &principal_auth(), NOW, Some(&door)),
+            authorize_with_principal(&both, &principal_auth(), NOW, Some(&door), &request),
             Err(Refusal::PrincipalDenied("malformed"))
         );
     }
@@ -619,9 +658,10 @@ mod tests {
     #[test]
     fn with_verification_off_the_header_is_ignored_exactly_as_before() {
         let target = format!("ops:{}", device_id());
-        let text = principal_text(summrise_protocol::Role::Admin, &target);
+        let request = ops_request("/ops/frames");
+        let text = principal_text(summrise_protocol::Role::Admin, &target, &request);
         assert_eq!(
-            authorize_with_principal(&principal_headers(&text), &auth(), NOW, None),
+            authorize_with_principal(&principal_headers(&text), &auth(), NOW, None, &request),
             Err(Refusal::NoGrant),
             "a build that predates C1 still needs its grant header"
         );
@@ -632,17 +672,19 @@ mod tests {
         let target = format!("panel:{}", device_id());
         let replay = crate::principal::ReplayLog::new();
         let door = principal_door(&target, &replay);
-        let admin = principal_text(summrise_protocol::Role::Admin, &target);
+        let request = page_request("GET", "/api/activity", None);
+        let admin = principal_text(summrise_protocol::Role::Admin, &target, &request);
         assert!(matches!(
             authorize_with_principal(
                 &principal_headers(&admin),
                 &principal_auth(),
                 NOW,
-                Some(&door)
+                Some(&door),
+                &request,
             ),
             Ok(Admission::Principal(_))
         ));
-        let member = principal_text(summrise_protocol::Role::Member, &target);
+        let member = principal_text(summrise_protocol::Role::Member, &target, &request);
         let member_replay = crate::principal::ReplayLog::new();
         let member_door = principal_door(&target, &member_replay);
         assert_eq!(
@@ -650,10 +692,89 @@ mod tests {
                 &principal_headers(&member),
                 &principal_auth(),
                 NOW,
-                Some(&member_door)
+                Some(&member_door),
+                &request,
             ),
             Err(Refusal::PrincipalDenied("role_denied"))
         );
+    }
+
+    #[test]
+    fn an_ops_proof_for_one_path_is_refused_at_another() {
+        let target = format!("ops:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let own = ops_request("/ops/frames");
+        let text = principal_text(summrise_protocol::Role::Admin, &target, &own);
+
+        assert_eq!(
+            authorize_with_principal(
+                &principal_headers(&text),
+                &principal_auth(),
+                NOW,
+                Some(&door),
+                &ops_request("/ops/other"),
+            ),
+            Err(Refusal::PrincipalDenied("request_mismatch")),
+            "a proof for one handshake never authorizes another path"
+        );
+        assert!(
+            matches!(
+                authorize_with_principal(
+                    &principal_headers(&text),
+                    &principal_auth(),
+                    NOW,
+                    Some(&door),
+                    &own,
+                ),
+                Ok(Admission::Principal(_))
+            ),
+            "a mismatch consumes no nonce: the proof is still good for its own request"
+        );
+        assert_eq!(
+            authorize_with_principal(
+                &principal_headers(&text),
+                &principal_auth(),
+                NOW,
+                Some(&door),
+                &own,
+            ),
+            Err(Refusal::PrincipalDenied("replay")),
+            "and only once"
+        );
+    }
+
+    #[test]
+    fn a_page_proof_for_one_request_is_refused_at_another() {
+        let target = format!("panel:{}", device_id());
+        let replay = crate::principal::ReplayLog::new();
+        let door = principal_door(&target, &replay);
+        let body = serde_json::json!({ "name": "x" });
+        let own = page_request("POST", "/api/activity", Some(&body));
+        let text = principal_text(summrise_protocol::Role::Admin, &target, &own);
+
+        assert_eq!(
+            authorize_with_principal(
+                &principal_headers(&text),
+                &principal_auth(),
+                NOW,
+                Some(&door),
+                // The same method and path, a different body: the body is part of the call.
+                &page_request("POST", "/api/activity", None),
+            ),
+            Err(Refusal::PrincipalDenied("request_mismatch")),
+            "a proof for one page call never authorizes another"
+        );
+        assert!(matches!(
+            authorize_with_principal(
+                &principal_headers(&text),
+                &principal_auth(),
+                NOW,
+                Some(&door),
+                &own,
+            ),
+            Ok(Admission::Principal(_))
+        ));
     }
 
     #[tokio::test]

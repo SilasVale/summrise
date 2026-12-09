@@ -211,9 +211,14 @@ pub(crate) fn role_permitted(role: &summrise_protocol::Role, target: &str) -> bo
 }
 
 /// Verify one principal credential and hand its admission back to the one authorization pass.
+///
+/// `request` is the call this door is serving, as the door knows it: the verifier hashes it and
+/// compares the holder's signed `request_hash` inside the same pass, so a captured proof cannot be
+/// forwarded with a different call. A door never passes a hash it computed itself.
 pub(crate) fn admit_principal(
     credential: &PrincipalCredential,
     door: &PrincipalDoor<'_>,
+    request: &crate::principal::RequestBinding<'_>,
     now_ms: i64,
 ) -> Result<crate::principal::AdmittedPrincipal, GrantRefusal> {
     let bytes = serde_json::to_string(credential)
@@ -227,7 +232,7 @@ pub(crate) fn admit_principal(
         .pin
         .as_ref()
         .ok_or(GrantRefusal::PrincipalDenied("unpinned"))?;
-    let admitted = crate::principal::verify_with_key(
+    let admitted = crate::principal::verify_with_key_for_request(
         credential,
         crate::principal::AssertionContext {
             workspace_pin: Some((pin.workspace(), pin.grant_epoch())),
@@ -237,6 +242,7 @@ pub(crate) fn admit_principal(
             enforce_confirm: c4_epoch_confirm_enabled(),
             pin_confirmed: pin.is_confirmed(),
         },
+        request,
         door.replay,
         door.root_key.as_ref(),
     )
@@ -338,7 +344,19 @@ pub(crate) fn admit_with_principal<'a>(
         if frame.grant.is_some() || frame.token.is_some() {
             return Err(GrantRefusal::PrincipalDenied("malformed"));
         }
-        let admitted = admit_principal(credential, door, now_ms)?;
+        // A holder proof is bound to one request, so a frame carrying one must carry the request
+        // the proof was made for: without it there is nothing to compare, and the answer is a
+        // refusal, never a fall back to the unbound check.
+        let request = frame
+            .mcp
+            .as_ref()
+            .ok_or(GrantRefusal::PrincipalDenied("malformed"))?;
+        let admitted = admit_principal(
+            credential,
+            door,
+            &crate::principal::RequestBinding::Mcp(request),
+            now_ms,
+        )?;
         return Ok(Admitted::Principal(admitted));
     }
     if let Some(scope) = frame.token.as_ref() {
@@ -1052,6 +1070,16 @@ pub(crate) mod tests {
         SigningKey::from_bytes(&ROOT_SEED)
     }
 
+    /// The MCP request the frame-door tests serve unless they name another.
+    ///
+    /// It is the one `call()` builds for `state.get`, and the helpers below bind their proofs to
+    /// it: a test that serves a different frame builds its proof with
+    /// [`signed_principal_bound_to`], so a hash that does not belong to the call is never
+    /// inherited by accident.
+    pub(crate) fn served_request() -> Value {
+        call("state.get")
+    }
+
     /// A root-signed operator assertion with a holder proof for one target, as C1-3 verifies it.
     pub(crate) fn signed_principal(
         target: &str,
@@ -1079,6 +1107,45 @@ pub(crate) mod tests {
         now: u64,
         grant_epoch: u64,
         expires_at_ms: u64,
+    ) -> PrincipalCredential {
+        signed_principal_with_epoch_bound_to(
+            target,
+            role,
+            services,
+            now,
+            grant_epoch,
+            expires_at_ms,
+            &crate::principal::RequestBinding::Mcp(&served_request()),
+        )
+    }
+
+    /// A credential bound to exactly the request the calling door serves.
+    pub(crate) fn signed_principal_bound_to(
+        target: &str,
+        role: Role,
+        services: Option<Vec<ServiceName>>,
+        request: &crate::principal::RequestBinding<'_>,
+    ) -> PrincipalCredential {
+        signed_principal_with_epoch_bound_to(
+            target,
+            role,
+            services,
+            DOOR_NOW,
+            1,
+            DOOR_NOW + 60_000,
+            request,
+        )
+    }
+
+    /// The full helper: signed epoch, expiry and the request the proof is bound to.
+    pub(crate) fn signed_principal_with_epoch_bound_to(
+        target: &str,
+        role: Role,
+        services: Option<Vec<ServiceName>>,
+        now: u64,
+        grant_epoch: u64,
+        expires_at_ms: u64,
+        request: &crate::principal::RequestBinding<'_>,
     ) -> PrincipalCredential {
         let root = principal_root();
         let holder = principal_signing();
@@ -1109,7 +1176,7 @@ pub(crate) mod tests {
             nonce: "bb".repeat(16),
             issued_at_ms: now,
             target: target.to_owned(),
-            request_hash: "cc".repeat(32),
+            request_hash: request.hash(),
         };
         body.assertion_hash = crate::principal::assertion_hash(&claims, &root_sig);
         let holder_sig = hex(&holder.sign(body.canonical_message().as_bytes()).to_bytes());
@@ -1155,6 +1222,78 @@ pub(crate) mod tests {
 
     fn pinned_workspace() -> crate::node::WorkspacePin {
         crate::node::WorkspacePin::from_credential(&workspace(), 1)
+    }
+
+    #[test]
+    fn a_frame_proof_for_one_request_is_refused_at_another_and_admitted_for_its_own() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let first = call("state.get");
+        let second = call("files.list");
+        let credential = signed_principal_bound_to(
+            &target,
+            Role::Operator,
+            None,
+            &crate::principal::RequestBinding::Mcp(&first),
+        );
+        let admit = |request: Value| {
+            let frame = door_frame(request, Some(credential.clone()));
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                DOOR_NOW as i64,
+                Transport::Console,
+                &NonceLog::new(),
+                Some(&door),
+            )
+            .map(|admitted| matches!(admitted, Admitted::Principal(_)))
+        };
+
+        assert_eq!(
+            admit(second),
+            Err(GrantRefusal::PrincipalDenied("request_mismatch")),
+            "a proof for one frame never authorizes another"
+        );
+        assert_eq!(
+            admit(first.clone()),
+            Ok(true),
+            "a mismatch consumes no nonce: the proof is still good for its own request"
+        );
+        assert_eq!(
+            admit(first),
+            Err(GrantRefusal::PrincipalDenied("replay")),
+            "and only once"
+        );
+    }
+
+    #[test]
+    fn a_principal_frame_without_its_request_is_refused_as_malformed() {
+        let pin = pinned_workspace();
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{}", device_id());
+        let door = principal_door(&target, &pin, &replay);
+        let mut frame = door_frame(
+            call("state.get"),
+            Some(signed_principal(&target, Role::Operator, None)),
+        );
+        frame.mcp = None;
+
+        assert_eq!(
+            admit_with_principal(
+                &frame,
+                &device_id(),
+                Some(&signing().verifying_key()),
+                DOOR_NOW as i64,
+                Transport::Console,
+                &NonceLog::new(),
+                Some(&door),
+            ),
+            Err(GrantRefusal::PrincipalDenied("malformed")),
+            "no request in the frame means nothing to bind the proof to: refuse, never admit unbound"
+        );
     }
 
     #[test]
