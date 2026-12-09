@@ -17171,7 +17171,7 @@ async fn every_documented_route_enforces_its_documented_auth_class() {
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 66, "the doc names 66 method+path pairs");
+    assert_eq!(rows.len(), 69, "the doc names 69 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -17900,7 +17900,7 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 64, "66 method+path pairs over 64 paths");
+    assert_eq!(registered.len(), 65, "69 method+path pairs over 65 paths");
 }
 
 /// **ROUTER WIRE, NOT A NEW DOOR.** The resolver is a library seam: it reads the caller's
