@@ -1389,7 +1389,7 @@ pub(crate) mod tests {
     // ---- C1-5: assertion epoch and revocation ----
 
     /// A frame carrying only a principal credential, for the epoch cases.
-    fn principal_frame(target: &str, credential: PrincipalCredential) -> RemoteFrame {
+    fn principal_frame(_target: &str, credential: PrincipalCredential) -> RemoteFrame {
         door_frame(call("state.get"), Some(credential))
     }
 
@@ -1511,7 +1511,7 @@ pub(crate) mod tests {
             // credential is still unexpired at `DOOR_NOW`.
             DOOR_NOW - 1_000 + summrise_protocol::MAX_ASSERTION_TTL_MS,
         );
-        crate::node::raise_pin(&workspace(), 6);
+        crate::node::raise_pin(&workspace(), 6, DOOR_NOW);
         let pin = crate::node::current_pin().expect("pinned");
         assert_eq!(
             admit_credential(&principal_frame(&target, credential), &target, &pin),

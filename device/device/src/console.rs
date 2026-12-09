@@ -4318,7 +4318,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn the_control_fact_is_applied_before_a_later_call_frame() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let (server, config, _dir) = fixture("console-control-order");
         fs::write(config.files_root.join("notes.txt"), "ordered").expect("the fixture is written");
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
@@ -4640,7 +4640,7 @@ mod tests {
 
     #[test]
     fn a_control_frame_confirms_the_pin_and_the_credential_is_admitted() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert_eq!(
@@ -4661,7 +4661,7 @@ mod tests {
 
     #[test]
     fn a_restart_forgets_the_confirmation_and_requires_a_new_fact() {
-        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
         assert!(handle_control(
