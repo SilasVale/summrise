@@ -233,6 +233,24 @@ enrolled now; choose **this machine** for a one-device token. The account menu's
 the same controls. The API operations are `POST /tokens` with `device_ids`, `GET /tokens` and
 `DELETE /tokens/<id>`. Grants remain limited to one device.
 
+### Service URIs and the P4 router
+
+A `device` argument may also be a service URI, `mcp://<service>`, when `/health` advertises
+`features.service_uri: 1`: the console asks its service directory which machines in the token's
+list offer that name. `panel://` is the device panel's address and is refused at this MCP door.
+
+`SUMMRISE_P4_ROUTER=1` routes that argument through the P4 resolver; the console then also
+advertises `features.resolve: 1` on `/health`. The resolver keeps the same rules the rest of this
+door keeps: the lookup is scoped to the caller's verified workspace, the token's device list
+narrows the candidates, and the workspace profile decides the one device left. A name held by no
+reachable machine in scope, a machine that went offline, and a name that exists only in another
+workspace all answer the same `unknown device` 404 - the console does not tell a caller which of
+them happened. Several in-scope holders are refused as ambiguous with at most ten candidates
+named, and a device the workspace profile refuses is a `workspace_policy_denied` 403.
+
+The flag is off by default and a bare device id or name is unaffected either way: with the flag
+off, a service URI takes the pre-router path, whose answers are unchanged.
+
 ### Omitting the device argument
 
 When the token reaches exactly one registered machine, `device` is optional: the `tools/list`
