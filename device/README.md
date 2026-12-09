@@ -162,12 +162,18 @@ none of those facts to the child. `--enroll` preserves `mesh_stun` when it merge
 and a launcher rewrite that names the mesh but not a reflector carries the installed one forward, so
 a broker/relay update cannot silently disable the direct path.
 
+The file (and the command line) can also carry the set form: `mesh_brokers` and `mesh_relays` are
+comma-separated. A legacy single `mesh_broker`/`mesh_relay` is the one-element set; when both forms are
+present they must name the same single endpoint, because an older binary reads only the legacy member.
+A broker entry is `<origin>[#pin=<64 lowercase hex>]`: the pin travels with its endpoint, is required
+on `https` and refused on `http`.
+
 Resolution is per feature, and the order is **flag → environment → file**:
 
 | feature | flag | environment |
 |---|---|---|
 | console | `--console-url` + `--console-token-file` | `SUMMRISE_CONSOLE_URL` + `SUMMRISE_CONSOLE_TOKEN_FILE` |
-| mesh | `--mesh-broker` + `--mesh-relay` (optional `--mesh-stun`) | `SUMMRISE_MESH_BROKER` + `SUMMRISE_MESH_RELAY` (optional `SUMMRISE_MESH_STUN`) |
+| mesh | `--mesh-broker` + `--mesh-relay` (optional `--mesh-stun`), or the sets `--mesh-brokers` + `--mesh-relays` | `SUMMRISE_MESH_BROKER` + `SUMMRISE_MESH_RELAY` (optional `SUMMRISE_MESH_STUN`), or `SUMMRISE_MESH_BROKERS` + `SUMMRISE_MESH_RELAYS` |
 
 `--mesh-stun <addr>` makes the join ask a STUN reflector on the same UDP socket QUIC will own, before
 the endpoint is built: a NAT mapping belongs to that socket's 5-tuple, so a reflection asked on a
@@ -190,6 +196,12 @@ startup error naming the file — not a device that quietly serves without a con
 mesh. Re-running `--install-service` without the flags leaves an existing link in place; removing
 the file is how the operator disarms it.
 
+The same boundary decides which broker URLs are accepted: a plaintext `http://` broker must be a
+loopback or private/tailnet address literal (or `localhost`), because the rendezvous is unauthenticated
+plaintext; a public plaintext broker is a startup refusal. A host name is refused for plaintext because
+its address is not known before it is resolved. `https://` brokers need a pin, and are a config fact
+only until phase 2b serves TLS.
+
 The broker itself (`summrise-broker`) listens on loopback by default (`127.0.0.1:0`, an ephemeral
 port). While it is plaintext, it refuses a bind outside the local boundary: loopback, RFC 1918
 private, link-local, IPv6 unique-local (`fc00::/7`) and the IPv4 shared range `100.64.0.0/10` (a
@@ -205,7 +217,8 @@ existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 l
 a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
 exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. Until the
 client side of phase 2b lands, `https://` broker URLs are still refused by the console and the
-mesh client (`rendezvous::origin`).
+mesh client (`rendezvous::origin`), even though a pinned `https://` endpoint is accepted as
+configuration.
 
 ## Health is readiness, not liveness
 

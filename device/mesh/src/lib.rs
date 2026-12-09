@@ -59,8 +59,9 @@ pub use punch::{PunchOutcome, Puncher};
 pub use relay::{RelayClient, RelayError, RelayServer};
 pub use relay_tls::{RelayTlsError, RelayTlsRole, RelayTlsSession};
 pub use rendezvous::{
-    lookup_candidates, validate_broker_url, Candidate, CandidateKind, ConnectRequest,
-    LookupResponse, Registration, Rendezvous, RendezvousError, RequestsResponse,
+    is_local_or_private, lookup_candidates, parse_broker_list, parse_relay_list,
+    validate_broker_url, BrokerEndpoint, Candidate, CandidateKind, ConnectRequest, LookupResponse,
+    Registration, Rendezvous, RendezvousError, RequestsResponse, MAX_BROKERS, MAX_RELAYS,
 };
 pub use session::{
     Channel, MeshConfig, MeshSession, PeerId, SessionError, Uri, LOOKUP_TIMEOUT_MS,

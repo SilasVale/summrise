@@ -38,7 +38,10 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use summrise_core::mesh::backoff;
-use summrise_mesh::{Channel, Frame, Identity, Kind, MeshConfig, MeshSession, SessionError, Uri};
+use summrise_mesh::{
+    parse_broker_list, parse_relay_list, BrokerEndpoint, Channel, Frame, Identity, Kind,
+    MeshConfig, MeshSession, SessionError,
+};
 
 use crate::config::Config;
 use crate::console;
@@ -76,10 +79,10 @@ const MESH_STUN_BIND: &str = "0.0.0.0:0";
 /// Everything the mesh link needs that the command line does not carry.
 #[derive(Clone)]
 pub(crate) struct MeshLink {
-    /// The rendezvous broker's origin.
-    broker: Uri,
-    /// The relay floor, when one is configured.
-    relay: Option<SocketAddr>,
+    /// The rendezvous brokers, in preference order.
+    brokers: Vec<BrokerEndpoint>,
+    /// The relay floors, in preference order.
+    relays: Vec<SocketAddr>,
     /// The STUN reflector the join asks on its own QUIC socket, when configured.
     stun_server: Option<SocketAddr>,
     /// This device's keypair: its peer id, and the id a console grant must name.
@@ -96,8 +99,8 @@ impl std::fmt::Debug for MeshLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MeshLink")
             .field("peer_id", &self.identity.public_hex())
-            .field("broker", &self.broker.to_string())
-            .field("relay", &self.relay)
+            .field("brokers", &self.brokers)
+            .field("relays", &self.relays)
             .field("stun_server", &self.stun_server)
             .field("bind", &self.bind)
             .finish_non_exhaustive()
@@ -122,11 +125,9 @@ pub(crate) enum MeshError {
 impl std::fmt::Display for MeshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MeshError::BadBroker(broker) => write!(
-                f,
-                "the mesh broker '{broker}' is not an http://host:port origin (the broker is plain \
-                 HTTP; TLS is phase 2b)"
-            ),
+            MeshError::BadBroker(broker) => {
+                write!(f, "the mesh broker is not a usable endpoint: {broker}")
+            }
             MeshError::BadRelay(relay) => write!(
                 f,
                 "the mesh relay '{relay}' is not an address such as 127.0.0.1:9000"
@@ -156,18 +157,15 @@ impl MeshLink {
     /// than on the first frame: a broker URL the rendezvous cannot use and an identity file that is
     /// not this device's key are both facts an operator must fix, not conditions to retry.
     pub(crate) fn from_config(config: &Config) -> Result<Option<MeshLink>, MeshError> {
-        let Some(broker) = config.mesh_broker.as_deref() else {
+        let Some(brokers) = config.mesh_broker.as_deref() else {
             return Ok(None);
         };
-        let broker = parse_broker(broker)?;
-        let relay = match config.mesh_relay.as_deref() {
-            Some(relay) => Some(
-                relay
-                    .trim()
-                    .parse::<SocketAddr>()
-                    .map_err(|_| MeshError::BadRelay(relay.trim().to_owned()))?,
-            ),
-            None => None,
+        let brokers = parse_broker_list(brokers)
+            .map_err(|error| MeshError::BadBroker(format!("{brokers}: {error}")))?;
+        let relays = match config.mesh_relay.as_deref() {
+            Some(relays) => parse_relay_list(relays)
+                .map_err(|_| MeshError::BadRelay(relays.trim().to_owned()))?,
+            None => Vec::new(),
         };
         let stun_server = match config.mesh_stun.as_deref() {
             Some(stun) => Some(
@@ -189,8 +187,8 @@ impl MeshLink {
         .parse()
         .expect("the mesh bind address parses");
         Ok(Some(MeshLink {
-            broker,
-            relay,
+            brokers,
+            relays,
             stun_server,
             identity,
             bind,
@@ -207,8 +205,8 @@ impl MeshLink {
     /// The session configuration this link joins with.
     fn mesh_config(&self) -> MeshConfig {
         MeshConfig {
-            broker: self.broker.clone(),
-            relay: self.relay,
+            brokers: self.brokers.clone(),
+            relays: self.relays.clone(),
             bind: self.bind,
             stun_server: self.stun_server,
             punch_timeout_ms: self.punch_timeout_ms,
@@ -222,26 +220,15 @@ impl MeshLink {
             .await
             .map_err(MeshError::Session)
     }
-}
 
-/// Parse and check the broker origin the rendezvous client will speak to.
-///
-/// The client refuses TLS and any path — phase 2's broker is a plain-HTTP process — so a URL it
-/// would refuse is a startup error naming the flag, not a link that retries a join it can never
-/// complete.
-fn parse_broker(broker: &str) -> Result<Uri, MeshError> {
-    let text = broker.trim();
-    let uri: Uri = text
-        .parse()
-        .map_err(|_| MeshError::BadBroker(text.to_owned()))?;
-    let origin = uri.scheme_str() == Some("http")
-        && uri.authority().is_some()
-        && uri.query().is_none()
-        && matches!(uri.path(), "" | "/");
-    if !origin {
-        return Err(MeshError::BadBroker(text.to_owned()));
+    /// The configured brokers as one display line, in preference order.
+    fn broker_list(&self) -> String {
+        self.brokers
+            .iter()
+            .map(|broker| broker.origin.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
     }
-    Ok(uri)
 }
 
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
@@ -426,7 +413,7 @@ async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey) {
             }
             Err(error) => eprintln!(
                 "summrise-device: cannot join the mesh at {}: {error}",
-                link.broker
+                link.broker_list()
             ),
         }
         let delay = backoff(attempt);
@@ -748,7 +735,7 @@ mod tests {
             .expect("a loopback origin is the broker's own shape")
             .expect("the broker flag is present");
         assert_eq!(
-            link.broker.to_string().trim_end_matches('/'),
+            link.brokers[0].origin.to_string().trim_end_matches('/'),
             "http://127.0.0.1:8080",
             "the origin is what the rendezvous client dials; `Uri` spells its empty path as /"
         );
@@ -776,8 +763,38 @@ mod tests {
             .expect("a socket address is the relay's own shape")
             .expect("the broker flag is present");
         assert_eq!(
-            link.relay,
-            Some("127.0.0.1:9000".parse().expect("a socket address"))
+            link.relays,
+            vec!["127.0.0.1:9000".parse().expect("a socket address")]
+        );
+    }
+
+    #[test]
+    fn a_broker_and_relay_list_builds_one_link_with_every_endpoint() {
+        let (_dir, config) = device_config(
+            "mesh-endpoint-set",
+            Some("http://127.0.0.1:8080,http://127.0.0.1:8081"),
+            Some("127.0.0.1:9000,127.0.0.1:9001"),
+        );
+        let link = MeshLink::from_config(&config)
+            .expect("the list parses")
+            .expect("a broker is present");
+        assert_eq!(link.brokers.len(), 2, "both brokers reach the link");
+        assert_eq!(link.relays.len(), 2, "both relays reach the link");
+        assert_eq!(
+            link.mesh_config().brokers.len(),
+            2,
+            "the link hands the session the whole set"
+        );
+    }
+
+    #[test]
+    fn a_public_plaintext_broker_is_refused_at_startup() {
+        let (_dir, config) = device_config("mesh-public-broker", Some("http://8.8.8.8:8080"), None);
+        let error = MeshLink::from_config(&config)
+            .expect_err("plaintext to the public internet is not the broker's boundary");
+        assert!(
+            matches!(error, MeshError::BadBroker(_)),
+            "the refusal names the broker flag's fact: {error}"
         );
     }
 
