@@ -222,6 +222,11 @@ impl Enrollment {
         let Some(inner) = object.get("enrollment") else {
             return Ok(Self::Legacy(value.clone()));
         };
+        // A present `enrollment` member is the new shape's marker: if it is not an object it is a
+        // broken v1, not a legacy value to carry blind (the legacy shape has no such member).
+        let Some(inner) = inner.as_object() else {
+            return Err(EnrollmentError::Malformed);
+        };
         match inner.get("v") {
             None => Ok(Self::Legacy(value.clone())),
             Some(Value::Number(number))

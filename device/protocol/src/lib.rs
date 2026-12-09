@@ -483,7 +483,7 @@ impl TokenScopeClaims {
             return Err(TokenScopeError::Malformed);
         }
         let services = match object.get("services") {
-            None | Some(Value::Null) => None,
+            None => None,
             Some(_) => validate_services(Some(string_array_member(object, "services")?))?,
         };
         Ok(Self {
