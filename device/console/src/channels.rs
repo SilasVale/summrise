@@ -111,6 +111,75 @@ pub(crate) const DEVICE_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) const PRESENCE_WINDOW: Duration =
     Duration::from_secs(DEVICE_REPORT_INTERVAL.as_secs() * 5 / 2);
 
+/// The most rows one [`PresenceView`] carries.
+///
+/// The registry itself has no cap - it holds whatever channels are live - so the view is what
+/// defines the bound a page reads in one answer. A larger fleet sets `truncated` instead of
+/// growing the answer without limit or dropping rows silently.
+pub(crate) const MAX_PRESENCE_ROWS: usize = 1024;
+
+/// One device's presence as its workspace reads it.
+///
+/// Every field is an observed fact or an honest absence: `online` is the workspace-owned channel's
+/// frame inside [`PRESENCE_WINDOW`], `services` is empty unless it is online, and a moment the
+/// console never saw is `None` rather than a zero or the socket's open time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PresenceRow {
+    /// The device id.
+    pub(crate) id: String,
+    /// Whether this workspace owns the channel and a frame arrived inside the window.
+    pub(crate) online: bool,
+    /// When the console last saw a frame from it; it survives the channel, because it happened.
+    pub(crate) last_frame_ms: Option<u64>,
+    /// When the current silence started, from the audit's boundary pair, when one is attached.
+    pub(crate) last_left_ms: Option<u64>,
+    /// The names its live channel registered, sorted; empty unless `online`.
+    pub(crate) services: Vec<ServiceName>,
+    /// The epoch the device reported applying. Filled by C4-4; `None` until a device reports one.
+    #[allow(dead_code)] // Part of the v1 row shape; C4-4 writes and C4-6 reads it.
+    pub(crate) epoch: Option<u64>,
+    /// When that epoch was confirmed. Filled by C4-4; `None` until a device reports one.
+    #[allow(dead_code)] // Part of the v1 row shape; C4-4 writes and C4-6 reads it.
+    pub(crate) epoch_confirmed_at_ms: Option<u64>,
+}
+
+/// One workspace's bounded presence read: the authority's whole answer, in one shape.
+///
+/// The request that produces it carries no workspace and no device id - the workspace is the
+/// verified caller's - so there is nothing to widen and no id to probe another workspace with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PresenceView {
+    /// The window every `online` in this view was judged by.
+    #[allow(dead_code)] // Stated to the page by `/health`; kept so a row is self-describing.
+    pub(crate) window_ms: u64,
+    /// One row per device this workspace's channels know, sorted by id.
+    pub(crate) devices: Vec<PresenceRow>,
+    /// Whether more devices existed than [`MAX_PRESENCE_ROWS`], so rows were left out.
+    pub(crate) truncated: bool,
+}
+
+impl PresenceView {
+    /// The row for `id`, when this workspace's view carries one.
+    ///
+    /// A missing row is the same answer for a device that never connected, one owned by another
+    /// workspace, and one cut by the bound: the view never distinguishes them.
+    pub(crate) fn row(&self, id: &str) -> Option<&PresenceRow> {
+        self.devices
+            .binary_search_by(|row| row.id.as_str().cmp(id))
+            .ok()
+            .map(|index| &self.devices[index])
+    }
+
+    /// Attach the audit's open silences: the one presence-adjacent fact the channel registry does
+    /// not keep in memory, read from the same fleet window the fleet answer already loads.
+    pub(crate) fn with_last_lefts(mut self, last_lefts: &HashMap<String, u64>) -> Self {
+        for row in &mut self.devices {
+            row.last_left_ms = last_lefts.get(&row.id).copied();
+        }
+        self
+    }
+}
+
 /// How long a request waits for a channel to exist before it is refused as retryable.
 pub(crate) const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 
@@ -663,6 +732,75 @@ impl ChannelRegistry {
             }
         }
         routed
+    }
+
+    /// One workspace's presence view: the fleet-wide read of the presence authority.
+    ///
+    /// Only channels this workspace owns are read, so a device of another workspace is absent
+    /// exactly like one that does not exist - never a row marked offline, which would confirm it
+    /// exists somewhere. A row's services are its online registration and nothing else: an offline
+    /// channel's directory row is dropped here, the same read-time rule [`Self::services`] and
+    /// [`Self::route_service`] apply. The answer is bounded by [`MAX_PRESENCE_ROWS`]; a larger
+    /// fleet says so with `truncated` rather than growing or silently dropping rows.
+    pub(crate) fn presence_view(&self, workspace: &WorkspaceId) -> PresenceView {
+        self.presence_view_capped(workspace, MAX_PRESENCE_ROWS)
+    }
+
+    /// [`Self::presence_view`] with the row bound injected, so a test proves the cut without
+    /// building a thousand channels.
+    fn presence_view_capped(&self, workspace: &WorkspaceId, cap: usize) -> PresenceView {
+        let now = (self.now)();
+        let window_ms = PRESENCE_WINDOW.as_millis() as u64;
+        // The owner map is the registry's device set: it is written at connect from the verified
+        // registry row and never from a frame. Sorted so the answer (and the cut) is deterministic.
+        let mut ids: Vec<String> = lock(&self.owners)
+            .iter()
+            .filter(|(_, owner)| *owner == workspace)
+            .map(|(device_id, _)| device_id.clone())
+            .collect();
+        ids.sort();
+        let truncated = ids.len() > cap;
+        ids.truncate(cap);
+
+        let mut devices = Vec::with_capacity(ids.len());
+        for device_id in ids {
+            // Re-read the owner: a reconnect may have moved the id to another workspace since the
+            // candidate list was taken, and then this workspace does not own its channel - so the
+            // id is left out of the answer entirely, never listed as this workspace's offline row.
+            if lock(&self.owners).get(&device_id) != Some(workspace) {
+                continue;
+            }
+            let online = lock(&self.live).get(&device_id).is_some_and(|channel| {
+                channel
+                    .last_frame_ms
+                    .is_some_and(|at| now.saturating_sub(at) <= window_ms)
+            });
+            let services = if online {
+                lock(&self.directory)
+                    .list(workspace, &device_id)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            } else {
+                // Presence is the evidence a name is served; without it the row expires here.
+                lock(&self.directory).remove(workspace, &device_id);
+                Vec::new()
+            };
+            devices.push(PresenceRow {
+                last_frame_ms: lock(&self.last_frames).get(&device_id).copied(),
+                last_left_ms: None,
+                id: device_id,
+                online,
+                services,
+                epoch: None,
+                epoch_confirmed_at_ms: None,
+            });
+        }
+        PresenceView {
+            window_ms,
+            devices,
+            truncated,
+        }
     }
 
     /// Record the services a frame from `generation`'s channel registered.
@@ -1609,6 +1747,32 @@ impl ChannelRegistry {
             pending: open.pending,
         }
     }
+
+    /// A registry whose clock a test moves by hand, for tests in sibling modules (the router's).
+    pub(crate) fn test_with_clock(start_ms: u64) -> (Self, Arc<AtomicU64>) {
+        let clock = Arc::new(AtomicU64::new(start_ms));
+        let reader = clock.clone();
+        let mut registry = Self::new();
+        registry.now = Arc::new(move || reader.load(Ordering::Relaxed));
+        (registry, clock)
+    }
+
+    /// Bring `device_id` online in `workspace` with `services`, for tests in sibling modules.
+    pub(crate) async fn test_bring_online(
+        &self,
+        workspace: &WorkspaceId,
+        device_id: &str,
+        services: &[&str],
+    ) {
+        self.admit_for(device_id, workspace);
+        let open = self.open(device_id).await;
+        self.record_frame(device_id, open.generation);
+        let names: Vec<ServiceName> = services
+            .iter()
+            .map(|name| ServiceName::parse(name).expect("a test service name"))
+            .collect();
+        self.register_services(device_id, open.generation, &names);
+    }
 }
 
 #[cfg(test)]
@@ -1634,13 +1798,14 @@ mod tests {
         "ab".repeat(32)
     }
 
+    /// A deterministic workspace; `fixture` never mints a real identity.
+    fn ws(index: u8) -> WorkspaceId {
+        crate::workspace::Workspace::fixture(index).id
+    }
+
     /// A registry whose clock the test moves by hand, so presence is a number rather than a sleep.
     fn registry_with_clock(start_ms: u64) -> (ChannelRegistry, Arc<AtomicU64>) {
-        let clock = Arc::new(AtomicU64::new(start_ms));
-        let reader = clock.clone();
-        let mut registry = ChannelRegistry::new();
-        registry.now = Arc::new(move || reader.load(Ordering::Relaxed));
-        (registry, clock)
+        ChannelRegistry::test_with_clock(start_ms)
     }
 
     /// The unit-level truth the fleet row reads: a socket alone is not an observation.
@@ -2488,6 +2653,145 @@ mod tests {
             registry.services(&registry.local, &id).is_empty(),
             "a channel silent past the presence window no longer serves its names"
         );
+    }
+
+    /// The view is one workspace's: its own devices are rows, another workspace's channel is not
+    /// a row at all. An empty workspace is an empty view, not an error or a default row.
+    #[tokio::test]
+    async fn a_presence_view_names_only_the_callers_workspace() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let b = ws(2);
+        let a_id = "a1".repeat(32);
+        let b_id = "b2".repeat(32);
+        for (id, workspace) in [(&a_id, &a), (&b_id, &b)] {
+            registry.admit_for(id, workspace);
+            let open = registry.open(id).await;
+            registry.record_frame(id, open.generation);
+            registry.register_services(id, open.generation, &names(&["terminal"]));
+        }
+
+        let view_a = registry.presence_view(&a);
+        assert_eq!(view_a.window_ms, PRESENCE_WINDOW.as_millis() as u64);
+        assert!(!view_a.truncated);
+        assert_eq!(
+            view_a
+                .devices
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            [a_id.as_str()],
+            "A's view names A's device only"
+        );
+        let row = view_a.row(&a_id).expect("A's own row");
+        assert!(row.online);
+        assert_eq!(row.services, names(&["terminal"]));
+        assert!(
+            view_a.row(&b_id).is_none(),
+            "B is absent, not listed offline"
+        );
+
+        let view_b = registry.presence_view(&b);
+        assert_eq!(
+            view_b
+                .devices
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            [b_id.as_str()]
+        );
+
+        // A workspace no channel belongs to: an honest empty answer with the window still stated.
+        let empty = registry.presence_view(&ws(9));
+        assert!(empty.devices.is_empty());
+        assert!(!empty.truncated);
+        assert_eq!(empty.window_ms, PRESENCE_WINDOW.as_millis() as u64);
+    }
+
+    /// A device another workspace owns reads exactly like one that does not exist: no row, no
+    /// error, no field that could tell "foreign" from "unknown". And the foreign read changes
+    /// nothing about the owner's registration.
+    #[tokio::test]
+    async fn a_foreign_workspace_device_is_absent_not_denied() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let b = ws(2);
+        let id = device_id();
+        registry.admit_for(&id, &b);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+
+        let unknown = "ff".repeat(32);
+        assert_eq!(
+            registry.presence_view(&a).row(&id),
+            registry.presence_view(&a).row(&unknown),
+            "a foreign id and an unknown id answer the same"
+        );
+        assert!(registry.presence_view(&a).row(&id).is_none());
+        assert!(
+            registry.presence_view(&b).row(&id).expect("B's row").online,
+            "the owner still reads its channel"
+        );
+        assert_eq!(
+            registry.services(&b, &id),
+            names(&["terminal"]),
+            "A's read did not touch B's row"
+        );
+    }
+
+    /// An offline device keeps its row (the channel was known) but loses presence and services;
+    /// the moment of the last frame is a fact about the past and stays.
+    #[tokio::test]
+    async fn an_offline_device_is_listed_offline_without_services() {
+        let (registry, clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+
+        clock.fetch_add(200_000, Ordering::Relaxed);
+        let view = registry.presence_view(&a);
+        let row = view.row(&id).expect("a known channel is still a row");
+        assert!(!row.online, "silent past the window is offline");
+        assert!(row.services.is_empty(), "an offline channel serves nothing");
+        assert_eq!(
+            row.last_frame_ms,
+            Some(1_000_000),
+            "the last moment is unchanged"
+        );
+        assert!(
+            lock(&registry.directory).list(&a, &id).is_empty(),
+            "the stale directory row was dropped, not kept"
+        );
+    }
+
+    /// The view's row bound is the documented constant, and the cut is said out loud: a fleet over
+    /// it gets `truncated`, never a silently short answer.
+    #[tokio::test]
+    async fn the_presence_view_is_bounded_and_truncation_is_explicit() {
+        assert_eq!(MAX_PRESENCE_ROWS, 1024);
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        for index in 0..3u8 {
+            let id = format!("{index:02x}").repeat(32);
+            registry.admit_for(&id, &a);
+            let open = registry.open(&id).await;
+            registry.record_frame(&id, open.generation);
+        }
+
+        let whole = registry.presence_view_capped(&a, 3);
+        assert_eq!(whole.devices.len(), 3);
+        assert!(!whole.truncated);
+
+        let cut = registry.presence_view_capped(&a, 2);
+        assert_eq!(cut.devices.len(), 2, "at most the cap is carried");
+        assert!(cut.truncated, "a larger fleet says it was cut");
+        // Sorted, so the cut is deterministic rather than map order.
+        assert_eq!(cut.devices[0].id, "00".repeat(32));
+        assert_eq!(cut.devices[1].id, "01".repeat(32));
     }
 
     /// A registration belongs to the workspace that owns the channel. A `workspace`

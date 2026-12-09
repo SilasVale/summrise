@@ -614,6 +614,123 @@ mod route_tests {
         assert_eq!(reply.device.as_deref(), Some(a.as_str()));
     }
 
+    /// The holders are the presence authority's online set read at decision time, not a cached
+    /// device list: once the channel is silent past the window the same read is empty and nothing
+    /// can resolve.
+    #[tokio::test]
+    async fn resolve_never_returns_an_offline_holder() {
+        use std::sync::atomic::Ordering;
+
+        use crate::channels::ChannelRegistry;
+        use crate::workspace::Workspace;
+
+        let (registry, clock) = ChannelRegistry::test_with_clock(1_000_000);
+        let workspace = Workspace::fixture(1).id;
+        let target = id(0x51);
+        registry
+            .test_bring_online(&workspace, &target, &["terminal"])
+            .await;
+        let allowed = [target.clone()];
+        let devices = [device(&target, Some("present"))];
+        let request = v1("terminal");
+        let name = ServiceName::parse("terminal").expect("a service name");
+
+        let holders = registry.route_service(&workspace, &name);
+        assert_eq!(holders, [target.clone()]);
+        let decision = route_v1(&request, &scope(&allowed, &devices), &holders, &|_| true);
+        assert!(
+            matches!(decision, RouteDecision::Resolved(_)),
+            "{decision:?}"
+        );
+
+        clock.fetch_add(200_000, Ordering::Relaxed);
+        let holders = registry.route_service(&workspace, &name);
+        assert!(holders.is_empty(), "an offline channel is not a holder");
+        let decision = route_v1(&request, &scope(&allowed, &devices), &holders, &|_| true);
+        assert_eq!(decision, RouteDecision::Unknown);
+    }
+
+    /// Two online holders in the caller's workspace are ambiguous and bounded; a third device
+    /// serving the same name in another workspace is never among the candidates.
+    #[tokio::test]
+    async fn an_ambiguous_name_returns_bounded_candidates_from_one_workspace() {
+        use crate::channels::ChannelRegistry;
+        use crate::workspace::Workspace;
+
+        let (registry, _clock) = ChannelRegistry::test_with_clock(1_000_000);
+        let a = Workspace::fixture(1).id;
+        let b = Workspace::fixture(2).id;
+        let a1 = id(0xa1);
+        let a2 = id(0xa2);
+        let b1 = id(0xb1);
+        for holder in [&a1, &a2] {
+            registry.test_bring_online(&a, holder, &["terminal"]).await;
+        }
+        registry.test_bring_online(&b, &b1, &["terminal"]).await;
+
+        let holders = registry.route_service(&a, &ServiceName::parse("terminal").expect("a name"));
+        assert_eq!(holders.len(), 2, "only A's two holders");
+        let allowed = [a1.clone(), a2.clone(), b1.clone()];
+        let devices = [device(&a1, None), device(&a2, None), device(&b1, None)];
+        let decision = route_v1(
+            &v1("terminal"),
+            &scope(&allowed, &devices),
+            &holders,
+            &|_| true,
+        );
+        let RouteDecision::Ambiguous(reply) = decision else {
+            panic!("two holders are ambiguous");
+        };
+        assert_eq!(reply.holders.len(), 2);
+        assert!(!reply.truncated);
+        assert!(
+            reply.holders.iter().all(|holder| holder.id != b1),
+            "B never appears"
+        );
+    }
+
+    /// Presence is routing, not authorization: a holder the presence authority reports online
+    /// still does not resolve with a credential from before the workspace's epoch.
+    #[tokio::test]
+    async fn a_resolved_holder_still_needs_a_credential() {
+        use crate::channels::ChannelRegistry;
+        use crate::workspace::Workspace;
+
+        let (registry, _clock) = ChannelRegistry::test_with_clock(1_000_000);
+        let workspace = Workspace::fixture(1).id;
+        let target = id(0x61);
+        registry
+            .test_bring_online(&workspace, &target, &["terminal"])
+            .await;
+        let holders =
+            registry.route_service(&workspace, &ServiceName::parse("terminal").expect("a name"));
+        let allowed = [target.clone()];
+        let devices = [device(&target, None)];
+        let request = v1("terminal");
+
+        let stale = ResolveScope {
+            workspace_epoch: 7,
+            credential_epoch: 6,
+            allowed: &allowed,
+            devices: &devices,
+        };
+        assert_eq!(
+            route_v1(&request, &stale, &holders, &|_| true),
+            RouteDecision::Refused(ResolveRefusal::StaleEpoch),
+            "presence does not bypass the credential's epoch"
+        );
+        let current = ResolveScope {
+            workspace_epoch: 7,
+            credential_epoch: 7,
+            allowed: &allowed,
+            devices: &devices,
+        };
+        assert!(matches!(
+            route_v1(&request, &current, &holders, &|_| true),
+            RouteDecision::Resolved(_)
+        ));
+    }
+
     #[test]
     fn a_panel_service_ref_is_wrong_door_before_lookup() {
         let a = id(0xa1);
