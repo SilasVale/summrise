@@ -47,6 +47,15 @@ pub const MESH_RELAY_FLAG: &str = "--mesh-relay";
 /// to publish it.
 pub const MESH_STUN_FLAG: &str = "--mesh-stun";
 
+/// The flag naming the mesh rendezvous brokers, comma-separated.
+///
+/// The legacy [`MESH_BROKER_FLAG`] is the one-element form: a config that names
+/// both must agree, because an old binary would read only the legacy one.
+pub const MESH_BROKERS_FLAG: &str = "--mesh-brokers";
+
+/// The flag naming the mesh relay floors, comma-separated.
+pub const MESH_RELAYS_FLAG: &str = "--mesh-relays";
+
 /// The file `--install-service` / `run` persist the remote link into, under `<data>`.
 ///
 /// The SCM starts the app from a fixed argv and its environment is not settable from
@@ -143,12 +152,13 @@ pub struct Config {
     /// as an allowance; a `console.json` must say `"allow_plaintext": true`, which enrollment writes
     /// when it was given `--allow-plaintext`.
     pub console_allow_plaintext: bool,
-    /// The mesh rendezvous broker's origin, when the mesh link is on.
+    /// The mesh rendezvous brokers, comma-separated, when the mesh link is on.
     ///
     /// It is kept as the operator wrote it and validated where the link is built: the mesh knows
-    /// what a broker URL is, and this type would only repeat it.
+    /// what a broker URL is, and this type would only repeat it. A single
+    /// origin (the legacy member) is the one-element set.
     pub mesh_broker: Option<String>,
-    /// The mesh relay floor's address, when one is configured.
+    /// The mesh relay floors, comma-separated, when configured.
     ///
     /// `None` with a broker is a direct-only mesh: a connect that needs the relay fails with a
     /// typed error instead of waiting for a floor that is not there.
@@ -253,7 +263,9 @@ impl Config {
         let mut console_url: Option<String> = None;
         let mut console_token_file: Option<PathBuf> = None;
         let mut mesh_broker: Option<String> = None;
+        let mut mesh_brokers: Option<String> = None;
         let mut mesh_relay: Option<String> = None;
+        let mut mesh_relays: Option<String> = None;
         let mut mesh_stun: Option<String> = None;
 
         // The launcher's own mark, not an inference from the argv: a hand-started process given the
@@ -283,7 +295,9 @@ impl Config {
                 Flag::ConsoleUrl => console_url = Some(text_value(&value, flag.name())?),
                 Flag::ConsoleToken => console_token_file = Some(PathBuf::from(value)),
                 Flag::MeshBroker => mesh_broker = Some(text_value(&value, flag.name())?),
+                Flag::MeshBrokers => mesh_brokers = Some(text_value(&value, flag.name())?),
                 Flag::MeshRelay => mesh_relay = Some(text_value(&value, flag.name())?),
+                Flag::MeshRelays => mesh_relays = Some(text_value(&value, flag.name())?),
                 Flag::MeshStun => mesh_stun = Some(text_value(&value, flag.name())?),
             }
         }
@@ -343,12 +357,20 @@ impl Config {
         let mesh_broker = mesh_broker.or_else(|| {
             env("SUMMRISE_MESH_BROKER").and_then(|value| value.to_str().map(str::to_owned))
         });
+        let mesh_brokers = mesh_brokers.or_else(|| {
+            env("SUMMRISE_MESH_BROKERS").and_then(|value| value.to_str().map(str::to_owned))
+        });
         let mesh_relay = mesh_relay.or_else(|| {
             env("SUMMRISE_MESH_RELAY").and_then(|value| value.to_str().map(str::to_owned))
+        });
+        let mesh_relays = mesh_relays.or_else(|| {
+            env("SUMMRISE_MESH_RELAYS").and_then(|value| value.to_str().map(str::to_owned))
         });
         let mesh_stun = mesh_stun.or_else(|| {
             env("SUMMRISE_MESH_STUN").and_then(|value| value.to_str().map(str::to_owned))
         });
+        let mesh_broker = reconcile_endpoints(mesh_broker, mesh_brokers, MESH_BROKERS_FLAG)?;
+        let mesh_relay = reconcile_endpoints(mesh_relay, mesh_relays, MESH_RELAYS_FLAG)?;
         if (mesh_relay.is_some() || mesh_stun.is_some()) && mesh_broker.is_none() {
             // A relay is the floor a rendezvous fallback lands on, and a STUN reflector only
             // names the address this device publishes there. Without a broker neither could ever
@@ -478,7 +500,25 @@ impl Config {
         }
 
         if !mesh_named {
-            match (&link.mesh_broker, &link.mesh_relay, &link.mesh_stun) {
+            let file_brokers = reconcile_endpoints(
+                link.mesh_broker.clone(),
+                link.mesh_brokers.clone(),
+                MESH_BROKERS_FLAG,
+            )
+            .map_err(|error| ConfigError::ConsoleFile {
+                path: path.clone(),
+                detail: error.to_string(),
+            })?;
+            let file_relays = reconcile_endpoints(
+                link.mesh_relay.clone(),
+                link.mesh_relays.clone(),
+                MESH_RELAYS_FLAG,
+            )
+            .map_err(|error| ConfigError::ConsoleFile {
+                path: path.clone(),
+                detail: error.to_string(),
+            })?;
+            match (&file_brokers, &file_relays, &link.mesh_stun) {
                 (None, None, None) => {}
                 (Some(broker), relay, stun) => {
                     if broker.trim().is_empty() {
@@ -536,7 +576,9 @@ impl Config {
         if link.url.is_none()
             && link.token_file.is_none()
             && link.mesh_broker.is_none()
+            && link.mesh_brokers.is_none()
             && link.mesh_relay.is_none()
+            && link.mesh_relays.is_none()
             && link.mesh_stun.is_none()
             && link.files_shared_root.is_none()
         {
@@ -589,7 +631,11 @@ struct ConsoleLinkFile {
     #[serde(default)]
     mesh_broker: Option<String>,
     #[serde(default)]
+    mesh_brokers: Option<String>,
+    #[serde(default)]
     mesh_relay: Option<String>,
+    #[serde(default)]
+    mesh_relays: Option<String>,
     #[serde(default)]
     mesh_stun: Option<String>,
     /// A second files root the operator configured, e.g. `H:\\tmp`.
@@ -597,7 +643,7 @@ struct ConsoleLinkFile {
     files_shared_root: Option<PathBuf>,
 }
 
-/// The fourteen flags the app accepts, so an unknown argument can be refused by name.
+/// The sixteen flags the app accepts, so an unknown argument can be refused by name.
 #[derive(Clone, Copy)]
 enum Flag {
     Install,
@@ -612,7 +658,9 @@ enum Flag {
     ConsoleUrl,
     ConsoleToken,
     MeshBroker,
+    MeshBrokers,
     MeshRelay,
+    MeshRelays,
     MeshStun,
 }
 
@@ -631,7 +679,9 @@ impl Flag {
             CONSOLE_URL_FLAG => Some(Flag::ConsoleUrl),
             CONSOLE_TOKEN_FLAG => Some(Flag::ConsoleToken),
             MESH_BROKER_FLAG => Some(Flag::MeshBroker),
+            MESH_BROKERS_FLAG => Some(Flag::MeshBrokers),
             MESH_RELAY_FLAG => Some(Flag::MeshRelay),
+            MESH_RELAYS_FLAG => Some(Flag::MeshRelays),
             MESH_STUN_FLAG => Some(Flag::MeshStun),
             _ => None,
         }
@@ -651,9 +701,43 @@ impl Flag {
             Flag::ConsoleUrl => CONSOLE_URL_FLAG,
             Flag::ConsoleToken => CONSOLE_TOKEN_FLAG,
             Flag::MeshBroker => MESH_BROKER_FLAG,
+            Flag::MeshBrokers => MESH_BROKERS_FLAG,
             Flag::MeshRelay => MESH_RELAY_FLAG,
+            Flag::MeshRelays => MESH_RELAYS_FLAG,
             Flag::MeshStun => MESH_STUN_FLAG,
         }
+    }
+}
+
+/// Fold a legacy single-endpoint member and its list member into the list the
+/// mesh reads.
+///
+/// A legacy single endpoint is the one-element set: when both are present they
+/// must name exactly that one endpoint, because a binary that only knows the
+/// legacy member would otherwise talk to a different mesh than this one.
+fn reconcile_endpoints(
+    legacy: Option<String>,
+    list: Option<String>,
+    list_option: &'static str,
+) -> Result<Option<String>, ConfigError> {
+    match (legacy, list) {
+        (Some(one), Some(many)) => {
+            let mut entries = many
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty());
+            if entries.next() != Some(one.trim()) || entries.next().is_some() {
+                return Err(ConfigError::Invalid {
+                    option: list_option,
+                    value: many,
+                    expected: "the same single endpoint as the legacy member, or no legacy member",
+                });
+            }
+            Ok(Some(many))
+        }
+        (Some(one), None) => Ok(Some(one)),
+        (None, Some(many)) => Ok(Some(many)),
+        (None, None) => Ok(None),
     }
 }
 
@@ -715,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn all_fourteen_flags_are_parsed() {
+    fn all_sixteen_flags_are_parsed() {
         let config = parse(
             &[
                 "--install",
@@ -738,7 +822,11 @@ mod tests {
                 "canary",
                 MESH_BROKER_FLAG,
                 "http://127.0.0.1:8080",
+                MESH_BROKERS_FLAG,
+                "http://127.0.0.1:8080",
                 MESH_RELAY_FLAG,
+                "127.0.0.1:9000",
+                MESH_RELAYS_FLAG,
                 "127.0.0.1:9000",
                 MESH_STUN_FLAG,
                 "203.0.113.10:3478",
@@ -888,6 +976,81 @@ mod tests {
                 env: "SUMMRISE_MESH_BROKER",
             },
             "the refusal names the flag that would make the reflector useful"
+        );
+    }
+
+    #[test]
+    fn the_broker_list_flag_is_a_set() {
+        let config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                "/var/lib/summrise",
+                MESH_BROKERS_FLAG,
+                "http://127.0.0.1:8080,http://10.0.0.5:8080",
+            ],
+            &[],
+        )
+        .expect("a broker list is a mesh configuration");
+
+        assert_eq!(
+            config.mesh_broker.as_deref(),
+            Some("http://127.0.0.1:8080,http://10.0.0.5:8080"),
+            "the list is carried whole to the mesh, which is the one owner of its grammar"
+        );
+    }
+
+    #[test]
+    fn the_legacy_and_new_config_members_that_disagree_are_refused() {
+        let error = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                "/var/lib/summrise",
+                MESH_BROKER_FLAG,
+                "http://127.0.0.1:8080",
+                MESH_BROKERS_FLAG,
+                "http://127.0.0.1:8080,http://127.0.0.2:8080",
+            ],
+            &[],
+        )
+        .expect_err("an old binary would see one broker, a new one two");
+        assert!(
+            matches!(
+                error,
+                ConfigError::Invalid {
+                    option: MESH_BROKERS_FLAG,
+                    ..
+                }
+            ),
+            "the refusal names the list flag: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_relay_list_without_a_broker_is_refused() {
+        let error = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                "/var/lib/summrise",
+                MESH_RELAYS_FLAG,
+                "127.0.0.1:9000,127.0.0.1:9001",
+            ],
+            &[],
+        )
+        .expect_err("relays with no rendezvous can never be reached");
+
+        assert_eq!(
+            error,
+            ConfigError::Missing {
+                option: MESH_BROKER_FLAG,
+                env: "SUMMRISE_MESH_BROKER",
+            },
+            "the refusal names the flag that would make the relays usable"
         );
     }
 
@@ -1351,6 +1514,40 @@ mod tests {
             (config.console_url, config.console_token_file),
             (None, None),
             "a mesh-only install arms no console"
+        );
+    }
+
+    #[test]
+    fn the_persisted_link_carries_a_broker_and_relay_set() {
+        let dir = crate::test_support::TempDir::new("link-mesh-set");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("the data directory is creatable");
+        write_link_fixture(
+            &data,
+            r#"{"mesh_brokers":"http://127.0.0.1:8080,http://127.0.0.1:8081","mesh_relays":"127.0.0.1:9000,127.0.0.1:9001"}"#,
+        );
+
+        let mut config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                data.to_str().expect("the fixture path is UTF-8"),
+            ],
+            &[],
+        )
+        .expect("the supervised command line parses");
+        config
+            .resolve_console_file()
+            .expect("the persisted link is readable");
+
+        assert_eq!(
+            config.mesh_broker.as_deref(),
+            Some("http://127.0.0.1:8080,http://127.0.0.1:8081")
+        );
+        assert_eq!(
+            config.mesh_relay.as_deref(),
+            Some("127.0.0.1:9000,127.0.0.1:9001")
         );
     }
 

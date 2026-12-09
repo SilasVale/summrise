@@ -36,9 +36,11 @@
 //! key, not an owner: no field in a registration could say what a peer offers
 //! or whose it is.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::Uri;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -400,6 +402,215 @@ impl From<std::io::Error> for RendezvousError {
     }
 }
 
+/// The most broker endpoints one mesh session may be configured with.
+pub const MAX_BROKERS: usize = 8;
+
+/// The most relay endpoints one mesh session may be configured with.
+pub const MAX_RELAYS: usize = 8;
+
+/// One broker endpoint: where the rendezvous is, and which key it must prove.
+///
+/// A legacy single broker is a one-element list of these. The pin is written
+/// after the origin it belongs to (`#pin=<64 lowercase hex>`), so it travels
+/// with its endpoint and never with the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerEndpoint {
+    /// The broker's origin, such as `http://127.0.0.1:8080`.
+    pub origin: Uri,
+    /// The broker's Ed25519 public key, when the operator pinned it.
+    pub pin: Option<PublicKey>,
+}
+
+impl BrokerEndpoint {
+    /// An endpoint with no pin: the shape a legacy single broker has.
+    pub fn plain(origin: Uri) -> Self {
+        Self { origin, pin: None }
+    }
+
+    /// Parse `<origin>[#pin=<64 lowercase hex>]`.
+    ///
+    /// The plaintext rule is the one the broker bind already uses
+    /// ([`is_local_or_private`]): an `http` broker must be loopback or private,
+    /// because the rendezvous is unauthenticated plaintext. An `https` broker
+    /// must name the key it pins, and a plaintext one must not.
+    pub fn parse(text: &str) -> Result<Self, RendezvousError> {
+        let text = text.trim();
+        let (origin_text, fragment) = match text.split_once('#') {
+            Some((origin, fragment)) => (origin, Some(fragment)),
+            None => (text, None),
+        };
+        let origin: Uri = origin_text.parse().map_err(|_| {
+            RendezvousError::BadUrl(format!(
+                "a mesh broker URL is an origin such as http://127.0.0.1:8080; {text:?} is not"
+            ))
+        })?;
+        if !matches!(origin.scheme_str(), Some("http") | Some("https"))
+            || origin.authority().is_none()
+            || origin.query().is_some()
+            || !matches!(origin.path(), "" | "/")
+        {
+            return Err(RendezvousError::BadUrl(format!(
+                "a mesh broker URL is an http(s) origin with no path or query; {text:?} is not"
+            )));
+        }
+        if origin
+            .authority()
+            .is_some_and(|authority| authority.as_str().contains('@'))
+        {
+            return Err(RendezvousError::BadUrl(format!(
+                "a mesh broker URL carries no userinfo; {text:?} does"
+            )));
+        }
+        let pin = fragment.map(parse_broker_pin).transpose()?;
+        match (origin.scheme_str(), pin) {
+            (Some("https"), None) => Err(RendezvousError::BadUrl(format!(
+                "{origin_text:?} is https without a pin; name the broker key as \
+                 #pin=<64 lowercase hex>"
+            ))),
+            (Some("http"), Some(_)) => Err(RendezvousError::BadUrl(format!(
+                "{origin_text:?} is plaintext with a pin; a pin authenticates TLS, so it \
+                 belongs on an https broker"
+            ))),
+            (Some("http"), None) => {
+                refuse_public_plaintext(&origin, origin_text)?;
+                Ok(Self { origin, pin })
+            }
+            _ => Ok(Self { origin, pin }),
+        }
+    }
+
+    /// The `host:port` authority the rendezvous client connects to.
+    pub fn authority(&self) -> String {
+        self.origin
+            .authority()
+            .map(|authority| authority.as_str().to_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Parse a comma-separated broker list: one to [`MAX_BROKERS`] endpoints.
+///
+/// An empty entry, a duplicate origin, a list over the cap or any endpoint the
+/// single-endpoint grammar refuses refuses the whole list: a set half of which
+/// is usable is a configuration the operator did not write.
+pub fn parse_broker_list(text: &str) -> Result<Vec<BrokerEndpoint>, RendezvousError> {
+    let mut brokers = Vec::new();
+    for entry in text.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return Err(RendezvousError::BadUrl(format!(
+                "a broker list has no empty entry; {text:?} does"
+            )));
+        }
+        brokers.push(BrokerEndpoint::parse(entry)?);
+    }
+    if brokers.len() > MAX_BROKERS {
+        return Err(RendezvousError::BadUrl(format!(
+            "a mesh configures at most {MAX_BROKERS} brokers, not {}",
+            brokers.len()
+        )));
+    }
+    let mut origins = std::collections::HashSet::new();
+    for broker in &brokers {
+        if !origins.insert(broker.authority().to_ascii_lowercase()) {
+            return Err(RendezvousError::BadUrl(format!(
+                "the broker {} is listed twice; one origin is one endpoint",
+                broker.authority()
+            )));
+        }
+    }
+    Ok(brokers)
+}
+
+/// Parse a comma-separated relay list: zero to [`MAX_RELAYS`] socket addresses.
+///
+/// An empty text is the direct-only mesh, not an error: a relay is the floor,
+/// and a floor is optional. A malformed address refuses the whole list.
+pub fn parse_relay_list(text: &str) -> Result<Vec<SocketAddr>, RendezvousError> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut relays = Vec::new();
+    for entry in text.split(',') {
+        let entry = entry.trim();
+        relays.push(entry.parse::<SocketAddr>().map_err(|_| {
+            RendezvousError::BadUrl(format!("a mesh relay is host:port; {entry:?} is not"))
+        })?);
+    }
+    if relays.len() > MAX_RELAYS {
+        return Err(RendezvousError::BadUrl(format!(
+            "a mesh configures at most {MAX_RELAYS} relays, not {}",
+            relays.len()
+        )));
+    }
+    Ok(relays)
+}
+
+/// Whether `ip` is inside the mesh's plaintext boundary.
+///
+/// This is the broker-bind rule (B1), kept in one place so the broker binary
+/// and the broker URL validation read one classifier instead of two copies:
+/// loopback, RFC 1918 private, link-local, IPv6 unique-local (`fc00::/7`) and
+/// the IPv4 shared range (`100.64.0.0/10`, the tailnet) are local enough to
+/// carry plaintext; everything else - the wildcard, multicast, documentation
+/// ranges and the public internet - is not.
+pub fn is_local_or_private(ip: IpAddr) -> bool {
+    // One owner for the boundary: `broker::is_local_address`, shared with the
+    // broker binary's bind refusal so the two guards cannot drift.
+    crate::broker::is_local_address(ip)
+}
+
+/// Parse the pin fragment: `pin=` and exactly 64 lowercase hex characters.
+fn parse_broker_pin(fragment: &str) -> Result<PublicKey, RendezvousError> {
+    let Some(hex) = fragment.strip_prefix("pin=") else {
+        return Err(RendezvousError::BadUrl(format!(
+            "a broker fragment is the pin, #pin=<64 lowercase hex>; {fragment:?} is not"
+        )));
+    };
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(RendezvousError::BadUrl(format!(
+            "a broker pin is 64 lowercase hex characters; {hex:?} is not"
+        )));
+    }
+    let bytes = keys::hex_decode(hex).map_err(|error| {
+        RendezvousError::BadUrl(format!(
+            "a broker pin is 64 lowercase hex characters: {error}"
+        ))
+    })?;
+    bytes
+        .try_into()
+        .map_err(|_| RendezvousError::BadUrl("a broker pin is a 32-byte Ed25519 key".to_owned()))
+}
+
+/// Refuse a plaintext origin whose host is not provably local.
+fn refuse_public_plaintext(origin: &Uri, text: &str) -> Result<(), RendezvousError> {
+    let authority = origin.authority().expect("the origin was checked");
+    let host = authority.host();
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.eq_ignore_ascii_case("localhost") {
+        return Ok(());
+    }
+    match bare.parse::<IpAddr>() {
+        Ok(ip) if is_local_or_private(ip) => Ok(()),
+        Ok(_) => Err(RendezvousError::BadUrl(format!(
+            "{text:?} is plaintext to a public address; point it at a loopback or \
+             private/tailnet broker, or use https with a pin"
+        ))),
+        Err(_) => Err(RendezvousError::BadUrl(format!(
+            "{text:?} is plaintext to {bare:?}, whose address is not known before it is \
+             resolved; name a loopback or private IP literal (or localhost), or use https \
+             with a pin"
+        ))),
+    }
+}
+
 /// The clock a client uses, as a pure input rather than a hidden `SystemTime`.
 type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -423,10 +634,11 @@ pub fn now_ms() -> u64 {
 /// Validate a broker URL without contacting it: the same rule every request applies.
 ///
 /// Returns the canonical `host:port` authority (a trailing slash is accepted and stripped). This is
-/// the console's startup check — a console that named an impossible broker should say so at start,
-/// not on the first readiness request.
+/// the console's startup check - a console that named an impossible broker should say so at start,
+/// not on the first readiness request. The full grammar (pin pairing, plaintext boundary) lives in
+/// [`BrokerEndpoint::parse`]; this keeps the older authority-only answer.
 pub fn validate_broker_url(broker_url: &str) -> Result<String, RendezvousError> {
-    origin(broker_url)
+    BrokerEndpoint::parse(broker_url).map(|endpoint| endpoint.authority())
 }
 
 /// Ask a broker for a peer's current candidates, WITHOUT holding an identity.
@@ -1544,5 +1756,186 @@ mod tests {
             .await
             .expect_err("the client's broker URL is an origin, not a base path");
         assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+    }
+
+    // ---- C2-1: broker and relay endpoint sets -------------------------------------------------
+
+    /// The one plaintext broker shape a legacy config has: a loopback origin, no pin.
+    #[test]
+    fn a_legacy_single_broker_is_the_one_element_set() {
+        let endpoint =
+            BrokerEndpoint::parse("http://127.0.0.1:8080").expect("a loopback origin is allowed");
+        assert_eq!(endpoint.authority(), "127.0.0.1:8080");
+        assert_eq!(endpoint.pin, None);
+
+        let set = parse_broker_list("http://127.0.0.1:8080").expect("one endpoint is a set");
+        assert_eq!(set, vec![endpoint]);
+    }
+
+    #[test]
+    fn an_https_broker_without_a_pin_is_refused() {
+        let error = BrokerEndpoint::parse("https://127.0.0.1:8443")
+            .expect_err("TLS without a pin has no identity to check");
+        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+        assert!(error.to_string().contains("pin"), "{error}");
+    }
+
+    #[test]
+    fn a_plaintext_broker_outside_the_private_boundary_is_refused() {
+        for public in [
+            "http://8.8.8.8:8080",
+            "http://192.0.2.1:8080",
+            "http://[2001:db8::1]:8080",
+        ] {
+            let error =
+                BrokerEndpoint::parse(public).expect_err("plaintext is local or private only");
+            assert!(
+                matches!(error, RendezvousError::BadUrl(_)),
+                "{public}: {error}"
+            );
+        }
+        for local in [
+            "http://127.0.0.1:8080",
+            "http://10.1.2.3:8080",
+            "http://192.168.1.5:8080",
+            "http://172.16.0.1:8080",
+            "http://169.254.0.1:8080",
+            "http://100.100.1.2:8080",
+            "http://[::1]:8080",
+            "http://[fd7a:115c:a1e0::1]:8080",
+            "http://localhost:8080",
+        ] {
+            BrokerEndpoint::parse(local)
+                .unwrap_or_else(|error| panic!("{local} must be inside the boundary: {error}"));
+        }
+    }
+
+    #[test]
+    fn a_pin_on_a_plaintext_broker_is_refused() {
+        let pin = "11".repeat(32);
+        let error = BrokerEndpoint::parse(&format!("http://127.0.0.1:8080#pin={pin}"))
+            .expect_err("a pin authenticates TLS, and plaintext has none");
+        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+    }
+
+    #[test]
+    fn a_duplicate_broker_origin_is_refused() {
+        let error = parse_broker_list("http://127.0.0.1:8080,http://127.0.0.1:8080")
+            .expect_err("the same broker twice is a configuration mistake");
+        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+    }
+
+    #[test]
+    fn a_malformed_pin_is_refused_by_name_not_by_panic() {
+        for fragment in [
+            "pin=zz",
+            "pin=11",
+            &format!("pin={}", "AB".repeat(32)),
+            "pin=",
+        ] {
+            let error = BrokerEndpoint::parse(&format!("https://127.0.0.1:8443#{fragment}"))
+                .expect_err("a malformed pin is refused");
+            assert!(
+                matches!(error, RendezvousError::BadUrl(_)),
+                "{fragment}: {error}"
+            );
+            assert!(error.to_string().contains("pin"), "{fragment}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_broker_url_with_a_path_query_or_userinfo_is_refused() {
+        for bad in [
+            "http://127.0.0.1:8080/rendezvous",
+            "http://127.0.0.1:8080?now=1",
+            "http://user:pass@127.0.0.1:8080",
+        ] {
+            let error =
+                BrokerEndpoint::parse(bad).expect_err("an origin has no path, query or user");
+            assert!(
+                matches!(error, RendezvousError::BadUrl(_)),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn more_than_eight_brokers_is_refused() {
+        let nine = (1..=9)
+            .map(|index| format!("http://127.0.0.{index}:8080"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let error = parse_broker_list(&nine).expect_err("a list has a cap");
+        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+    }
+
+    #[test]
+    fn a_pin_travels_with_its_endpoint() {
+        let pinned = Identity::generate();
+        let pin = pinned.public_hex();
+        let set = parse_broker_list(&format!(
+            "http://127.0.0.1:8080,https://127.0.0.2:8443#pin={pin}"
+        ))
+        .expect("one plaintext and one pinned endpoint");
+        assert_eq!(set.len(), 2);
+        assert_eq!(set[0].pin, None);
+        assert_eq!(
+            set[1].pin,
+            Some(pinned.public_bytes()),
+            "the pin belongs to the endpoint it was written after"
+        );
+    }
+
+    #[test]
+    fn a_relay_list_is_parsed_in_order() {
+        let relays =
+            parse_relay_list("127.0.0.1:9000, 10.0.0.2:9001").expect("two relay addresses");
+        assert_eq!(
+            relays,
+            vec![
+                "127.0.0.1:9000".parse::<SocketAddr>().expect("an address"),
+                "10.0.0.2:9001".parse::<SocketAddr>().expect("an address"),
+            ]
+        );
+        assert_eq!(
+            parse_relay_list("  ").expect("no relay is direct only"),
+            Vec::new()
+        );
+        assert!(parse_relay_list("not-an-address").is_err());
+    }
+
+    /// The B1 boundary rule, moved here so the broker binary and the broker URL
+    /// validation read one classifier instead of two copies.
+    #[test]
+    fn the_boundary_allows_loopback_and_private_addresses() {
+        for allowed in [
+            "127.0.0.1",
+            "::1",
+            "10.1.2.3",
+            "192.168.1.5",
+            "172.16.0.1",
+            "169.254.0.1",
+            "fe80::1",
+            "fd7a:115c:a1e0::1",
+            "100.100.1.2",
+        ] {
+            let ip: IpAddr = allowed.parse().expect("an address");
+            assert!(is_local_or_private(ip), "{allowed} is inside the boundary");
+        }
+        for refused in [
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+            "ff02::1",
+            "192.0.2.1",
+            "2001:db8::1",
+            "8.8.8.8",
+        ] {
+            let ip: IpAddr = refused.parse().expect("an address");
+            assert!(
+                !is_local_or_private(ip),
+                "{refused} is outside the boundary"
+            );
+        }
     }
 }

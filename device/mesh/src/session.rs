@@ -116,7 +116,7 @@ use crate::keys::{self, Identity};
 use crate::relay::{RelayClient, RelayError};
 use crate::relay_tls::{RelayTlsError, RelayTlsSession};
 use crate::rendezvous::{
-    self, Candidate, CandidateKind, ConnectRequest, Rendezvous, RendezvousError,
+    self, BrokerEndpoint, Candidate, CandidateKind, ConnectRequest, Rendezvous, RendezvousError,
 };
 
 /// The broker the session registers with.
@@ -196,12 +196,14 @@ pub const MIN_CANDIDATE_SLICE_MS: u64 = 1_000;
 /// What a session needs to join a mesh.
 #[derive(Clone, Debug)]
 pub struct MeshConfig {
-    /// The rendezvous broker's origin, such as `http://127.0.0.1:8080`.
-    pub broker: Uri,
-    /// The relay floor to use when no direct path can be made. `None` means
-    /// "direct only": a connect that needs the relay fails with
+    /// The rendezvous brokers, in preference order. Never empty: a mesh with
+    /// no broker has nowhere to publish its address or find a peer, so
+    /// [`MeshConfig::validate`] refuses it at startup.
+    pub brokers: Vec<BrokerEndpoint>,
+    /// The relay floors, in preference order. Empty means "direct only": a
+    /// connect that needs the relay fails with
     /// [`SessionError::RelayUnavailable`] instead of hanging.
-    pub relay: Option<SocketAddr>,
+    pub relays: Vec<SocketAddr>,
     /// The local UDP address the QUIC endpoint binds. Port `0` asks the OS for
     /// one; a specified bound address is one of the candidates the session
     /// publishes.
@@ -227,6 +229,57 @@ pub struct MeshConfig {
     /// [`RendezvousError::Timeout`], never a `Path` tick: the path deadline
     /// has not been reached, so the session must not claim it has.
     pub lookup_timeout_ms: u64,
+}
+
+impl MeshConfig {
+    /// The broker the single-endpoint paths speak to: the first configured.
+    pub fn primary_broker(&self) -> &BrokerEndpoint {
+        self.brokers
+            .first()
+            .expect("a MeshConfig has a broker; validate() refuses an empty set")
+    }
+
+    /// The relay the single-relay paths meet at, when one is configured.
+    pub fn primary_relay(&self) -> Option<SocketAddr> {
+        self.relays.first().copied()
+    }
+
+    /// Refuse a set the session cannot use: no broker, too many, or a
+    /// duplicate origin.
+    ///
+    /// A legacy config is a one-element set and passes exactly as it did
+    /// before the set existed.
+    pub fn validate(&self) -> Result<(), RendezvousError> {
+        if self.brokers.is_empty() {
+            return Err(RendezvousError::BadUrl(
+                "a mesh needs at least one broker".to_owned(),
+            ));
+        }
+        if self.brokers.len() > rendezvous::MAX_BROKERS {
+            return Err(RendezvousError::BadUrl(format!(
+                "a mesh configures at most {} brokers, not {}",
+                rendezvous::MAX_BROKERS,
+                self.brokers.len()
+            )));
+        }
+        if self.relays.len() > rendezvous::MAX_RELAYS {
+            return Err(RendezvousError::BadUrl(format!(
+                "a mesh configures at most {} relays, not {}",
+                rendezvous::MAX_RELAYS,
+                self.relays.len()
+            )));
+        }
+        let mut origins = std::collections::HashSet::new();
+        for broker in &self.brokers {
+            if !origins.insert(broker.authority().to_ascii_lowercase()) {
+                return Err(RendezvousError::BadUrl(format!(
+                    "the broker {} is listed twice; one origin is one endpoint",
+                    broker.authority()
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Why a session could not be joined or a peer could not be reached.
@@ -344,8 +397,11 @@ pub struct MeshSession {
     endpoint: MeshEndpoint,
     /// The client that signs and publishes this session's registration.
     registration: Rendezvous,
-    broker: String,
-    relay: Option<SocketAddr>,
+    /// The broker set, in preference order. The single-endpoint paths use the
+    /// first; the set is kept whole for the redundancy slices that follow.
+    brokers: Vec<BrokerEndpoint>,
+    /// The relay set, in preference order. Empty is a direct-only session.
+    relays: Vec<SocketAddr>,
     punch_timeout_ms: u64,
     lookup_timeout_ms: u64,
     /// What the broker currently holds for this session, served locally too.
@@ -361,8 +417,8 @@ impl fmt::Debug for MeshSession {
         f.debug_struct("MeshSession")
             .field("identity", &self.identity.public_hex())
             .field("path", &self.path.state())
-            .field("broker", &self.broker)
-            .field("relay", &self.relay)
+            .field("brokers", &self.brokers)
+            .field("relays", &self.relays)
             .field("candidates", &self.candidates)
             .finish_non_exhaustive()
     }
@@ -437,6 +493,9 @@ impl MeshSession {
         ttl_ms: u64,
         refresh_ms: u64,
     ) -> Result<Self, SessionError> {
+        // A set with no broker, too many endpoints or a duplicate origin is an
+        // operator fact to fix before anything binds, not a condition to retry.
+        config.validate().map_err(SessionError::Rendezvous)?;
         // **THE BROKER REFUSES A LONGER TTL**, so a caller that asks for one would get a generic 400 at the
         // first welcome. Clamping here registers for the maximum the broker allows instead: the refresh
         // task still runs at `refresh_ms`, and no deployment silently lapses.
@@ -508,7 +567,7 @@ impl MeshSession {
             );
         }
         let endpoint = MeshEndpoint::server_with_socket(identity.clone(), socket)?;
-        let broker = config.broker.to_string();
+        let broker = config.primary_broker().origin.to_string();
         let registration = Rendezvous::new(identity.clone(), candidates.clone(), ttl_ms)
             .with_timeout(Duration::from_millis(config.lookup_timeout_ms.max(1)));
         registration.register(&broker).await?;
@@ -535,8 +594,8 @@ impl MeshSession {
             path: Path::new(config.punch_timeout_ms, STABLE_WINDOW_MS),
             endpoint,
             registration,
-            broker,
-            relay: config.relay,
+            brokers: config.brokers,
+            relays: config.relays,
             punch_timeout_ms: config.punch_timeout_ms,
             lookup_timeout_ms: config.lookup_timeout_ms,
             candidates,
@@ -994,6 +1053,16 @@ enum DirectAttempt {
 }
 
 impl MeshSession {
+    /// The broker the single-endpoint paths speak to: the first configured.
+    fn broker_url(&self) -> String {
+        self.brokers[0].origin.to_string()
+    }
+
+    /// The relay the single-relay paths meet at, when one is configured.
+    fn relay_addr(&self) -> Option<SocketAddr> {
+        self.relays.first().copied()
+    }
+
     /// Ask the broker where the peer said it was, bounded by the deadline
     /// `Path` armed for the rendezvous.
     async fn lookup(
@@ -1014,9 +1083,10 @@ impl MeshSession {
         // passed, so it stays a typed error.
         let lookup_ms = remaining.min(self.lookup_timeout_ms.max(1));
         let at_path_deadline = lookup_ms == remaining;
+        let broker = self.broker_url();
         let answer = tokio::time::timeout(
             Duration::from_millis(lookup_ms),
-            self.registration.lookup(&self.broker, peer_id),
+            self.registration.lookup(&broker, peer_id),
         )
         .await;
         match answer {
@@ -1162,7 +1232,7 @@ impl MeshSession {
         peer_key: &PublicKey,
         peer_id: &str,
     ) -> Result<Channel, SessionError> {
-        let relay = self.relay.ok_or(SessionError::RelayUnavailable)?;
+        let relay = self.relay_addr().ok_or(SessionError::RelayUnavailable)?;
         // THE SESSION ID IS RANDOM, not the two public keys concatenated. A derivable id let anyone
         // who can reach the relay open two connections under a pair's id and sit on the splice,
         // denying that pair the floor for as long as they cared to try. The id travels in the signed
@@ -1172,9 +1242,10 @@ impl MeshSession {
         // Publish the meeting before joining the relay: the serving peer
         // learns the session id only from this request, so the note must exist
         // before the dialer starts waiting for a counterpart.
+        let broker = self.broker_url();
         let request = match self
             .registration
-            .request(&self.broker, peer_id, &session_id, REQUEST_TTL_MS)
+            .request(&broker, peer_id, &session_id, REQUEST_TTL_MS)
             .await
         {
             Ok(request) => request,
@@ -1224,9 +1295,9 @@ impl MeshSession {
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let relay = self.relay?;
+        let relay = self.relay_addr()?;
         let registration = self.registration.clone();
-        let broker = self.broker.clone();
+        let broker = self.broker_url();
         let identity = self.identity.clone();
         let my_id = identity.public_hex();
         let my_key = identity.public_bytes();
@@ -1535,8 +1606,8 @@ mod tests {
 
     fn config(broker: &str, relay: Option<SocketAddr>, punch_timeout_ms: u64) -> MeshConfig {
         MeshConfig {
-            broker: broker.parse().expect("a broker URI"),
-            relay,
+            brokers: vec![BrokerEndpoint::parse(broker).expect("a broker endpoint")],
+            relays: relay.into_iter().collect(),
             bind: loopback(),
             stun_server: None,
             punch_timeout_ms,
@@ -1612,8 +1683,8 @@ mod tests {
         let identity = Identity::generate();
         let peer = identity.public_hex();
         let config = MeshConfig {
-            broker: broker.parse().expect("a broker URI"),
-            relay: None,
+            brokers: vec![BrokerEndpoint::parse(&broker).expect("a broker endpoint")],
+            relays: Vec::new(),
             bind: "0.0.0.0:0".parse().expect("a wildcard bind"),
             stun_server: Some(reflector),
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
@@ -1666,8 +1737,8 @@ mod tests {
         let reflected: SocketAddr = "192.0.2.9:54321".parse().expect("a reflected address");
         let reflector = start_stun_reflector_with(Some(reflected));
         let config = MeshConfig {
-            broker: broker.parse().expect("a broker URI"),
-            relay: None,
+            brokers: vec![BrokerEndpoint::parse(&broker).expect("a broker endpoint")],
+            relays: Vec::new(),
             bind: loopback(),
             stun_server: Some(reflector),
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
@@ -1711,8 +1782,8 @@ mod tests {
         let silent = std::net::UdpSocket::bind(loopback()).expect("a silent reflector");
         let server = silent.local_addr().expect("its address");
         let config = MeshConfig {
-            broker: broker.parse().expect("a broker URI"),
-            relay: None,
+            brokers: vec![BrokerEndpoint::parse(&broker).expect("a broker endpoint")],
+            relays: Vec::new(),
             bind: "0.0.0.0:0".parse().expect("a wildcard bind"),
             stun_server: Some(server),
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
@@ -1758,8 +1829,8 @@ mod tests {
         let identity = Identity::generate();
         let peer = identity.public_hex();
         let config = MeshConfig {
-            broker: broker.parse().expect("a broker URI"),
-            relay: None,
+            brokers: vec![BrokerEndpoint::parse(&broker).expect("a broker endpoint")],
+            relays: Vec::new(),
             bind: "0.0.0.0:0".parse().expect("a wildcard bind"),
             stun_server: None,
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
@@ -2797,8 +2868,8 @@ mod tests {
         let mut dialer = MeshSession::join(
             Identity::generate(),
             MeshConfig {
-                broker: broker.parse().expect("a broker URI"),
-                relay: None,
+                brokers: vec![BrokerEndpoint::parse(&broker).expect("a broker endpoint")],
+                relays: Vec::new(),
                 bind: loopback(),
                 stun_server: None,
                 punch_timeout_ms: 5_000,
@@ -2894,6 +2965,70 @@ mod tests {
         assert!(
             lookup.is_ok(),
             "the refresh task must keep the registration findable: {lookup:?}"
+        );
+    }
+
+    // ---- C2-1: endpoint sets ----------------------------------------------------------------
+
+    /// A legacy config names one broker and at most one relay; the set is that
+    /// list of one, and the display helpers agree.
+    #[test]
+    fn a_legacy_single_broker_is_the_one_element_set() {
+        let single = config("http://127.0.0.1:8080", None, DIRECT_TIMEOUT_MS);
+        assert_eq!(single.brokers.len(), 1);
+        assert_eq!(single.primary_broker().authority(), "127.0.0.1:8080");
+        assert_eq!(single.primary_relay(), None);
+
+        let relay: SocketAddr = "127.0.0.1:9000".parse().expect("an address");
+        let with_relay = config("http://127.0.0.1:8080", Some(relay), DIRECT_TIMEOUT_MS);
+        assert_eq!(with_relay.primary_relay(), Some(relay));
+    }
+
+    #[test]
+    fn an_empty_broker_set_is_refused_at_startup() {
+        let config = MeshConfig {
+            brokers: Vec::new(),
+            relays: Vec::new(),
+            bind: loopback(),
+            stun_server: None,
+            punch_timeout_ms: DIRECT_TIMEOUT_MS,
+            lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+        };
+        let error = config.validate().expect_err("a mesh needs a broker");
+        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+    }
+
+    #[test]
+    fn a_duplicate_broker_in_the_session_set_is_refused() {
+        let endpoint = BrokerEndpoint::parse("http://127.0.0.1:8080").expect("a loopback endpoint");
+        let config = MeshConfig {
+            brokers: vec![endpoint.clone(), endpoint],
+            relays: Vec::new(),
+            bind: loopback(),
+            stun_server: None,
+            punch_timeout_ms: DIRECT_TIMEOUT_MS,
+            lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+        };
+        let error = config
+            .validate()
+            .expect_err("the same broker twice is a mistake");
+        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+    }
+
+    #[test]
+    fn the_debug_shape_carries_no_seed() {
+        let pin = "ab".repeat(32);
+        let endpoint = BrokerEndpoint::parse(&format!("https://127.0.0.1:8443#pin={pin}"))
+            .expect("a pinned endpoint");
+        let debug = format!("{endpoint:?}");
+        assert!(
+            debug.contains("pin"),
+            "the pin is config, and it is shown: {debug}"
+        );
+        assert!(
+            !debug.to_ascii_lowercase().contains("seed")
+                && !debug.to_ascii_lowercase().contains("private"),
+            "a debug shape never carries key material: {debug}"
         );
     }
 }

@@ -355,15 +355,19 @@ impl Config {
                 takeover: ops_takeover.unwrap_or(false),
             },
             mesh_broker: match mesh_broker {
-                Some(value) => match summrise_mesh::validate_broker_url(&value) {
-                    // Store the URL the lookup will use: validated once, at startup, so a request never
-                    // interprets the operator's spelling again.
-                    Ok(authority) => Some(format!("http://{authority}")),
+                Some(value) => match summrise_mesh::BrokerEndpoint::parse(&value) {
+                    // Store the origin the lookup will use: validated once, at startup, so a request
+                    // never interprets the operator's spelling again. The pin is carried by the
+                    // endpoint type; using it on the wire is C2-2.
+                    Ok(endpoint) => {
+                        Some(endpoint.origin.to_string().trim_end_matches('/').to_owned())
+                    }
                     Err(_) => {
                         return Err(ConfigError::Invalid {
                             option: MESH_BROKER_FLAG,
                             value,
-                            expected: "an http origin such as http://127.0.0.1:8080",
+                            expected: "an http(s) origin such as http://127.0.0.1:8080, with \
+                                       #pin= on https and a loopback/private plaintext host",
                         });
                     }
                 },
@@ -801,6 +805,30 @@ mod tests {
                 })
             ),
             "a broker the lookup cannot speak must fail at startup"
+        );
+
+        let mut public = base.to_vec();
+        public.extend([MESH_BROKER_FLAG, "http://8.8.8.8:8080"]);
+        assert!(
+            matches!(
+                Config::parse(args(&public)),
+                Err(ConfigError::Invalid {
+                    option: MESH_BROKER_FLAG,
+                    ..
+                })
+            ),
+            "a plaintext broker outside the local boundary must fail at startup"
+        );
+
+        let pin = "ab".repeat(32);
+        let pinned = format!("https://127.0.0.1:8443#pin={pin}");
+        let mut with_pin = base.to_vec();
+        with_pin.extend([MESH_BROKER_FLAG, pinned.as_str()]);
+        let config = Config::parse(args(&with_pin)).expect("a pinned https broker is accepted");
+        assert_eq!(
+            config.mesh_broker.as_deref(),
+            Some("https://127.0.0.1:8443"),
+            "the origin is what the readiness lookup speaks; the pin is C2-2's"
         );
     }
 
