@@ -10668,10 +10668,11 @@ async fn a_denial_is_fingerprinted_and_a_valid_token_is_still_named_by_id() {
     );
 }
 
-/// A valid token at a machine that does not exist names the missing machine; it is not blamed on
-/// another machine's door, because minting a new token would not help.
+/// A valid token at a machine that does not exist is answered exactly like one at another
+/// machine: the registry is not consulted for an id the credential does not name, so the console
+/// cannot be used to learn which ids exist. The 401 names only the token's own door.
 #[tokio::test]
-async fn a_valid_token_at_an_unknown_machine_is_a_404() {
+async fn a_valid_token_at_an_unknown_machine_is_not_a_registry_probe() {
     let fixture = Fixture::new("token-unknown-machine");
     let (device_id, _token) = fixture.register(&signing_key(0xc2)).await;
     let session = fixture.authenticate().await;
@@ -10681,19 +10682,22 @@ async fn a_valid_token_at_an_unknown_machine_is_a_404() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let token = created["token"].as_str().expect("the token").to_owned();
 
-    let (status, body) = send(
-        fixture.app(),
-        post_token("deadbeef", &token, ping_request()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("unknown_device"));
+    let missing = "cd".repeat(32);
+    let (status, body) = send(fixture.app(), post_token(&missing, &token, ping_request())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], json!("unauthorized"));
     let message = body["message"].as_str().expect("a reason");
-    assert!(message.contains("no machine deadbeef"), "{message}");
-    assert!(message.contains("Machines page"), "{message}");
     assert!(
-        !message.contains("another machine's endpoint"),
-        "the token was not the problem: {message}"
+        message.contains(&format!("/mcp/{}…", &device_id[..12])),
+        "the refusal names the door the token opens: {message}"
+    );
+    assert!(
+        !message.contains(&missing),
+        "the guessed id is never named beyond its bounded door echo: {message}"
+    );
+    assert!(
+        !message.contains("no machine") && !message.contains("Machines page"),
+        "the registry never answered, so it is never quoted: {message}"
     );
 }
 
@@ -18386,10 +18390,17 @@ async fn a_standard_mcp_door_never_reads_the_directory() {
     let (status, body) = send(fixture.app(), post_token(&a, &token, ping_request())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // The service name that machine holds is still not an id: no directory read on this door.
+    // The service name that machine holds is still not an id. The token names its machine, so a
+    // path that is not that id is a wrong door, refused from the record before anything resolves;
+    // the directory is never consulted for it.
     let (status, body) = send(fixture.app(), post_token("files", &token, ping_request())).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("unknown_device"));
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], json!("unauthorized"));
+    let message = body["message"].as_str().expect("a reason");
+    assert!(
+        message.contains(&format!("/mcp/{}…", &a[..12])),
+        "the refusal names the token's own door: {message}"
+    );
 }
 
 /// **THE ROUTER IS A `tools/call` COMPONENT.** `/fleet` (the picker's data) and the aggregate
