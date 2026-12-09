@@ -8,6 +8,11 @@ license.workspace = true
 
 [dependencies]
 axum = "0.7"
+# The page is one embedded file: its compressed variants are precomputed once per content.
+# `flate2` is gzip, `brotli` is br, and `sha2` is the strong validator's hash.
+brotli = "9"
+flate2 = "1"
+sha2 = "0.10"
 # `once`, `iter` and `unfold` build the snapshot, the replay and the live tail as one stream.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = "1"
@@ -17,3 +22,5 @@ tokio = { version = "1", features = ["sync", "time"] }
 [dev-dependencies]
 # The tests drive the handlers on a runtime; the library itself starts none.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# `oneshot` drives the page router without binding a socket, like a real request.
+tower = { version = "0.5", features = ["util"] }
