@@ -662,6 +662,47 @@ async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
     );
 }
 
+/// The fleet-wide presence read names no workspace and no device: the caller's verified workspace
+/// is the only scope, so putting another workspace's id (or device id) in the query changes
+/// nothing and never leaks a row.
+#[tokio::test]
+async fn the_presence_request_names_no_workspace_and_no_device() {
+    let mut fixture = Fixture::new("presence-query");
+    let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let session = fixture.authenticate().await;
+
+    let (status, plain) = send(fixture.app(), get_bearer("/fleet", &session)).await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let (status, named) = send(
+        fixture.app(),
+        get_bearer(
+            &format!("/fleet?workspace={}&device={b_id}", workspace_b_hex()),
+            &session,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{named}");
+    assert_eq!(
+        named, plain,
+        "a client-named workspace or device changes nothing"
+    );
+
+    let rows = plain.as_array().expect("an array");
+    assert!(
+        rows.iter().any(|row| row["id"] == json!(a_id)),
+        "A is listed"
+    );
+    assert!(
+        rows.iter().all(|row| row["id"] != json!(b_id)),
+        "B is never listed"
+    );
+    assert!(
+        !plain.to_string().contains(&b_id),
+        "B's id appears nowhere in the answer"
+    );
+}
+
 #[tokio::test]
 async fn an_a_code_cannot_enroll_a_b_device_and_replay_fails() {
     let mut issuer = Fixture::new("code-a");

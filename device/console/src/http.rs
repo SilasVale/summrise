@@ -35,7 +35,9 @@ use crate::audit::{self, Absence, Audit, Caller};
 use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
 };
-use crate::channels::{Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied};
+use crate::channels::{
+    Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
+};
 use crate::codes::{ConsumeError, EnrollmentCodes, IssueError};
 use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
@@ -8217,14 +8219,23 @@ async fn rename_device(
     let window = app.audit.fleet_window().await;
     let last_outages = last_outages_with_claims(&window.boundaries.last_outages, &app);
     let day = app.audit.day((app.now)()).await;
+    // The same one presence read the fleet list serves: this row is the list's row, not a second
+    // derivation of the channel map.
+    let presence = app
+        .channels
+        .presence_view(&app.principal().workspace)
+        .with_last_lefts(&window.boundaries.last_lefts);
     Ok(Json(DeviceView {
-        online: app.channels.online(&device.id),
-        services: app
-            .channels
-            .services(&app.principal().workspace, &device.id)
-            .into_iter()
-            .map(|name| name.as_str().to_owned())
-            .collect(),
+        online: presence.row(&device.id).is_some_and(|row| row.online),
+        services: presence
+            .row(&device.id)
+            .map(|row| {
+                row.services
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default(),
         version: app.channels.version(&device.id),
         host: app.channels.host(&device.id),
         update: app.channels.update(&device.id),
@@ -8235,12 +8246,15 @@ async fn rename_device(
         }),
         today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
         last_outage: outage_view(last_outages.get(&device.id).copied()),
-        last_left_ms: window.boundaries.last_lefts.get(&device.id).copied(),
+        last_left_ms: presence
+            .row(&device.id)
+            .and_then(|row| row.last_left_ms)
+            .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
         channel_activity: channel_activity_view(
             window.boundaries.activity.get(&device.id).copied(),
             window.read,
         ),
-        last_frame_ms: app.channels.last_frame(&device.id),
+        last_frame_ms: presence.row(&device.id).and_then(|row| row.last_frame_ms),
         id: device.id,
         public_key: device.public_key,
         registered_at_ms: device.registered_at_ms,
@@ -8539,17 +8553,32 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
     // `today` is the day read, not the window read: the newest 2,000 lines are still the absence
     // read and the timeline's window, but a count that shrinks while the day runs is not a day.
     let day = app.audit.day((app.now)()).await;
+    let workspace = app.principal().workspace;
+    // One presence read for the whole answer: a row's online state, services and moments come
+    // from the authority's view, never from a second walk of the live channel map.
+    let presence = app
+        .channels
+        .presence_view(&workspace)
+        .with_last_lefts(&window.boundaries.last_lefts);
+    if presence.truncated {
+        eprintln!(
+            "summrise-console: presence view truncated at {MAX_PRESENCE_ROWS} rows; the fleet answer is incomplete"
+        );
+    }
     lock(&app.devices)
-        .list_for(&app.principal().workspace)
+        .list_for(&workspace)
         .into_iter()
         .map(|device| DeviceView {
-            online: app.channels.online(&device.id),
-            services: app
-                .channels
-                .services(&app.principal().workspace, &device.id)
-                .into_iter()
-                .map(|name| name.as_str().to_owned())
-                .collect(),
+            online: presence.row(&device.id).is_some_and(|row| row.online),
+            services: presence
+                .row(&device.id)
+                .map(|row| {
+                    row.services
+                        .iter()
+                        .map(|name| name.as_str().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
             // The live channel wins; the registry's last announced version is the offline answer.
             version: app
                 .channels
@@ -8563,12 +8592,17 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
             }),
             today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
             last_outage: outage_view(last_outages.get(&device.id).copied()),
-            last_left_ms: window.boundaries.last_lefts.get(&device.id).copied(),
+            // The view owns a known device's silence start; for one it does not know (a registry
+            // restarted since the channel last left) the audit's durable pair is the only evidence.
+            last_left_ms: presence
+                .row(&device.id)
+                .and_then(|row| row.last_left_ms)
+                .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
             channel_activity: channel_activity_view(
                 window.boundaries.activity.get(&device.id).copied(),
                 window.read,
             ),
-            last_frame_ms: app.channels.last_frame(&device.id),
+            last_frame_ms: presence.row(&device.id).and_then(|row| row.last_frame_ms),
             // A name given at registration wins; the machine's own name is a fallback for the
             // devices that never gave one, which is all of them so far.
             name: device.name.or_else(|| app.channels.name(&device.id)),
