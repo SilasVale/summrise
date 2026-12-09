@@ -669,7 +669,7 @@ impl ChannelRegistry {
     /// there (measured on DESKTOP-14RJCR8, offline on the tailnet for 7+ minutes while `/fleet`
     /// served `"online": true`). The device reports every [`DEVICE_REPORT_INTERVAL`], so a channel
     /// that has sent nothing for 2.5 reports is offline even though its socket still exists.
-    pub(crate) fn online(&self, device_id: &str) -> bool {
+    fn online(&self, device_id: &str) -> bool {
         let now = (self.now)();
         let window_ms = PRESENCE_WINDOW.as_millis() as u64;
         lock(&self.live).get(device_id).is_some_and(|channel| {
@@ -677,6 +677,19 @@ impl ChannelRegistry {
                 .last_frame_ms
                 .is_some_and(|at| now.saturating_sub(at) <= window_ms)
         })
+    }
+
+    /// Whether the channel owned by `workspace` sent a frame within [`PRESENCE_WINDOW`].
+    ///
+    /// Presence is one fact per (workspace, device): a channel's owner is recorded at connect from
+    /// the device registry row, never from a frame, so a workspace that does not own the channel
+    /// reads it exactly like an unknown device. A channel with no recorded owner is the legacy
+    /// in-memory case and is adopted into this store's own namespace, the rule [`Self::open`] uses.
+    pub(crate) fn online_for(&self, workspace: &WorkspaceId, device_id: &str) -> bool {
+        let owner = *lock(&self.owners)
+            .entry(device_id.to_owned())
+            .or_insert(self.local);
+        owner == *workspace && self.online(device_id)
     }
 
     /// When the console last saw a frame from this device, or `None` when it has seen none since it
@@ -696,7 +709,7 @@ impl ChannelRegistry {
     /// stale row is dropped here rather than kept until the socket finally closes. A device that
     /// comes back registers again.
     pub(crate) fn services(&self, workspace: &WorkspaceId, device_id: &str) -> Vec<ServiceName> {
-        let online = self.online(device_id);
+        let online = self.online_for(workspace, device_id);
         let mut directory = lock(&self.directory);
         if !online {
             directory.remove(workspace, device_id);
@@ -724,7 +737,7 @@ impl ChannelRegistry {
             .collect();
         let mut routed = Vec::new();
         for device_id in holders {
-            if self.online(&device_id) {
+            if self.online_for(workspace, &device_id) {
                 routed.push(device_id);
             } else {
                 // A half-open socket is not serving its names: forget the row, never route to it.
@@ -749,7 +762,6 @@ impl ChannelRegistry {
     /// [`Self::presence_view`] with the row bound injected, so a test proves the cut without
     /// building a thousand channels.
     fn presence_view_capped(&self, workspace: &WorkspaceId, cap: usize) -> PresenceView {
-        let now = (self.now)();
         let window_ms = PRESENCE_WINDOW.as_millis() as u64;
         // The owner map is the registry's device set: it is written at connect from the verified
         // registry row and never from a frame. Sorted so the answer (and the cut) is deterministic.
@@ -770,11 +782,9 @@ impl ChannelRegistry {
             if lock(&self.owners).get(&device_id) != Some(workspace) {
                 continue;
             }
-            let online = lock(&self.live).get(&device_id).is_some_and(|channel| {
-                channel
-                    .last_frame_ms
-                    .is_some_and(|at| now.saturating_sub(at) <= window_ms)
-            });
+            // The same authority [`Self::online_for`] is: the owner re-read above already left
+            // only this workspace's ids, and presence is the frame window on the live channel.
+            let online = self.online_for(workspace, &device_id);
             // The one services read: online it is the registration, offline the stale row expires
             // here. The id is already this workspace's, so the read cannot cross a workspace.
             let services = self.services(workspace, &device_id);
@@ -1807,7 +1817,10 @@ mod tests {
         let id = device_id();
         let _open = registry.open(&id).await;
 
-        assert!(!registry.online(&id), "an open channel is not a frame");
+        assert!(
+            !registry.online_for(&registry.local, &id),
+            "an open channel is not a frame"
+        );
         assert_eq!(
             registry.last_frame(&id),
             None,
@@ -1826,7 +1839,7 @@ mod tests {
 
         clock.fetch_add(10_000, Ordering::Relaxed);
         assert!(
-            registry.online(&id),
+            registry.online_for(&registry.local, &id),
             "10 s is inside the {PRESENCE_WINDOW:?} window"
         );
         assert_eq!(registry.last_frame(&id), Some(1_000_000));
@@ -1842,7 +1855,10 @@ mod tests {
         registry.record_frame(&id, open.generation);
 
         clock.fetch_add(200_000, Ordering::Relaxed);
-        assert!(!registry.online(&id), "200 s is past the window");
+        assert!(
+            !registry.online_for(&registry.local, &id),
+            "200 s is past the window"
+        );
         assert_eq!(
             registry.last_frame(&id),
             Some(1_000_000),
@@ -1859,11 +1875,11 @@ mod tests {
         let id = device_id();
         let first = registry.open(&id).await;
         registry.record_frame(&id, first.generation);
-        assert!(registry.online(&id));
+        assert!(registry.online_for(&registry.local, &id));
 
         let second = registry.open(&id).await;
         assert!(
-            !registry.online(&id),
+            !registry.online_for(&registry.local, &id),
             "the new channel has received no frame yet"
         );
         assert_eq!(
@@ -1873,10 +1889,116 @@ mod tests {
         );
         // A frame from the replaced socket must not count for the replacement either.
         registry.record_frame(&id, first.generation);
-        assert!(!registry.online(&id), "a stale generation is not presence");
+        assert!(
+            !registry.online_for(&registry.local, &id),
+            "a stale generation is not presence"
+        );
 
         registry.record_frame(&id, second.generation);
-        assert!(registry.online(&id), "the new channel's own frame is");
+        assert!(
+            registry.online_for(&registry.local, &id),
+            "the new channel's own frame is"
+        );
+    }
+
+    /// Presence is keyed by the channel's owner as well as its device id: a workspace that does
+    /// not own the channel never reads it online, however recently its socket sent a frame.
+    #[tokio::test]
+    async fn a_foreign_workspace_never_reads_a_device_online() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let b = ws(2);
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+
+        assert!(registry.online_for(&a, &id), "the owner reads its channel");
+        assert!(
+            !registry.online_for(&b, &id),
+            "another workspace is never online for this device"
+        );
+    }
+
+    /// One device id under two workspaces: the answer follows the channel's current owner and
+    /// never leaks the other workspace's row or presence.
+    #[tokio::test]
+    async fn the_same_device_id_in_two_workspaces_never_crosses() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let b = ws(2);
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+        assert_eq!(registry.services(&a, &id), names(&["terminal"]));
+        assert!(!registry.online_for(&b, &id));
+        assert!(registry.services(&b, &id).is_empty());
+
+        // The same id reconnects under B: the channel is B's now and A reads nothing.
+        registry.admit_for(&id, &b);
+        let reopened = registry.open(&id).await;
+        registry.record_frame(&id, reopened.generation);
+        assert!(!registry.online_for(&a, &id), "A never reads B's channel");
+        assert!(registry.online_for(&b, &id));
+        assert!(registry.services(&a, &id).is_empty());
+        assert!(registry
+            .route_service(&a, &names(&["terminal"])[0])
+            .is_empty());
+    }
+
+    /// A device id from another workspace answers exactly like one that does not exist: offline
+    /// and no services, with no error and no different shape to probe.
+    #[tokio::test]
+    async fn an_unknown_device_and_a_foreign_device_answer_the_same() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let b = ws(2);
+        let id = device_id();
+        let unknown = "ff".repeat(32);
+        registry.admit_for(&id, &b);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+        assert!(registry.online_for(&b, &id), "the device is real in B");
+
+        assert_eq!(
+            registry.online_for(&a, &id),
+            registry.online_for(&a, &unknown),
+            "a foreign id and an unknown id answer the same"
+        );
+        assert!(!registry.online_for(&a, &id));
+        assert_eq!(
+            registry.services(&a, &id),
+            registry.services(&a, &unknown),
+            "neither names a service"
+        );
+        assert!(registry
+            .route_service(&a, &names(&["terminal"])[0])
+            .is_empty());
+    }
+
+    /// The window is inclusive at its edge and exclusive one millisecond past it.
+    #[tokio::test]
+    async fn presence_expires_exactly_at_the_window() {
+        let (registry, clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+
+        clock.fetch_add(PRESENCE_WINDOW.as_millis() as u64, Ordering::Relaxed);
+        assert!(
+            registry.online_for(&a, &id),
+            "exactly at the window is still inside it"
+        );
+        clock.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !registry.online_for(&a, &id),
+            "one millisecond past the window is offline"
+        );
     }
 
     /// The window is derived from the device's report cadence rather than chosen independently.
@@ -1891,7 +2013,10 @@ mod tests {
     #[tokio::test]
     async fn the_registry_reports_online_and_what_the_device_announced() {
         let registry = ChannelRegistry::new();
-        assert!(!registry.online(&device_id()), "no channel yet");
+        assert!(
+            !registry.online_for(&registry.local, &device_id()),
+            "no channel yet"
+        );
         assert_eq!(registry.version(&device_id()), None);
         assert_eq!(registry.name(&device_id()), None);
 
@@ -1905,12 +2030,12 @@ mod tests {
 
         let open = registry.open(&device_id()).await;
         assert!(
-            !registry.online(&device_id()),
+            !registry.online_for(&registry.local, &device_id()),
             "a channel that has sent no frame is not presence"
         );
         registry.record_frame(&device_id(), open.generation);
         assert!(
-            registry.online(&device_id()),
+            registry.online_for(&registry.local, &device_id()),
             "the frame is what makes it online"
         );
     }
@@ -2642,9 +2767,56 @@ mod tests {
 
         clock.fetch_add(200_000, Ordering::Relaxed);
         assert!(
+            !registry.online_for(&registry.local, &id),
+            "a channel silent past the presence window is offline"
+        );
+        assert!(
             registry.services(&registry.local, &id).is_empty(),
             "a channel silent past the presence window no longer serves its names"
         );
+        assert!(
+            lock(&registry.directory)
+                .list(&registry.local, &id)
+                .is_empty(),
+            "the stale directory row was dropped, not kept"
+        );
+    }
+
+    /// A silent channel is offline for its own workspace too, and reading it drops its row.
+    #[tokio::test]
+    async fn a_silent_channel_is_offline_and_its_directory_row_is_dropped() {
+        let (registry, clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+        assert_eq!(registry.services(&a, &id), names(&["terminal"]));
+
+        clock.fetch_add(200_000, Ordering::Relaxed);
+        assert!(!registry.online_for(&a, &id));
+        assert!(registry.services(&a, &id).is_empty());
+        assert!(lock(&registry.directory).list(&a, &id).is_empty());
+    }
+
+    /// Closing the channel removes its directory row: a name that outlived its channel would
+    /// resolve to a machine that is no longer serving it.
+    #[tokio::test]
+    async fn a_disconnected_channel_leaves_no_directory_row() {
+        let (registry, _clock) = registry_with_clock(1_000_000);
+        let a = ws(1);
+        let id = device_id();
+        registry.admit_for(&id, &a);
+        let open = registry.open(&id).await;
+        registry.record_frame(&id, open.generation);
+        registry.register_services(&id, open.generation, &names(&["terminal"]));
+        assert_eq!(registry.services(&a, &id), names(&["terminal"]));
+
+        registry.disconnect(&id);
+        assert!(!registry.online_for(&a, &id));
+        assert!(registry.services(&a, &id).is_empty());
+        assert!(lock(&registry.directory).list(&a, &id).is_empty());
     }
 
     /// The view is one workspace's: its own devices are rows, another workspace's channel is not

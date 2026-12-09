@@ -2628,7 +2628,7 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
     let online = devices
         .list()
         .iter()
-        .filter(|device| app.channels.online(&device.id))
+        .filter(|device| app.channels.online_for(&device.owner, &device.id))
         .count();
     Json(Health {
         status: "ok",
@@ -7677,7 +7677,11 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
         )
             .into_response(),
         "tools/list" => {
-            let Some(device_id) = allowed.iter().find(|id| app.channels.online(id)).cloned() else {
+            let Some(device_id) = allowed
+                .iter()
+                .find(|id| app.channels.online_for(&record.owner, id))
+                .cloned()
+            else {
                 // No machine in this token's fleet is present. A fleet list has no single age to
                 // state, so it says the fleet's fact and leaves the retry open: any machine
                 // connecting changes it.
@@ -8364,7 +8368,10 @@ impl LiveToolsError {
 async fn read_live_tools(app: &AppState, device_id: &str) -> Result<Vec<Value>, LiveToolsError> {
     // A registered but disconnected device is offline now; asking the channel would wait out the
     // reconnect bound before saying the same thing.
-    if !app.channels.online(device_id) {
+    if !app
+        .channels
+        .online_for(&app.principal().workspace, device_id)
+    {
         return Err(LiveToolsError::Unavailable);
     }
 
@@ -9673,7 +9680,10 @@ async fn read_journal_join(
 ) -> Result<JoinFacts, JoinUnreadable> {
     // A registered but disconnected device is offline now; asking the channel would wait out the
     // reconnect bound before saying the same thing.
-    if !app.channels.online(device_id) {
+    if !app
+        .channels
+        .online_for(&app.principal().workspace, device_id)
+    {
         return Err(JoinUnreadable::Transport(LiveToolsError::Unavailable));
     }
 
@@ -10202,7 +10212,10 @@ async fn ask_journal(
 ) -> Result<Value, JournalUnreadable> {
     // A registered but disconnected device is offline now; asking the channel would wait out the
     // reconnect bound before saying the same thing.
-    if !app.channels.online(device_id) {
+    if !app
+        .channels
+        .online_for(&app.principal().workspace, device_id)
+    {
         return Err(JournalUnreadable::Transport(LiveToolsError::Unavailable));
     }
 
