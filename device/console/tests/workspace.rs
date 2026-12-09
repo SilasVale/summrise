@@ -2532,6 +2532,83 @@ async fn a_token_backed_request_projects_its_services_and_a_session_omits_them()
 }
 
 #[tokio::test]
+async fn the_page_door_dual_reads_assertion_then_cookie() {
+    let _env = c1_assertions(true);
+    let fixture = Fixture::new("c1-page-dual-read");
+    let session = fixture.authenticate().await;
+    let holder = public_hex(&holder_key());
+
+    let cookie_request = |body: Value, credential: Option<&str>| {
+        let mut builder = Request::builder()
+            .uri("/principal/assertion")
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .header(header::COOKIE, format!("summrise_session={session}"));
+        if let Some(value) = credential {
+            builder = builder.header("x-summrise-principal-credential", value);
+        }
+        builder
+            .body(Body::from(body.to_string()))
+            .expect("a request")
+    };
+
+    // No credential member: today's cookie session is the whole path, byte-for-byte.
+    let (status, assertion) = send(
+        fixture.app(),
+        cookie_request(mint_request(&holder, "workspace", None), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "cookie fallback: {assertion}");
+
+    // A page's credential is parsed first and bound to the holder the mint names; the console has
+    // no pin, so it never treats the claim itself as authority.
+    let proof = summrise_protocol::HolderProof {
+        v: 1,
+        assertion_hash: "00".repeat(32),
+        nonce: "11".repeat(16),
+        issued_at_ms: fixture.now_ms(),
+        target: "page:00112233445566778899aabbccddeeff".to_owned(),
+        request_hash: "22".repeat(32),
+    };
+    let signature = holder_key().sign(proof.canonical_message().as_bytes());
+    let credential = json!({
+        "assertion": assertion,
+        "proof": {
+            "proof": proof,
+            "signature": hex(&signature.to_bytes()),
+        },
+    });
+    let text = credential.to_string();
+    let (status, body) = send(
+        fixture.app(),
+        cookie_request(mint_request(&holder, "workspace", None), Some(&text)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "holder matches: {body}");
+    assert!(verified_assertion(&body).assertion.holder == holder);
+
+    let other = public_hex(&signing_key(0x88));
+    let (status, body) = send(
+        fixture.app(),
+        cookie_request(mint_request(&other, "workspace", None), Some(&text)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "bound holder: {body}");
+    assert_eq!(body["error"], json!("holder_mismatch"));
+
+    // A bearer record and a credential are two authorities on one request, not a first-wins read.
+    let mut both = cookie_request(mint_request(&holder, "workspace", None), Some(&text));
+    both.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {session}").parse().expect("a header value"),
+    );
+    let (status, body) = send(fixture.app(), both).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "one authority: {body}");
+    assert_eq!(body["error"], json!("multiple_authorities"));
+}
+
+#[tokio::test]
 async fn an_assertion_is_never_written_to_audit_or_disk() {
     let _env = c1_assertions(true);
     let fixture = Fixture::new("c1-no-persist");

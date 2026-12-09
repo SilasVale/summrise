@@ -327,20 +327,28 @@ async fn answer(
         .and_then(remote::requested_tool)
         .map(str::to_owned);
 
-    let admitted = match remote::admit(
+    let target = format!("mcp:{device_id}");
+    let principal = remote::PrincipalDoor {
+        target: &target,
+        pin: crate::node::current_pin(),
+        replay: server.principal_replay(),
+        root_key: Some(*key),
+    };
+    let admitted = match remote::admit_with_principal(
         &frame,
         device_id,
         Some(key),
         crate::http::now_ms(),
         remote::Transport::Mesh,
         server.nonces(),
+        server.c1_verify().then_some(&principal),
     ) {
         Ok(envelope) => envelope,
         Err(refusal) => {
             server
                 .audit_refused(
                     tool.as_deref().unwrap_or("(unknown)"),
-                    refusal.error_kind(),
+                    refusal.detail(),
                     Arrival::Mesh,
                     Some(peer),
                 )
@@ -367,6 +375,11 @@ async fn answer(
             token_id: &scope.token_id,
             scopes: &scope.scopes,
             allow_destructive: scope.allow_destructive,
+            arrival: Arrival::Mesh,
+            trace: None,
+        },
+        remote::Admitted::Principal(principal) => Caller::Principal {
+            principal,
             arrival: Arrival::Mesh,
             trace: None,
         },

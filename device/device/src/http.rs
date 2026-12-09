@@ -170,6 +170,9 @@ fn router_with_browser(
     // One nonce log for the process: the MCP service admits console grants, and so does the
     // panel's frame route; a grant admitted by one must not be admitted again by the other.
     let nonces = crate::remote::NonceLog::new();
+    // One holder-proof log for the process: a proof admitted at the panel cannot be replayed at
+    // the MCP door, whichever transport carried it.
+    let principal_replay = crate::principal::ReplayLog::new();
     let (mcp_service, terminal, browser, txns, runs) =
         crate::mcp::service_with_terminal_and_baselines(
             config,
@@ -184,6 +187,7 @@ fn router_with_browser(
             txn_boot,
             Arc::clone(&baselines),
             nonces.clone(),
+            principal_replay.clone(),
         );
     let browser = browser_override.unwrap_or(browser);
     #[cfg(test)]
@@ -219,6 +223,8 @@ fn router_with_browser(
             device_id: crate::identity::peer_id(&config.data).ok().flatten(),
             key: crate::console::pinned_console_key().ok(),
             nonces,
+            c1_verify: crate::remote::c1_verify_enabled(),
+            principal_replay,
         },
     };
 
@@ -865,10 +871,25 @@ async fn activity_api(
     // The panel token is this boot's credential; a console may instead present a short-lived,
     // frames-only grant. The answer stays the generic `unauthorized` so a caller learns nothing
     // about which check refused it.
-    if !app.panel_authorized(&headers)
-        && crate::ops_console::authorize(&headers, &app.console_auth, now_ms().max(0) as u64)
-            .is_err()
-    {
+    // Dual-read, assertion first: one authority is enough, and a proof admitted here cannot be
+    // replayed at another door because the replay log is shared across the process.
+    let target = format!(
+        "panel:{}",
+        app.console_auth.device_id.as_deref().unwrap_or("")
+    );
+    let principal = crate::remote::PrincipalDoor {
+        target: &target,
+        pin: crate::node::current_pin(),
+        replay: &app.console_auth.principal_replay,
+        root_key: app.console_auth.key,
+    };
+    let admitted = crate::ops_console::authorize_with_principal(
+        &headers,
+        &app.console_auth,
+        now_ms().max(0) as u64,
+        app.console_auth.c1_verify.then_some(&principal),
+    );
+    if !app.panel_authorized(&headers) && admitted.is_err() {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 

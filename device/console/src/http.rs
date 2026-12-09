@@ -103,6 +103,10 @@ const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 /// from anywhere else is asked for the operator token even when it carries this header.
 const PROXY_IDENTITY_HEADER: &str = "x-forwarded-user";
 
+/// The C1 credential on a page API request. The console parses the shape and binds it to the mint;
+/// it never trusts its claims for authority - only the device pins the root key and verifies proof.
+const PRINCIPAL_CREDENTIAL_HEADER: &str = "x-summrise-principal-credential";
+
 /// How long the console tells an operator's client to wait before retrying a reconnecting device.
 const RETRY_AFTER_MS: u64 = 1_000;
 
@@ -1625,6 +1629,8 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
 /// two are never combined; one request presents one authority.
 pub(crate) struct MintCaller {
     caller: assertion::Caller,
+    /// The credential the page presented, when it did; bound to the holder the mint names.
+    credential: Option<summrise_protocol::PrincipalCredential>,
 }
 
 #[axum::async_trait]
@@ -1635,7 +1641,39 @@ impl axum::extract::FromRequestParts<AppState> for MintCaller {
         parts: &mut axum::http::request::Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        // One authority member per request, read before the session fallback: a page cannot send
+        // both a credential and a bearer record and ask two readers to choose between them.
+        let mut values = parts.headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
+        let presented = values.next();
+        let credential = if let Some(value) = presented {
+            if values.next().is_some() {
+                return Err(state
+                    .deny(None, ApiError::bad_request("multiple_authorities"))
+                    .await);
+            }
+            let Some(text) = value
+                .to_str()
+                .ok()
+                .filter(|text| text.len() <= summrise_protocol::MAX_CREDENTIAL_BYTES)
+            else {
+                return Err(state.deny(None, ApiError::bad_request("malformed")).await);
+            };
+            let Ok(body) = serde_json::from_str::<serde_json::Value>(text) else {
+                return Err(state.deny(None, ApiError::bad_request("malformed")).await);
+            };
+            match summrise_protocol::PrincipalCredential::from_value(&body) {
+                Ok(credential) => Some(credential),
+                Err(_) => return Err(state.deny(None, ApiError::bad_request("malformed")).await),
+            }
+        } else {
+            None
+        };
         if let Some(token) = crate::mcp::bearer_value(&parts.headers) {
+            if credential.is_some() {
+                return Err(state
+                    .deny(None, ApiError::bad_request("multiple_authorities"))
+                    .await);
+            }
             if token.starts_with(crate::tokens::TOKEN_PREFIX) {
                 // The same one decision the MCP doors make about a token bearer: unknown,
                 // expired, stale-epoch and member tokens are all refused here too.
@@ -1681,6 +1719,7 @@ impl axum::extract::FromRequestParts<AppState> for MintCaller {
                         device_scope: Some(device_scope),
                         credential_expires_at_ms: record.expires_at_ms,
                     },
+                    credential,
                 });
             }
         }
@@ -1697,6 +1736,7 @@ impl axum::extract::FromRequestParts<AppState> for MintCaller {
                     device_scope: None,
                     credential_expires_at_ms: Some(session.expires_at_ms),
                 },
+                credential,
             });
         }
         let route = parts
@@ -1727,9 +1767,19 @@ impl axum::extract::FromRequestParts<AppState> for MintCaller {
 /// the principal id, the holder key or the assertion, which is not persisted anywhere.
 async fn mint_assertion(
     State(app): State<AppState>,
-    MintCaller { caller }: MintCaller,
+    MintCaller { caller, credential }: MintCaller,
     Json(request): Json<MintRequest>,
 ) -> Result<Json<AssertionEnvelope>, ApiError> {
+    // A credential the page carried is only a holder-binding fact: the console has no pin to verify
+    // it, so it never grants authority here. It must name the key this mint is for, or the client
+    // would receive an assertion its proof can never satisfy.
+    if let Some(credential) = credential {
+        if credential.assertion.assertion.holder != request.holder {
+            return Err(app
+                .deny(None, ApiError::bad_request("holder_mismatch"))
+                .await);
+        }
+    }
     let workspace = app.workspace();
     let minted = match assertion::mint(&app.grant_key, &caller, &request, &workspace, (app.now)()) {
         Ok(minted) => minted,
@@ -4559,6 +4609,7 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         unsubscribe: None,
         grant: None,
         token: None,
+        principal: None,
         trace: None,
         control: Some(control),
     })
