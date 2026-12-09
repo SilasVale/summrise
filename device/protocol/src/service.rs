@@ -233,17 +233,13 @@ pub const SERVICE_REF_VERSION: u8 = 1;
 /// One versioned spelling of a service: `{ "v", "scheme", "name" }`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceRef {
-    /// The shape's version; [`SERVICE_REF_VERSION`] is the one this build writes.
-    #[serde(default = "service_ref_version")]
+    /// The shape's version; [`SERVICE_REF_VERSION`] is the one this build writes. Required on the
+    /// wire: the shape has no legacy spelling, so a missing `v` is refused, never assumed.
     pub v: u8,
     /// Which door the name belongs to.
     pub scheme: UriScheme,
     /// The validated name.
     pub name: ServiceName,
-}
-
-fn service_ref_version() -> u8 {
-    SERVICE_REF_VERSION
 }
 
 impl ServiceRef {
@@ -838,13 +834,16 @@ mod tests {
     }
 
     #[test]
-    fn service_ref_defaults_a_missing_version_to_the_current_one() {
-        let read = serde_json::from_value::<ServiceRef>(
-            serde_json::json!({ "scheme": "mcp", "name": "terminal" }),
-        )
-        .expect("the version defaults");
-        assert_eq!(read.v, SERVICE_REF_VERSION);
-        assert!(read.understood());
+    fn service_ref_refuses_a_missing_version() {
+        // No legacy ServiceRef spelling ever existed: the shape was born versioned, and it only
+        // rides inside members that are themselves new. An absent `v` is not v1.
+        assert!(
+            serde_json::from_value::<ServiceRef>(
+                serde_json::json!({ "scheme": "mcp", "name": "terminal" })
+            )
+            .is_err(),
+            "a ServiceRef without a version is refused, never defaulted"
+        );
     }
 
     #[test]
