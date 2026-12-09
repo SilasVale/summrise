@@ -73,6 +73,15 @@ rollback, and the default), `shadow` (the relay answers, a route is observed bes
 (`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
 call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
 
+**The console process location is staged too (P6-D2).** The live console this release is the
+Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
+(`summrise-console-staging.service`) can run beside it on the always-on host, on a spare loopback
+port and a separate data directory, so a passive mirror can compare page, `/health` and the MCP
+door without serving a call. The flip to a Linux default is a separate operator-gated step after
+the mirror soak; the Windows console and its page directory stay the fallback until then.
+
+
+
 ## Console roles (A2)
 
 The console process plays four roles - page host, directory, token minting and relay (the
