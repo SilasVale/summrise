@@ -35,6 +35,7 @@ import {
 } from "./terminalFont";
 import { api, HttpError, type SavedConnection } from "./api";
 import { loadSessionList, type SessionListCache } from "./sessionRevCache";
+import { reconcileSessionRows, SessionPicker } from "./sessionRows";
 import { downloadFile } from "./download";
 import { message } from "./format";
 import { OfflineNotice } from "./OfflineNotice";
@@ -2063,8 +2064,19 @@ export function TerminalWorkspace({
       // without this an operator opening the Terminal met the shell they abandoned an hour ago,
       // while the one an AI client had just started sat at the bottom of the list.
       sessions.sort((a, b) => (b.started_at_ms ?? 0) - (a.started_at_ms ?? 0));
-      setAvailable(sessions);
-      setSessionsById(new Map(sessions.map((entry) => [entry.id, entry])));
+      // The poll rebuilds the whole list in state even when the answer is unchanged, and
+      // `listing` renders the page twice around it. Reusing the previous entry object for every
+      // row whose id+revision is unchanged is what lets the memoized picker skip those rows;
+      // an unchanged array also skips the state update itself.
+      setAvailable((previous) => reconcileSessionRows(previous, sessions));
+      // The index stays on the fresh entries: the session card reads holder/goal, which a row
+      // does not draw and therefore may not hold an older copy of.
+      setSessionsById((previous) => {
+        if (previous.size === sessions.length && sessions.every((entry) => previous.get(entry.id) === entry)) {
+          return previous;
+        }
+        return new Map(sessions.map((entry) => [entry.id, entry]));
+      });
       if (announce) {
         setStatus(
           sessions.length === 0
@@ -2133,7 +2145,7 @@ export function TerminalWorkspace({
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [visible, offline, listSessions]);
 
-  const attachTo = (session: string, kind: string, startedAtMs?: number) => {
+  const attachTo = useCallback((session: string, kind: string, startedAtMs?: number) => {
     detached.current.delete(session);
     if (tabs.some((tab) => tab.session === session)) {
       setActive(session);
@@ -2146,7 +2158,16 @@ export function TerminalWorkspace({
     );
     setActive(session);
     setAvailable((previous) => previous.filter((entry) => entry.id !== session));
-  };
+  }, [tabs]);
+
+  /** The modal closes itself first; the row's own props stay stable across polls. */
+  const attachFromModal = useCallback(
+    (session: string, kind: string, startedAtMs?: number) => {
+      setSessionsOpen(false);
+      attachTo(session, kind, startedAtMs);
+    },
+    [attachTo]
+  );
 
   // **A SESSION THAT EXISTS SHOULD BE ON SCREEN, NOT BEHIND AN ATTACH CLICK.** The panel attaches the
   // newest live session on load; the console's Terminal page is the default tab, so a person who
@@ -2437,17 +2458,7 @@ export function TerminalWorkspace({
             {listError ? (
               <p className="error" role="alert">{listError}</p>
             ) : available.length > 0 ? (
-              <ul className="picker">
-                {available.map((entry) => (
-                  <li key={entry.id}>
-                    <span className="mono">{entry.kind}</span>
-                    <span className="mono muted">{entry.id}</span>
-                    <button type="button" className="mini" onClick={() => attachTo(entry.id, entry.kind, entry.started_at_ms)}>
-                      Attach
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <SessionPicker entries={available} onAttach={attachTo} />
             ) : listing ? (
               <p className="hint">Reading this machine's sessions…</p>
             ) : offline ? (
@@ -3087,27 +3098,7 @@ export function TerminalWorkspace({
           {available.length === 0 ? (
             <p className="hint">No other session is running on this machine.</p>
           ) : (
-            <ul className="picker">
-              {available.map((entry) => (
-                <li key={entry.id}>
-                  <span className="mono">{entry.kind}</span>
-                  <span className="mono muted">{entry.id}</span>
-                  {typeof entry.started_at_ms === "number" && (
-                    <span className="hint">opened {age(Date.now() - entry.started_at_ms)} ago</span>
-                  )}
-                  <button
-                    type="button"
-                    className="mini"
-                    onClick={() => {
-                      setSessionsOpen(false);
-                      attachTo(entry.id, entry.kind, entry.started_at_ms);
-                    }}
-                  >
-                    Attach
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <SessionPicker entries={available} onAttach={attachFromModal} showAge now={Date.now()} />
           )}
           <div className="modal-actions">
             <button type="button" onClick={() => setSessionsOpen(false)}>
