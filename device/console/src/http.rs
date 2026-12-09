@@ -4192,6 +4192,7 @@ async fn set_member_role(
     let principal = admin_principal(&app, &session).await?;
     let _write = app.workspace_write.lock().await;
     let mut workspace = app.workspace();
+    let workspace_id = workspace.id.to_string();
     match workspace
         .set_member_role(
             &principal,
@@ -4203,8 +4204,9 @@ async fn set_member_role(
         )
         .await
     {
-        Ok(_) => {
+        Ok(epoch) => {
             *lock(&app.workspace) = workspace.clone();
+            broadcast_epoch(&app, &workspace_id, epoch);
             drop_sessions_for(&app, &target);
             Ok(Json(members_view(&workspace)))
         }
@@ -4225,12 +4227,14 @@ async fn remove_member(
     let principal = admin_principal(&app, &session).await?;
     let _write = app.workspace_write.lock().await;
     let mut workspace = app.workspace();
+    let workspace_id = workspace.id.to_string();
     match workspace
         .remove_member(&principal, &target, &app.data, (app.now)(), &app.audit)
         .await
     {
-        Ok(_) => {
+        Ok(epoch) => {
             *lock(&app.workspace) = workspace;
+            broadcast_epoch(&app, &workspace_id, epoch);
             drop_sessions_for(&app, &target);
             Ok(StatusCode::NO_CONTENT)
         }
@@ -4576,19 +4580,53 @@ async fn device_channel(
         }
     }
 
-    // Queue the current epoch for this join. It is sent as soon as the device's status frame
+    // Owe this join the current epoch. It is written as soon as the device's status frame
     // advertises `features.control_state`; an old device never receives the unknown frame.
     let workspace = app.workspace();
     if let Some(frame) =
         signed_control_frame(&app, &workspace.id.to_string(), workspace.grant_epoch)
     {
-        app.channels.queue_control(&device_id, frame.clone());
-        app.channels.send_control(&device_id, frame);
+        app.channels
+            .offer_epoch(&device_id, workspace.grant_epoch, frame);
     }
+    start_control_retry(&app);
 
     upgrade.on_upgrade(move |socket| async move {
         app.channels.serve(device_id, socket).await;
     })
+}
+
+/// Start this process's one control-retry task, if it is not running.
+///
+/// The task is the delivery obligation's clock: it ticks once a second and
+/// [`ChannelRegistry::retry_pending_control`] decides per device whether ten seconds have passed.
+/// One task per process is enough because the ledger lives in the one registry; the first device
+/// join starts it and it lives as long as the process.
+fn start_control_retry(app: &AppState) {
+    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut last_stuck = 0;
+        loop {
+            tick.tick().await;
+            let now = (app.now)();
+            app.channels.retry_pending_control(now);
+            // Until the observability slice serves these on /health, the console's own log is
+            // where a stuck fact is visible: one line when the count changes, not one a second.
+            let stuck = app.channels.control_stuck(now);
+            if stuck != last_stuck {
+                eprintln!(
+                    "summrise-console: control delivery: {} pending, {stuck} stuck past the gate",
+                    app.channels.control_pending()
+                );
+                last_stuck = stuck;
+            }
+        }
+    });
 }
 
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
@@ -4612,6 +4650,17 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         control: Some(control),
     })
     .ok()
+}
+
+/// Tell every connected device about the workspace's new epoch.
+///
+/// Every bump site calls this right after it persists the bump: the bump is the revocation and the
+/// broadcast is how a connected device learns it inside the 60 s gate instead of at a reconnect.
+fn broadcast_epoch(app: &AppState, workspace_id: &str, epoch: u64) {
+    if let Some(frame) = signed_control_frame(app, workspace_id, epoch) {
+        app.channels
+            .broadcast_epoch(&app.workspace_id(), epoch, frame);
+    }
 }
 
 #[derive(Deserialize)]
@@ -8099,11 +8148,9 @@ async fn remove_device(
     {
         Ok(epoch) => {
             *lock(&app.workspace) = workspace;
-            // A live device that advertised control state learns the bump now; one whose status
-            // frame has not arrived yet gets the fact queued for its next one.
-            if let Some(frame) = signed_control_frame(&app, &workspace_id, epoch) {
-                app.channels.broadcast_control(frame);
-            }
+            // The one bump path: a live device learns the epoch now, and an unacknowledged fact
+            // is retried instead of waiting for the device's next reconnect.
+            broadcast_epoch(&app, &workspace_id, epoch);
         }
         Err(error) => eprintln!(
             "summrise-console: the grant epoch was not bumped after removing {device_id}: {error:?}"
@@ -13751,5 +13798,107 @@ mod ops_http_tests {
             response["result"]["structuredContent"]["txn"],
             json!("txn-1")
         );
+    }
+
+    // ---- C4-4: one bump path, acknowledged delivery ----
+
+    /// One console with a live control-capable device channel, an admin bearer and a member to
+    /// revoke. Every bump site starts from a fresh one.
+    async fn bump_site_console() -> (
+        Console,
+        String,
+        crate::channels::TestChannel,
+        HeaderValue,
+        PrincipalId,
+    ) {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the console")
+            .p3_principals = true;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let device_id = hex::encode(&key.verifying_key().to_bytes());
+        lock(&console.inner.devices)
+            .register(&device_id, &device_id, None, &[3u8; 32], 1_000)
+            .expect("the test device registers");
+        console
+            .inner
+            .channels
+            .admit_for(&device_id, &console.inner.workspace_id());
+        console.inner.channels.announce_control_state(&device_id, 1);
+        let channel = console.inner.channels.open_for_test(&device_id).await;
+        let bearer = session_bearer(&console).await;
+        let target = PrincipalId::from_hex(&"cd".repeat(16)).expect("a principal id");
+        assert!(
+            lock(&console.inner.workspace)
+                .join_member(
+                    Member {
+                        principal: target,
+                        role: Role::Member,
+                        joined_at_ms: 1_000,
+                        label: None,
+                    },
+                    &console.inner.data,
+                )
+                .is_ok(),
+            "the member joins"
+        );
+        (console, device_id, channel, bearer, target)
+    }
+
+    /// Every epoch bump reaches the connected device: the bump and the broadcast are one act.
+    #[tokio::test]
+    async fn every_bump_site_broadcasts_the_new_epoch() {
+        #[derive(Clone, Copy, Debug)]
+        enum Bump {
+            DeviceRemoved,
+            MemberRoleChanged,
+            MemberRemoved,
+        }
+
+        for bump in [
+            Bump::DeviceRemoved,
+            Bump::MemberRoleChanged,
+            Bump::MemberRemoved,
+        ] {
+            let (console, device_id, mut channel, bearer, target) = bump_site_console().await;
+            let router = console.router();
+            let before = lock(&console.inner.workspace).grant_epoch;
+            let request = match bump {
+                Bump::DeviceRemoved => Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/fleet/{device_id}"))
+                    .header(header::AUTHORIZATION, bearer.clone())
+                    .body(Body::empty())
+                    .expect("a request"),
+                Bump::MemberRoleChanged => Request::builder()
+                    .method("POST")
+                    .uri(format!("/members/{}/role", target.as_hex()))
+                    .header(header::AUTHORIZATION, bearer.clone())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "role": "operator" }).to_string()))
+                    .expect("a request"),
+                Bump::MemberRemoved => Request::builder()
+                    .method("POST")
+                    .uri(format!("/members/{}/remove", target.as_hex()))
+                    .header(header::AUTHORIZATION, bearer.clone())
+                    .body(Body::empty())
+                    .expect("a request"),
+            };
+            let response = router.oneshot(request).await.expect("the router answers");
+            assert!(
+                response.status().is_success(),
+                "{bump:?}: {}",
+                response.status()
+            );
+
+            let frame = tokio::time::timeout(Duration::from_secs(2), channel.next_control_frame())
+                .await
+                .unwrap_or_else(|_| panic!("{bump:?} wrote no control frame"));
+            assert_eq!(
+                frame["control"]["grant_epoch"].as_u64(),
+                Some(before + 1),
+                "{bump:?}: the frame carries the new epoch"
+            );
+        }
     }
 }
