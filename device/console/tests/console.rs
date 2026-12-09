@@ -7244,6 +7244,36 @@ async fn the_health_capability_is_absent_when_the_flag_is_off() {
         "\"true\" does not enable the router: {truthy}"
     );
 }
+
+/// C1: `features.assertion` is the page's capability member for the holder start - present as the
+/// versioned number `1` only while `SUMMRISE_C1_ASSERTIONS` is on (the mint route is mounted), and
+/// absent otherwise. A page that does not see it never starts a holder, so the default console
+/// keeps its cookie path byte for byte.
+#[tokio::test]
+async fn health_advertises_the_principal_assertion_capability() {
+    let off = c1_assertions(false);
+    let fixture = Fixture::new("health-assertion-feature-off");
+    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["features"].get("assertion").is_none(),
+        "the flag off advertises no assertion capability: {body}"
+    );
+    assert_eq!(body["features"]["service_uri"], json!(1));
+    drop(fixture);
+    drop(off);
+
+    let _on = c1_assertions(true);
+    let fixture = Fixture::new("health-assertion-feature-on");
+    let (status, body) = send(fixture.app(), get("/health", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["features"]["assertion"],
+        json!(1),
+        "the flag on advertises it: {body}"
+    );
+}
+
 #[tokio::test]
 async fn the_session_store_keeps_at_most_thirty_two_sessions() {
     let fixture = Fixture::new("session-cap");

@@ -54,6 +54,7 @@ const mocks = vi.hoisted(() => ({
   setWorkspacePolicy: vi.fn(),
   grantWorkspaceDevice: vi.fn(),
   meshReadiness: vi.fn(),
+  principalPrepare: vi.fn(),
 }));
 
 vi.mock("./api", () => ({
@@ -84,7 +85,8 @@ vi.mock("./api", () => ({
     revokeToken: mocks.revokeToken,
     workspace: mocks.workspace,
     setWorkspacePolicy: mocks.setWorkspacePolicy,
-    grantWorkspaceDevice: mocks.grantWorkspaceDevice
+    grantWorkspaceDevice: mocks.grantWorkspaceDevice,
+    principal: { prepare: mocks.principalPrepare }
   },
   meshReadiness: mocks.meshReadiness,
   HttpError: class HttpError extends Error {
@@ -335,6 +337,13 @@ beforeEach(() => {
       : { authenticated: false, access: { configured: false, header: false } }
   );
   mocks.health.mockResolvedValue({ version: "0.3.42", devices: 2 });
+  // The holder start is the page's optional second authority: a console that does not advertise
+  // it never calls this, and a test that advertises it names its own answer.
+  mocks.principalPrepare.mockReset();
+  mocks.principalPrepare.mockResolvedValue({
+    holder: { kind: "absent" },
+    assertion: { present: false, expiresAtMs: null }
+  });
   mocks.devices.mockResolvedValue([workshop, attic]);
   // The Access page's workspace profile read: a default that shows the page without claiming a
   // grant. A test that cares about the profile sets its own answer.
@@ -748,6 +757,56 @@ describe("App", () => {
     // The tab title and the address bar are both effects over the route the page has just drawn.
     await waitFor(() => expect(document.title).toBe("Overview · Summrise console"));
     await waitFor(() => expect(window.location.hash).toBe("#home"));
+  });
+
+  it("starts the holder once when the console advertises principal assertions", async () => {
+    signedIn = true;
+    mocks.health.mockResolvedValue({
+      version: "0.3.42",
+      devices: 2,
+      features: { service_uri: 1, assertion: 1 }
+    });
+    const view = render(<App />);
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+    // One page start, one holder: the console advertised the capability, so the page asks once.
+    await waitFor(() => expect(mocks.principalPrepare).toHaveBeenCalledTimes(1));
+    view.unmount();
+  });
+
+  it("does not start the holder when the console advertises no assertions", async () => {
+    signedIn = true;
+    // The default /health answer has no `features` at all - the older-console shape. Nothing starts,
+    // and the page is exactly the cookie path it was.
+    render(<App />);
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+    expect(mocks.principalPrepare).not.toHaveBeenCalled();
+  });
+
+  it("draws a holder refusal as one bounded banner and keeps the page working", async () => {
+    signedIn = true;
+    mocks.health.mockResolvedValue({
+      version: "0.3.42",
+      devices: 2,
+      features: { assertion: 1 }
+    });
+    mocks.principalPrepare.mockResolvedValue({
+      kind: "refused",
+      code: "mint_refused",
+      reason: "404 not_found"
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Overview", level: 1 });
+
+    const banner = await screen.findByRole("alert");
+    // The bounded sentence is the page's own words plus the closed code; the console's reason is
+    // the title, never a second sentence in the banner.
+    expect(banner).toHaveTextContent("The page could not start its principal holder (mint_refused).");
+    expect(banner).not.toHaveTextContent("404 not_found");
+    expect(within(banner).getByTitle("404 not_found")).toBeInTheDocument();
+
+    // Never blocking: the rest of the console still answers and navigates.
+    fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+    expect(await screen.findByRole("heading", { name: "Activity", level: 1 })).toBeInTheDocument();
   });
 
   it("opens the attention row's machine on Device → Machine", async () => {

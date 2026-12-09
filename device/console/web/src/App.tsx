@@ -1058,13 +1058,35 @@ export function App() {
       if (owner !== activitySession.current) return;
       setConsoleVersion(health.version);
       setServiceUriCapability(health.features?.service_uri === 1);
+      // THE HOLDER IS THE PAGE'S SECOND AUTHORITY, AND IT NEVER BLOCKS THE FIRST. The console
+      // advertises (a versioned number, like every other capability) that it mints principal
+      // assertions; only then does the page make its holder key and ask for one. A refusal is one
+      // bounded banner - the session cookie keeps working underneath it - and a console that does
+      // not advertise the capability is never asked, so the bare path is exactly what it was.
+      if (health.features?.assertion === 1) {
+        void api.principal
+          .prepare()
+          .then((state) => {
+            if (owner !== activitySession.current) return;
+            if ("kind" in state && state.kind === "refused") {
+              reportFailure({
+                key: "principal",
+                sentence: `The page could not start its principal holder (${state.code}).`,
+                detail: state.reason
+              });
+            }
+          })
+          .catch(() => {
+            /* starting the holder is optional: a failure leaves today's cookie path */
+          });
+      }
       if (typeof health.uptime_s === "number" && Number.isFinite(health.uptime_s)) {
         setConsoleStartedAt(Date.now() - health.uptime_s * 1000);
       }
     } catch {
       /* the version label stays "…" — the page is not blocked on a cosmetic fact */
     }
-  }, [refreshData]);
+  }, [refreshData, reportFailure]);
 
   const load = useCallback(async () => {
     if (!session?.authenticated) {

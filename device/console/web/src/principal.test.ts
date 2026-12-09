@@ -304,4 +304,33 @@ describe("holder key lifecycle", () => {
       (sessionCall[1].headers as Record<string, string>)["x-summrise-principal-credential"]
     ).toBeDefined();
   });
+
+  it("starting_the_holder_never_logs_the_key", async () => {
+    const key = await ensureHolder();
+    if (key.kind !== "ready") throw new Error("no holder");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        text: async () => JSON.stringify(assertion(key.publicHex, Date.now() + 10 * 60 * 1000))
+      })
+    );
+    const names = ["log", "info", "warn", "error", "debug"] as const;
+    const spies = names.map((name) => vi.spyOn(console, name).mockImplementation(() => {}));
+
+    await api.principal.prepare();
+
+    // The holder key is a secret: its public half may be named to the console, never written to a
+    // log, and the private half is not even exportable. The page start is silent on success.
+    const written = spies
+      .flatMap((spy) => spy.mock.calls)
+      .flat()
+      .map((value) => String(value))
+      .join("\n");
+    expect(written).not.toContain(key.publicHex);
+    expect(written).not.toMatch(/privateKey|private_key/);
+    expect(written).toBe("");
+  });
 });
