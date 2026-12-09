@@ -123,6 +123,13 @@ jobs:
       - name: the console deploy refuses a closed host door
         run: ./scripts/test-console-deploy-preflight.sh
 
+      # THE LINUX CONSOLE IS STAGED, NOT FLIPPED (P6-D2). These scripts prepare a second console
+      # instance on the always-on Linux host for a passive mirror proof: the page/exe lockstep
+      # manifest, the staging unit, a GATED installer and the read-only page/health/MCP
+      # comparison. No Linux host, root, systemd service or real console is touched here.
+      - name: the Linux console staging scripts
+        run: ./scripts/test-console-linux-preflight.sh
+
       # The console page's pure decisions are a Rust crate outside the device workspace (its
       # artifact is wasm). Its parity tests are Rust, so they run here rather than in a JS job.
       - name: the console logic's Rust tests

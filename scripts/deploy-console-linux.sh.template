@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Rendered by scripts/stage-console-linux.bash for __VERSION__. Do not edit the mirror copy: it is
+# generated per version and its digests are what this script verifies.
+#
+# GATED: this changes the STAGED Linux console instance (__UNIT_NAME__) only. It never touches
+# the Windows task SummriseConsole, its SUMMRISE_CONSOLE_PAGE_DIR, or the port the live console
+# binds. The flip to a Linux default is a separate operator-gated step.
+#
+#   deploy-console-linux-__VERSION__.sh --dry-run   # fetch, verify, print every change; changes nothing
+#   deploy-console-linux-__VERSION__.sh --yes       # do it (root; installs and restarts the staging unit)
+set -euo pipefail
+
+VERSION='__VERSION__'
+BASE_URL='__BASE_URL__'
+EXE='__EXE__'
+EXE_SHA256='__EXE_SHA256__'
+PAGE_BUNDLE='__PAGE_BUNDLE__'
+PAGE_BUNDLE_SHA256='__PAGE_BUNDLE_SHA256__'
+MANIFEST='__MANIFEST__'
+MANIFEST_SHA256='__MANIFEST_SHA256__'
+UNIT='__UNIT__'
+UNIT_SHA256='__UNIT_SHA256__'
+PAGE_INDEX_SHA256='__PAGE_INDEX_SHA256__'
+PAGE_ICON_SHA256='__PAGE_ICON_SHA256__'
+INSTALL_DIR='__INSTALL_DIR__'
+DATA_DIR='__DATA_DIR__'
+PAGE_DIR='__PAGE_DIR__'
+SERVICE_USER='__SERVICE_USER__'
+SERVICE_GROUP='__SERVICE_GROUP__'
+PORT='__PORT__'
+UNIT_NAME='__UNIT_NAME__'
+
+DRY_RUN=0
+CONFIRMED=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY_RUN=1; shift ;;
+        --yes) CONFIRMED=1; shift ;;
+        -h | --help) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "deploy-console-linux: unknown argument $1 (expected --dry-run or --yes)" >&2; exit 2 ;;
+    esac
+done
+if [ "$DRY_RUN" = 0 ] && [ "$CONFIRMED" = 0 ]; then
+    echo "deploy-console-linux: pass --dry-run to verify and print, or --yes to change the staging instance" >&2
+    exit 2
+fi
+if [ "$DRY_RUN" = 0 ] && [ "$(id -u)" -ne 0 ]; then
+    echo "deploy-console-linux: --yes needs root (it installs a systemd unit and a system user)" >&2
+    exit 1
+fi
+
+say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+run() { # run <command...> - execute, or print it in a dry run
+    if [ "$DRY_RUN" = 1 ]; then
+        printf 'would run:'; printf ' %q' "$@"; printf '\n'
+    else
+        "$@"
+    fi
+}
+die() { echo "deploy-console-linux: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required"; }
+
+WORK="$(mktemp -d)"
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+
+for tool in curl sha256sum tar sed stat; do need "$tool"; done
+[ "$DRY_RUN" = 1 ] || for tool in systemctl install useradd; do need "$tool"; done
+
+echo "=== FETCH (G1) ==="
+fetch() { # fetch <artifact> - the mirror path is the artifact's name
+    say "fetching $BASE_URL/$1"
+    curl -f -sS --retry 2 -o "$WORK/$1" "$BASE_URL/$1" || die "could not fetch $1 from $BASE_URL"
+}
+check_sha() { # check_sha <file> <expected>
+    local got
+    got="$(sha256sum "$WORK/$1" | cut -d' ' -f1)"
+    [ "$got" = "$2" ] || die "$1 digest mismatch: want $2 got $got"
+    say "OK $1 $got"
+}
+fetch "$EXE"; check_sha "$EXE" "$EXE_SHA256"
+fetch "$PAGE_BUNDLE"; check_sha "$PAGE_BUNDLE" "$PAGE_BUNDLE_SHA256"
+fetch "$MANIFEST"; check_sha "$MANIFEST" "$MANIFEST_SHA256"
+fetch "$UNIT"; check_sha "$UNIT" "$UNIT_SHA256"
+
+# G1 again, on the bytes that will actually be installed: the page bundle unpacks to exactly the
+# two files the manifest names, and each hash is the one staged beside the binary.
+mkdir "$WORK/page"
+tar -xzf "$WORK/$PAGE_BUNDLE" -C "$WORK/page"
+for pair in "index.html:$PAGE_INDEX_SHA256" "icon.png:$PAGE_ICON_SHA256"; do
+    name="${pair%%:*}"; want="${pair#*:}"
+    [ -f "$WORK/page/$name" ] || die "the page bundle has no $name"
+    got="$(sha256sum "$WORK/page/$name" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || die "page $name digest mismatch: want $want got $got"
+done
+# The manifest is the human-readable record of the same facts; refusing a disagreement keeps the
+# staged record and the runnable artifacts from telling different stories.
+grep -q "$EXE_SHA256" "$WORK/$MANIFEST" || die "the manifest does not name the staged exe digest"
+say "the manifest agrees with the staged digests"
+
+echo "=== PERMISSIONS (G2) ==="
+if [ "$DRY_RUN" = 0 ] && ! id "$SERVICE_USER" >/dev/null 2>&1; then
+    run useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+run install -d -m 0755 "$INSTALL_DIR"
+run install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$DATA_DIR"
+for dir in "$INSTALL_DIR" "$DATA_DIR"; do
+    if [ -d "$dir" ]; then
+        mode="$(stat -c '%a' "$dir")"
+        case "$mode" in
+            *[2367]) die "$dir is world-writable (mode $mode); fix it before staging a console there" ;;
+        esac
+        say "$dir mode $mode"
+    fi
+done
+for secret in operator.token grant.seed; do
+    if [ ! -f "$DATA_DIR/$secret" ]; then
+        die "$DATA_DIR/$secret is missing; create the console's secrets first with: summrise-console --setup $DATA_DIR"
+    fi
+done
+
+echo "=== PLANNED RECORD (G4) ==="
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+PREVIOUS='unknown'
+if [ "$DRY_RUN" = 1 ]; then
+    echo "would read the running version from http://127.0.0.1:$PORT/health"
+elif command -v curl >/dev/null && curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"status":"ok"'; then
+    PREVIOUS="$(curl -fsS -m 3 "http://127.0.0.1:$PORT/health" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+    # It becomes part of a backup file name and a JSON record: keep only characters both accept.
+    PREVIOUS="$(printf '%s' "${PREVIOUS:-unknown}" | tr -cd 'A-Za-z0-9._-')"
+    PREVIOUS="${PREVIOUS:-unknown}"
+fi
+BAK_BIN="$INSTALL_DIR/summrise-console.bak-$PREVIOUS-$TS"
+BAK_PAGE="$PAGE_DIR.bak-$TS"
+PLANNED="$DATA_DIR/deploys/planned-$VERSION-$TS.json"
+OUTCOME="$DATA_DIR/deploys/outcome-$VERSION-$TS.json"
+write_record() { # write_record <path> <outcome> <health>
+    printf '{"version":"%s","unit":"%s","port":%s,"mode":"staging","outcome":"%s","previous_version":"%s","started_utc":"%s","finished_utc":"%s","health":%s}\n' \
+        "$VERSION" "$UNIT_NAME" "$PORT" "$2" "$PREVIOUS" "$STARTED_UTC" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" >"$1"
+}
+if [ "$DRY_RUN" = 1 ]; then
+    echo "would write the planned record $PLANNED (previous $PREVIOUS)"
+else
+    mkdir -p "$DATA_DIR/deploys"
+    write_record "$PLANNED" planned 'null'
+    say "planned record: $PLANNED (previous $PREVIOUS)"
+fi
+
+echo "=== SWAP (G3) ==="
+rollback() {
+    trap - ERR
+    set +e
+    echo "deploy-console-linux: the staged instance did not come up; rolling back" >&2
+    systemctl stop "$UNIT_NAME" 2>/dev/null
+    if [ -f "$BAK_BIN" ]; then mv -f "$BAK_BIN" "$INSTALL_DIR/summrise-console"; fi
+    if [ -d "$BAK_PAGE" ]; then rm -rf "$PAGE_DIR"; mv "$BAK_PAGE" "$PAGE_DIR"; fi
+    systemctl start "$UNIT_NAME" 2>/dev/null
+    write_record "$OUTCOME" rolled_back 'null'
+    echo "ROLLED_BACK $VERSION (outcome $OUTCOME)" >&2
+    exit 1
+}
+trap rollback ERR
+
+run install -m 0755 "$WORK/$EXE" "$INSTALL_DIR/summrise-console.new"
+if [ -f "$INSTALL_DIR/summrise-console" ]; then
+    run cp -p "$INSTALL_DIR/summrise-console" "$BAK_BIN"
+fi
+run mv -f "$INSTALL_DIR/summrise-console.new" "$INSTALL_DIR/summrise-console"
+
+run rm -rf "$PAGE_DIR.new"
+run install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$PAGE_DIR.new"
+run cp -a "$WORK/page/." "$PAGE_DIR.new/"
+run chown -R "$SERVICE_USER:$SERVICE_GROUP" "$PAGE_DIR.new"
+run chmod 0640 "$PAGE_DIR.new/index.html" "$PAGE_DIR.new/icon.png"
+if [ -d "$PAGE_DIR" ]; then
+    run mv "$PAGE_DIR" "$BAK_PAGE"
+fi
+run mv "$PAGE_DIR.new" "$PAGE_DIR"
+
+echo "=== UNIT + RESTART (G4) ==="
+run install -m 0644 "$WORK/$UNIT" "/etc/systemd/system/$UNIT_NAME"
+run systemctl daemon-reload
+run systemctl enable "$UNIT_NAME"
+run systemctl restart "$UNIT_NAME"
+
+echo "=== HEALTH ==="
+if [ "$DRY_RUN" = 1 ]; then
+    echo "would poll http://127.0.0.1:$PORT/health for version $VERSION"
+    echo "DRY_RUN_OK $VERSION (nothing was changed)"
+    exit 0
+fi
+HEALTH=''
+for _ in $(seq 1 60); do
+    HEALTH="$(curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null || true)"
+    if printf '%s' "$HEALTH" | grep -q "\"version\":\"$VERSION\""; then
+        break
+    fi
+    HEALTH=''
+    sleep 1
+done
+[ -n "$HEALTH" ] || rollback
+trap - ERR
+write_record "$OUTCOME" ok "'$HEALTH'"
+say "$HEALTH"
+echo "STAGE_DEPLOY_OK $VERSION"
+echo "rollback, if ever needed: systemctl stop $UNIT_NAME; mv -f $BAK_BIN $INSTALL_DIR/summrise-console; rm -rf $PAGE_DIR; mv $BAK_PAGE $PAGE_DIR; systemctl start $UNIT_NAME"
