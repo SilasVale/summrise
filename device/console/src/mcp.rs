@@ -1,5 +1,5 @@
-//! The standard MCP transport's pure half: the bearer (a grant envelope or a permanent token), the
-//! media types, the one local answer and the tool filter.
+//! The standard MCP transport's pure half: the bearer (a grant envelope, a permanent token, or the
+//! C1 principal credential), the media types, the one local answer and the tool filter.
 //!
 //! The route itself (`POST /mcp/:id`) lives in `http.rs`, beside the custom envelope the page uses.
 //! Everything here is a function of bytes the route has already decided are worth parsing: no state,
@@ -10,6 +10,7 @@
 use axum::http::{header, HeaderMap};
 use serde_json::{json, Value};
 use summrise_core::grant::GrantEnvelope;
+use summrise_protocol::{PrincipalCredential, MAX_CREDENTIAL_BYTES};
 
 /// The MCP protocol version this endpoint speaks.
 ///
@@ -25,6 +26,61 @@ pub(crate) enum BearerKind {
     Grant(GrantEnvelope),
     /// A permanent token (`srm_` plus 64 lowercase hex). The route looks it up and mints a grant.
     Token(String),
+    /// The C1 portable principal credential, forwarded whole: the console has no workspace pin,
+    /// so the device's one authorize pass is the only decision about it.
+    ///
+    /// Boxed like [`summrise_protocol::AuthorityCredential::Principal`]: it is far larger than the
+    /// other two variants, and this enum is built on every MCP request.
+    Principal(Box<PrincipalCredential>),
+}
+
+/// The one request header a C1 principal credential arrives in.
+pub(crate) const PRINCIPAL_CREDENTIAL_HEADER: &str = "x-summrise-principal-credential";
+
+/// Why a presented principal credential was refused at the header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrincipalProblem {
+    /// Two authorities on one request: more than one credential value, or a bearer beside it.
+    Multiple,
+    /// Not one textual value within the byte bound, not JSON, or not a valid credential shape.
+    Malformed,
+}
+
+impl PrincipalProblem {
+    /// The closed wire code the refusal carries.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            PrincipalProblem::Multiple => "multiple_authorities",
+            PrincipalProblem::Malformed => "malformed",
+        }
+    }
+}
+
+/// Read the one principal credential a request may present.
+///
+/// Shape only. The console has no workspace pin, so it can never verify the assertion or the
+/// holder proof: it forwards them whole and the device decides. What it does enforce is the wire
+/// discipline every reader of this member shares - at most one value, at most
+/// [`MAX_CREDENTIAL_BYTES`], JSON, and a credential that re-validates on read.
+pub(crate) fn principal_from_headers(
+    headers: &HeaderMap,
+) -> Result<Option<PrincipalCredential>, PrincipalProblem> {
+    let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(PrincipalProblem::Multiple);
+    }
+    let text = value
+        .to_str()
+        .ok()
+        .filter(|text| text.len() <= MAX_CREDENTIAL_BYTES)
+        .ok_or(PrincipalProblem::Malformed)?;
+    let body = serde_json::from_str::<Value>(text).map_err(|_| PrincipalProblem::Malformed)?;
+    PrincipalCredential::from_value(&body)
+        .map(Some)
+        .map_err(|_| PrincipalProblem::Malformed)
 }
 
 /// Why a request carried no usable bearer, as far as the header itself can say.
@@ -77,8 +133,19 @@ pub(crate) fn bearer_problem(headers: &HeaderMap) -> BearerProblem {
 /// token goes to [`grant_from_headers`] unchanged, so the grant path keeps its exact parsing and
 /// every existing client behaves as before. A malformed token falls through to the grant parser and
 /// fails there (hex has no `s`, `r`, `m` or `_`), which is one `None` for every bad credential.
-pub(crate) fn bearer_from_headers(headers: &HeaderMap) -> Option<BearerKind> {
-    let token = bearer_value(headers)?;
+pub(crate) fn bearer_from_headers(headers: &HeaderMap, principal: bool) -> Option<BearerKind> {
+    let token = bearer_value(headers);
+    if principal && headers.contains_key(PRINCIPAL_CREDENTIAL_HEADER) {
+        // Two authorities are refused, never ranked: the door's problem detail names which.
+        if token.is_some() {
+            return None;
+        }
+        return principal_from_headers(headers)
+            .ok()
+            .flatten()
+            .map(|credential| BearerKind::Principal(Box::new(credential)));
+    }
+    let token = token?;
     if let Some(permanent) = permanent_token(token) {
         return Some(BearerKind::Token(permanent));
     }
@@ -725,7 +792,7 @@ mod tests {
                 .expect("a header value"),
         );
         assert_eq!(
-            bearer_from_headers(&headers),
+            bearer_from_headers(&headers, false),
             Some(BearerKind::Grant(envelope))
         );
 
@@ -735,7 +802,7 @@ mod tests {
             format!("Bearer {token}").parse().expect("a header value"),
         );
         assert_eq!(
-            bearer_from_headers(&headers),
+            bearer_from_headers(&headers, false),
             Some(BearerKind::Token(token)),
             "an srm_ bearer is the token, never an attempt to hex-decode a grant"
         );
@@ -760,7 +827,7 @@ mod tests {
                 header::AUTHORIZATION,
                 value.parse().expect("a header value"),
             );
-            assert_eq!(bearer_from_headers(&headers), None, "{value}");
+            assert_eq!(bearer_from_headers(&headers, false), None, "{value}");
         }
     }
 
@@ -1441,5 +1508,159 @@ mod tests {
             .expect("a hint")
             .chars()
             .all(|c| c == 'é'));
+    }
+
+    // ---- C1-4b: the principal credential at the console's MCP door (RED first) ----
+
+    use crate::mcp::test_support::credential;
+
+    #[test]
+    fn a_principal_header_is_read_whole_and_bound_to_its_holder() {
+        let holder = "ab".repeat(32);
+        let credential = credential(&holder);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            credential
+                .to_value()
+                .to_string()
+                .parse()
+                .expect("a header value"),
+        );
+        let read = principal_from_headers(&headers)
+            .expect("one credential")
+            .expect("the header is present");
+        assert_eq!(read, credential, "the whole credential, not a claim of it");
+        assert_eq!(
+            read.assertion.assertion.holder, holder,
+            "the holder the assertion names is the one read back"
+        );
+    }
+
+    #[test]
+    fn an_absent_principal_header_is_no_authority() {
+        assert_eq!(principal_from_headers(&HeaderMap::new()), Ok(None));
+    }
+
+    #[test]
+    fn two_credential_values_are_refused_not_ranked() {
+        let value = credential(&"ab".repeat(32)).to_value().to_string();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            value.parse().expect("a header value"),
+        );
+        headers.append(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            value.parse().expect("a header value"),
+        );
+        assert_eq!(
+            principal_from_headers(&headers),
+            Err(PrincipalProblem::Multiple)
+        );
+    }
+
+    #[test]
+    fn an_oversized_non_json_or_invalid_credential_is_malformed() {
+        let oversized = "x".repeat(summrise_protocol::MAX_CREDENTIAL_BYTES + 1);
+        let mut invalid = credential(&"ab".repeat(32)).to_value();
+        invalid["assertion"]["assertion"]["holder"] = json!("AB");
+        for value in [oversized.as_str(), "not json", &invalid.to_string(), "{}"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                PRINCIPAL_CREDENTIAL_HEADER,
+                value.parse().expect("a header value"),
+            );
+            assert_eq!(
+                principal_from_headers(&headers),
+                Err(PrincipalProblem::Malformed),
+                "{value}"
+            );
+        }
+    }
+
+    /// One authority per request: a credential beside a bearer is neither read first nor ranked,
+    /// and with the flag off the credential header is not read at all - today's path exactly.
+    #[test]
+    fn a_principal_is_the_authority_only_when_it_is_the_only_one() {
+        let credential = credential(&"ab".repeat(32));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PRINCIPAL_CREDENTIAL_HEADER,
+            credential
+                .to_value()
+                .to_string()
+                .parse()
+                .expect("a header value"),
+        );
+        assert_eq!(
+            bearer_from_headers(&headers, true),
+            Some(BearerKind::Principal(Box::new(credential)))
+        );
+
+        let bytes = serde_json::to_vec(&envelope()).expect("the envelope serializes");
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", crate::hex::encode(&bytes))
+                .parse()
+                .expect("a header value"),
+        );
+        assert_eq!(
+            bearer_from_headers(&headers, true),
+            None,
+            "two authorities are refused, never ranked"
+        );
+        assert_eq!(
+            bearer_from_headers(&headers, false),
+            Some(BearerKind::Grant(envelope())),
+            "flag off: the principal header is ignored exactly as an old console ignores it"
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! Wire-valid C1 fixtures shared by this crate's unit tests.
+
+    use serde_json::json;
+    use summrise_protocol::PrincipalCredential;
+
+    /// A credential whose assertion names `holder` as its holder key.
+    ///
+    /// The signatures are well-formed hex, not valid signatures: the console never verifies a
+    /// credential (it has no workspace pin), so a fixture only has to be a shape every wire reader
+    /// accepts. The device-side tests sign real credentials against the real verifier.
+    pub(crate) fn credential(holder: &str) -> PrincipalCredential {
+        let value = json!({
+            "assertion": {
+                "assertion": {
+                    "v": 1,
+                    "workspace": "11".repeat(16),
+                    "principal": "00".repeat(16),
+                    "role": "operator",
+                    "grant_epoch": 3,
+                    "issued_at_ms": 1_000,
+                    "expires_at_ms": 2_000,
+                    "audience": "workspace",
+                    "policy": "open",
+                    "holder": holder,
+                    "allow_destructive": false,
+                    "nonce": "22".repeat(16),
+                },
+                "signature": "33".repeat(64),
+            },
+            "proof": {
+                "proof": {
+                    "v": 1,
+                    "assertion_hash": "44".repeat(32),
+                    "nonce": "55".repeat(16),
+                    "issued_at_ms": 1_500,
+                    "target": format!("mcp:{}", "66".repeat(32)),
+                    "request_hash": "77".repeat(32),
+                },
+                "signature": "88".repeat(64),
+            },
+        });
+        PrincipalCredential::from_value(&value).expect("the fixture is a wire-valid credential")
     }
 }
