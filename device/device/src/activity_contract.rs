@@ -384,10 +384,10 @@ pub(crate) fn select_session(
     if let Some(id) = requested {
         return record_names_session(sessions, txns, id).then(|| id.to_owned());
     }
-    if let Some(session) = newest_live_session(sessions, true) {
+    if let Some(session) = newest_live_session(sessions, txns, true) {
         return Some(session.id.clone());
     }
-    if let Some(session) = newest_live_session(sessions, false) {
+    if let Some(session) = newest_live_session(sessions, txns, false) {
         return Some(session.id.clone());
     }
     txns.iter()
@@ -407,7 +407,11 @@ fn record_names_session(sessions: &[SessionFactsV1], txns: &[TxnFactV1], id: &st
         })
 }
 
-fn newest_live_session(sessions: &[SessionFactsV1], working_only: bool) -> Option<&SessionFactsV1> {
+fn newest_live_session<'a>(
+    sessions: &'a [SessionFactsV1],
+    txns: &[TxnFactV1],
+    working_only: bool,
+) -> Option<&'a SessionFactsV1> {
     sessions
         .iter()
         .filter(|session| session.alive)
@@ -416,8 +420,20 @@ fn newest_live_session(sessions: &[SessionFactsV1], working_only: bool) -> Optio
             left.last_call_at_ms
                 .unwrap_or(0)
                 .cmp(&right.last_call_at_ms.unwrap_or(0))
+                // A millisecond tie is not a reason to prefer a larger id: the Session whose open
+                // transaction started later is the newer transaction-backed work (F09).
+                .then_with(|| open_txn_started(txns, left).cmp(&open_txn_started(txns, right)))
                 .then_with(|| left.id.cmp(&right.id))
         })
+}
+
+fn open_txn_started(txns: &[TxnFactV1], session: &SessionFactsV1) -> u64 {
+    session
+        .open_txn
+        .as_deref()
+        .and_then(|id| txns.iter().find(|txn| txn.id == id))
+        .map(|txn| txn.started_at_ms)
+        .unwrap_or(0)
 }
 
 /// Project the bounded audit tail into the selected Session or Machine work.
@@ -1400,6 +1416,24 @@ mod tests {
         assert_eq!(
             select_session(&sessions, &txns, None),
             Some("session-history".to_owned())
+        );
+    }
+
+    #[test]
+    fn select_session_prefers_the_newer_open_transaction_on_a_last_call_tie() {
+        let at = 1_761_566_400_000u64;
+        let sessions = vec![
+            session("session-2", true, Some(at), Some("txn-old")),
+            session("session-1", true, Some(at), Some("txn-new")),
+        ];
+        let txns = vec![
+            txn("txn-old", "session-2", at - 1_000, "working"),
+            txn("txn-new", "session-1", at, "working"),
+        ];
+        assert_eq!(
+            select_session(&sessions, &txns, None),
+            Some("session-1".to_owned()),
+            "the same last-call millisecond still prefers the newer transaction"
         );
     }
 
