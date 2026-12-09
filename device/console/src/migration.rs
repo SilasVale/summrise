@@ -17,7 +17,15 @@
 //! to carry the marker because it is new and has no back-compat cost. The pre-existing stored
 //! shapes (`workspace.json`, `tokens.json`, `sessions.json`) keep their member-absence legacy reads
 //! here; adding a write-side `v` to them, with dual-read tests, is the next slice.
+//!
+//! Since G5 landed, a legacy token's flat tool allow-list also has a service ACL to map to: one
+//! ACL row is (one device, one service) and the token's list is per tool. The manifest records
+//! that mapping one row per tool, but only where it is exact and reversible - the token names one
+//! machine and already lists the whole capability. A partial list would map to an ACL that admits
+//! tools the token never allowed, so it keeps the honest legacy claim instead: the record never
+//! widens a token's reach.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -40,6 +48,9 @@ pub(crate) const RESIDUE_DIR: &str = "post-snapshot";
 /// B6, recorded in code as well as in the manifest: new rows carry `v: 1`, absent `v` is legacy,
 /// and no existing row is rewritten just to add the marker.
 pub(crate) const B6_NOTE: &str = "B6: new stored rows carry v=1; a row without v reads as legacy; no bulk migration. Unknown v is refused whole by rollback.";
+
+/// The ACL half of the mapping note: what a token's tool rows mean, and when they are refused.
+pub(crate) const ACL_NOTE: &str = "ACL: a token tool maps to its service only when the token names one machine and lists the whole capability; otherwise the token row keeps legacy_tool_allow_list.";
 
 /// Every file a P3 write can change, named once so `snapshot` and `rollback` walk the same set.
 ///
@@ -193,7 +204,8 @@ fn set_file_mode(_path: &Path, _mode: Option<u32>) -> io::Result<()> {
 
 /// One mapping row per stored legacy fact: one per element of a JSON array, one for a JSON object.
 /// The row names the source file and the claim, never the value (so no code hash or workspace id
-/// is copied into the recovery aid).
+/// is copied into the recovery aid). A token's tools get one further row each when they map
+/// exactly to a service ACL row.
 fn mappings_for(data: &Path) -> Vec<Mapping> {
     let mut rows = Vec::new();
     for name in P3_MANAGED_FILES {
@@ -216,12 +228,15 @@ fn mappings_for(data: &Path) -> Vec<Mapping> {
         }
         match value {
             Value::Array(items) => {
-                for index in 0..items.len() {
+                for (index, item) in items.iter().enumerate() {
                     rows.push(Mapping {
                         fact: format!("{name}[{index}]"),
                         source: (*name).to_owned(),
                         claim: claim_for(name).to_owned(),
                     });
+                    if *name == "tokens.json" {
+                        push_token_acl_rows(&mut rows, index, item);
+                    }
                 }
             }
             Value::Object(_) => rows.push(Mapping {
@@ -233,6 +248,84 @@ fn mappings_for(data: &Path) -> Vec<Mapping> {
         }
     }
     rows
+}
+
+/// The single machine a token names, or `None` when it names none or several.
+///
+/// The read mirrors the peer door's: `device_ids` wins when present, else the one `device_id`.
+/// An ACL row is (one device, one service), and a mapping row carries no device identity that
+/// could disambiguate a fleet token, so a token spanning several machines has no exact mapping.
+fn token_device(token: &Value) -> Option<&str> {
+    let ids: Vec<&str> = match token.get("device_ids") {
+        Some(Value::Array(ids)) => ids.iter().filter_map(Value::as_str).collect(),
+        // A stored `null` is absent to the token store's own reader, so it falls through to the
+        // single id here too; any other non-list shape is one this reader does not know: refused.
+        Some(Value::Null) | None => token
+            .get("device_id")
+            .and_then(Value::as_str)
+            .into_iter()
+            .collect(),
+        Some(_) => return None,
+    };
+    let unique: BTreeSet<&str> = ids.into_iter().filter(|id| !id.is_empty()).collect();
+    if unique.len() == 1 {
+        unique.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// The service ACL one legacy tool entry maps to, or `None` when the mapping is not exact.
+///
+/// The ACL admits every tool of its service; the token allows a tool at a time. The mapping is
+/// recorded only when the token already lists the whole capability, so the ACL admits nothing the
+/// token did not allow. A tool the registry does not declare has no known capability: refused,
+/// because guessing one could only widen the token.
+fn acl_service_for(tool: &str, tools: &[&str]) -> Option<&'static str> {
+    let capability = summrise_core::registry::CAPABILITIES
+        .iter()
+        .find(|capability| {
+            capability
+                .tools
+                .iter()
+                .any(|declared| declared.name == tool)
+        })?;
+    if capability
+        .tools
+        .iter()
+        .all(|declared| tools.contains(&declared.name))
+    {
+        Some(capability.name)
+    } else {
+        None
+    }
+}
+
+/// One row per token tool that maps exactly to a G5 service ACL row: the legacy tool entry in
+/// `fact`, the service in `claim`.
+///
+/// The pair is its own inverse: a claim's facts are exactly the capability's tools for that
+/// token, so reading the claim back yields the narrower allow-list, never a broader one.
+fn push_token_acl_rows(rows: &mut Vec<Mapping>, index: usize, token: &Value) {
+    if token_device(token).is_none() {
+        return;
+    }
+    let Some(tools) = token.get("tools").and_then(Value::as_array) else {
+        return;
+    };
+    let names: Vec<&str> = tools.iter().filter_map(Value::as_str).collect();
+    for (tool_index, tool) in tools.iter().enumerate() {
+        let Some(tool) = tool.as_str() else {
+            continue;
+        };
+        if let Some(service) = acl_service_for(tool, &names) {
+            rows.push(Mapping {
+                fact: format!("tokens.json[{index}].tools[{tool_index}]"),
+                source: "tokens.json".to_owned(),
+                claim: format!("service_acl:{service}"),
+            });
+        }
+    }
 }
 
 /// Copy every existing P3-managed file to `<data>/pre-p3/` and write the v1 manifest once.
@@ -274,7 +367,7 @@ pub fn snapshot(data: &Path) -> Result<MigrationManifest, MigrationError> {
         backups,
         absent,
         mappings: mappings_for(data),
-        notes: Some(B6_NOTE.to_owned()),
+        notes: Some(format!("{B6_NOTE} {ACL_NOTE}")),
     };
     crate::store::write_json_atomic_without_backup(&manifest_path, &manifest)?;
     Ok(manifest)
@@ -581,5 +674,61 @@ mod tests {
             b"earlier evidence",
             "the earlier evidence is untouched"
         );
+    }
+
+    /// The ACL half of a token row is emitted only when it cannot widen the token: the token
+    /// already lists every tool of the service. A partial list and a tool no capability declares
+    /// keep the legacy claim instead.
+    #[test]
+    fn a_token_tool_maps_to_its_service_acl_only_when_that_cannot_widen_it() {
+        let files = summrise_core::registry::CAPABILITIES
+            .iter()
+            .find(|capability| capability.name == "files")
+            .expect("the files capability is declared");
+        let whole: Vec<&str> = files.tools.iter().map(|tool| tool.name).collect();
+        assert!(
+            whole.len() > 1,
+            "the widening case needs a capability with more than one tool"
+        );
+
+        assert_eq!(
+            acl_service_for(whole[0], &whole),
+            Some("files"),
+            "the whole capability is exactly one ACL row"
+        );
+        assert_eq!(
+            acl_service_for(whole[0], &whole[1..]),
+            None,
+            "a partial list would map to an ACL admitting the tools it never allowed"
+        );
+        assert_eq!(
+            acl_service_for("no-such-capability.tool", &["no-such-capability.tool"]),
+            None,
+            "a tool the registry does not declare has no known capability"
+        );
+    }
+
+    /// One ACL row names one device, so only a token that names exactly one machine has an exact
+    /// target. A fleet token, an empty id and a list the store would not read are all refused.
+    #[test]
+    fn only_a_token_that_names_one_machine_has_a_single_acl_target() {
+        let a = "a1".repeat(32);
+        let b = "b2".repeat(32);
+        let one = serde_json::json!({ "device_id": a, "tools": [] });
+        assert_eq!(token_device(&one), Some(a.as_str()));
+        let fleet = serde_json::json!({ "device_id": "", "device_ids": [a, b] });
+        assert_eq!(token_device(&fleet), None, "one ACL row names one device");
+        let single = serde_json::json!({ "device_ids": [a] });
+        assert_eq!(token_device(&single), Some(a.as_str()));
+        let null = serde_json::json!({ "device_id": a, "device_ids": null });
+        assert_eq!(
+            token_device(&null),
+            Some(a.as_str()),
+            "a stored null list is absent to the token store, so it reads as the single id"
+        );
+        let empty = serde_json::json!({ "device_id": "" });
+        assert_eq!(token_device(&empty), None);
+        let odd = serde_json::json!({ "device_ids": 5 });
+        assert_eq!(token_device(&odd), None, "a shape the store cannot read");
     }
 }
