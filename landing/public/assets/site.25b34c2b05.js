@@ -105,7 +105,7 @@
     action("art-sums", assets.sums, "art-sums-meta");
 
     var installer = document.getElementById("dl-installer");
-    if (installer) installer.href = assets.installer || releaseURL;
+    if (installer) installer.href = assets.installer ? assets.installer.browser_download_url : releaseURL;
     var installerLabel = document.getElementById("dl-installer-label");
     if (installerLabel) installerLabel.textContent = assets.installer
       ? (zh ? ZH["dl.downloadWindows"] : "Download for Windows")

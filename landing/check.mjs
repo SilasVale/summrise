@@ -91,7 +91,7 @@ if (!html.includes('id="lang-toggle"')) fail("no language switch (#lang-toggle)"
 if (!/<title>[^<]{10,}<\/title>/.test(html)) fail("missing or too-short <title>");
 if (!/<meta name="description" content="[^"]{40,}"/.test(html)) fail("missing or too-short meta description");
 if (!/<script src="assets\/lang-zh(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("lang-zh.6cdb5127c3.js is not loaded");
-if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.52ad8c0725.js is not loaded");
+if (!/<script src="assets\/site(?:\.[a-f0-9]{10})?\.js"><\/script>/.test(html)) fail("site.25b34c2b05.js is not loaded");
 if (!html.includes('class="skip"')) fail("no skip link");
 if (!/<meta name="color-scheme" content="light dark">/.test(html)) fail("no light/dark color-scheme declaration");
 

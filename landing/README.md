@@ -17,7 +17,7 @@ a check that runs where the other end runs — is `check.mjs`, wired into `ci.ym
 public/
   index.html          the page: English in the markup, so it renders without JavaScript
   assets/site.d38bf2d70f.css     the stylesheet; light and dark tokens match device/ui
-  assets/site.52ad8c0725.js      language switch, newest-release lookup, per-file size/version, sticky nav
+  assets/site.25b34c2b05.js      language switch, newest-release lookup, per-file size/version, sticky nav
   assets/lang-zh.6cdb5127c3.js   the Chinese strings, one dictionary
   assets/console-home.47f21fcaba.png       the console's Home, captured from the live console, labelled sample data
   assets/console-home-720.6f6c3876b7.webp  small-screen variant (srcset; loading="lazy")
@@ -75,7 +75,7 @@ element carries `data-i18n="key"`, and the gate refuses a key on only one side:
 HTML is allowed in both: the switch swaps `innerHTML`, so `<br>`, `<em>` and the brand's
 `<span class="sun">` survive translation. The document title and meta description are the two
 strings the switch cannot reach through the markup; they live in `lang-zh.6cdb5127c3.js` as `meta.title` and
-`meta.description` and `site.52ad8c0725.js` applies them.
+`meta.description` and `site.25b34c2b05.js` applies them.
 
 The page's story is deliberately **what ships today**: signed published releases, a local-first
 device with one MCP endpoint, terminal/files/browser tools, a call record and takeover, and a
