@@ -63,6 +63,16 @@ default; `SUMMRISE_CONSOLE_PAGE_DIR` points it at a runtime directory instead, s
 version and ops mode. A UI change deploys without rebuilding or restarting the console, and an
 unreadable configured directory is an error at request time, never a silent fallback (#178).
 
+**The data-plane cutover is staged.** A node-to-node call can travel the console relay (the
+console forwards every frame) or a mesh route (the caller dials the callee with a signed
+`RouteGrant v1`; the route says *where*, and the callee still makes the one authorization
+decision and writes the one audit row). `SUMMRISE_P6_CUTOVER` names the stage: `legacy` (the
+rollback, and the default), `shadow` (the relay answers, a route is observed beside it) or
+`cutover` (a route when one can be issued, the relay otherwise, so one call always falls back).
+`GET /health` reports both the stage (`features.cutover`) and the plane a call actually takes
+(`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
+call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
+
 ## Console roles (A2)
 
 The console process plays four roles - page host, directory, token minting and relay (the

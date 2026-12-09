@@ -310,6 +310,65 @@ It may also fetch `planned-deploy-<version>.json` from the mirror, which only sa
 staged; the host record carries the actual restart time. A restart covered by a planned record is a
 deploy; a restart outside one is still an incident.
 
+## The data-plane cutover (P6-D1) — staged with `SUMMRISE_P6_CUTOVER`
+
+Node-to-node calls can travel two planes: the **console relay** (today: the console forwards
+every frame between a caller and a device) or the **mesh route** (the caller dials the callee
+with a signed `RouteGrant v1`; the route is a routing fact, and the callee still makes the one
+authorization decision and writes the one audit row). The move is staged, not a switch:
+
+| `SUMMRISE_P6_CUTOVER` | Stage | What a call does |
+|---|---|---|
+| unset, `legacy` | **rollback** | the console relay carries every call, exactly as today |
+| `shadow` | observe | the relay still answers; a route, when one can be issued, is observed beside it |
+| `cutover` | cut over | a call with an issuable route takes the mesh; one without still takes the relay |
+
+Only the exact lowercase words parse: `1`, `true`, `on`, `LEGACY` or a padded value is a startup
+error, never a guess. The flag is read at startup, and `GET /health` reports it as
+`features.cutover` (`0` legacy, `1` shadow, `2` cutover) and `features.data_plane`
+(`0` console relay, `1` mesh route).
+
+**GATED until the P5 mesh data plane ships (P5-2 caller dial, P5-3 callee binding).** This build has
+no route issuer, so `shadow` and `cutover` are reported but every call stays on the relay
+(`features.data_plane` is `0`); flipping them early changes no traffic. The signed device binaries
+and the device-side flags are their own operator window (P5-2/P5-3), not this one.
+
+### Enable (console side; GATED on P5-2/P5-3)
+
+1. On the console host, elevated, back up `C:\SummriseConsole\run-console.cmd` and add exactly one
+   line: `set SUMMRISE_P6_CUTOVER=cutover` (or `shadow` for the observe stage).
+2. Restart the task from a detached process:
+
+   ```bat
+   schtasks /end /tn SummriseConsole
+   schtasks /run /tn SummriseConsole
+   ```
+
+3. Device side (a separate operator window, owned by P5-2/P5-3): deploy the signed device binaries
+   that carry the dial and the callee binding, then set `SUMMRISE_P5_MESH=1` (callee) and
+   `SUMMRISE_P5_DIAL=1` (caller) on each device and restart it staggered — one device at a time,
+   with a soak between, never both at once.
+
+### Verify
+
+- `curl.exe -s http://127.0.0.1:7736/health` carries `"features":{"service_uri":1,"cutover":2,"data_plane":1}`
+  in the cutover stage (`cutover: 1` in shadow).
+- `C:\SummriseConsole\console.log` carries `data-plane cutover stage cutover (mesh_route)`.
+- One same-workspace node-to-node call: one authorization decision and one audit row at the
+  callee, and no console relay row for it; a cross-workspace call is refused at the callee with no
+  device names disclosed.
+- 0 MCP 5xx, p95 ≤ +10 % of the pre-cutover baseline, `/health` version unchanged.
+
+### Rollback (per-call, no state migration)
+
+- Console: change the line to `set SUMMRISE_P6_CUTOVER=legacy` (or restore the backed-up
+  `run-console.cmd`) and restart the task detached; the console relay answers again with no state
+  migration.
+- Device, per call: `SUMMRISE_P5_MESH=0` and `SUMMRISE_P5_DIAL=0`.
+- If a signed binary is the problem, redeploy the previous signed device binary; no mesh schema,
+  route, credential or signed artifact is deleted.
+- Verify `features.cutover` is `0` and `features.data_plane` is `0`.
+
 ## Real-device checks after a deploy
 
 The browser gate proves the page's shape against an echo; it runs in CI (`npm run gate:browser`).

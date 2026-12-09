@@ -120,6 +120,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let config = Config::from_args()?;
+    // The staged data-plane cutover: an unknown stage is a startup error, never a guess, and this
+    // line names the plane a call actually takes so a flip and its rollback are visible in the log.
+    let cutover = summrise_console::cutover::Stage::from_env()?;
+    eprintln!(
+        "summrise-console: data-plane cutover stage {} ({})",
+        cutover.name(),
+        cutover
+            .data_plane(summrise_console::cutover::ROUTE_ISSUER_AVAILABLE)
+            .name()
+    );
     let console = Console::load(&config)?;
 
     // Loopback by default: exposing the console is an explicit `--bind 0.0.0.0`, and that
