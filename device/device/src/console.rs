@@ -1973,6 +1973,7 @@ mod tests {
             mesh_broker_pin: None,
             mesh_broker_pin_next: None,
             mesh_broker_allow_insecure: false,
+            entry: crate::entry::EntryConfig::default(),
         };
         let server = DeviceServer::new(&config, terminal::Limits::default());
         (server, config, dir)
@@ -2384,6 +2385,7 @@ mod tests {
             mesh_broker_pin: None,
             mesh_broker_pin_next: None,
             mesh_broker_allow_insecure: false,
+            entry: crate::entry::EntryConfig::default(),
         };
 
         let loaded = ConsoleEndpoint::from_config(&config)
@@ -2485,6 +2487,7 @@ mod tests {
             mesh_broker_pin: None,
             mesh_broker_pin_next: None,
             mesh_broker_allow_insecure: false,
+            entry: crate::entry::EntryConfig::default(),
         };
         (dir, config, node_id)
     }

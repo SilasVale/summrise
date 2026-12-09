@@ -24,6 +24,7 @@ mod capabilities;
 mod config;
 mod console;
 mod enroll;
+mod entry;
 mod event_log;
 mod files_baseline;
 mod fsutil;

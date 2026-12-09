@@ -98,6 +98,11 @@ const RULES = {
   "summrise-device": {
     mayUse: [
       "summrise-bus",
+      // C3-1: the device hosts the page role on its public entry door
+      // (`static_router`), so the app names the page crate. The page crate
+      // still names no workspace crate itself: this edge hands the device the
+      // page bytes, never the console's state or secrets.
+      "summrise-console-page",
       "summrise-core",
       "summrise-mesh",
       "summrise-plugin-host",
@@ -419,6 +424,7 @@ function runSelfTest(rules) {
     ["summrise-launch", "summrise-core"],
     ["summrise-launch", "summrise-winsec"],
     ["summrise-device", "summrise-bus"],
+    ["summrise-device", "summrise-console-page"],
     ["summrise-device", "summrise-core"],
     ["summrise-device", "summrise-mesh"],
     ["summrise-device", "summrise-plugin-host"],

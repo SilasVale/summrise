@@ -249,14 +249,12 @@ mod assets {
     pub(super) const ICON: &[u8] = include_bytes!("../../console/assets/icon.png");
 }
 
-/// The page role's state.
+/// The page role's static half: the built page, its icon and an optional operator directory.
 ///
-/// It holds only what the page's routes read: the built page and its icon, and the [`PageSource`]
-/// behind them. There is deliberately no signing key, no operator credential, no device registry
-/// and no delivery channel here; [`tests::the_page_holds_nothing_secret`] is the executable form of
-/// that rule.
-pub struct Page {
-    source: Arc<dyn PageSource>,
+/// It holds no [`PageSource`] and no secret at all: a device door can serve exactly these bytes
+/// without owning the console's state. [`tests::the_page_holds_nothing_secret`] is the executable
+/// form of that rule for the whole role.
+pub struct StaticPage {
     /// The built page, stamped with this build's version before the first request.
     page: &'static str,
     /// The brand mark, served at `/favicon.ico` and `/assets/icon.png`.
@@ -268,16 +266,15 @@ pub struct Page {
     variants: compression::Variants,
 }
 
-impl Page {
-    /// Build the page role from the control role's read-only view of its state.
+impl StaticPage {
+    /// Build the static page role.
     ///
     /// `version` and `ops_mode` are stamped before the first request; a later call is a no-op, so
-    /// the first loaded console owns the page's claim.
-    pub fn new(source: Arc<dyn PageSource>, version: &str, ops_mode: &str) -> Page {
+    /// the first loaded page owns the claim.
+    pub fn new(version: &str, ops_mode: &str) -> StaticPage {
         stamp_version(version);
         stamp_ops_mode(ops_mode);
-        Page {
-            source,
+        StaticPage {
             page: stamped_page(),
             icon: assets::ICON,
             page_dir: None,
@@ -289,7 +286,7 @@ impl Page {
     ///
     /// A configured but unreadable directory is an error at request time, never a silent fallback
     /// to the embedded page: the operator asked for that page and must learn it is not there.
-    pub fn with_page_dir(mut self, dir: Option<PathBuf>) -> Page {
+    pub fn with_page_dir(mut self, dir: Option<PathBuf>) -> StaticPage {
         self.page_dir = dir;
         self
     }
@@ -313,14 +310,75 @@ impl Page {
         };
         std::fs::read(dir.join("icon.png"))
     }
+
+    /// A copy of this page pointing at another directory (the embedding and the stamp are kept;
+    /// the compression cache is per-content and starts empty).
+    fn rebuilt_with_page_dir(&self, dir: Option<PathBuf>) -> StaticPage {
+        StaticPage {
+            page: self.page,
+            icon: self.icon,
+            page_dir: dir,
+            variants: compression::Variants::default(),
+        }
+    }
 }
 
-/// The page role's routes.
+/// The page role's state.
 ///
-/// The caller must mount this router behind the control role's operator gate for `/events`. The page
-/// cannot authenticate a caller and must not be given the means to: the gate lives with the
-/// console's identity state, not here.
-pub fn router(page: Arc<Page>) -> Router {
+/// It holds only what the page's routes read: a [`StaticPage`] and the [`PageSource`] behind it.
+/// There is deliberately no signing key, no operator credential, no device registry and no
+/// delivery channel here; [`tests::the_page_holds_nothing_secret`] is the executable form of that
+/// rule.
+pub struct Page {
+    static_page: Arc<StaticPage>,
+    source: Arc<dyn PageSource>,
+}
+
+impl Page {
+    /// Build the page role from the control role's read-only view of its state.
+    pub fn new(source: Arc<dyn PageSource>, version: &str, ops_mode: &str) -> Page {
+        Page {
+            static_page: Arc::new(StaticPage::new(version, ops_mode)),
+            source,
+        }
+    }
+
+    /// Serve the page from `dir` instead of the embedded copy (see [`StaticPage::with_page_dir`]).
+    pub fn with_page_dir(mut self, dir: Option<PathBuf>) -> Page {
+        self.static_page = Arc::new(self.static_page.rebuilt_with_page_dir(dir));
+        self
+    }
+
+    /// The static half, for a door that serves the page without the console's state.
+    pub fn static_page(&self) -> Arc<StaticPage> {
+        Arc::clone(&self.static_page)
+    }
+
+    /// The page bytes for this request.
+    pub fn page_html(&self) -> std::io::Result<String> {
+        self.static_page.page_html()
+    }
+
+    /// The brand mark for this request.
+    pub fn icon(&self) -> std::io::Result<Vec<u8>> {
+        self.static_page.icon()
+    }
+
+    /// The page role's routes: the static page plus `/events`.
+    ///
+    /// The caller must still mount them behind the control role's operator gate for `/events`.
+    /// The page cannot authenticate a caller and must not be given the means to: the gate lives
+    /// with the console's identity state, not here.
+    pub fn router(page: Arc<Page>) -> Router {
+        self::router(page)
+    }
+}
+
+/// The static page's routes and nothing else: exactly the four public paths the page owns.
+///
+/// This is the router a device-hosted door mounts. It carries no `/events`: the live stream needs
+/// a [`PageSource`], which is the console's state, not the page's.
+pub fn static_router(page: Arc<StaticPage>) -> Router {
     Router::new()
         .route("/", get(root))
         // The conventional favicon path: a browser asks for it on every page, and a 404 there is a
@@ -328,15 +386,24 @@ pub fn router(page: Arc<Page>) -> Router {
         .route("/favicon.ico", get(favicon))
         .route("/assets/icon.png", get(icon))
         .route("/app", get(react_page))
-        .route("/events", get(event_stream))
         .with_state(page)
+}
+
+/// The page role's routes, as the console mounts them (see [`Page::router`]).
+pub fn router(page: Arc<Page>) -> Router {
+    let static_page = page.static_page();
+    static_router(static_page).merge(
+        Router::new()
+            .route("/events", get(event_stream))
+            .with_state(page),
+    )
 }
 
 /// `GET /`: the React workspace. A `code` query still goes to `/next`, because `--login-link`
 /// puts a one-time code there and the React page does not redeem it; dropping the query would
 /// turn a working link into a page with no explanation. Every other query stays on the React
 /// page: a cache-bust or a shared link must not become a redirect.
-async fn root(State(page): State<Arc<Page>>, uri: Uri, headers: HeaderMap) -> Response {
+async fn root(State(page): State<Arc<StaticPage>>, uri: Uri, headers: HeaderMap) -> Response {
     let login_code = uri.query().is_some_and(|query| {
         query
             .split('&')
@@ -366,7 +433,7 @@ async fn root(State(page): State<Arc<Page>>, uri: Uri, headers: HeaderMap) -> Re
 
 /// `GET /app`: the React console page, one embedded file. It carries no data of its own; the page
 /// authenticates with the console's own session and calls the JSON routes that already exist.
-async fn react_page(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
+async fn react_page(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
     match page.page_html() {
         Ok(html) => compression::respond(
             &page.variants,
@@ -386,7 +453,7 @@ async fn react_page(State(page): State<Arc<Page>>, headers: HeaderMap) -> Respon
 }
 
 /// `GET /favicon.ico`: the brand mark, as PNG, at the path a browser asks for on its own.
-async fn favicon(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
+async fn favicon(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
     match page.icon() {
         Ok(bytes) => compression::respond(&page.variants, "image/png", &bytes, &headers),
         Err(error) => {
@@ -401,7 +468,7 @@ async fn favicon(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response 
 }
 
 /// `GET /assets/icon.png`: the brand mark the built page points at.
-async fn icon(State(page): State<Arc<Page>>, headers: HeaderMap) -> Response {
+async fn icon(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
     match page.icon() {
         Ok(bytes) => {
             let mut response = compression::respond(&page.variants, "image/png", &bytes, &headers);
@@ -673,6 +740,44 @@ mod tests {
             .expect("the page router answers")
     }
 
+    /// One request through the static router, as a device-hosted door mounts it.
+    async fn static_request(page: Arc<StaticPage>, path: &str) -> Response {
+        static_router(page)
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the static router answers")
+    }
+
+    /// **THE STATIC ROUTER IS THE PUBLIC PAGE AND NOTHING ELSE.** A device door mounts exactly
+    /// these four paths; the live stream stays with the console's state and is not one of them.
+    #[tokio::test]
+    async fn static_router_serves_only_the_public_page_paths() {
+        let page = Arc::new(StaticPage::new("", ""));
+        for path in ["/", "/app", "/favicon.ico", "/assets/icon.png"] {
+            let response = static_request(Arc::clone(&page), path).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path} is the page's");
+        }
+        let response = static_request(page, "/events").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "the stream needs a source the static page does not have"
+        );
+    }
+
+    /// **THE CONSOLE'S ROUTER STILL STREAMS.** Splitting the static half must not remove
+    /// `/events` from the router the console mounts.
+    #[tokio::test]
+    async fn the_page_router_still_serves_events() {
+        let response = page_request(test_page(TestSource::empty()), "/events", &[]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
     /// The body of a response, read to the end.
     async fn body_bytes(response: Response) -> Vec<u8> {
         axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -913,13 +1018,19 @@ mod tests {
     #[tokio::test]
     async fn root_sends_only_login_codes_to_the_login_link() {
         let page = test_page(TestSource::empty());
+        let static_page = page.static_page();
 
-        let answer = root(State(page.clone()), Uri::from_static("/"), HeaderMap::new()).await;
+        let answer = root(
+            State(static_page.clone()),
+            Uri::from_static("/"),
+            HeaderMap::new(),
+        )
+        .await;
         assert_eq!(answer.status(), StatusCode::OK);
 
         // A cache-bust or any other query is still the React page.
         let cache_bust = root(
-            State(page.clone()),
+            State(static_page.clone()),
             Uri::from_static("/?v=236"),
             HeaderMap::new(),
         )
@@ -927,7 +1038,7 @@ mod tests {
         assert_eq!(cache_bust.status(), StatusCode::OK);
 
         let code = root(
-            State(page),
+            State(static_page),
             Uri::from_static("/?code=abc&next=%2F"),
             HeaderMap::new(),
         )
