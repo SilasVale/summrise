@@ -6,6 +6,12 @@
 //! behind, which is not a clean legacy load. P3-5 introduced `join-codes.json`; the original brief
 //! named only the five older files, so that one file is the regression this slice closes.
 //!
+//! A managed file that did not exist at snapshot time is recorded too: the new code may create it
+//! afterwards (`join-codes.json` on the first join code), and a rollback that restores the recorded
+//! rows while leaving that file behind is the same unclean legacy load from the other side. It is
+//! moved into `pre-p3/post-snapshot/`, never deleted, and the rollback refuses if that evidence
+//! path is already taken.
+//!
 //! B6 ruling (Lead): a *new* stored row is written with `v: 1`; a row without `v` keeps reading as
 //! the legacy shape; nothing is bulk-migrated. The migration manifest is the first P3 stored shape
 //! to carry the marker because it is new and has no back-compat cost. The pre-existing stored
@@ -28,6 +34,8 @@ pub(crate) const MIGRATION_FILE: &str = "p3-migration.json";
 /// Where the byte-identical copies live. Kept after a successful rollback until the operator
 /// removes them: a rollback never deletes its own evidence.
 pub(crate) const BACKUP_DIR: &str = "pre-p3";
+/// Where a rollback moves a managed file the new code created after the snapshot.
+pub(crate) const RESIDUE_DIR: &str = "post-snapshot";
 
 /// B6, recorded in code as well as in the manifest: new rows carry `v: 1`, absent `v` is legacy,
 /// and no existing row is rewritten just to add the marker.
@@ -91,6 +99,10 @@ pub struct MigrationManifest {
     pub at_ms: u64,
     #[serde(default)]
     pub backups: Vec<Backup>,
+    /// Managed files that did not exist when the snapshot was taken. A rollback moves them into
+    /// the evidence directory if the new code has created them since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub absent: Vec<String>,
     #[serde(default)]
     pub mappings: Vec<Mapping>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +123,8 @@ pub enum MigrationError {
     MissingBackup(String),
     /// A named backup no longer hashes to the recorded digest.
     TamperedBackup(String),
+    /// A post-snapshot file would overwrite earlier residue evidence.
+    ResidueExists(String),
     Io(io::Error),
 }
 
@@ -122,6 +136,7 @@ impl fmt::Display for MigrationError {
             Self::UnsupportedVersion(v) => write!(f, "unsupported P3 migration version: {v}"),
             Self::MissingBackup(name) => write!(f, "missing P3 backup: {name}"),
             Self::TamperedBackup(name) => write!(f, "tampered P3 backup: {name}"),
+            Self::ResidueExists(name) => write!(f, "post-snapshot evidence already exists: {name}"),
             Self::Io(error) => write!(f, "P3 migration I/O: {error}"),
         }
     }
@@ -190,6 +205,15 @@ fn mappings_for(data: &Path) -> Vec<Mapping> {
             Ok(value) => value,
             Err(_) => continue,
         };
+        // The id space is kept: a legacy workspace id is the new model's workspace id. The row
+        // records that identity mapping without copying the id itself.
+        if *name == "workspace.json" && value.get("id").is_some() {
+            rows.push(Mapping {
+                fact: "workspace.json#id".to_owned(),
+                source: (*name).to_owned(),
+                claim: "workspace_id_kept".to_owned(),
+            });
+        }
         match value {
             Value::Array(items) => {
                 for index in 0..items.len() {
@@ -224,9 +248,11 @@ pub fn snapshot(data: &Path) -> Result<MigrationManifest, MigrationError> {
     fs::create_dir_all(&backup_dir)?;
 
     let mut backups = Vec::new();
+    let mut absent = Vec::new();
     for name in P3_MANAGED_FILES {
         let source = data.join(name);
         if !source.exists() {
+            absent.push((*name).to_owned());
             continue;
         }
         let bytes = fs::read(&source)?;
@@ -246,6 +272,7 @@ pub fn snapshot(data: &Path) -> Result<MigrationManifest, MigrationError> {
         from: 0,
         at_ms: now_ms(),
         backups,
+        absent,
         mappings: mappings_for(data),
         notes: Some(B6_NOTE.to_owned()),
     };
@@ -280,10 +307,33 @@ pub fn rollback(data: &Path) -> Result<(), MigrationError> {
         verified.push((backup.path.clone(), bytes, backup.mode));
     }
 
+    // A file the new code created after the snapshot has no backup. Leaving it behind is not a
+    // clean legacy load, so it is moved into the evidence directory - and the whole rollback is
+    // refused if that would overwrite an earlier move, before any file is touched.
+    let mut residue = Vec::new();
+    for name in &manifest.absent {
+        let path = data.join(name);
+        if !path.exists() {
+            continue;
+        }
+        let destination = data.join(BACKUP_DIR).join(RESIDUE_DIR).join(name);
+        if destination.exists() {
+            return Err(MigrationError::ResidueExists(name.clone()));
+        }
+        residue.push((path, destination));
+    }
+
     for (name, bytes, mode) in verified {
         let destination = data.join(&name);
         fs::write(&destination, &bytes)?;
         set_file_mode(&destination, mode)?;
+    }
+
+    if !residue.is_empty() {
+        fs::create_dir_all(data.join(BACKUP_DIR).join(RESIDUE_DIR))?;
+        for (path, destination) in residue {
+            fs::rename(path, destination)?;
+        }
     }
 
     fs::remove_file(&manifest_path)?;
@@ -475,5 +525,61 @@ mod tests {
             snapshot(&dir.0),
             Err(MigrationError::AlreadySnapshotted)
         ));
+    }
+
+    /// A store the new code created after the snapshot has no backup, so a rollback that only
+    /// restores recorded rows leaves it behind: the legacy load would not be clean. It is moved
+    /// into the evidence directory instead of deleted.
+    #[test]
+    fn rollback_moves_a_post_snapshot_file_aside_instead_of_leaving_it() {
+        let dir = TestDir::new("residue");
+        write_legacy_fixture(&dir);
+        fs::remove_file(dir.join("join-codes.json")).expect("the legacy dir predates the store");
+        snapshot(&dir.0).expect("snapshot succeeds");
+        fs::write(dir.join("join-codes.json"), b"[{\"code\":\"later\"}]").unwrap();
+
+        rollback(&dir.0).expect("rollback succeeds");
+        assert!(
+            !dir.join("join-codes.json").exists(),
+            "a post-snapshot store is not left in the legacy load"
+        );
+        assert_eq!(
+            fs::read(
+                dir.join(BACKUP_DIR)
+                    .join("post-snapshot")
+                    .join("join-codes.json")
+            )
+            .unwrap(),
+            b"[{\"code\":\"later\"}]",
+            "the bytes are kept as evidence, not deleted"
+        );
+    }
+
+    /// The move is verified before any file is touched: an existing evidence file is never
+    /// overwritten, and the legacy files are not half-restored.
+    #[test]
+    fn a_rollback_refuses_when_its_residue_evidence_would_be_overwritten() {
+        let dir = TestDir::new("residue-exists");
+        write_legacy_fixture(&dir);
+        fs::remove_file(dir.join("join-codes.json")).expect("the legacy dir predates the store");
+        snapshot(&dir.0).expect("snapshot succeeds");
+        fs::write(dir.join("join-codes.json"), b"[]").unwrap();
+        let evidence = dir.join(BACKUP_DIR).join("post-snapshot");
+        fs::create_dir_all(&evidence).unwrap();
+        fs::write(evidence.join("join-codes.json"), b"earlier evidence").unwrap();
+
+        assert!(matches!(
+            rollback(&dir.0),
+            Err(MigrationError::ResidueExists(name)) if name == "join-codes.json"
+        ));
+        assert!(
+            dir.join("join-codes.json").exists(),
+            "the refused rollback leaves the data dir as it was"
+        );
+        assert_eq!(
+            fs::read(evidence.join("join-codes.json")).unwrap(),
+            b"earlier evidence",
+            "the earlier evidence is untouched"
+        );
     }
 }
