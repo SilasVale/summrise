@@ -1992,9 +1992,34 @@ async fn a_grant_of_a_foreign_or_malformed_device_is_refused_without_content() {
 #[tokio::test]
 async fn removing_a_device_bumps_epoch_and_refuses_stale_grants() {
     let mut fixture = Fixture::new("epoch-bump");
-    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (device_id, token) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
     let (other_id, _) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
     let session = fixture.authenticate().await;
+    // A device that advertised the pin keeps the epoch-bearing grant shape this test asserts.
+    // The status frame and the capability are recorded together, so waiting for online is the
+    // barrier before any grant is minted.
+    let server = TestServer::start(&fixture.console).await;
+    let mut pinned = open_channel(&server, &device_id, &token).await;
+    pinned
+        .send(WsMessage::Text(
+            json!({
+                "host": { "machine": "workshop", "caps": [] },
+                "features": { "control_state": 1 }
+            })
+            .to_string(),
+        ))
+        .await
+        .expect("the status frame is sent");
+    let mut online = false;
+    for _ in 0..100 {
+        let (_, health) = send(fixture.app(), get_bearer("/health", &session)).await;
+        if health["online"] == json!(1) {
+            online = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(online, "the pinned device's status frame was recorded");
     let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
     let door = format!("/mcp/{device_id}");
     let grant_body = || {

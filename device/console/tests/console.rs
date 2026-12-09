@@ -1781,7 +1781,8 @@ async fn register_fixture_device(fixture: &Fixture, key: &SigningKey) -> String 
 async fn a_valid_grant_verifies_with_the_console_grant_key() {
     let fixture = Fixture::new("grant");
     let device_key = signing_key(0x77);
-    let device_id = register_fixture_device(&fixture, &device_key).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &device_key).await;
     let session = fixture.authenticate().await;
     let tools = vec!["files.read".to_owned(), "terminal.create".to_owned()];
 
@@ -1846,7 +1847,8 @@ async fn a_valid_grant_verifies_with_the_console_grant_key() {
 #[tokio::test]
 async fn a_grant_that_does_not_ask_for_destruction_gets_false() {
     let fixture = Fixture::new("grant-default-destructive");
-    let device_id = register_fixture_device(&fixture, &signing_key(0x7e)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0x7e)).await;
     let session = fixture.authenticate().await;
 
     // No `allow_destructive` field at all: destructive consent must be off.
@@ -1959,7 +1961,8 @@ async fn a_grant_with_no_tools_is_400() {
 #[tokio::test]
 async fn an_expiry_over_seven_days_is_400_and_an_epoch_grant_is_bounded() {
     let fixture = Fixture::new("grant-expiry");
-    let device_id = register_fixture_device(&fixture, &signing_key(0x7a)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0x7a)).await;
     let session = fixture.authenticate().await;
 
     let over = send(
@@ -3465,7 +3468,7 @@ async fn the_forwarded_grant_reverifies_over_the_canonical_bytes() {
     let fixture = Fixture::new("mcp-forwarded-grant");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
-        connected_device(&fixture, &server, &signing_key(0xc2)).await;
+        pinned_device(&fixture, &server, &signing_key(0xc2)).await;
     let session = fixture.authenticate().await;
     let tools = vec!["files.read", "terminal.create"];
     let grant = fixture
@@ -3487,7 +3490,14 @@ async fn the_forwarded_grant_reverifies_over_the_canonical_bytes() {
         ),
     );
     let device_side = async {
-        let frame = next_json(&mut device).await;
+        // Advertising the pin lets the console push its owed epoch fact first; that control
+        // frame is not the call this test is about.
+        let frame = loop {
+            let frame = next_json(&mut device).await;
+            if frame.get("control").is_none() {
+                break frame;
+            }
+        };
         assert_eq!(frame["mcp"], request);
 
         // The device receives the verified grant and can reconstruct the bytes with nothing but
@@ -4866,6 +4876,33 @@ async fn present_device(
         ))
         .await
         .expect("the first host frame is sent");
+    let session = fixture.authenticate().await;
+    wait_until_online(fixture.app(), &session, &device_id).await;
+    (device_id, token, device)
+}
+
+/// A device whose status frame advertises the epoch pin (`features.control_state: 1`).
+///
+/// The compatibility branch signs an epoch-bearing grant only for a device that advertised the
+/// pin, so tests about the six-line grant bytes and epoch staleness need this setup. Waiting for
+/// `/fleet` to say online is the barrier: the console records the capability in the same status
+/// frame handler that makes the device online.
+async fn pinned_device(
+    fixture: &Fixture,
+    server: &TestServer,
+    key: &SigningKey,
+) -> (String, String, DeviceSocket) {
+    let (device_id, token, mut device) = connected_device(fixture, server, key).await;
+    device
+        .send(WsMessage::Text(
+            json!({
+                "host": { "machine": "workshop", "caps": [] },
+                "features": { "control_state": 1 }
+            })
+            .to_string(),
+        ))
+        .await
+        .expect("the status frame is sent");
     let session = fixture.authenticate().await;
     wait_until_online(fixture.app(), &session, &device_id).await;
     (device_id, token, device)
@@ -7657,7 +7694,8 @@ async fn an_unknown_device_without_a_grant_is_unauthorized_not_not_found() {
 #[tokio::test]
 async fn a_grant_for_a_removed_device_is_stale_and_denied() {
     let fixture = Fixture::new("standard-removed-device");
-    let (device_id, _token) = fixture.register(&signing_key(0xd5)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, _device) = pinned_device(&fixture, &server, &signing_key(0xd5)).await;
     let session = fixture.authenticate().await;
     let grant = fixture.create_grant(&session, &device_id, 60).await;
 
