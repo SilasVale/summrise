@@ -788,9 +788,10 @@ impl Inner {
 
     /// Resolve a caller-named device id against the principal's workspace.
     ///
-    /// The owner comes from the registry row, never from request data. A missing id keeps the
-    /// existing `unknown_device` answer; an id that exists under another workspace gets only the
-    /// named wire code and no device content.
+    /// The owner comes from the registry row, never from request data. An id this workspace does
+    /// not hold is answered exactly like one that exists nowhere: the registry is keyed by
+    /// (owner, id), so another workspace's row is simply absent here, and telling the two apart
+    /// would make every device-naming door an existence oracle for ids it was never given.
     fn device_for(
         &self,
         principal: &Principal,
@@ -801,33 +802,8 @@ impl Inner {
             owned(self, principal, &device.owner, code)?;
             return Ok(device.clone());
         }
-        if held_elsewhere(&self.data, &self.workspace(), device_id) {
-            return Err(ApiError::not_found(code));
-        }
         Err(unknown_device(device_id))
     }
-}
-
-/// Whether a device id is persisted under a workspace other than this console's.
-///
-/// The registry already loaded every row, including rows this workspace cannot see; the persisted
-/// owner hex is the only way to tell "guessed id from another workspace" from "no such machine".
-/// Only the id and owner hex are compared — no device content is read, returned or logged.
-fn held_elsewhere(data: &std::path::Path, workspace: &Workspace, device_id: &str) -> bool {
-    let Ok(bytes) = std::fs::read(data.join("devices.json")) else {
-        return false;
-    };
-    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
-        return false;
-    };
-    let local = workspace.id.as_hex();
-    rows.iter().any(|row| {
-        row.get("id").and_then(Value::as_str) == Some(device_id)
-            && row
-                .get("owner")
-                .and_then(Value::as_str)
-                .is_some_and(|owner| owner != local)
-    })
 }
 
 /// The one ownership gate shared by every server edge.
@@ -6026,8 +6002,9 @@ fn token_scope(app: &AppState, record: &Token, device_id: &str) -> MintedScope {
 
 /// A device token on `/mcp/:id`: one device only, never a fleet record.
 ///
-/// The caller has already looked the record up, because it also has to check the registry between
-/// authentication and the door decision.
+/// The caller has already looked the record up. This decision is made from the record alone, before
+/// the registry: a token for another machine is a wrong door, and the answer must not say whether
+/// the machine it was pointed at exists.
 fn mint_token_scope_from(
     app: &AppState,
     device_id: &str,
@@ -6831,9 +6808,10 @@ async fn standard_mcp(
             (BearerAuth::Grant(grant), None)
         }
         crate::mcp::BearerKind::Token(token) => {
-            // The credential is looked up before the registry, so an unauthenticated caller cannot
-            // use this route to learn which ids exist. Once it *is* authenticated, a missing machine
-            // is a 404 rather than another token blamed for the wrong door.
+            // The credential is looked up before the registry, and the door it opens is decided
+            // before the registry too: a token names its own machine, so an id it does not name is
+            // refused as a wrong door without asking whether that id exists. The registry is
+            // consulted only for the machine the token names (the shared check below).
             let record = match live_token(&app, &token) {
                 Ok(record) => record,
                 Err(TokenRefusal::Unauthenticated(detail)) => {
@@ -6885,12 +6863,6 @@ async fn standard_mcp(
                         .into_response();
                 }
             };
-            if let Err(error) = ensure_registered(&app, &device_id) {
-                return app
-                    .deny_from(Some(Caller::Client), audit_id.as_deref(), error)
-                    .await
-                    .into_response();
-            }
             match mint_token_scope_from(&app, &device_id, record) {
                 Ok(minted) => (BearerAuth::Token(minted.scope), Some(minted.token_id)),
                 // A live token of the other kind is authenticated, so its refusal may name the door
@@ -9440,8 +9412,9 @@ async fn audit_join(
     let Some(device_id) = audit_device_id(&presented) else {
         return unknown_device(&presented).into_response();
     };
-    // A journal cursor is address-shaped: a foreign id gets `workspace_audit_denied` at 403 and no
-    // rows; a missing id keeps the existing 404.
+    // A journal cursor is address-shaped: an id this workspace does not hold - another
+    // workspace's row or none at all - gets the same 404 and no rows; the registry is keyed by
+    // (owner, id), so there is nothing here to tell the two apart.
     if let Err(error) = owned_address(&app, &device_id, WS_AUDIT_DENIED) {
         return error.into_response();
     }
@@ -9821,8 +9794,9 @@ async fn journal_read(
     let Some(device_id) = audit_device_id(&presented) else {
         return unknown_device(&presented).into_response();
     };
-    // A journal cursor is address-shaped: a foreign id gets `workspace_audit_denied` at 403 and no
-    // rows; a missing id keeps the existing 404.
+    // A journal cursor is address-shaped: an id this workspace does not hold - another
+    // workspace's row or none at all - gets the same 404 and no rows; the registry is keyed by
+    // (owner, id), so there is nothing here to tell the two apart.
     if let Err(error) = owned_address(&app, &device_id, WS_AUDIT_DENIED) {
         return error.into_response();
     }
@@ -9893,8 +9867,9 @@ async fn journal_day(
     let Some(device_id) = audit_device_id(&presented) else {
         return unknown_device(&presented).into_response();
     };
-    // A journal cursor is address-shaped: a foreign id gets `workspace_audit_denied` at 403 and no
-    // rows; a missing id keeps the existing 404.
+    // A journal cursor is address-shaped: an id this workspace does not hold - another
+    // workspace's row or none at all - gets the same 404 and no rows; the registry is keyed by
+    // (owner, id), so there is nothing here to tell the two apart.
     if let Err(error) = owned_address(&app, &device_id, WS_AUDIT_DENIED) {
         return error.into_response();
     }

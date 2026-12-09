@@ -581,7 +581,8 @@ async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
     let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
     let session = fixture.authenticate().await;
 
-    // A name from B is refused at each device-shaped read, with the exact wire code and no bytes.
+    // A name from B is refused at each device-shaped read exactly as an unknown id is: the
+    // registry is keyed by (owner, id), so a foreign row is absent here, never a hint. No bytes.
     let (status, body) = send(
         fixture.app(),
         get_bearer(&format!("/fleet/{b_id}/tools"), &session),
@@ -592,7 +593,7 @@ async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
         StatusCode::NOT_FOUND,
         "a foreign tool catalogue: {body}"
     );
-    assert_eq!(body["error"], json!("workspace_device_denied"));
+    assert_eq!(body["error"], json!("unknown_device"));
     assert!(body["tools"].is_null(), "no B tools cross");
 
     let (status, body) = send(
@@ -602,10 +603,10 @@ async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
     .await;
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "a foreign journal cursor: {body}"
     );
-    assert_eq!(body["error"], json!("workspace_audit_denied"));
+    assert_eq!(body["error"], json!("unknown_device"));
     assert!(body["rows"].is_null(), "no B journal rows cross");
 
     let (status, body) = send(
@@ -614,7 +615,7 @@ async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a foreign capture: {body}");
-    assert_eq!(body["error"], json!("workspace_capture_denied"));
+    assert_eq!(body["error"], json!("unknown_device"));
     assert!(
         body.as_str().is_none() && body.get("data").is_none(),
         "no PNG bytes cross: {body}"
@@ -630,6 +631,8 @@ async fn a_valid_session_cannot_read_b_devices_captures_or_journal() {
         ),
     )
     .await;
+    // A mutation guard is not a forwarding door: it answers a foreign row with the bare tenancy
+    // code (the registry's own `owned_elsewhere`), never with content.
     assert_eq!(status, StatusCode::FORBIDDEN, "a foreign rename: {body}");
     assert_eq!(body["error"], json!("workspace_device_denied"));
 
@@ -1087,6 +1090,250 @@ async fn aggregate_proxy_never_names_a_b_device() {
     assert!(!text.contains("B desk"), "B's name is never named: {text}");
 }
 
+// --------------------------------------------------------------------------------------------
+// R48 device-resolution authz: resolution never runs before a credential, and it never tells a
+// guessed id that exists elsewhere from one that exists nowhere.
+// --------------------------------------------------------------------------------------------
+
+/// Every device-naming door, built for a device id the caller guessed.
+///
+/// One entry per door so a matrix can compare the same door across ids: the checks inside are the
+/// production ones (extractors included), not a second copy of the authorization rules.
+fn unauthenticated_doors(id: &str) -> Vec<(&'static str, Request<Body>)> {
+    let json_post = |uri: String, body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("a request")
+    };
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    vec![
+        (
+            "standard mcp",
+            json_post(format!("/mcp/{id}"), ping.clone()),
+        ),
+        (
+            "aggregate mcp",
+            json_post("/mcp/all".to_owned(), ping.clone()),
+        ),
+        (
+            "custom mcp",
+            json_post(
+                "/mcp".to_owned(),
+                json!({ "device_id": id, "request": ping }),
+            ),
+        ),
+        (
+            "fleet tools",
+            Request::builder()
+                .uri(format!("/fleet/{id}/tools"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "fleet connections",
+            Request::builder()
+                .uri(format!("/fleet/{id}/connections"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "fleet rename",
+            json_post(format!("/fleet/{id}/name"), json!({ "name": "x" })),
+        ),
+        (
+            "journal read",
+            Request::builder()
+                .uri(format!("/journal/read?device={id}"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "workspace grant",
+            json_post("/workspace/grants".to_owned(), json!({ "device_id": id })),
+        ),
+        (
+            "grant create",
+            json_post("/grants".to_owned(), json!({ "device_id": id })),
+        ),
+        (
+            "capture",
+            Request::builder()
+                .uri(format!("/activity/shot/{id}/deadbeef"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "terminal stream",
+            Request::builder()
+                .uri(format!("/terminal/{id}/session/stream"))
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+        (
+            "device channel",
+            Request::builder()
+                .uri(format!("/devices/{id}/channel"))
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header(header::SEC_WEBSOCKET_VERSION, "13")
+                .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .expect("a request"),
+        ),
+    ]
+}
+
+/// The answer with every guessed id (and its short door form) replaced, so two answers can be
+/// compared for everything except the caller's own input.
+fn mask_ids(text: &str, ids: &[&str]) -> String {
+    let mut masked = text.to_owned();
+    for id in ids {
+        let short = format!("{}…", &id[..12]);
+        masked = masked.replace(&short, "<id>").replace(id, "<id>");
+    }
+    masked
+}
+
+/// **AN UNAUTHENTICATED CALLER CANNOT TELL DEVICES APART.** Every door that names a device
+/// authenticates before it resolves. With no credential, a registered id, a foreign workspace's
+/// id and an id that exists nowhere get the same answer and the same bounded body (the only
+/// variable text is the id the caller itself sent), and no audit line: a forward needs a
+/// credential, so its absence is what the refusal proves. The websocket door answers its
+/// extractor's 426 before the handler on a router with no upgradeable connection; that answer is
+/// the same for every id too, which is the property under test.
+#[tokio::test]
+async fn an_unauthenticated_caller_cannot_tell_devices_apart() {
+    let mut fixture = Fixture::new("unauth-device-matrix");
+    // Seed first: `seed_device` reloads the console.
+    let foreign = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
+    let (local, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let missing = "cd".repeat(32);
+    let ids = [local.as_str(), foreign.as_str(), missing.as_str()];
+    let workspace = fixture.workspace_hex();
+    let audit_before = audit_lines(&fixture).await;
+
+    let mut not_unauthorized = Vec::new();
+    let door_count = unauthenticated_doors(ids[0]).len();
+    for index in 0..door_count {
+        let mut answers = Vec::new();
+        for id in ids {
+            let (door, request) = unauthenticated_doors(id).swap_remove(index);
+            let (status, body) = send(fixture.app(), request).await;
+            answers.push((door, status, body));
+        }
+        let door = answers[0].0;
+        let first_status = answers[0].1;
+        for (_, status, body) in &answers {
+            assert_eq!(
+                *status, first_status,
+                "{door}: the status depends on which id was guessed: {body}"
+            );
+            let text = body.to_string();
+            assert!(text.len() <= 1024, "{door}: the refusal is bounded: {text}");
+            assert_eq!(
+                mask_ids(&text, &ids),
+                mask_ids(&answers[0].2.to_string(), &ids),
+                "{door}: the answer depends on which id was guessed: {text}"
+            );
+            assert!(!text.contains("B desk"), "{door}: no device name: {text}");
+            assert!(
+                !text.contains(&workspace),
+                "{door}: no workspace id: {text}"
+            );
+        }
+        if first_status != StatusCode::UNAUTHORIZED {
+            not_unauthorized.push((door, first_status));
+        }
+    }
+    // The upgrade extractor is the only door that answers before its handler; it must not be a
+    // second door hiding a registry answer.
+    assert_eq!(
+        not_unauthorized,
+        vec![("device channel", StatusCode::UPGRADE_REQUIRED)],
+        "only the websocket extractor answers before the handler"
+    );
+    // Reading the audit needs a session, and issuing one writes its own `auth` line. Drop those
+    // from both reads: what is compared is everything the matrix itself could have written.
+    fn without_auth(mut lines: Vec<Value>) -> Vec<Value> {
+        lines.retain(|line| line["kind"] != json!("auth"));
+        lines
+    }
+    assert_eq!(
+        without_auth(audit_lines(&fixture).await),
+        without_auth(audit_before),
+        "an unauthenticated call forwards nothing, so it audits nothing"
+    );
+}
+
+/// **A TOKEN THAT DOES NOT NAME A MACHINE LEARNS NOTHING FROM THE REGISTRY.** A live device token
+/// for A (and a fleet token) at B's standard MCP door gets one answer whether B is registered
+/// here, owned by another workspace, or nowhere: the same 401 naming only the token's own door.
+/// The registry is asked only about a device the credential names, so a refused probe is not a use.
+#[tokio::test]
+async fn a_token_that_does_not_name_a_machine_learns_nothing_from_the_registry() {
+    let mut fixture = Fixture::new("token-probe");
+    let (a_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (b_local, _) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let b_foreign = fixture.seed_device(&workspace_b_hex(), &signing_key(0x9f), "B desk");
+    let missing = "cd".repeat(32);
+    let session = fixture.authenticate().await;
+    let device_token = fixture.create_device_token(&session, &a_id).await;
+    let fleet_token = fixture
+        .create_aggregate_token(&session, std::slice::from_ref(&a_id))
+        .await;
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+    for (token, token_door) in [
+        (&device_token, format!("/mcp/{}…", &a_id[..12])),
+        (&fleet_token, "/mcp/all".to_owned()),
+    ] {
+        let ids = [b_local.as_str(), b_foreign.as_str(), missing.as_str()];
+        let mut answers = Vec::new();
+        for id in ids {
+            answers.push(
+                send(
+                    fixture.app(),
+                    post_json_bearer(&format!("/mcp/{id}"), token, ping.clone()),
+                )
+                .await,
+            );
+        }
+        // The requested id is the caller's own input; every answer is compared with it masked.
+        let masked: Vec<(StatusCode, String)> = answers
+            .iter()
+            .map(|(status, body)| (*status, mask_ids(&body.to_string(), &ids)))
+            .collect();
+        assert_eq!(
+            masked[0], masked[1],
+            "a registered machine and a foreign one answer the same"
+        );
+        assert_eq!(
+            masked[1], masked[2],
+            "a foreign machine and no machine answer the same"
+        );
+        assert_eq!(masked[0].0, StatusCode::UNAUTHORIZED);
+        let text = &masked[0].1;
+        assert!(
+            text.contains(&token_door),
+            "the refusal names the token's own door {token_door}: {text}"
+        );
+        assert!(!text.contains("B desk"), "{text}");
+    }
+
+    let (_, list) = send(fixture.app(), get_bearer("/tokens", &session)).await;
+    assert!(
+        list.as_array()
+            .expect("a token list")
+            .iter()
+            .all(|row| row.get("last_used_ms").is_none()),
+        "a refused probe marks no token used: {list}"
+    );
+}
+
 #[tokio::test]
 async fn access_email_never_selects_a_workspace() {
     let mut fixture = Fixture::with_access("access-a", true);
@@ -1253,14 +1500,14 @@ async fn a_fake_device_admits_before_stream_and_journal_guards() {
 
     device_task.abort();
 
-    // B's guessed ids reach the same two guards and get only the wire code — no frame, no row.
+    // B's guessed ids reach the same two guards and get the unknown id's answer: no frame, no row.
     let (status, body) = send(
         fixture.app(),
         get_bearer(&format!("/terminal/{b_id}/session-1/stream"), &session),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "a foreign stream: {body}");
-    assert_eq!(body["error"], json!("workspace_stream_denied"));
+    assert_eq!(status, StatusCode::NOT_FOUND, "a foreign stream: {body}");
+    assert_eq!(body["error"], json!("unknown_device"));
     assert!(body.get("data").is_none() && body.as_str().is_none());
 
     let (status, body) = send(
@@ -1268,8 +1515,8 @@ async fn a_fake_device_admits_before_stream_and_journal_guards() {
         get_bearer(&format!("/journal/read?device={b_id}"), &session),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "a foreign cursor: {body}");
-    assert_eq!(body["error"], json!("workspace_audit_denied"));
+    assert_eq!(status, StatusCode::NOT_FOUND, "a foreign cursor: {body}");
+    assert_eq!(body["error"], json!("unknown_device"));
     assert!(body["rows"].is_null(), "no B journal rows cross");
 }
 
@@ -1543,14 +1790,15 @@ async fn a_grant_of_a_foreign_or_malformed_device_is_refused_without_content() {
     let b_id = fixture.seed_device(&workspace_b_hex(), &signing_key(DEVICE_B_KEY), "B desk");
     let session = fixture.authenticate().await;
 
-    // A foreign id is refused by the shared ownership gate, naming no workspace and no device.
+    // A foreign id is absent from this workspace's registry view, so the read names it no more
+    // than it names an id that exists nowhere: the same 404, no workspace and no device.
     let (status, body) = send(
         fixture.app(),
         post_json_bearer("/workspace/grants", &session, json!({ "device_id": b_id })),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a foreign device: {body}");
-    assert_eq!(body["error"], json!("workspace_device_denied"));
+    assert_eq!(body["error"], json!("unknown_device"));
     assert!(body.get("device").is_none());
 
     // Anything that is not a canonical 32-byte hex id is refused before a lookup.
