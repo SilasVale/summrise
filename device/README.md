@@ -145,7 +145,8 @@ rather than replacing it. The file keeps its old name and carries both features:
 {
   "url": "https://console.example.test",
   "token_file": "/var/lib/summrise/console-token.json",
-  "mesh_broker": "http://127.0.0.1:8080",
+  "mesh_broker": "https://broker.example.test:8443",
+  "mesh_broker_pin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "mesh_relay": "127.0.0.1:9000",
   "mesh_stun": "203.0.113.10:3478"
 }
@@ -156,11 +157,13 @@ install writes `url` and `token_file`, a mesh-only install writes `mesh_broker` 
 an install with neither writes no file at all. The console pair is all-or-nothing, and a relay or a
 STUN reflector without a broker is refused: the relay is the floor a rendezvous leads to, and a
 reflection is an address the rendezvous publishes. The launcher checks the broker is an
-`http://host:port` origin and the relay and STUN reflector are `host:port` addresses before writing
-them, so a supervised install does not register a service that can only fail at startup. It passes
-none of those facts to the child. `--enroll` preserves `mesh_stun` when it merges the console half,
-and a launcher rewrite that names the mesh but not a reflector carries the installed one forward, so
-a broker/relay update cannot silently disable the direct path.
+`http://` or `https://` `host:port` origin, the relay and STUN reflector are `host:port` addresses,
+and the pin facts agree with the scheme (`https` needs a pin, a plaintext broker refuses one, a next
+pin needs a current one) before writing them, so a supervised install does not register a service
+that can only fail at startup. It passes none of those facts to the child. `--enroll` preserves
+`mesh_stun` when it merges the console half, and a launcher rewrite that names the mesh but not a
+reflector, pin or next pin carries the installed one forward, so a broker/relay update cannot
+silently disable the direct path or lock a TLS client out.
 
 The file (and the command line) can also carry the set form: `mesh_brokers` and `mesh_relays` are
 comma-separated. A legacy single `mesh_broker`/`mesh_relay` is the one-element set; when both forms are
@@ -188,8 +191,9 @@ elsewhere uses the relay floor.
 
 The app reads the file at start **only** for a feature whose own flag and environment are both
 absent. Naming one feature does not name the other: a console flag beside a mesh-only file arms both,
-from their respective sources, and a mesh flag never grafts the file's relay or reflector onto the
-broker the operator named. When the file is absent, both remote paths stay off and nothing changes.
+from their respective sources, and a mesh flag never grafts the file's relay, reflector or pins onto
+the broker the operator named. When the file is absent, both remote paths stay off and nothing
+changes.
 An unreadable link, one that is group/world-readable (it names a credential path), one that names
 half a console pair or a relay/reflector with no broker, and one that names no fact at all are each a
 startup error naming the file — not a device that quietly serves without a console or without a

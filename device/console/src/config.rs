@@ -52,6 +52,15 @@ pub const PORT_FLAG: &str = "--port";
 /// configured". The broker is contacted for a readiness answer, never for operator traffic.
 pub const MESH_BROKER_FLAG: &str = "--mesh-broker";
 
+/// The flag naming the broker's pinned Ed25519 public key (64 hex characters).
+pub const MESH_BROKER_PIN_FLAG: &str = "--mesh-broker-pin";
+
+/// The flag naming the broker's next pin, trusted during a rotation.
+pub const MESH_BROKER_PIN_NEXT_FLAG: &str = "--mesh-broker-pin-next";
+
+/// The flag explicitly allowing plaintext HTTP to a non-local broker.
+pub const MESH_BROKER_ALLOW_INSECURE_FLAG: &str = "--mesh-broker-allow-insecure";
+
 /// The flag naming the reverse proxy whose `X-Forwarded-User` this console believes.
 ///
 /// Optional, and off by default. When set, a request whose peer address is exactly this proxy is the
@@ -118,6 +127,11 @@ pub struct Config {
     /// `None` means the console has no mesh view at all; the readiness route reports that rather than
     /// pretending the mesh is down.
     pub mesh_broker: Option<String>,
+    /// What this console trusts about the broker: its pins and the insecure opt-in.
+    ///
+    /// The readiness route dials the broker with exactly this trust, so the pin is validated once
+    /// at startup and never re-interpreted per request.
+    pub mesh_broker_trust: summrise_mesh::BrokerTrust,
     /// What an authenticated operator may do in `/ops`. A request header never widens it.
     pub ops_policy: OpsPolicy,
     /// The one upstream the frame relay may dial, validated at startup.
@@ -235,6 +249,9 @@ impl Config {
         let mut access_aud = None;
         let mut access_iss = None;
         let mut mesh_broker = None;
+        let mut mesh_broker_pin = None;
+        let mut mesh_broker_pin_next = None;
+        let mut mesh_broker_allow_insecure = false;
         let mut trusted_proxy = None;
         let mut ops_view = None;
         let mut ops_takeover = None;
@@ -247,9 +264,16 @@ impl Config {
             let flag = argument.to_str().and_then(Flag::parse).ok_or_else(|| {
                 ConfigError::UnknownArgument(argument.to_string_lossy().into_owned())
             })?;
-            let value = arguments
-                .next()
-                .ok_or(ConfigError::MissingValue(flag.name()))?;
+            let value = match flag {
+                // The one switch: bare, so it is answered before a value is read.
+                Flag::MeshBrokerAllowInsecure => {
+                    mesh_broker_allow_insecure = true;
+                    continue;
+                }
+                _ => arguments
+                    .next()
+                    .ok_or(ConfigError::MissingValue(flag.name()))?,
+            };
             match flag {
                 Flag::OperatorToken => operator_token_file = Some(PathBuf::from(value)),
                 Flag::GrantKey => grant_key_file = Some(PathBuf::from(value)),
@@ -267,6 +291,11 @@ impl Config {
                 Flag::AccessAud => access_aud = Some(value.to_string_lossy().into_owned()),
                 Flag::AccessIssuer => access_iss = Some(value.to_string_lossy().into_owned()),
                 Flag::MeshBroker => mesh_broker = Some(value.to_string_lossy().into_owned()),
+                Flag::MeshBrokerPin => mesh_broker_pin = Some(value.to_string_lossy().into_owned()),
+                Flag::MeshBrokerPinNext => {
+                    mesh_broker_pin_next = Some(value.to_string_lossy().into_owned())
+                }
+                Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
                 Flag::OpsView => ops_view = Some(parse_switch(OPS_VIEW_FLAG, &value)?),
                 Flag::OpsTakeover => ops_takeover = Some(parse_switch(OPS_TAKEOVER_FLAG, &value)?),
                 Flag::OpsFrameUpstream => {
@@ -341,6 +370,24 @@ impl Config {
             _ => {}
         }
 
+        let mesh_broker_trust = summrise_mesh::BrokerTrust::from_hex(
+            mesh_broker_pin.as_deref(),
+            mesh_broker_pin_next.as_deref(),
+            mesh_broker_allow_insecure,
+        )
+        .map_err(|_| ConfigError::Invalid {
+            option: if mesh_broker_pin.is_none() {
+                MESH_BROKER_PIN_NEXT_FLAG
+            } else {
+                MESH_BROKER_PIN_FLAG
+            },
+            value: mesh_broker_pin
+                .clone()
+                .or_else(|| mesh_broker_pin_next.clone())
+                .unwrap_or_default(),
+            expected: "64 hex characters naming an Ed25519 public key; at most two distinct pins; a next pin needs a primary",
+        })?;
+
         Ok(Config {
             operator_token_file: operator_token_file
                 .ok_or(ConfigError::Missing(OPERATOR_TOKEN_FLAG))?,
@@ -355,24 +402,34 @@ impl Config {
                 takeover: ops_takeover.unwrap_or(false),
             },
             mesh_broker: match mesh_broker {
-                Some(value) => match summrise_mesh::BrokerEndpoint::parse(&value) {
-                    // Store the origin the lookup will use: validated once, at startup, so a request
-                    // never interprets the operator's spelling again. The pin is carried by the
-                    // endpoint type; using it on the wire is C2-2.
-                    Ok(endpoint) => {
-                        Some(endpoint.origin.to_string().trim_end_matches('/').to_owned())
+                Some(value) => {
+                    match summrise_mesh::BrokerEndpoint::parse_trusted(&value, &mesh_broker_trust) {
+                        // Store the origin the lookup will use: validated once, at startup, so a request
+                        // never interprets the operator's spelling again. The pin is carried by the
+                        // endpoint type; using it on the wire is C2-2.
+                        Ok(endpoint) => {
+                            Some(endpoint.origin.to_string().trim_end_matches('/').to_owned())
+                        }
+                        Err(_) => {
+                            return Err(ConfigError::Invalid {
+                                option: MESH_BROKER_FLAG,
+                                value,
+                                expected:
+                                    "an http(s) origin such as http://127.0.0.1:8080, with a \
+                                       pin on https (a #pin= fragment or the pin flags) and a \
+                                       loopback/private plaintext host",
+                            });
+                        }
                     }
-                    Err(_) => {
-                        return Err(ConfigError::Invalid {
-                            option: MESH_BROKER_FLAG,
-                            value,
-                            expected: "an http(s) origin such as http://127.0.0.1:8080, with \
-                                       #pin= on https and a loopback/private plaintext host",
-                        });
+                }
+                None => {
+                    if !mesh_broker_trust.pins().is_empty() || mesh_broker_allow_insecure {
+                        return Err(ConfigError::Missing(MESH_BROKER_FLAG));
                     }
-                },
-                None => None,
+                    None
+                }
             },
+            mesh_broker_trust,
             ops_frame_upstream,
             ops_device_token_file,
             ops_frame_device,
@@ -402,6 +459,9 @@ enum Flag {
     Bind,
     Port,
     MeshBroker,
+    MeshBrokerPin,
+    MeshBrokerPinNext,
+    MeshBrokerAllowInsecure,
     TrustedProxy,
     OpsView,
     OpsTakeover,
@@ -423,6 +483,9 @@ impl Flag {
             BIND_FLAG => Some(Flag::Bind),
             PORT_FLAG => Some(Flag::Port),
             MESH_BROKER_FLAG => Some(Flag::MeshBroker),
+            MESH_BROKER_PIN_FLAG => Some(Flag::MeshBrokerPin),
+            MESH_BROKER_PIN_NEXT_FLAG => Some(Flag::MeshBrokerPinNext),
+            MESH_BROKER_ALLOW_INSECURE_FLAG => Some(Flag::MeshBrokerAllowInsecure),
             TRUSTED_PROXY_FLAG => Some(Flag::TrustedProxy),
             OPS_VIEW_FLAG => Some(Flag::OpsView),
             OPS_TAKEOVER_FLAG => Some(Flag::OpsTakeover),
@@ -445,6 +508,9 @@ impl Flag {
             Flag::AccessAud => ACCESS_AUD_FLAG,
             Flag::AccessIssuer => ACCESS_ISSUER_FLAG,
             Flag::MeshBroker => MESH_BROKER_FLAG,
+            Flag::MeshBrokerPin => MESH_BROKER_PIN_FLAG,
+            Flag::MeshBrokerPinNext => MESH_BROKER_PIN_NEXT_FLAG,
+            Flag::MeshBrokerAllowInsecure => MESH_BROKER_ALLOW_INSECURE_FLAG,
             Flag::TrustedProxy => TRUSTED_PROXY_FLAG,
             Flag::OpsView => OPS_VIEW_FLAG,
             Flag::OpsTakeover => OPS_TAKEOVER_FLAG,
@@ -793,6 +859,10 @@ mod tests {
             Some("http://127.0.0.1:8080"),
             "the URL is validated and canonicalised once, at startup"
         );
+        assert!(
+            config.mesh_broker_trust.pins().is_empty(),
+            "a plaintext loopback broker needs no pin"
+        );
 
         let mut bad = base.to_vec();
         bad.extend([MESH_BROKER_FLAG, "https://broker.example"]);
@@ -804,7 +874,67 @@ mod tests {
                     ..
                 })
             ),
-            "a broker the lookup cannot speak must fail at startup"
+            "an https broker without a pin must fail at startup"
+        );
+
+        let pin = summrise_mesh::Identity::generate().public_hex();
+        let mut tls = base.to_vec();
+        tls.extend([
+            MESH_BROKER_FLAG,
+            "https://broker.example:8443",
+            MESH_BROKER_PIN_FLAG,
+            pin.as_str(),
+        ]);
+        let config = Config::parse(args(&tls)).expect("https with a pin is accepted");
+        assert_eq!(
+            config.mesh_broker.as_deref(),
+            Some("https://broker.example:8443"),
+            "the canonical URL keeps the scheme the operator wrote"
+        );
+        assert_eq!(config.mesh_broker_trust.pins().len(), 1);
+
+        let mut pin_with_http = base.to_vec();
+        pin_with_http.extend([
+            MESH_BROKER_FLAG,
+            "http://127.0.0.1:8080",
+            MESH_BROKER_PIN_FLAG,
+            pin.as_str(),
+        ]);
+        assert!(
+            matches!(
+                Config::parse(args(&pin_with_http)),
+                Err(ConfigError::Invalid {
+                    option: MESH_BROKER_FLAG,
+                    ..
+                })
+            ),
+            "a pin with a plaintext broker could never be used"
+        );
+
+        let mut public_http = base.to_vec();
+        public_http.extend([MESH_BROKER_FLAG, "http://203.0.113.9:8080"]);
+        assert!(
+            matches!(
+                Config::parse(args(&public_http)),
+                Err(ConfigError::Invalid {
+                    option: MESH_BROKER_FLAG,
+                    ..
+                })
+            ),
+            "plaintext to a public address is refused by default"
+        );
+
+        let mut public_http_allowed = base.to_vec();
+        public_http_allowed.extend([
+            MESH_BROKER_FLAG,
+            "http://203.0.113.9:8080",
+            MESH_BROKER_ALLOW_INSECURE_FLAG,
+        ]);
+        let config =
+            Config::parse(args(&public_http_allowed)).expect("the explicit opt-in allows it");
+        assert_eq!(
+            config.mesh_broker.as_deref(),
+            Some("http://203.0.113.9:8080")
         );
 
         let mut public = base.to_vec();

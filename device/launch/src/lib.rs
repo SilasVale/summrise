@@ -359,23 +359,39 @@ pub struct ConsoleLink {
     /// The mesh STUN reflector's address, when one is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh_stun: Option<String>,
+    /// The broker's pinned Ed25519 public key (64 hex), when one is configured.
+    ///
+    /// A pin makes an `https://` broker trustworthy without a CA. It is persisted here because
+    /// the supervised service's fixed argv cannot carry it either.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_broker_pin: Option<String>,
+    /// The broker's next pin, trusted during a rotation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_broker_pin_next: Option<String>,
+    /// Whether plaintext HTTP to a non-local broker is explicitly allowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_broker_allow_insecure: Option<bool>,
     /// A second files root (`shared`, e.g. `H:\\tmp`) for supervised installs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_shared_root: Option<PathBuf>,
 }
 
-/// Check a broker value is the plain-HTTP origin the rendezvous client dials.
+/// Check a broker value is the origin shape the rendezvous client dials.
 ///
 /// The launcher refuses the spellings the app would refuse at startup: a supervised install that
 /// persists an unusable broker registers a service that can only fail, and that failure belongs in
-/// the installer's output, not in the service log an operator reads later. The rule is the app's
-/// (`http://`, an authority, no path/query/fragment); this is a syntactic check, not a reachability
-/// test — the rendezvous still decides whether the origin answers.
+/// the installer's output, not in the service log an operator reads later. Only the shape is
+/// checked here (`http://` or `https://`, an authority, no path/query/fragment): the launcher does
+/// not depend on `summrise-mesh` and must not grow a second address classifier. The app's startup
+/// check is authoritative for the boundary and the scheme/pin policy.
 fn validate_mesh_broker(broker: &str) -> Result<(), String> {
     let text = broker.trim();
-    let Some(authority) = text.strip_prefix("http://") else {
+    let Some(authority) = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+    else {
         return Err(format!(
-            "--mesh-broker expects an http://host:port origin, got {text:?}"
+            "--mesh-broker expects an http:// or https:// host:port origin, got {text:?}"
         ));
     };
     // The app accepts an origin written with its empty path as either "" or "/"; every other path
@@ -389,10 +405,68 @@ fn validate_mesh_broker(broker: &str) -> Result<(), String> {
         && !authority.chars().any(char::is_whitespace);
     if !origin {
         return Err(format!(
-            "--mesh-broker expects an http://host:port origin, got {text:?}"
+            "--mesh-broker expects an http:// or https:// host:port origin, got {text:?}"
         ));
     }
     Ok(())
+}
+
+/// Check a pin is the shape the app parses: 64 hex characters.
+///
+/// That it names a valid Ed25519 point is the mesh crate's rule, applied by the app at startup;
+/// the launcher checks the cheap shape so a typo is refused before it is persisted.
+fn validate_mesh_pin(flag: &str, pin: &str) -> Result<(), String> {
+    let text = pin.trim();
+    let shape = text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit());
+    if !shape {
+        return Err(format!(
+            "{flag} expects 64 hex characters (the broker's pin), got {text:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Check the pin facts are consistent with each other and with the broker's scheme.
+///
+/// The rule is the app's, restated on the facts the launcher can see: a pin needs a broker it can
+/// authenticate, a `https://` broker needs a pin, and a plaintext broker refuses one because it
+/// would never be used. The address boundary itself is the app's check.
+fn validate_mesh_trust(
+    broker: Option<&str>,
+    pin: Option<&str>,
+    pin_next: Option<&str>,
+) -> Result<(), String> {
+    if pin_next.is_some() && pin.is_none() {
+        return Err(
+            "--mesh-broker-pin-next needs --mesh-broker-pin as well: a rotation pin is trusted \
+             in addition to the current one, never instead of it"
+                .to_string(),
+        );
+    }
+    if pin.is_some() && broker.is_none() {
+        return Err(
+            "--mesh-broker-pin needs --mesh-broker as well: a pin nothing dials is a half-fact"
+                .to_string(),
+        );
+    }
+    let Some(broker) = broker else {
+        return Ok(());
+    };
+    let text = broker.trim();
+    let tls = text.starts_with("https://");
+    match (tls, pin) {
+        (true, None) => Err(
+            "--mesh-broker https:// needs --mesh-broker-pin: a TLS broker is authenticated by its \
+             pinned key, not by a CA"
+                .to_string(),
+        ),
+        (false, Some(_)) => Err(
+            "--mesh-broker-pin with a plaintext http:// broker is refused: the pin would never \
+             be used - use https or drop the pin"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Check a relay value is the socket address the app parses.
@@ -434,6 +508,9 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
     let mut mesh_broker: Option<String> = None;
     let mut mesh_relay: Option<String> = None;
     let mut mesh_stun: Option<String> = None;
+    let mut mesh_broker_pin: Option<String> = None;
+    let mut mesh_broker_pin_next: Option<String> = None;
+    let mut mesh_broker_allow_insecure: Option<bool> = None;
     let mut files_shared_root: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
@@ -472,6 +549,24 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
                     .ok_or_else(|| "--mesh-stun needs a value".to_string())?;
                 mesh_stun = Some(value.clone());
                 index += 2;
+            }
+            "--mesh-broker-pin" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--mesh-broker-pin needs a value".to_string())?;
+                mesh_broker_pin = Some(value.clone());
+                index += 2;
+            }
+            "--mesh-broker-pin-next" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--mesh-broker-pin-next needs a value".to_string())?;
+                mesh_broker_pin_next = Some(value.clone());
+                index += 2;
+            }
+            "--mesh-broker-allow-insecure" => {
+                mesh_broker_allow_insecure = Some(true);
+                index += 1;
             }
             "--files-shared-root" => {
                 let value = args
@@ -530,6 +625,17 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
     if let Some(broker) = &mesh_broker {
         validate_mesh_broker(broker)?;
     }
+    if let Some(pin) = &mesh_broker_pin {
+        validate_mesh_pin("--mesh-broker-pin", pin)?;
+    }
+    if let Some(pin) = &mesh_broker_pin_next {
+        validate_mesh_pin("--mesh-broker-pin-next", pin)?;
+    }
+    validate_mesh_trust(
+        mesh_broker.as_deref(),
+        mesh_broker_pin.as_deref(),
+        mesh_broker_pin_next.as_deref(),
+    )?;
     if let Some(relay) = &mesh_relay {
         validate_mesh_relay(relay)?;
     }
@@ -542,6 +648,9 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
         && mesh_broker.is_none()
         && mesh_relay.is_none()
         && mesh_stun.is_none()
+        && mesh_broker_pin.is_none()
+        && mesh_broker_pin_next.is_none()
+        && mesh_broker_allow_insecure.is_none()
         && files_shared_root.is_none()
     {
         // Nothing to persist: an install with no remote facts leaves any previous link alone (the
@@ -556,6 +665,9 @@ pub fn split_console_args(args: &[String]) -> Result<(Vec<String>, Option<Consol
             mesh_broker,
             mesh_relay,
             mesh_stun,
+            mesh_broker_pin,
+            mesh_broker_pin_next,
+            mesh_broker_allow_insecure,
             files_shared_root,
         }),
     ))
@@ -603,14 +715,15 @@ pub fn write_console_link(data: &Path, link: &ConsoleLink) -> Result<(), String>
     Ok(())
 }
 
-/// The link a launcher run writes: the operator's facts, with the token path made absolute and an
-/// existing STUN reflector kept when the rewrite names the mesh but not a reflector.
+/// The link a launcher run writes: the operator's facts, with the token path made absolute and the
+/// existing STUN reflector and broker pins kept when the rewrite names the mesh but not them.
 ///
 /// A rewrite is a replacement, not a merge: the flags the operator passed are the link. The
-/// reflector is the one exception because it is a mesh fact a broker/relay rewrite has no reason to
-/// drop — losing it silently disables the direct path the previous install configured. A rewrite
-/// that names a new reflector replaces it; one that names the mesh without a reflector keeps the
-/// existing one, and removing the file is still how the operator disarms everything.
+/// reflector and the pins are the exceptions because they are mesh facts a broker/relay rewrite has
+/// no reason to drop — losing the reflector silently disables the direct path the previous install
+/// configured, and losing a pin locks every client out of a TLS broker. A rewrite that names a new
+/// value replaces it; one that names the mesh without it keeps the existing one, and removing the
+/// file is still how the operator disarms everything.
 pub fn link_to_persist(data: &Path, link: &ConsoleLink) -> Result<ConsoleLink, String> {
     let mut link = ConsoleLink {
         url: link.url.clone(),
@@ -618,34 +731,70 @@ pub fn link_to_persist(data: &Path, link: &ConsoleLink) -> Result<ConsoleLink, S
         mesh_broker: link.mesh_broker.clone(),
         mesh_relay: link.mesh_relay.clone(),
         mesh_stun: link.mesh_stun.clone(),
+        mesh_broker_pin: link.mesh_broker_pin.clone(),
+        mesh_broker_pin_next: link.mesh_broker_pin_next.clone(),
+        mesh_broker_allow_insecure: link.mesh_broker_allow_insecure,
         files_shared_root: link.files_shared_root.as_deref().map(absolute),
     };
-    if link.mesh_broker.is_some() && link.mesh_stun.is_none() {
-        link.mesh_stun = read_persisted_mesh_stun(data)?;
+    if link.mesh_broker.is_some() {
+        let persisted = read_persisted_mesh(data)?;
+        if link.mesh_stun.is_none() {
+            link.mesh_stun = persisted.mesh_stun;
+        }
+        if link.mesh_broker_pin.is_none() {
+            link.mesh_broker_pin = persisted.mesh_broker_pin;
+        }
+        if link.mesh_broker_pin_next.is_none() {
+            link.mesh_broker_pin_next = persisted.mesh_broker_pin_next;
+        }
+        if link.mesh_broker_allow_insecure.is_none() {
+            link.mesh_broker_allow_insecure = persisted.mesh_broker_allow_insecure;
+        }
     }
     Ok(link)
 }
 
-/// The `mesh_stun` a previous launcher run persisted, if any.
+/// The mesh facts a previous launcher run persisted that a rewrite must not drop.
 ///
 /// Read leniently: `--enroll` preserves fields this launcher does not know, and an unknown field
-/// must not make a rewrite fail. Only the field this launcher needs to carry forward is read.
-fn read_persisted_mesh_stun(data: &Path) -> Result<Option<String>, String> {
+/// must not make a rewrite fail. Only the fields this launcher needs to carry forward are read.
+#[derive(Default)]
+struct PersistedMesh {
+    mesh_stun: Option<String>,
+    mesh_broker_pin: Option<String>,
+    mesh_broker_pin_next: Option<String>,
+    mesh_broker_allow_insecure: Option<bool>,
+}
+
+fn read_persisted_mesh(data: &Path) -> Result<PersistedMesh, String> {
     #[derive(Deserialize)]
     struct Persisted {
         #[serde(default)]
         mesh_stun: Option<String>,
+        #[serde(default)]
+        mesh_broker_pin: Option<String>,
+        #[serde(default)]
+        mesh_broker_pin_next: Option<String>,
+        #[serde(default)]
+        mesh_broker_allow_insecure: Option<bool>,
     }
 
     let path = console_link(data);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(PersistedMesh::default())
+        }
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
     let persisted: Persisted = serde_json::from_slice(&bytes)
         .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
-    Ok(persisted.mesh_stun)
+    Ok(PersistedMesh {
+        mesh_stun: persisted.mesh_stun,
+        mesh_broker_pin: persisted.mesh_broker_pin,
+        mesh_broker_pin_next: persisted.mesh_broker_pin_next,
+        mesh_broker_allow_insecure: persisted.mesh_broker_allow_insecure,
+    })
 }
 
 /// The absolute spelling of a path, or the path itself when the OS refuses one.
@@ -5859,13 +6008,13 @@ mod tests {
 
     /// The launcher refuses a broker the rendezvous client would refuse later: the installer would
     /// otherwise register a service that can only fail at startup, with the failure in the service
-    /// log rather than in the operator's `--install-service` output.
+    /// log rather than in the operator's `--install-service` output. `https` is a shape it accepts,
+    /// but only together with the pin that authenticates it.
     #[test]
     fn a_mesh_broker_that_is_not_an_http_origin_is_refused() {
         for broker in [
             "",
             "127.0.0.1:8080",
-            "https://broker.example.test",
             "ftp://broker.example.test",
             "http://",
             "http://broker.example.test/path",
@@ -5879,6 +6028,61 @@ mod tests {
                 "{broker:?} must be refused by the flag that names it: {error}"
             );
         }
+
+        let https_without_pin = vec![
+            "--mesh-broker".to_string(),
+            "https://broker.example.test".to_string(),
+        ];
+        let error = split_console_args(&https_without_pin)
+            .expect_err("an https broker without a pin is unauthenticated");
+        assert!(error.contains("--mesh-broker-pin"), "{error}");
+
+        let https_with_pin = vec![
+            "--mesh-broker".to_string(),
+            "https://broker.example.test:8443".to_string(),
+            "--mesh-broker-pin".to_string(),
+            "ab".repeat(32),
+        ];
+        let (rest, link) =
+            split_console_args(&https_with_pin).expect("https with a pin is the TLS shape");
+        assert!(rest.is_empty());
+        let link = link.expect("the mesh facts make a link");
+        assert_eq!(
+            link.mesh_broker.as_deref(),
+            Some("https://broker.example.test:8443")
+        );
+        assert_eq!(
+            link.mesh_broker_pin.as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+    }
+
+    #[test]
+    fn a_pin_is_refused_without_a_broker_or_with_a_plaintext_one() {
+        let pin = "ab".repeat(32);
+        let pin_only = vec!["--mesh-broker-pin".to_string(), pin.clone()];
+        let error = split_console_args(&pin_only).expect_err("a pin nothing dials is a half-fact");
+        assert!(error.contains("--mesh-broker"), "{error}");
+
+        let pin_with_http = vec![
+            "--mesh-broker".to_string(),
+            "http://127.0.0.1:8080".to_string(),
+            "--mesh-broker-pin".to_string(),
+            pin.clone(),
+        ];
+        let error = split_console_args(&pin_with_http)
+            .expect_err("a pin with a plaintext broker would never be used");
+        assert!(error.contains("--mesh-broker-pin"), "{error}");
+
+        let next_without_pin = vec![
+            "--mesh-broker".to_string(),
+            "https://broker.example.test".to_string(),
+            "--mesh-broker-pin-next".to_string(),
+            pin,
+        ];
+        let error =
+            split_console_args(&next_without_pin).expect_err("a rotation pin needs a current one");
+        assert!(error.contains("--mesh-broker-pin"), "{error}");
     }
 
     /// The relay is a socket address in the app, so the launcher refuses the same spellings rather
@@ -6019,6 +6223,9 @@ mod tests {
             mesh_broker: Some("http://127.0.0.1:8080".to_string()),
             mesh_relay: Some("127.0.0.1:9000".to_string()),
             mesh_stun: Some("203.0.113.10:3478".to_string()),
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: None,
             files_shared_root: None,
         };
 
@@ -6116,6 +6323,9 @@ mod tests {
             mesh_broker: Some("http://127.0.0.1:8080".to_string()),
             mesh_relay: Some("127.0.0.1:9000".to_string()),
             mesh_stun: Some("203.0.113.10:3478".to_string()),
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: None,
             files_shared_root: None,
         };
         write_console_link(&data, &installed).expect("the installed link is writable");
@@ -6126,6 +6336,9 @@ mod tests {
             mesh_broker: Some("http://127.0.0.1:9090".to_string()),
             mesh_relay: Some("127.0.0.1:9001".to_string()),
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: None,
             files_shared_root: None,
         };
         let prepared = link_to_persist(&data, &rewrite).expect("the rewrite is prepared");
@@ -6153,6 +6366,78 @@ mod tests {
         );
     }
 
+    /// A rewrite that names the mesh but not the pins must carry the installed trust forward:
+    /// dropping it would lock every client out of a TLS broker.
+    #[test]
+    fn a_mesh_rewrite_keeps_the_persisted_pins() {
+        let tmp = TempDir::new("mesh-pin-preserve");
+        let data = tmp.path().join("data");
+        let pin = "ab".repeat(32);
+        let pin_next = "cd".repeat(32);
+        let installed = ConsoleLink {
+            url: None,
+            token_file: None,
+            mesh_broker: Some("https://broker.example.test:8443".to_string()),
+            mesh_relay: None,
+            mesh_stun: None,
+            mesh_broker_pin: Some(pin.clone()),
+            mesh_broker_pin_next: Some(pin_next.clone()),
+            mesh_broker_allow_insecure: Some(true),
+            files_shared_root: None,
+        };
+        write_console_link(&data, &installed).expect("the installed link is writable");
+
+        let rewrite = ConsoleLink {
+            url: None,
+            token_file: None,
+            mesh_broker: Some("https://broker.example.test:8443".to_string()),
+            mesh_relay: None,
+            mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: None,
+            files_shared_root: None,
+        };
+        let prepared = link_to_persist(&data, &rewrite).expect("the rewrite is prepared");
+        assert_eq!(prepared.mesh_broker_pin.as_deref(), Some(pin.as_str()));
+        assert_eq!(
+            prepared.mesh_broker_pin_next.as_deref(),
+            Some(pin_next.as_str())
+        );
+        assert_eq!(prepared.mesh_broker_allow_insecure, Some(true));
+
+        write_console_link(&data, &prepared).expect("the rewrite is writable");
+        let written: ConsoleLink = serde_json::from_str(
+            &fs::read_to_string(console_link(&data)).expect("the link is readable"),
+        )
+        .expect("the link is the launcher's type");
+        assert_eq!(written.mesh_broker_pin, Some(pin));
+        assert_eq!(written.mesh_broker_pin_next, Some(pin_next));
+    }
+
+    /// The insecure opt-in is a bare switch; it is persisted as a JSON boolean for the app.
+    #[test]
+    fn the_allow_insecure_switch_is_persisted_as_a_boolean() {
+        let args = vec![
+            "--mesh-broker".to_string(),
+            "http://10.0.0.5:8080".to_string(),
+            "--mesh-broker-allow-insecure".to_string(),
+        ];
+        let (rest, link) = split_console_args(&args).expect("the switch parses");
+        assert!(rest.is_empty(), "the switch is a launcher flag: {rest:?}");
+        let link = link.expect("the mesh fact makes a link");
+        assert_eq!(link.mesh_broker_allow_insecure, Some(true));
+
+        let tmp = TempDir::new("mesh-allow-insecure");
+        let data = tmp.path().join("data");
+        write_console_link(&data, &link).expect("the link is writable");
+        let written: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(console_link(&data)).expect("the link is readable"),
+        )
+        .expect("the link is JSON");
+        assert_eq!(written["mesh_broker_allow_insecure"], true);
+    }
+
     /// A console-only rewrite must not graft a reflector onto a link with no broker: the app would
     /// refuse the file as a half-fact.
     #[test]
@@ -6167,6 +6452,9 @@ mod tests {
                 mesh_broker: Some("http://127.0.0.1:8080".to_string()),
                 mesh_relay: None,
                 mesh_stun: Some("203.0.113.10:3478".to_string()),
+                mesh_broker_pin: None,
+                mesh_broker_pin_next: None,
+                mesh_broker_allow_insecure: None,
                 files_shared_root: None,
             },
         )
@@ -6178,6 +6466,9 @@ mod tests {
             mesh_broker: None,
             mesh_relay: None,
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: None,
             files_shared_root: None,
         };
         let prepared = link_to_persist(&data, &rewrite).expect("the rewrite is prepared");
@@ -6275,6 +6566,9 @@ mod tests {
             mesh_broker: None,
             mesh_relay: None,
             mesh_stun: None,
+            mesh_broker_pin: None,
+            mesh_broker_pin_next: None,
+            mesh_broker_allow_insecure: None,
             files_shared_root: None,
         };
 

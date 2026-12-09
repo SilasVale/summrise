@@ -203,6 +203,9 @@ struct Inner {
     /// `None` means the console has no mesh view; the readiness route reports that rather than a fake
     /// "unreachable". No operator frame moves over the mesh yet.
     mesh_broker: Option<String>,
+    /// What this console trusts about the broker when it asks about a device: the pinned keys
+    /// (current and rotation) and whether public plaintext was explicitly allowed.
+    mesh_broker_trust: summrise_mesh::BrokerTrust,
     /// The console's own transactions: one device-scope per machine and one per session a person is
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
     /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
@@ -321,6 +324,7 @@ impl Console {
                 trusted_proxy: config.trusted_proxy,
                 ops_policy: config.ops_policy.clone(),
                 mesh_broker: config.mesh_broker.clone(),
+                mesh_broker_trust: config.mesh_broker_trust.clone(),
                 txns: TxnBook::default(),
                 ops: ops::OpsHub::new(ops_mode),
                 ops_frames: ops::frames::FeedRegistry::new(ops::frames::FrameFeedSettings::new(
@@ -8988,9 +8992,17 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
 /// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not a
 /// failure of the request.
 async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<serde_json::Value> {
+    let pins: Vec<String> = app
+        .mesh_broker_trust
+        .pins()
+        .iter()
+        .map(|pin| crate::hex::encode(pin))
+        .collect();
     Json(json!({
         "configured": app.mesh_broker.is_some(),
         "broker": app.mesh_broker,
+        "pinned": !pins.is_empty(),
+        "pins": pins,
     }))
 }
 
@@ -9016,8 +9028,14 @@ async fn device_mesh_readiness(
     if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
         return error.into_response();
     }
-    match summrise_mesh::lookup_candidates(&broker, &device_id, (app.now)(), Duration::from_secs(3))
-        .await
+    match summrise_mesh::lookup_candidates(
+        &broker,
+        &device_id,
+        (app.now)(),
+        Duration::from_secs(3),
+        &app.mesh_broker_trust,
+    )
+    .await
     {
         Ok(candidates) => (
             StatusCode::OK,
@@ -12707,6 +12725,7 @@ mod ops_http_tests {
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
             ops_frame_upstream: Some("ws://127.0.0.1:7738/ops/frames".to_owned()),
             ops_device_token_file: None,
             ops_frame_device: Some(device.to_owned()),
@@ -12880,6 +12899,7 @@ mod ops_http_tests {
             trusted_proxy: None,
             ops_policy: OpsPolicy::default(),
             mesh_broker: None,
+            mesh_broker_trust: summrise_mesh::BrokerTrust::default(),
             ops_frame_upstream: upstream.map(str::to_owned),
             ops_device_token_file: None,
             ops_frame_device: upstream.map(|_| "ab".repeat(32)),
@@ -12978,6 +12998,42 @@ mod ops_http_tests {
         )
         .await;
         HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
+    }
+
+    /// `GET /mesh` reports the trust this console would dial with: the pins are public keys, so
+    /// naming them is safe, and `pinned` is what tells an operator a TLS broker is configured.
+    #[tokio::test]
+    async fn the_mesh_status_reports_the_pins_it_trusts() {
+        let mut console = real_console();
+        let pin = summrise_mesh::Identity::generate().public_hex();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("https://broker.example.test:8443".to_owned());
+            inner.mesh_broker_trust = summrise_mesh::BrokerTrust::from_hex(Some(&pin), None, false)
+                .expect("the pin is a public key");
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/mesh")
+                    .header("authorization", operator)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["broker"], json!("https://broker.example.test:8443"));
+        assert_eq!(answer["pinned"], json!(true));
+        assert_eq!(answer["pins"], json!([pin]));
     }
 
     /// The real `Console::router`, not a synthetic table: two devices share one ring, the snapshot
