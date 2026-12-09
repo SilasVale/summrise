@@ -7,8 +7,9 @@
 //! bounded replay log, and raises no epoch: a higher signed epoch is only *reported* to the caller,
 //! which applies it with P3-4's pin API.
 //!
-//! The check order is the design's §5: shape/version, workspace-root signature, holder proof,
-//! workspace pin, audience, time, policy, epoch, role/service, proof freshness, replay. Nothing in
+//! The check order is the design's §5: shape/version, workspace-root signature, holder proof (with
+//! the request binding it signs, when the door hands the request over), workspace pin, audience,
+//! time, policy, epoch, role/service, proof freshness, replay. Nothing in
 //! an assertion is believed before its root signature verifies, and every refusal is a fieldless
 //! closed code that names no id, workspace, role, service or signature.
 //!
@@ -21,10 +22,11 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use summrise_core::grant::{CLOCK_SKEW_MS, MAX_EPOCH_CREDENTIAL_AGE_MS};
 use summrise_protocol::{
-    Audience, Policy, PrincipalAssertion, PrincipalCredential, Role, ServiceName,
+    canonical_json, Audience, Policy, PrincipalAssertion, PrincipalCredential, Role, ServiceName,
     ASSERTION_VERSION, MAX_ASSERTION_TTL_MS, PROOF_VERSION,
 };
 
@@ -42,6 +44,10 @@ pub(crate) struct AssertionContext<'a> {
     pub(crate) now_ms: u64,
     /// `SUMMRISE_C4_MAX_AGE=1`: hold an epoch-bearing assertion to the one maximum age.
     pub(crate) enforce_max_age: bool,
+    /// `SUMMRISE_C4_EPOCH_CONFIRM=1`: an equal-epoch claim needs a pin a signed fact confirmed.
+    pub(crate) enforce_confirm: bool,
+    /// Whether a signed fact has confirmed the pin. Only read when `enforce_confirm` is set.
+    pub(crate) pin_confirmed: bool,
 }
 
 /// What an assertion's signed epoch means against the caller's pin.
@@ -81,6 +87,8 @@ pub(crate) enum PrincipalRefusal {
     BadHolderProof,
     /// The proof names an assertion other than the one presented.
     HolderMismatch,
+    /// The proof names a request other than the one this door is serving.
+    RequestMismatch,
     /// This device has no workspace pin to check the claim against.
     Unpinned,
     /// The assertion is for another workspace.
@@ -93,6 +101,10 @@ pub(crate) enum PrincipalRefusal {
     Expired,
     /// The assertion is epoch-bearing and older than the one maximum credential age allows.
     CredentialAge,
+    /// The assertion's epoch equals the pin, but no signed fact has confirmed that pin: a device
+    /// that was offline during a bump holds a pin that may be behind, so an equal epoch proves
+    /// nothing on its own.
+    EpochUnconfirmed,
     /// The workspace policy does not allow this audience at this door.
     PolicyDenied,
     /// The assertion predates the pinned epoch.
@@ -116,12 +128,14 @@ impl PrincipalRefusal {
             PrincipalRefusal::BadSignature => "bad_signature",
             PrincipalRefusal::BadHolderProof => "bad_holder_proof",
             PrincipalRefusal::HolderMismatch => "holder_mismatch",
+            PrincipalRefusal::RequestMismatch => "request_mismatch",
             PrincipalRefusal::Unpinned => "unpinned",
             PrincipalRefusal::WorkspaceMismatch => "workspace_mismatch",
             PrincipalRefusal::AudienceMismatch => "audience_mismatch",
             PrincipalRefusal::NotYetValid => "not_yet_valid",
             PrincipalRefusal::Expired => "expired",
             PrincipalRefusal::CredentialAge => "credential_age",
+            PrincipalRefusal::EpochUnconfirmed => "epoch_unconfirmed",
             PrincipalRefusal::PolicyDenied => "policy_denied",
             PrincipalRefusal::StaleEpoch => "stale_epoch",
             PrincipalRefusal::RoleDenied => "role_denied",
@@ -140,6 +154,7 @@ impl fmt::Display for PrincipalRefusal {
             PrincipalRefusal::BadSignature => "the workspace root signature does not verify",
             PrincipalRefusal::BadHolderProof => "the holder proof signature does not verify",
             PrincipalRefusal::HolderMismatch => "the holder proof is for another assertion",
+            PrincipalRefusal::RequestMismatch => "the holder proof is for another request",
             PrincipalRefusal::Unpinned => "this device has no pinned workspace",
             PrincipalRefusal::WorkspaceMismatch => "the assertion is not for this workspace",
             PrincipalRefusal::AudienceMismatch => "the assertion is not for this door",
@@ -147,6 +162,9 @@ impl fmt::Display for PrincipalRefusal {
             PrincipalRefusal::Expired => "the assertion has expired",
             PrincipalRefusal::CredentialAge => {
                 "the assertion is older than the allowed maximum age"
+            }
+            PrincipalRefusal::EpochUnconfirmed => {
+                "this device has not confirmed the console's epoch yet"
             }
             PrincipalRefusal::PolicyDenied => "the workspace policy refuses this audience",
             PrincipalRefusal::StaleEpoch => "the assertion predates this device's epoch",
@@ -274,6 +292,51 @@ pub(crate) fn assertion_hash(assertion: &PrincipalAssertion, signature_hex: &str
     encode_hex(&hasher.finalize())
 }
 
+/// The request a holder proof is bound to, as the door serving it knows it.
+///
+/// A door hands over the request itself, never a hash it computed: the verifier hashes exactly the
+/// bytes the design's §3 names, so a door cannot pass a hash that does not belong to the call it
+/// runs. Each variant hashes what identifies the call, and nothing else - no correlation id, no
+/// header value, no query secret.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RequestBinding<'a> {
+    /// An MCP frame: the JSON-RPC request. `method` and `params` are hashed; `id` and `jsonrpc`
+    /// are correlation, not the call, and an absent `params` is the JSON `null`.
+    Mcp(&'a Value),
+    /// A WebSocket handshake for the ops or panel door: the request path, with no query.
+    WsOpen(&'a str),
+    /// A page API call: the method, the path and the parsed body (nothing when there is none).
+    PageApi {
+        method: &'a str,
+        path: &'a str,
+        body: Option<&'a Value>,
+    },
+}
+
+impl RequestBinding<'_> {
+    /// The 64-hex lowercase hash the holder signs into `proof.request_hash`.
+    pub(crate) fn hash(&self) -> String {
+        let text = match self {
+            RequestBinding::Mcp(request) => {
+                let method = request.get("method").cloned().unwrap_or_default();
+                let params = request.get("params").cloned().unwrap_or_default();
+                canonical_json(json!({ "method": method, "params": params }))
+            }
+            RequestBinding::WsOpen(path) => format!("ws-open\n{path}"),
+            RequestBinding::PageApi { method, path, body } => {
+                let body = match body {
+                    Some(body) => canonical_json((*body).clone()),
+                    None => String::new(),
+                };
+                format!("{method}\n{path}\n{body}")
+            }
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        encode_hex(&hasher.finalize())
+    }
+}
+
 /// The id a door addresses, for audience matching. A page door carries a 32-hex page id.
 fn door_id(target: &str) -> Option<&str> {
     let (door, id) = target.split_once(':')?;
@@ -316,9 +379,41 @@ pub(crate) fn verify(
 }
 
 /// The verifier proper: one pass, with the trust root injected for tests and future rotation.
+///
+/// This entry point does not compare `proof.request_hash`: it serves a caller with no request in
+/// hand. A door that presents a holder proof must use [`verify_with_key_for_request`].
+/// `// deferred:` the door wiring (remote.rs, ops_console.rs, http.rs) is a separate change.
 pub(crate) fn verify_with_key(
     credential: &PrincipalCredential,
     ctx: AssertionContext<'_>,
+    replay: &ReplayLog,
+    root_key: Option<&VerifyingKey>,
+) -> Result<AdmittedPrincipal, PrincipalRefusal> {
+    verify_inner(credential, ctx, None, replay, root_key)
+}
+
+/// Verify one credential against the request it was presented with.
+///
+/// This is [`verify_with_key`] plus the binding the design's §8 replay analysis relies on: the
+/// holder signed `request_hash` over exactly this request, so a captured fresh proof cannot be
+/// forwarded with a different call. The comparison runs inside the same one pass - after the
+/// holder signature, because the hash is signed, and before the replay log - so a mismatch is a
+/// fieldless refusal that consumes no nonce, and the door still runs one verification and one
+/// authorization pass.
+pub(crate) fn verify_with_key_for_request(
+    credential: &PrincipalCredential,
+    ctx: AssertionContext<'_>,
+    request: &RequestBinding<'_>,
+    replay: &ReplayLog,
+    root_key: Option<&VerifyingKey>,
+) -> Result<AdmittedPrincipal, PrincipalRefusal> {
+    verify_inner(credential, ctx, Some(request), replay, root_key)
+}
+
+fn verify_inner(
+    credential: &PrincipalCredential,
+    ctx: AssertionContext<'_>,
+    request: Option<&RequestBinding<'_>>,
     replay: &ReplayLog,
     root_key: Option<&VerifyingKey>,
 ) -> Result<AdmittedPrincipal, PrincipalRefusal> {
@@ -361,6 +456,15 @@ pub(crate) fn verify_with_key(
         )
         .map_err(|_| PrincipalRefusal::BadHolderProof)?;
 
+    // 3b. The proof is bound to one request: the holder signed the hash of the call this door is
+    // serving, so a captured proof cannot authorize another one. The unbound entry point passes
+    // None; a door carrying a holder proof must pass its request.
+    if let Some(request) = request {
+        if proof.request_hash != request.hash() {
+            return Err(PrincipalRefusal::RequestMismatch);
+        }
+    }
+
     // 4. Workspace is a tenancy check; audience is not. No pin means no v1 assertion.
     let (pin_workspace, _) = ctx.workspace_pin.ok_or(PrincipalRefusal::Unpinned)?;
     if claims.workspace != pin_workspace {
@@ -402,6 +506,16 @@ pub(crate) fn verify_with_key(
     let epoch_outcome = epoch_outcome(claims.grant_epoch, ctx.workspace_pin);
     if epoch_outcome == EpochOutcome::Stale {
         return Err(PrincipalRefusal::StaleEpoch);
+    }
+    // C4-5: an equal epoch is not proof that the pin is current while no signed fact has
+    // confirmed it - a device that was offline during a bump holds a pin that may be behind.
+    // A higher epoch is reported as Raised and the caller raises and confirms the pin to it.
+    if ctx.enforce_confirm
+        && claims.grant_epoch != 0
+        && epoch_outcome == EpochOutcome::Unchanged
+        && !ctx.pin_confirmed
+    {
+        return Err(PrincipalRefusal::EpochUnconfirmed);
     }
 
     // 9. Role and the signed service narrowing: the door's own capability check still runs in the
@@ -545,6 +659,8 @@ mod tests {
             target,
             now_ms,
             enforce_max_age: false,
+            enforce_confirm: false,
+            pin_confirmed: false,
         }
     }
 
@@ -556,6 +672,31 @@ mod tests {
     ) -> AssertionContext<'a> {
         AssertionContext {
             enforce_max_age: true,
+            ..context(pin, target, now_ms)
+        }
+    }
+
+    /// The same context with the C4-5 equal-epoch read turned on and the pin unconfirmed.
+    fn context_unconfirmed<'a>(
+        pin: Option<(&'a str, u64)>,
+        target: &'a str,
+        now_ms: u64,
+    ) -> AssertionContext<'a> {
+        AssertionContext {
+            enforce_confirm: true,
+            ..context(pin, target, now_ms)
+        }
+    }
+
+    /// The same context with the pin confirmed by a signed fact.
+    fn context_confirmed<'a>(
+        pin: Option<(&'a str, u64)>,
+        target: &'a str,
+        now_ms: u64,
+    ) -> AssertionContext<'a> {
+        AssertionContext {
+            enforce_confirm: true,
+            pin_confirmed: true,
             ..context(pin, target, now_ms)
         }
     }
@@ -656,6 +797,127 @@ mod tests {
             )
             .err(),
             Some(PrincipalRefusal::BadHolderProof)
+        );
+    }
+
+    #[test]
+    fn a_proof_for_one_request_is_refused_for_another_and_accepted_for_its_own() {
+        let target = format!("mcp:{}", device());
+        let root = SigningKey::from_bytes(&ROOT_SEED);
+        let holder = SigningKey::from_bytes(&HOLDER_SEED);
+        let claims = assertion(
+            &encode(holder.verifying_key().as_bytes()),
+            Audience::Device(device()),
+        );
+        let first = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "state.get", "arguments": {} }
+        });
+        let second = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "files.read", "arguments": { "path": "notes.md" } }
+        });
+        let mut body = proof(&target);
+        body.request_hash = RequestBinding::Mcp(&first).hash();
+        let credential = signed(&root, &holder, claims, body);
+        let (workspace, epoch) = pinned();
+        let ctx = context(Some((&workspace, epoch)), &target, NOW);
+        let replay = ReplayLog::new();
+        // The captured proof names the first request; the door is serving the second.
+        assert_eq!(
+            verify_with_key_for_request(
+                &credential,
+                ctx,
+                &RequestBinding::Mcp(&second),
+                &replay,
+                Some(&root.verifying_key()),
+            )
+            .err(),
+            Some(PrincipalRefusal::RequestMismatch)
+        );
+        assert_eq!(
+            replay.len(),
+            0,
+            "a request mismatch must not burn the proof's nonce"
+        );
+        // The request it was made for is admitted, once.
+        assert!(verify_with_key_for_request(
+            &credential,
+            ctx,
+            &RequestBinding::Mcp(&first),
+            &replay,
+            Some(&root.verifying_key()),
+        )
+        .is_ok());
+        assert_eq!(
+            verify_with_key_for_request(
+                &credential,
+                ctx,
+                &RequestBinding::Mcp(&first),
+                &replay,
+                Some(&root.verifying_key()),
+            )
+            .err(),
+            Some(PrincipalRefusal::Replay)
+        );
+    }
+
+    #[test]
+    fn the_mcp_request_hash_is_canonical_json_of_method_and_params() {
+        // A handwritten canonical spelling: keys sorted, no whitespace, only method+params.
+        let expected = encode(&Sha256::digest(
+            br#"{"method":"tools/call","params":{"arguments":{"a":1,"b":2},"name":"state.get"}}"#,
+        ));
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "state.get", "arguments": { "b": 2, "a": 1 } }
+        });
+        assert_eq!(RequestBinding::Mcp(&request).hash(), expected);
+        // The wire's insertion order does not matter: canonicalization sorts it.
+        let reordered = serde_json::json!({
+            "params": { "arguments": { "a": 1, "b": 2 }, "name": "state.get" },
+            "method": "tools/call"
+        });
+        assert_eq!(RequestBinding::Mcp(&reordered).hash(), expected);
+        // One changed argument is a different request, so a proof cannot ride it.
+        let tampered = serde_json::json!({
+            "method": "tools/call",
+            "params": { "name": "state.get", "arguments": { "b": 2, "a": 3 } }
+        });
+        assert_ne!(RequestBinding::Mcp(&tampered).hash(), expected);
+    }
+
+    #[test]
+    fn the_ops_and_page_request_hashes_follow_the_design() {
+        let sha = |text: &str| encode(&Sha256::digest(text.as_bytes()));
+        assert_eq!(
+            RequestBinding::WsOpen("/ops/frames").hash(),
+            sha("ws-open\n/ops/frames")
+        );
+        assert_eq!(
+            RequestBinding::PageApi {
+                method: "GET",
+                path: "/api/activity",
+                body: None,
+            }
+            .hash(),
+            sha("GET\n/api/activity\n")
+        );
+        let body = serde_json::json!({ "b": [2, 1], "a": true });
+        assert_eq!(
+            RequestBinding::PageApi {
+                method: "POST",
+                path: "/api/activity",
+                body: Some(&body),
+            }
+            .hash(),
+            sha("POST\n/api/activity\n{\"a\":true,\"b\":[2,1]}")
         );
     }
 
@@ -894,6 +1156,41 @@ mod tests {
     }
 
     #[test]
+    fn an_equal_epoch_assertion_is_refused_before_confirmation_and_admitted_after() {
+        let target = format!("ops:{}", device());
+        let (credential, root, _holder) = valid(&target);
+        let (workspace, epoch) = pinned();
+        // The pin seeded from the enrollment credential is a floor: no signed fact confirmed it.
+        assert_eq!(
+            verify_with_key(
+                &credential,
+                context_unconfirmed(Some((&workspace, epoch)), &target, NOW),
+                &ReplayLog::new(),
+                Some(&root.verifying_key()),
+            )
+            .err(),
+            Some(PrincipalRefusal::EpochUnconfirmed)
+        );
+        // The same credential is admitted once the console's control fact confirmed the pin.
+        let admitted = verify_with_key(
+            &credential,
+            context_confirmed(Some((&workspace, epoch)), &target, NOW),
+            &ReplayLog::new(),
+            Some(&root.verifying_key()),
+        )
+        .expect("a confirmed pin admits an equal epoch");
+        assert_eq!(admitted.epoch_outcome, EpochOutcome::Unchanged);
+        // The flag off keeps today's admission, confirmation or not.
+        assert!(verify_with_key(
+            &credential,
+            context(Some((&workspace, epoch)), &target, NOW),
+            &ReplayLog::new(),
+            Some(&root.verifying_key()),
+        )
+        .is_ok());
+    }
+
+    #[test]
     fn a_member_is_refused_at_the_service_door() {
         let target = format!("mcp:{}", device());
         let root = SigningKey::from_bytes(&ROOT_SEED);
@@ -1062,6 +1359,7 @@ mod tests {
             PrincipalRefusal::BadSignature,
             PrincipalRefusal::BadHolderProof,
             PrincipalRefusal::HolderMismatch,
+            PrincipalRefusal::RequestMismatch,
             PrincipalRefusal::Unpinned,
             PrincipalRefusal::WorkspaceMismatch,
             PrincipalRefusal::AudienceMismatch,

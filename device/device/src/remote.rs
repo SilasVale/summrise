@@ -70,6 +70,17 @@ pub(crate) fn admit_max_age(grant_epoch: u64, remaining_ms: u64) -> Result<(), G
     admit_max_age_with(grant_epoch, remaining_ms, c4_max_age_enabled())
 }
 
+/// The documented C4-5 flag. `1` refuses an equal-epoch credential while the device's pin is
+/// unconfirmed; anything else leaves today's admission in place.
+pub(crate) fn c4_epoch_confirm_enabled() -> bool {
+    epoch_confirm_from(std::env::var("SUMMRISE_C4_EPOCH_CONFIRM").ok().as_deref())
+}
+
+/// The flag's value as one pure decision, so a test never mutates the process environment.
+fn epoch_confirm_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 /// Why a frame was refused before the request could run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GrantRefusal {
@@ -90,6 +101,9 @@ pub(crate) enum GrantRefusal {
     StaleEpoch,
     /// The grant is epoch-bearing and older than the one maximum credential age allows.
     CredentialAge,
+    /// The grant's epoch equals the pin, but no signed fact has confirmed that pin yet: the
+    /// device may have missed a bump while it was offline, so an equal epoch proves nothing.
+    EpochUnconfirmed,
     /// The principal credential was refused; the closed code is the only detail that may escape.
     PrincipalDenied(&'static str),
 }
@@ -106,6 +120,7 @@ impl GrantRefusal {
             GrantRefusal::Replay => "replay",
             GrantRefusal::StaleEpoch => "stale_epoch",
             GrantRefusal::CredentialAge => "credential_age",
+            GrantRefusal::EpochUnconfirmed => "epoch_unconfirmed",
             GrantRefusal::PrincipalDenied(_) => "principal_denied",
         }
     }
@@ -130,6 +145,9 @@ impl GrantRefusal {
             GrantRefusal::StaleEpoch => "the console grant predates this device's current epoch",
             GrantRefusal::CredentialAge => {
                 "the console grant is older than the allowed maximum age"
+            }
+            GrantRefusal::EpochUnconfirmed => {
+                "this device has not confirmed the console's epoch yet"
             }
             GrantRefusal::PrincipalDenied(_) => "the principal credential was refused",
         }
@@ -216,6 +234,8 @@ pub(crate) fn admit_principal(
             target: door.target,
             now_ms: now,
             enforce_max_age: c4_max_age_enabled(),
+            enforce_confirm: c4_epoch_confirm_enabled(),
+            pin_confirmed: pin.is_confirmed(),
         },
         door.replay,
         door.root_key.as_ref(),
@@ -227,7 +247,7 @@ pub(crate) fn admit_principal(
     // A higher signed epoch is a fact the root signed, so the caller may raise its own floor. The
     // verifier only reports the outcome; P3-4's pin API remains the only writer.
     if let crate::principal::EpochOutcome::Raised(epoch) = admitted.epoch_outcome {
-        crate::node::raise_pin(pin.workspace(), epoch);
+        crate::node::raise_pin(pin.workspace(), epoch, now);
     }
     Ok(admitted)
 }
@@ -356,11 +376,15 @@ pub(crate) fn admit_with_principal<'a>(
         Ok(())
     }
     .map_err(|_| GrantRefusal::BadSignature)?;
-    crate::node::admit_epoch(
+    crate::node::admit_credential_epoch(
         envelope.grant.grant_epoch,
-        crate::node::current_pin().as_ref(),
+        c4_epoch_confirm_enabled(),
+        now_ms.max(0) as u64,
     )
-    .map_err(|_| GrantRefusal::StaleEpoch)?;
+    .map_err(|refusal| match refusal {
+        crate::node::EpochRefusal::Stale => GrantRefusal::StaleEpoch,
+        crate::node::EpochRefusal::Unconfirmed => GrantRefusal::EpochUnconfirmed,
+    })?;
     admit_max_age(
         envelope.grant.grant_epoch,
         envelope

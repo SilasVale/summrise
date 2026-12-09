@@ -293,6 +293,43 @@ describe("HostFactsBlock — the Machine page's subject", () => {
     expect(screen.getByText("Memory")).toBeInTheDocument();
   });
 
+  it("dates the launcher's history: a staged channel, a rolled-back swap and the repair cap", () => {
+    // The launcher's files on disk, not the device's update story: a staged pair is "not yet
+    // proven" (it is written before the probe), a rollback names the generation it left, and five
+    // repairs are the device's cap, so the row says "at least" rather than an exact count.
+    render(
+      <HostFactsBlock
+        host={{
+          update: {
+            pending: { version: "0.3.300", channel: "beta" },
+            last_swap: {
+              outcome: "rolled_back",
+              version: "0.3.299",
+              at_ms: NOW - 60_000,
+              reason: "probe failed"
+            },
+            repairs: Array.from({ length: 5 }, (_, index) => ({
+              at_ms: NOW - index * 1_000,
+              from: "baseline" as const,
+              sha256: `sha-${index}`
+            }))
+          }
+        }}
+        vitals={[]}
+      />
+    );
+
+    expect(screen.getByText("staged 0.3.300 (beta), not yet proven")).toBeInTheDocument();
+    expect(screen.getByText("rolled back from 0.3.299: probe failed")).toBeInTheDocument();
+    expect(screen.getByText("at least 5 times")).toBeInTheDocument();
+    // The hover carries the raw hashes; the visible row must not.
+    expect(screen.getByText("at least 5 times")).toHaveAttribute(
+      "title",
+      expect.stringContaining("sha-0")
+    );
+    expect(screen.queryByText(/sha-0/)).not.toBeInTheDocument();
+  });
+
   it("does not invent a last run for a task that has never run", () => {
     render(
       <HostFactsBlock

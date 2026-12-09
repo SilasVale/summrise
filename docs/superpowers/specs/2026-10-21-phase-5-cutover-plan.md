@@ -20,13 +20,13 @@ whose output can be pasted into the ledger.
 | browser | Playwright (Node) | `browser.*` (CDP, Rust) | canary |
 | files / memory / monitor / runs | yes | yes | canary |
 | serial | yes | `terminal.create {kind:"serial"}` | canary (loopback-plug smoke) |
-| panel / desktop shell | Electron | **no** — dropped (`2026-10-22-the-desktop-shell-decision.md`); the console page is the UI and installs as a PWA | closed: decision recorded |
+| panel / desktop shell | Electron | **no** — dropped ([`2026-10-22-the-desktop-shell-decision.md`](../archive/2026-10-22-the-desktop-shell-decision.md), archived; superseded by the 11-12 architecture of record); the console page is the UI and installs as a PWA | closed: decision recorded |
 | MCP keys / grants UI | console TS | **no UI** (CLI/API only) | console SPA |
 | file transfer (R2 relay) | yes | `files.read`/`files.write` through the console, text **and** base64 for binary (≤1 MiB per call) | canary: a text file written and read, then 8 bytes containing NUL, `0x9F 0x92 0x96 0xFF` written as base64 and read back identical (`ROUNDTRIP: PASS`). The relay stays for the old agent only |
 | remote access | cloudflared | console proxy only — the device has **no mesh client** yet | console deployed + canary |
 
-The desktop-shell row is now a decision, not a question: dropped, with the reasoning in
-`2026-10-22-the-desktop-shell-decision.md`. Serial is implemented and tested behind
+The desktop-shell row is now a decision, not a question: dropped, with the reasoning in the archived
+[`2026-10-22-the-desktop-shell-decision.md`](../archive/2026-10-22-the-desktop-shell-decision.md). Serial is implemented and tested behind
 `terminal.create {kind:"serial"}`; it needs the canary smoke row (hardware). The
 remote-access row names the console proxy alone because `summrise-device` does not link
 `summrise-mesh`; the mesh stays out of this matrix until a device client exists.

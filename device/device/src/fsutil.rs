@@ -140,3 +140,284 @@ fn create_new_sibling_with(path: &Path, private: bool) -> io::Result<(PathBuf, F
         ),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    //! The sibling-and-rename discipline's own contract. Callers (state, memory, files, forward)
+    //! rely on these primitives so that a committed file is either the old bytes or the new ones —
+    //! never a half-written document and never a file a planted name redirected.
+    //!
+    //! Every test here was checked in both directions: with the production primitive restored to the
+    //! mode/name it replaced, it went FAILED with the assertion below; with the current code, GREEN.
+
+    use super::*;
+    use crate::test_support::TempDir;
+    use std::io::Write;
+
+    /// Commit a payload the way callers do: stage in a brand-new sibling, then rename. The only
+    /// behavior under test is fsutil's staging primitive; the two lines around it are the callers'
+    /// convention, repeated here so a failure in staging is visible at the rename boundary.
+    fn stage_and_commit(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let (temporary, mut file) = create_new_sibling(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    }
+
+    #[test]
+    fn the_sibling_rename_writes_and_replaces_a_document_without_leftovers() {
+        let dir = TempDir::new("fsutil-replace");
+        let path = dir.join("state.json");
+
+        // Two writers that stage before either commits must land in two DIFFERENT siblings. A
+        // predictable staging name would collide here (or overwrite the first writer's bytes).
+        let (first_stage, mut first_file) =
+            create_new_sibling(&path).expect("the first writer stages");
+        first_file
+            .write_all(b"first staged")
+            .expect("the first staging write succeeds");
+        let (second_stage, _second_file) =
+            create_new_sibling(&path).expect("the second writer stages");
+        assert_ne!(
+            first_stage, second_stage,
+            "simultaneous staging sessions get distinct siblings"
+        );
+        assert!(first_stage.exists(), "the first sibling still exists");
+        drop(first_file);
+        drop(_second_file);
+        // Clean up both staging siblings; the commit below starts from a clean directory so its
+        // leftovers assertion measures the commit alone.
+        fs::remove_file(&first_stage).expect("the first sibling is removable");
+        fs::remove_file(&second_stage).expect("the second sibling is removable");
+
+        stage_and_commit(&path, b"first").expect("the first document is committed");
+        assert_eq!(
+            fs::read(&path).expect("the document is readable"),
+            b"first",
+            "the rename commits the staged bytes"
+        );
+
+        stage_and_commit(&path, b"replacement").expect("the replacement is committed");
+        assert_eq!(
+            fs::read(&path).expect("the replacement is readable"),
+            b"replacement",
+            "a second commit replaces the whole document"
+        );
+
+        let leftovers: Vec<_> = fs::read_dir(dir.as_ref())
+            .expect("the directory is readable")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "each commit renames its sibling away, no temporary is left: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn an_uncommitted_staging_failure_leaves_the_previous_document_intact() {
+        let dir = TempDir::new("fsutil-half");
+        let path = dir.join("state.json");
+        fs::write(&path, b"the committed document").expect("the fixture document is written");
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(&path).expect("the fixture is inspectable");
+            (metadata.ino(), metadata.dev())
+        };
+
+        // Stage a brand-new sibling and fail before the rename: this is the exact window a crash or
+        // a write error occupies. The destination must still be the old, complete document.
+        let (temporary, mut file) =
+            create_new_sibling(&path).expect("a fresh staging sibling is available");
+        file.write_all(b"half a document")
+            .expect("the staging write itself succeeds");
+        file.sync_all().expect("the staging flush succeeds");
+        drop(file);
+        drop(temporary);
+
+        assert_eq!(
+            fs::read(&path).expect("the document is still readable"),
+            b"the committed document",
+            "an unfinished staging write cannot be mistaken for the document"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(&path).expect("the document is inspectable");
+            assert_eq!(
+                (metadata.ino(), metadata.dev()),
+                identity,
+                "the original document file is intact, not overwritten in place"
+            );
+        }
+        let staged: Vec<_> = fs::read_dir(dir.as_ref())
+            .expect("the directory is readable")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert_eq!(
+            staged.len(),
+            1,
+            "the abandoned sibling stays a sibling; it is never renamed over the document: {staged:?}"
+        );
+        assert!(
+            fs::read(dir.as_ref().join(&staged[0])).is_ok(),
+            "the abandoned sibling exists under its own name"
+        );
+    }
+
+    #[test]
+    fn a_planted_sibling_is_never_written_through() {
+        let dir = TempDir::new("fsutil-planted");
+        let destination = dir.join("release.json");
+        // The predictable names an attacker could plant, old and new: `<name>.tmp` was the original
+        // convention; the fixed form keeps the destination's name but adds an unpredictable nonce.
+        let planted_old = dir.join("release.json.tmp");
+        let planted_nonce = dir.join(".release.json.deadbeefdeadbeef.tmp");
+        for planted in [&planted_old, &planted_nonce] {
+            fs::write(planted, b"planted").expect("the fixture planted file is written");
+        }
+
+        let (created, mut file) =
+            create_new_sibling(&destination).expect("a planted name cannot block staging for good");
+        assert_ne!(
+            created, planted_old,
+            "staging never opens the predictable `<name>.tmp`"
+        );
+        assert_ne!(
+            created, planted_nonce,
+            "staging never opens a guessed nonce"
+        );
+
+        file.write_all(b"new bytes")
+            .expect("the fresh sibling is writable");
+        drop(file);
+        for planted in [&planted_old, &planted_nonce] {
+            assert_eq!(
+                fs::read(planted).expect("the planted file still exists"),
+                b"planted",
+                "a pre-existing sibling is untouched: {}",
+                planted.display()
+            );
+        }
+        assert_eq!(
+            fs::read(&created).expect("the fresh sibling holds the staged bytes"),
+            b"new bytes",
+            "the bytes went to the created sibling"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_sibling_is_owner_only_from_the_moment_it_exists() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("fsutil-private");
+        let path = dir.join("token.json");
+        let (temporary, file) =
+            create_new_sibling_private(&path).expect("a private sibling is created");
+        let mode = file
+            .metadata()
+            .expect("the staged handle is inspectable")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "a credential is owner-only at open time, not after the write: {mode:o}"
+        );
+        drop(file);
+
+        // The rename carries the mode: callers rely on the destination inheriting it.
+        fs::rename(&temporary, &path).expect("the private sibling is renamed into place");
+        let mode = fs::metadata(&path)
+            .expect("the destination exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the committed credential stays owner-only: {mode:o}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_protected_directory_is_0700_and_an_existing_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("fsutil-dir-mode");
+        let data = dir.join("data");
+        create_private_dir(&data).expect("the protected directory is created");
+        let mode = fs::metadata(&data)
+            .expect("the protected directory exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "fresh protected data is owner-only: {mode:o}");
+
+        // Idempotent: a second call must never narrow a mode the operator chose.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755))
+            .expect("the test widens the directory");
+        create_private_dir(&data).expect("the existing directory is accepted");
+        let mode = fs::metadata(&data)
+            .expect("the directory still exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "an existing directory keeps its mode: {mode:o}"
+        );
+
+        // A nested path is protected at the leaf too, not just at its first component.
+        let nested = dir.join("a/b/c");
+        create_private_dir(&nested).expect("the nested directory is created");
+        let mode = fs::metadata(&nested)
+            .expect("the nested directory exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o700,
+            "a nested protected directory is owner-only: {mode:o}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_directory_is_created_as_a_new_sibling() {
+        let dir = TempDir::new("fsutil-dir-sibling");
+        let version = dir.join("v3.2.1");
+        fs::create_dir(&version).expect("the fixture destination exists");
+
+        let temporary = create_new_dir(&version).expect("a temporary directory is created");
+        assert_ne!(
+            temporary, version,
+            "the temporary is a sibling, not the destination"
+        );
+        assert!(
+            temporary.starts_with(dir.as_ref()),
+            "the temporary lives beside the destination"
+        );
+        assert!(temporary.is_dir(), "the temporary directory exists");
+        assert!(
+            !temporary
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("v3.2.1.tmp"),
+            "the predictable old name is gone: {}",
+            temporary.display()
+        );
+
+        // The commit is a rename; callers rely on it replacing the version directory wholesale.
+        fs::rename(&temporary, &version).expect("the version directory is committed");
+        assert!(version.is_dir(), "the committed version directory exists");
+    }
+}

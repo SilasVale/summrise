@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2021, axum 0.7, maud, the existing `summrise-console` crate and its in-process test harness.
 
-**Spec:** `docs/superpowers/specs/2026-10-27-console-page-in-rust.md`
+**Spec:** [`2026-10-27-console-page-in-rust.md`](2026-10-27-console-page-in-rust.md) (archived; this plan is historical)
 
 ## Global Constraints
 

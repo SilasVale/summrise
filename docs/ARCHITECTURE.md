@@ -284,6 +284,7 @@ The gallery is `/tmp/console-react-shot/r13/index.html`.
 
 ## Where things are
 
+- [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) — the versioned wire shapes the console, the device and the plugin host share, one section per shape with its field table, compatibility rule, canonical message and error taxonomy.
 - `docs/RELEASE.md` — how a release is published, deployed and verified against the world.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
 - `device/console/web/` — the React page and its screenshot harness; the built `dist/index.html` is

@@ -1039,6 +1039,15 @@ where
                     Ok(Message::Text(text)) => {
                         served = true;
                         let parsed: Option<remote::RemoteFrame> = serde_json::from_str(&text).ok();
+                        // A control fact is applied inline, before any later frame on this channel
+                        // can be spawned: the pin it confirms must be visible to the next call's
+                        // admission, and a spawned task would race that call.
+                        if let Some(frame) = parsed.as_ref() {
+                            if frame.control.is_some() {
+                                handle_control(frame, key);
+                                continue;
+                            }
+                        }
                         match parsed {
                             Some(frame) if frame.subscribe.is_some() => {
                                 // A subscription is a long-lived frame, so it is counted against
@@ -1628,7 +1637,13 @@ fn handle_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
     if node::current_pin().is_some_and(|pin| pin.workspace() != control.workspace) {
         return true;
     }
-    node::raise_pin(&control.workspace, control.grant_epoch);
+    // A control fact is the console's statement of its current epoch, so it confirms the pin
+    // even at an equal epoch; a higher one raises and confirms together.
+    node::confirm_pin(
+        &control.workspace,
+        control.grant_epoch,
+        crate::http::now_ms().max(0) as u64,
+    );
     true
 }
 
@@ -1896,6 +1911,21 @@ mod tests {
             grant,
             signature: hex(&signature.to_bytes()),
         }
+    }
+
+    /// A grant at one epoch, so a call can be read against a pin the test controls.
+    fn grant_at_epoch(tools: &[&str], expires_at_ms: u64, grant_epoch: u64) -> GrantEnvelope {
+        signed_by(
+            &signing(),
+            Grant {
+                device_id: device_id(),
+                tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+                expires_at_ms,
+                allow_destructive: false,
+                nonce: "6b6b".repeat(8),
+                grant_epoch,
+            },
+        )
     }
 
     /// A handler with its own data directory and files root.
@@ -4278,6 +4308,61 @@ mod tests {
         handle.abort();
     }
 
+    /// C4-5: on one channel a control fact is applied before a later call frame is even
+    /// dispatched, so a call can never be admitted against the pin the fact just moved.
+    ///
+    /// The std pin lock is held across awaits on purpose: it serialises the tests that touch the
+    /// process-global pin, and this test's runtime is current-thread, so no other task on this
+    /// thread can deadlock on it.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_control_fact_is_applied_before_a_later_call_frame() {
+        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let (server, config, _dir) = fixture("console-control-order");
+        fs::write(config.files_root.join("notes.txt"), "ordered").expect("the fixture is written");
+        node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        let signer = signing();
+        let mut console = FakeConsole::start().await;
+        let handle = spawn_with_key(
+            endpoint(&console.url),
+            server.clone(),
+            Some(signer.verifying_key()),
+        );
+        let mut connection = console.next().await;
+
+        // The first outbound frame on join is the device's status advert, which offers control.
+        let advert = next_wire_frame(&mut connection.socket).await;
+        assert_eq!(advert["features"]["control_state"], 1, "{advert}");
+
+        // The fact raises the pin from 3 to 5; the call that follows names epoch 4. In order the
+        // call is stale; raced against the fact it would be admitted against the old floor.
+        send_frame(
+            &mut connection.socket,
+            serde_json::to_value(control_frame(5, &signer)).expect("the control frame is JSON"),
+        )
+        .await;
+        send_frame(
+            &mut connection.socket,
+            json!({
+                "id": 9,
+                "mcp": read_call(101, "notes.txt"),
+                "grant": grant_at_epoch(&["files.read"], now_ms() as u64 + 60_000, 4),
+            }),
+        )
+        .await;
+
+        let reply = next_frame(&mut connection.socket).await;
+        assert_eq!(reply["id"], 9, "{reply}");
+        assert_eq!(reply["error"]["error"]["code"], -32001, "{reply}");
+        assert!(
+            reply["error"]["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("epoch")),
+            "the call is refused as stale after the fact raised the pin: {reply}"
+        );
+        handle.abort();
+    }
+
     #[tokio::test]
     async fn a_grant_for_another_device_is_refused() {
         let (server, config, _dir) = fixture("console-device-mismatch");
@@ -4519,11 +4604,17 @@ mod tests {
     fn a_signed_control_state_raises_the_pin() {
         let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
         let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 0));
         assert!(handle_control(
             &control_frame(3, &signer),
             Some(&signer.verifying_key())
         ));
-        assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 3);
+        let pin = node::current_pin().expect("pinned");
+        assert_eq!(pin.grant_epoch(), 3);
+        assert!(
+            pin.is_confirmed(),
+            "the signed fact confirms what it raises"
+        );
     }
 
     #[test]
@@ -4535,7 +4626,56 @@ mod tests {
             &control_frame(2, &signer),
             Some(&signer.verifying_key())
         ));
-        assert_eq!(node::current_pin().expect("pinned").grant_epoch(), 3);
+        let pin = node::current_pin().expect("pinned");
+        assert_eq!(pin.grant_epoch(), 3);
+        assert_eq!(pin.confirmed_at_ms(), None, "a replay confirms nothing");
+    }
+
+    #[test]
+    fn a_control_frame_confirms_the_pin_and_the_credential_is_admitted() {
+        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        assert_eq!(
+            node::admit_epoch(3, node::current_pin().as_ref(), true),
+            Err(node::EpochRefusal::Unconfirmed),
+            "the enrollment pin is a floor: an equal epoch is refused"
+        );
+        assert!(handle_control(
+            &control_frame(3, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert_eq!(
+            node::admit_epoch(3, node::current_pin().as_ref(), true),
+            Ok(()),
+            "the control fact confirmed the pin"
+        );
+    }
+
+    #[test]
+    fn a_restart_forgets_the_confirmation_and_requires_a_new_fact() {
+        let _guard = CONTROL_PIN_LOCK.lock().expect("the control pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        assert!(handle_control(
+            &control_frame(3, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert!(node::current_pin().expect("confirmed").is_confirmed());
+
+        // A restart re-seeds the in-memory pin from the enrollment credential, which is a floor.
+        node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
+        let pin = node::current_pin().expect("re-seeded");
+        assert!(!pin.is_confirmed(), "a restart forgets the confirmation");
+        assert_eq!(
+            node::admit_epoch(3, Some(&pin), true),
+            Err(node::EpochRefusal::Unconfirmed)
+        );
+        assert!(handle_control(
+            &control_frame(3, &signer),
+            Some(&signer.verifying_key())
+        ));
+        assert!(node::current_pin().expect("re-confirmed").is_confirmed());
     }
 
     #[test]

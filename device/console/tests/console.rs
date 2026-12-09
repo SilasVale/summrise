@@ -6981,6 +6981,9 @@ async fn health_says_whether_access_is_configured() {
 /// URI capability").
 #[tokio::test]
 async fn health_advertises_the_service_uri_capability() {
+    // The P4 router flag adds an optional member to this same answer; hold the process-wide
+    // lock so this test pins the flag-off shape whatever else runs in parallel.
+    let _env = router_env();
     let fixture = Fixture::new("health-features");
     let (status, body) = send(fixture.app(), get("/health", None)).await;
     assert_eq!(status, StatusCode::OK);
@@ -7007,8 +7010,40 @@ async fn health_advertises_the_service_uri_capability() {
     }
 }
 
-/// A browser that signs in repeatedly must not grow the file without bound: the store keeps the
-/// newest few, not everything since the first deploy.
+/// P4-4: `features.resolve` is the router's capability member - present as the versioned number
+/// `1` only while `SUMMRISE_P4_ROUTER` is exactly `1`, absent otherwise. A page that does not see
+/// it keeps today's behavior, and `service_uri` is unaffected either way.
+#[tokio::test]
+async fn the_health_capability_is_absent_when_the_flag_is_off() {
+    let env = router_env();
+    let fixture = Fixture::new("health-resolve-feature");
+    let features = || async {
+        let (status, body) = send(fixture.app(), get("/health", None)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["features"].clone()
+    };
+
+    env.set(false);
+    let off = features().await;
+    assert!(
+        off.get("resolve").is_none(),
+        "the flag off advertises no router capability: {off}"
+    );
+    assert_eq!(off["service_uri"], json!(1));
+
+    env.set(true);
+    let on = features().await;
+    assert_eq!(on["resolve"], json!(1), "the flag on advertises it: {on}");
+    assert_eq!(on["service_uri"], json!(1));
+
+    // Exactly `1`, like the door's own parse: a truthy spelling is not the flag.
+    std::env::set_var("SUMMRISE_P4_ROUTER", "true");
+    let truthy = features().await;
+    assert!(
+        truthy.get("resolve").is_none(),
+        "\"true\" does not enable the router: {truthy}"
+    );
+}
 #[tokio::test]
 async fn the_session_store_keeps_at_most_thirty_two_sessions() {
     let fixture = Fixture::new("session-cap");
@@ -10668,10 +10703,11 @@ async fn a_denial_is_fingerprinted_and_a_valid_token_is_still_named_by_id() {
     );
 }
 
-/// A valid token at a machine that does not exist names the missing machine; it is not blamed on
-/// another machine's door, because minting a new token would not help.
+/// A valid token at a machine that does not exist is answered exactly like one at another
+/// machine: the registry is not consulted for an id the credential does not name, so the console
+/// cannot be used to learn which ids exist. The 401 names only the token's own door.
 #[tokio::test]
-async fn a_valid_token_at_an_unknown_machine_is_a_404() {
+async fn a_valid_token_at_an_unknown_machine_is_not_a_registry_probe() {
     let fixture = Fixture::new("token-unknown-machine");
     let (device_id, _token) = fixture.register(&signing_key(0xc2)).await;
     let session = fixture.authenticate().await;
@@ -10681,19 +10717,22 @@ async fn a_valid_token_at_an_unknown_machine_is_a_404() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let token = created["token"].as_str().expect("the token").to_owned();
 
-    let (status, body) = send(
-        fixture.app(),
-        post_token("deadbeef", &token, ping_request()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("unknown_device"));
+    let missing = "cd".repeat(32);
+    let (status, body) = send(fixture.app(), post_token(&missing, &token, ping_request())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], json!("unauthorized"));
     let message = body["message"].as_str().expect("a reason");
-    assert!(message.contains("no machine deadbeef"), "{message}");
-    assert!(message.contains("Machines page"), "{message}");
     assert!(
-        !message.contains("another machine's endpoint"),
-        "the token was not the problem: {message}"
+        message.contains(&format!("/mcp/{}…", &device_id[..12])),
+        "the refusal names the door the token opens: {message}"
+    );
+    assert!(
+        !message.contains(&missing),
+        "the guessed id is never named beyond its bounded door echo: {message}"
+    );
+    assert!(
+        !message.contains("no machine") && !message.contains("Machines page"),
+        "the registry never answered, so it is never quoted: {message}"
     );
 }
 
@@ -18386,10 +18425,17 @@ async fn a_standard_mcp_door_never_reads_the_directory() {
     let (status, body) = send(fixture.app(), post_token(&a, &token, ping_request())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // The service name that machine holds is still not an id: no directory read on this door.
+    // The service name that machine holds is still not an id. The token names its machine, so a
+    // path that is not that id is a wrong door, refused from the record before anything resolves;
+    // the directory is never consulted for it.
     let (status, body) = send(fixture.app(), post_token("files", &token, ping_request())).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"], json!("unknown_device"));
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], json!("unauthorized"));
+    let message = body["message"].as_str().expect("a reason");
+    assert!(
+        message.contains(&format!("/mcp/{}…", &a[..12])),
+        "the refusal names the token's own door: {message}"
+    );
 }
 
 /// **THE ROUTER IS A `tools/call` COMPONENT.** `/fleet` (the picker's data) and the aggregate
@@ -18440,4 +18486,248 @@ async fn the_fleet_and_picker_answers_are_unchanged() {
         "the aggregate still initializes: {}",
         on.1
     );
+}
+
+// --------------------------------------------------------------------------------------------
+// P4-4: the router's acceptance matrix, end to end on one fixture console and stub devices.
+// --------------------------------------------------------------------------------------------
+
+/// The next `tools/call` the console forwards, skipping transaction bookkeeping frames.
+async fn next_forwarded_call(socket: &mut DeviceSocket) -> Value {
+    loop {
+        let frame = next_json(socket).await;
+        if frame.pointer("/mcp/method").and_then(Value::as_str) == Some("tools/call") {
+            return frame;
+        }
+    }
+}
+
+/// One aggregate call the console forwards to `device`: the HTTP answer and the device's one call.
+async fn forwarded_call(
+    fixture: &Fixture,
+    request: Request<Body>,
+    device: &mut DeviceSocket,
+) -> (StatusCode, Value) {
+    let http = send(fixture.app(), request);
+    let device_side = async {
+        let frame = next_forwarded_call(device).await;
+        answer(
+            device,
+            &frame,
+            json!({"content": [{"type": "text", "text": "ok"}], "isError": false}),
+        )
+        .await;
+    };
+    let ((status, body), ()) = tokio::join!(http, device_side);
+    (status, body)
+}
+
+/// Assert no call reaches `device` in the window; bookkeeping frames are drained, a call fails.
+async fn assert_no_forwarded_call(device: &mut DeviceSocket, label: &str) {
+    let call = tokio::time::timeout(Duration::from_millis(250), async {
+        loop {
+            let frame = next_json_raw(device).await;
+            if frame.pointer("/mcp/method").and_then(Value::as_str) == Some("tools/call") {
+                return frame;
+            }
+        }
+    })
+    .await;
+    assert!(
+        call.is_err(),
+        "{label} received a call the router should have stopped: {:?}",
+        call.ok()
+    );
+}
+
+/// **P4-4, THE PHASE END TO END.** One fixture console and two stub devices walk the whole P4
+/// story in one test: a v1 URI is resolved through the directory and routed to exactly one
+/// device (one call, one console row), the workspace profile can refuse it, ambiguity is a
+/// bounded refusal, an offline holder is dropped, and turning the flag off restores the legacy
+/// answer byte for byte.
+#[tokio::test]
+async fn p4_end_to_end_resolve_route_refuse_rollback() {
+    let env = router_env();
+    let fixture = Fixture::new("p4-acceptance-e2e");
+    let server = TestServer::start(&fixture.console).await;
+    let (a, _ta, mut da) = connected_device(&fixture, &server, &signing_key(0x91)).await;
+    let (b, _tb, mut db) = connected_device(&fixture, &server, &signing_key(0x92)).await;
+    let session = fixture.authenticate().await;
+    register_services(&mut da, &["files"]).await;
+    wait_for_services(&fixture, &session, &a, Some(&["files"])).await;
+    register_services(&mut db, &["files"]).await;
+    wait_for_services(&fixture, &session, &b, Some(&["files"])).await;
+    let (_, token_a) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&a),
+        &["files.read"],
+    )
+    .await;
+    let mut both = vec![a.clone(), b.clone()];
+    both.sort();
+    let (_, token_ab) = aggregate_token_for(&fixture, &session, &both, &["files.read"]).await;
+
+    // 1. The legacy baseline: flag off, the same URI argument.
+    env.set(false);
+    let (status, baseline) = forwarded_call(
+        &fixture,
+        aggregate_call(&token_a, 100, "mcp://files"),
+        &mut da,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{baseline}");
+
+    // 2. resolve -> route -> device single pass: flag on, the same request and the same answer.
+    env.set(true);
+    let before = audit_lines(&fixture).len();
+    let (status, routed) = forwarded_call(
+        &fixture,
+        aggregate_call(&token_a, 100, "mcp://files"),
+        &mut da,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{routed}");
+    assert_eq!(
+        routed, baseline,
+        "the router answers what the inline arm answered"
+    );
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "one console call row: {rows:?}");
+    assert_eq!(rows[0]["kind"], json!("mcp"));
+    assert_eq!(rows[0]["device_id"], json!(a));
+
+    // 3. The profile refuses the one device the allow-list left: one row, no device call.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "strict" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = audit_lines(&fixture).len();
+    let (status, denied) = send(fixture.app(), aggregate_call(&token_a, 101, "mcp://files")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(denied["error"]["code"], json!(-32001));
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "one denial row: {rows:?}");
+    assert_eq!(rows[0]["detail"], json!("workspace_policy_denied"));
+    assert_eq!(rows[0]["device_id"], json!(a));
+    assert_no_forwarded_call(&mut da, "a").await;
+    assert_no_forwarded_call(&mut db, "b").await;
+
+    // 4. Ambiguity is bounded: two in-scope holders are both named, and no call is forwarded.
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/workspace/policy", &session, json!({ "policy": "open" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = audit_lines(&fixture).len();
+    let (status, ambiguous) =
+        send(fixture.app(), aggregate_call(&token_ab, 102, "mcp://files")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{ambiguous}");
+    assert_eq!(ambiguous["error"]["code"], json!(-32001));
+    let message = ambiguous["error"]["message"].as_str().expect("a sentence");
+    assert!(
+        message.contains(&a) && message.contains(&b),
+        "both bounded candidates are named: {message}"
+    );
+    let rows: Vec<Value> = audit_lines(&fixture)[before..].to_vec();
+    assert_eq!(rows.len(), 1, "one denial row: {rows:?}");
+    assert_eq!(rows[0]["detail"], json!("device_not_permitted"));
+    assert_eq!(rows[0]["device_id"], json!("mcp://files"));
+    assert_no_forwarded_call(&mut da, "a").await;
+    assert_no_forwarded_call(&mut db, "b").await;
+
+    // 5. An offline holder is dropped by the directory: B leaves, the name resolves to A.
+    drop(db);
+    wait_for_services(&fixture, &session, &b, None).await;
+    let (status, after_offline) = forwarded_call(
+        &fixture,
+        aggregate_call(&token_ab, 103, "mcp://files"),
+        &mut da,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after_offline}");
+
+    // 6. The rollback drill: flag off again, the same request is the legacy answer.
+    env.set(false);
+    let (status, rolled_back) = forwarded_call(
+        &fixture,
+        aggregate_call(&token_ab, 103, "mcp://files"),
+        &mut da,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rolled_back}");
+    assert_eq!(
+        rolled_back, after_offline,
+        "the flag off restores the legacy answer: nothing to roll back"
+    );
+    env.set(true);
+
+    // 7. Offline and unknown collapse: no holder left, and a never-existing name answers alike.
+    drop(da);
+    wait_for_services(&fixture, &session, &a, None).await;
+    let (offline_status, offline) =
+        send(fixture.app(), aggregate_call(&token_ab, 104, "mcp://files")).await;
+    let (unknown_status, unknown) =
+        send(fixture.app(), aggregate_call(&token_ab, 104, "mcp://never")).await;
+    assert_eq!(offline_status, StatusCode::NOT_FOUND, "{offline}");
+    assert_eq!(offline_status, unknown_status, "{unknown}");
+    for body in [&offline, &unknown] {
+        assert_eq!(body["error"]["code"], json!(-32602));
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("unknown device")),
+            "{body}"
+        );
+        assert!(body["error"]["data"].get("next").is_none(), "{body}");
+    }
+    // The one difference is the value the caller sent; every device fact is identical (none).
+    assert_eq!(offline["error"]["data"]["device"], json!("mcp://files"));
+    assert_eq!(unknown["error"]["data"]["device"], json!("mcp://never"));
+}
+
+/// **THE AMBIGUITY CAP IS THE DOOR'S, END TO END.** Eleven online holders of one name produce
+/// one bounded refusal: ten candidates named, the eleventh not named at all, and no device call.
+#[tokio::test]
+async fn an_ambiguous_route_names_at_most_ten_candidates() {
+    let env = router_env();
+    env.set(true);
+    let fixture = Fixture::new("p4-acceptance-cap");
+    let server = TestServer::start(&fixture.console).await;
+    let session = fixture.authenticate().await;
+    let mut devices: Vec<(String, DeviceSocket)> = Vec::new();
+    for seed in 0u8..11 {
+        let (id, _token, mut socket) =
+            connected_device(&fixture, &server, &signing_key(0xb0 + seed)).await;
+        register_services(&mut socket, &["files"]).await;
+        wait_for_services(&fixture, &session, &id, Some(&["files"])).await;
+        devices.push((id, socket));
+    }
+    let ids: Vec<String> = devices.iter().map(|(id, _)| id.clone()).collect();
+    let (_, token) = aggregate_token_for(&fixture, &session, &ids, &["files.read"]).await;
+
+    let (status, body) = send(fixture.app(), aggregate_call(&token, 120, "mcp://files")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let message = body["error"]["message"].as_str().expect("a sentence");
+    let named: Vec<&String> = ids
+        .iter()
+        .filter(|id| message.contains(id.as_str()))
+        .collect();
+    assert_eq!(named.len(), 10, "ten of eleven are named: {message}");
+    let omitted: Vec<&String> = ids
+        .iter()
+        .filter(|id| !message.contains(id.as_str()))
+        .collect();
+    assert_eq!(
+        omitted.len(),
+        1,
+        "the cap drops exactly the rest: {message}"
+    );
+    // The refusal is decided before any forward: no device sees a call.
+    for (label, socket) in &mut devices {
+        assert_no_forwarded_call(socket, label.as_str()).await;
+    }
 }

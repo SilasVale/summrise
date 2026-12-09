@@ -74,6 +74,8 @@ pub(crate) enum Refusal {
     Replay,
     /// The grant predates the epoch this device pinned from a signed control fact.
     StaleEpoch,
+    /// The grant's epoch equals the pin, but no signed fact has confirmed that pin yet.
+    EpochUnconfirmed,
     /// The grant is epoch-bearing and older than the one maximum credential age allows.
     CredentialAge,
     /// The principal credential was refused; only its closed code may escape.
@@ -85,6 +87,32 @@ pub(crate) enum Refusal {
 pub(crate) enum Admission {
     Legacy,
     Principal(crate::principal::AdmittedPrincipal),
+}
+
+/// Write the one ingress/routing audit row a dialed call leaves at the caller.
+///
+/// It is deliberately a single `begin` line with no end: the caller is not the authorization
+/// point, so there is no decision to close. `decision` is `defer` (never `allow`/`deny`) and the
+/// target's own admission pass writes the call's real begin/end pair. `call` is the shared request
+/// id a reader joins this row to the target's record with, and `target` is the peer the route
+/// names - never a workspace id or a device label.
+pub(crate) async fn ingress_row(audit: &crate::mcp::Audit, target: &str, call: &str) -> bool {
+    let id = audit.next_id();
+    audit
+        .begin_traced(
+            id,
+            crate::http::now_ms(),
+            "mesh.dial",
+            "defer",
+            crate::mcp::Arrival::Mesh,
+            Some(target),
+            None,
+            None,
+            None,
+            Some(call),
+            false,
+        )
+        .await
 }
 
 /// Verify the grant on one `/ops/frames` request, or say why not. Flag off is today's path.
@@ -114,8 +142,14 @@ pub(crate) fn authorize_with_principal(
             return Err(Refusal::PrincipalDenied("malformed"));
         }
         let (Some(door), true) = (principal, auth.c1_verify) else {
-            return authorize_legacy(headers, auth, now_ms, crate::remote::c4_max_age_enabled())
-                .map(|()| Admission::Legacy);
+            return authorize_legacy(
+                headers,
+                auth,
+                now_ms,
+                crate::remote::c4_max_age_enabled(),
+                crate::remote::c4_epoch_confirm_enabled(),
+            )
+            .map(|()| Admission::Legacy);
         };
         if headers.contains_key(CONSOLE_GRANT_HEADER) {
             return Err(Refusal::PrincipalDenied("malformed"));
@@ -140,8 +174,14 @@ pub(crate) fn authorize_with_principal(
         )?;
         return Ok(Admission::Principal(admitted));
     }
-    authorize_legacy(headers, auth, now_ms, crate::remote::c4_max_age_enabled())
-        .map(|()| Admission::Legacy)
+    authorize_legacy(
+        headers,
+        auth,
+        now_ms,
+        crate::remote::c4_max_age_enabled(),
+        crate::remote::c4_epoch_confirm_enabled(),
+    )
+    .map(|()| Admission::Legacy)
 }
 
 fn error_code(error: summrise_protocol::PrincipalWireError) -> &'static str {
@@ -157,6 +197,7 @@ fn authorize_legacy(
     auth: &ConsoleAuth,
     now_ms: u64,
     enforce_max_age: bool,
+    enforce_confirm: bool,
 ) -> Result<(), Refusal> {
     let mut values = headers.get_all(CONSOLE_GRANT_HEADER).iter();
     let Some(value) = values.next() else {
@@ -184,11 +225,11 @@ fn authorize_legacy(
     };
 
     grant::verify(&envelope.grant, &envelope.signature, key).map_err(|_| Refusal::BadSignature)?;
-    crate::node::admit_epoch(
-        envelope.grant.grant_epoch,
-        crate::node::current_pin().as_ref(),
-    )
-    .map_err(|_| Refusal::StaleEpoch)?;
+    crate::node::admit_credential_epoch(envelope.grant.grant_epoch, enforce_confirm, now_ms)
+        .map_err(|refusal| match refusal {
+            crate::node::EpochRefusal::Stale => Refusal::StaleEpoch,
+            crate::node::EpochRefusal::Unconfirmed => Refusal::EpochUnconfirmed,
+        })?;
     crate::remote::admit_max_age_with(
         envelope.grant.grant_epoch,
         envelope.grant.expires_at_ms.saturating_sub(now_ms),
@@ -461,6 +502,13 @@ mod tests {
         assert!(!format!("{refusal:?}").contains('3'));
     }
 
+    #[test]
+    fn an_unconfirmed_epoch_refusal_is_typed_and_names_no_id_or_number() {
+        let refusal = Refusal::EpochUnconfirmed;
+        assert!(!format!("{refusal:?}").contains("abab"));
+        assert!(!format!("{refusal:?}").contains('3'));
+    }
+
     // ---- C1-4: the ops/panel header door (RED first) ----
 
     fn principal_headers(value: &str) -> HeaderMap {
@@ -606,5 +654,28 @@ mod tests {
             ),
             Err(Refusal::PrincipalDenied("role_denied"))
         );
+    }
+
+    #[tokio::test]
+    async fn the_ingress_row_is_one_deferred_routing_line() {
+        let dir = crate::test_support::TempDir::new("ops-ingress");
+        let audit = crate::mcp::Audit::new(dir.as_ref());
+        let target = "cd".repeat(32);
+
+        assert!(ingress_row(&audit, &target, "call-77").await);
+
+        let contents =
+            std::fs::read_to_string(dir.join("events.jsonl")).expect("the ingress row is written");
+        let lines: Vec<serde_json::Value> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+            .collect();
+        assert_eq!(lines.len(), 1, "one row, no end line: {lines:?}");
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["tool"], "mesh.dial");
+        assert_eq!(lines[0]["decision"], "defer");
+        assert_eq!(lines[0]["transport"], "mesh");
+        assert_eq!(lines[0]["peer"], target);
+        assert_eq!(lines[0]["call"], "call-77");
     }
 }
