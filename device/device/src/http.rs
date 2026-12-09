@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::body::Bytes;
 use axum::extract::ws::Message;
 use axum::extract::{ConnectInfo, Form, Query, RawQuery, State, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -849,6 +849,34 @@ async fn activity_page(
     Html(markup.into_string()).into_response()
 }
 
+/// Authorize one page API call: the principal is verified against exactly this request in the
+/// door's one pass, then the legacy panel token / grant fallback runs as before.
+///
+/// The door is the caller's so a test can inject a pinned one; the route builds it from this
+/// boot's console facts. `request` is the call being served, never a hash the caller computed.
+fn authorize_page_api(
+    door: Option<&crate::remote::PrincipalDoor<'_>>,
+    auth: &crate::ops_console::ConsoleAuth,
+    headers: &HeaderMap,
+    request: &crate::principal::RequestBinding<'_>,
+    now_ms: u64,
+) -> Result<crate::ops_console::Admission, crate::ops_console::Refusal> {
+    crate::ops_console::authorize_with_principal(headers, auth, now_ms, door, request)
+}
+
+/// The page API request binding for one HTTP call: the method, the request path exactly as the
+/// sender wrote it (query included, since that is what it hashed), and the parsed body - which a
+/// GET has none of. Nothing else identifies the call.
+fn page_api_binding<'a>(method: &'a Method, uri: &'a Uri) -> crate::principal::RequestBinding<'a> {
+    crate::principal::RequestBinding::PageApi {
+        method: method.as_str(),
+        path: uri
+            .path_and_query()
+            .map_or_else(|| uri.path(), |path| path.as_str()),
+        body: None,
+    }
+}
+
 /// `GET /api/activity?after=<boot>.<seq>&limit=<n>`: the transcript's rows for the page's poll.
 ///
 /// Loopback and this boot's panel token, like the other panel reads. Without a cursor the answer is
@@ -862,6 +890,8 @@ async fn activity_page(
 async fn activity_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    uri: Uri,
     headers: HeaderMap,
     Query(query): Query<ActivityQuery>,
 ) -> Response {
@@ -883,11 +913,13 @@ async fn activity_api(
         replay: &app.console_auth.principal_replay,
         root_key: app.console_auth.key,
     };
-    let admitted = crate::ops_console::authorize_with_principal(
-        &headers,
-        &app.console_auth,
-        now_ms().max(0) as u64,
+    let request = page_api_binding(&method, &uri);
+    let admitted = authorize_page_api(
         app.console_auth.c1_verify.then_some(&principal),
+        &app.console_auth,
+        &headers,
+        &request,
+        now_ms().max(0) as u64,
     );
     if !app.panel_authorized(&headers) && admitted.is_err() {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
@@ -11598,6 +11630,83 @@ mod tests {
         let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
         fs::write(fixture.config.data.join("events.jsonl"), text)
             .expect("the audit fixture is written");
+    }
+
+    /// The page API binding is built from the actual HTTP call: its method, its request path
+    /// exactly as the sender wrote it (query included, because that is what the sender hashed),
+    /// and no body for a GET.
+    #[test]
+    fn the_page_api_binding_is_the_method_and_the_request_path() {
+        let method = Method::GET;
+        let uri: Uri = "/api/activity?after=1.2&limit=50".parse().expect("a URI");
+        match page_api_binding(&method, &uri) {
+            crate::principal::RequestBinding::PageApi { method, path, body } => {
+                assert_eq!(method, "GET");
+                assert_eq!(path, "/api/activity?after=1.2&limit=50");
+                assert!(body.is_none(), "a GET has no body to bind");
+            }
+            other => panic!("a page API call must bind as PageApi, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_page_proof_for_one_request_is_refused_at_another() {
+        use crate::principal::RequestBinding;
+        use summrise_protocol::Role;
+
+        let target = format!("panel:{}", "ab".repeat(32));
+        let replay = crate::principal::ReplayLog::new();
+        let pin = crate::node::WorkspacePin::from_credential(&"07".repeat(16), 1);
+        let door = crate::remote::PrincipalDoor {
+            target: &target,
+            pin: Some(pin),
+            replay: &replay,
+            root_key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+        };
+        let auth = crate::ops_console::ConsoleAuth {
+            c1_verify: true,
+            ..crate::ops_console::ConsoleAuth::default()
+        };
+        let now = 1_700_000_000_000;
+        let own = RequestBinding::PageApi {
+            method: "GET",
+            path: "/api/activity",
+            body: None,
+        };
+        let text = serde_json::to_string(&crate::remote::tests::signed_principal_bound_to(
+            &target,
+            Role::Admin,
+            None,
+            &own,
+        ))
+        .expect("a credential value");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER,
+            text.parse().expect("a header value"),
+        );
+        let authorize = |request: &RequestBinding<'_>| {
+            authorize_page_api(Some(&door), &auth, &headers, request, now)
+        };
+
+        assert_eq!(
+            authorize(&RequestBinding::PageApi {
+                method: "GET",
+                path: "/api/other",
+                body: None,
+            }),
+            Err(crate::ops_console::Refusal::PrincipalDenied(
+                "request_mismatch"
+            )),
+            "a proof for one page call never authorizes another"
+        );
+        assert!(
+            matches!(
+                authorize(&own),
+                Ok(crate::ops_console::Admission::Principal(_))
+            ),
+            "a mismatch consumes no nonce: the proof is still good for its own call"
+        );
     }
 
     async fn activity_query(
