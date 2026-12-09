@@ -1689,6 +1689,22 @@ fn an_expiry_over_sixty_seconds_is_malformed() {
 }
 
 #[test]
+fn an_inverted_or_empty_lifetime_is_malformed() {
+    let mut value = route_fixture();
+    let issued = value["route_grant"]["issued_at_ms"]
+        .as_u64()
+        .expect("a number");
+    for expires in [issued, issued - 1] {
+        value["route_grant"]["expires_at_ms"] = Value::from(expires);
+        assert_eq!(
+            RouteGrantEnvelope::from_value(&value),
+            Err(RouteError::Malformed),
+            "a route must expire after it was issued, not at or before it"
+        );
+    }
+}
+
+#[test]
 fn a_panel_scheme_is_wrong_door_before_any_lookup() {
     let mut value = route_fixture();
     value["route_grant"]["service"]["scheme"] = Value::String("panel".to_owned());
