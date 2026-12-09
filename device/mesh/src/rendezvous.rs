@@ -976,17 +976,41 @@ impl Rendezvous {
         session_id: &str,
         ttl_ms: u64,
     ) -> Result<ConnectRequest, RendezvousError> {
+        let note = self.signed_request(target_id, session_id, ttl_ms)?;
+        self.leave_request(broker_url, &note).await?;
+        Ok(note)
+    }
+
+    /// Sign one connect request for `target_id` without sending it.
+    ///
+    /// A dialer that has several brokers signs once and leaves the same bytes
+    /// at each: the request is a value the brokers verify independently, so a
+    /// second signature would be a second note, not a copy of the first.
+    pub fn signed_request(
+        &self,
+        target_id: &str,
+        session_id: &str,
+        ttl_ms: u64,
+    ) -> Result<ConnectRequest, RendezvousError> {
         let target_id = canonical_peer(target_id)?;
-        let note = ConnectRequest::sign(
+        Ok(ConnectRequest::sign(
             &self.identity,
-            target_id.clone(),
+            target_id,
             session_id,
             (self.clock)(),
             ttl_ms,
-        );
-        let body = serde_json::to_vec(&note)
+        ))
+    }
+
+    /// Leave an already-signed connect request at `broker_url`.
+    pub async fn leave_request(
+        &self,
+        broker_url: &str,
+        note: &ConnectRequest,
+    ) -> Result<(), RendezvousError> {
+        let body = serde_json::to_vec(note)
             .map_err(|error| RendezvousError::Malformed(error.to_string()))?;
-        let path = format!("/request/{target_id}");
+        let path = format!("/request/{}", note.target_id);
         let (status, answer) = request(
             broker_url,
             &self.broker_trust,
@@ -998,8 +1022,8 @@ impl Rendezvous {
         .await?;
         match status {
             // 204 is the broker's answer; any 2xx means the note was taken.
-            200..=299 => Ok(note),
-            404 => Err(RendezvousError::UnknownPeer(target_id)),
+            200..=299 => Ok(()),
+            404 => Err(RendezvousError::UnknownPeer(note.target_id.clone())),
             status => Err(RendezvousError::Refused {
                 status,
                 detail: response_detail(&answer),

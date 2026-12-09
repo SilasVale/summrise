@@ -171,6 +171,14 @@ present they must name the same single endpoint, because an older binary reads o
 A broker entry is `<origin>[#pin=<64 lowercase hex>]`: the pin travels with its endpoint, is required
 on `https` and refused on `http`.
 
+Every broker in the set is spoken to. The session publishes its registration at all of them (at join
+and on every refresh), unions their lookup answers (deduped by kind and address, primary order first,
+capped at `MAX_CANDIDATES`), leaves the same signed relay note at each, and polls every inbox. One
+broker down does not fail a join, lookup, relay request or poll: a failed endpoint is backed off for
+1 s..30 s and tried again later, never removed. A join fails only when no broker takes the
+registration, and a session whose brokers are all down keeps serving direct connections. Each broker
+keeps its own table, so one peer occupies one slot per broker.
+
 Resolution is per feature, and the order is **flag → environment → file**:
 
 | feature | flag | environment |
