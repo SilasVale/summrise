@@ -58,8 +58,9 @@ use crate::joins::{IssueError as JoinIssueError, JoinCodes, RedeemError as JoinR
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
 use crate::workspace::{
-    owns, Member, MemberError, PolicyError, Principal, PrincipalId, Role, Workspace, WorkspaceId,
-    WorkspacePolicy, WS_AUDIT_DENIED, WS_CAPTURE_DENIED, WS_DEVICE_DENIED, WS_STREAM_DENIED,
+    owns, Member, MemberError, MeshRecordError, MeshTrust, PolicyError, Principal, PrincipalId,
+    Role, StoredMesh, Workspace, WorkspaceId, WorkspacePolicy, WS_AUDIT_DENIED, WS_CAPTURE_DENIED,
+    WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
@@ -532,6 +533,14 @@ impl Console {
             // The peer door: one node asks to reach a service another node registered. One
             // authentication, one tenancy decision, one audit row.
             .route("/peer/resolve", post(resolve_peer))
+            // T4: the one mesh broker record a workspace provisions to its devices. Any operator
+            // reads it; an admin sets or clears it (the audited `workspace_policy_denied` shape).
+            .route(
+                "/workspace/mesh",
+                get(read_workspace_mesh)
+                    .post(set_workspace_mesh)
+                    .delete(clear_workspace_mesh),
+            )
             // P3-5 principals: one read for any member, admin-only member writes, and a join code
             // that needs no prior session. The flag off answers 404, as if none were registered.
             .route("/members", get(list_members))
@@ -841,6 +850,19 @@ impl Inner {
     /// The one workspace id, copied out of the lock.
     fn workspace_id(&self) -> WorkspaceId {
         lock(&self.workspace).id
+    }
+
+    /// The broker and the keys this console would dial with: the workspace record wins when it
+    /// exists, the command line is the fallback. One answer for `/mesh` and the readiness probe,
+    /// so the two cannot disagree about what this console trusts.
+    fn effective_mesh(&self) -> Option<(String, summrise_mesh::BrokerTrust)> {
+        let workspace = self.workspace();
+        if let Some(mesh) = &workspace.mesh {
+            return Some((mesh.broker.clone(), mesh.pins.clone()));
+        }
+        self.mesh_broker
+            .clone()
+            .map(|broker| (broker, self.mesh_broker_trust.clone()))
     }
 
     /// The verified local principal for every server edge.
@@ -2126,6 +2148,10 @@ struct RegisterResponse {
     /// `SUMMRISE_P3_CLAIMS=1`; absent is today's response, byte for byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     enrollment: Option<EnrollmentEnvelope>,
+    /// T4: the workspace's mesh broker record, so a device enrolled into a TLS workspace needs no
+    /// per-device pin flag. Absent when the workspace has no record - never null.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh: Option<StoredMesh>,
 }
 
 #[derive(Serialize)]
@@ -3866,6 +3892,7 @@ async fn register_device(
         device,
         token: hex::encode(&token),
         enrollment,
+        mesh: app.workspace().mesh.as_ref().map(MeshTrust::stored),
     }))
 }
 
@@ -4129,6 +4156,120 @@ async fn set_workspace_policy(
             .await),
         Err(PolicyError::Persist(source)) => {
             eprintln!("summrise-console: the workspace policy was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+/// The workspace's mesh record as the admin API answers it: not configured, or the broker and
+/// the pins a client would trust. Pins are public keys, so naming them is safe.
+#[derive(Serialize)]
+struct WorkspaceMeshView {
+    configured: bool,
+    broker: Option<String>,
+    pins: Vec<String>,
+}
+
+fn workspace_mesh_view(mesh: Option<&MeshTrust>) -> WorkspaceMeshView {
+    match mesh {
+        Some(mesh) => WorkspaceMeshView {
+            configured: true,
+            broker: Some(mesh.broker.clone()),
+            pins: mesh.pins_hex(),
+        },
+        None => WorkspaceMeshView {
+            configured: false,
+            broker: None,
+            pins: Vec::new(),
+        },
+    }
+}
+
+/// `GET /workspace/mesh`: any operator reads the record devices are provisioned from.
+async fn read_workspace_mesh(
+    State(app): State<AppState>,
+    _: OperatorSession,
+) -> Json<WorkspaceMeshView> {
+    Json(workspace_mesh_view(app.workspace().mesh.as_ref()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetMesh {
+    broker: String,
+    #[serde(default)]
+    pins: Vec<String>,
+}
+
+/// `POST /workspace/mesh`: an admin writes the one record devices are provisioned from. The
+/// record has no insecure escape - a public plaintext broker is refused by the mesh policy.
+async fn set_workspace_mesh(
+    State(app): State<AppState>,
+    session: OperatorSession,
+    Json(request): Json<SetMesh>,
+) -> Result<Json<WorkspaceMeshView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    // The write lock is held across persist + audit, exactly like the policy write: two admin
+    // changes cannot interleave their read-modify-write of the one workspace file.
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .set_mesh(
+            &principal,
+            &request.broker,
+            &request.pins,
+            &app.data,
+            (app.now)(),
+            &app.audit,
+        )
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_mesh_view(workspace.mesh.as_ref())))
+        }
+        Err(MeshRecordError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(MeshRecordError::Invalid(code)) => {
+            Err(app.deny(None, ApiError::bad_request(code)).await)
+        }
+        Err(MeshRecordError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace mesh record was not persisted: {source}");
+            Err(app
+                .deny(None, ApiError::internal_code("workspace_persist_failed"))
+                .await)
+        }
+    }
+}
+
+/// `DELETE /workspace/mesh`: an admin clears the record; devices keep their last file until an
+/// operator edits it (the rotation runbook in docs/OPERATIONS.md).
+async fn clear_workspace_mesh(
+    State(app): State<AppState>,
+    session: OperatorSession,
+) -> Result<Json<WorkspaceMeshView>, ApiError> {
+    let principal = admin_principal(&app, &session).await?;
+    let _write = app.workspace_write.lock().await;
+    let mut workspace = app.workspace();
+    match workspace
+        .clear_mesh(&principal, &app.data, (app.now)(), &app.audit)
+        .await
+    {
+        Ok(_) => {
+            *lock(&app.workspace) = workspace.clone();
+            Ok(Json(workspace_mesh_view(workspace.mesh.as_ref())))
+        }
+        Err(MeshRecordError::NotAdmin) => Err(app
+            .deny(None, ApiError::forbidden("workspace_policy_denied"))
+            .await),
+        Err(MeshRecordError::Invalid(code)) => {
+            Err(app.deny(None, ApiError::bad_request(code)).await)
+        }
+        Err(MeshRecordError::Persist(source)) => {
+            eprintln!("summrise-console: the workspace mesh record was not cleared: {source}");
             Err(app
                 .deny(None, ApiError::internal_code("workspace_persist_failed"))
                 .await)
@@ -9157,15 +9298,22 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
 /// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not a
 /// failure of the request.
 async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<serde_json::Value> {
-    let pins: Vec<String> = app
-        .mesh_broker_trust
+    let Some((broker, trust)) = app.effective_mesh() else {
+        return Json(json!({
+            "configured": false,
+            "broker": null,
+            "pinned": false,
+            "pins": [],
+        }));
+    };
+    let pins: Vec<String> = trust
         .pins()
         .iter()
         .map(|pin| crate::hex::encode(pin))
         .collect();
     Json(json!({
-        "configured": app.mesh_broker.is_some(),
-        "broker": app.mesh_broker,
+        "configured": true,
+        "broker": broker,
         "pinned": !pins.is_empty(),
         "pins": pins,
     }))
@@ -9181,7 +9329,7 @@ async fn device_mesh_readiness(
     _: OperatorSession,
     Path(device_id): Path<String>,
 ) -> Response {
-    let Some(broker) = app.mesh_broker.clone() else {
+    let Some((broker, trust)) = app.effective_mesh() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "configured": false, "error": "no_mesh_broker" })),
@@ -9198,7 +9346,7 @@ async fn device_mesh_readiness(
         &device_id,
         (app.now)(),
         Duration::from_secs(3),
-        &app.mesh_broker_trust,
+        &trust,
     )
     .await
     {
@@ -13191,6 +13339,347 @@ mod ops_http_tests {
         )
         .await;
         HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
+    }
+
+    /// The same bearer for a chosen role and workspace: the admin guard is a role AND a
+    /// workspace check, so a test must be able to present each half.
+    async fn session_bearer_as(
+        console: &Console,
+        role: Role,
+        workspace: WorkspaceId,
+    ) -> HeaderValue {
+        let (_session, token) = new_session(
+            &console.inner,
+            "token",
+            &workspace,
+            role,
+            PrincipalId::OWNER,
+        )
+        .await;
+        HeaderValue::from_str(&format!("Bearer {}", crate::hex::encode(&token))).unwrap()
+    }
+
+    /// Register one device through the real `/devices` door and return the answer body.
+    async fn register_a_device(console: &Console, router: Router, seed: u8) -> Value {
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let id = crate::hex::encode(key.verifying_key().as_bytes());
+        let now = (console.inner.now)();
+        let code = lock(&console.inner.codes)
+            .issue_for(now, &console.inner.workspace_id())
+            .expect("a code")
+            .0;
+        let message = format!("register\n{id}\n{code}\n{now}");
+        let signature = crate::hex::encode(&key.sign(message.as_bytes()).to_bytes());
+        let body = json!({
+            "id": id,
+            "public_key": id.clone(),
+            "code": code,
+            "ts_ms": now,
+            "signature": signature,
+        });
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/devices")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// The workspace record is the provisioning source: an admin writes it once, any operator
+    /// reads it, a delete clears it, and every refusal is the audited workspace shape.
+    #[tokio::test]
+    async fn the_workspace_mesh_record_is_admin_written_read_and_cleared() {
+        let console = real_console();
+        let router = console.router();
+        let admin = session_bearer(&console).await;
+        let pin = summrise_mesh::Identity::generate().public_hex();
+        let call = |method: &str, bearer: HeaderValue, body: Option<Value>| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/workspace/mesh")
+                .header("authorization", bearer);
+            if body.is_some() {
+                request = request.header("content-type", "application/json");
+            }
+            request
+                .body(match body {
+                    Some(body) => Body::from(body.to_string()),
+                    None => Body::empty(),
+                })
+                .unwrap()
+        };
+        let answer = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, body)
+        };
+
+        // Anonymous callers are refused with 401, like every `OperatorSession` route.
+        for method in ["GET", "POST", "DELETE"] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri("/workspace/mesh")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} anonymous: location={:?}",
+                response.headers().get("location")
+            );
+        }
+
+        // RED: without the route this is a 404, not a record.
+        let response = router
+            .clone()
+            .oneshot(call(
+                "POST",
+                admin.clone(),
+                Some(json!({"broker": "https://broker.example.test:8443", "pins": [pin.clone()]})),
+            ))
+            .await
+            .unwrap();
+        let (status, body) = answer(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["configured"], json!(true));
+        assert_eq!(body["broker"], json!("https://broker.example.test:8443"));
+        assert_eq!(body["pins"], json!([pin]));
+
+        let (status, body) = answer(
+            router
+                .clone()
+                .oneshot(call("GET", admin.clone(), None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["pins"], json!([pin]), "the record reads back");
+
+        // The audit names the broker origin and the pin count, never the pin.
+        let row = console
+            .inner
+            .audit
+            .newest(1)
+            .await
+            .into_iter()
+            .next()
+            .expect("one audit row");
+        assert_eq!(row["kind"], "workspace.mesh");
+        let detail = row["detail"].as_str().expect("a detail");
+        assert!(
+            detail.contains("https://broker.example.test:8443"),
+            "{detail}"
+        );
+        assert!(detail.contains("pins=1"), "{detail}");
+        assert!(
+            !detail.contains(&pin),
+            "the pin never enters the audit: {detail}"
+        );
+
+        // A member reads but cannot write; an admin of another workspace is refused the same way.
+        let member = session_bearer_as(&console, Role::Member, console.inner.workspace_id()).await;
+        let (status, body) = answer(
+            router
+                .clone()
+                .oneshot(call("GET", member.clone(), None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "a member may read: {body}");
+        let (status, body) = answer(
+            router
+                .clone()
+                .oneshot(call(
+                    "POST",
+                    member,
+                    Some(json!({"broker": "http://127.0.0.1:8080", "pins": []})),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let member_for_delete =
+            session_bearer_as(&console, Role::Member, console.inner.workspace_id()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+        // A member's delete is refused by the same guard (the extractor resolves the session to
+        // this workspace, so the role is the half a route test can present).
+        let (status, body) = answer(
+            router
+                .clone()
+                .oneshot(call("DELETE", member_for_delete, None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], json!("workspace_policy_denied"));
+
+        // Validation is the mesh's one broker policy, applied to the record.
+        for body in [
+            json!({"broker": "https://broker.example.test:8443", "pins": []}),
+            json!({"broker": "http://203.0.113.7:8080", "pins": []}),
+            json!({"broker": "http://127.0.0.1:8080", "pins": [pin.clone()]}),
+            json!({"broker": "https://broker.example.test:8443", "pins": ["zz"]}),
+            json!({"broker": "https://broker.example.test:8443", "pins": [pin.clone(), pin.clone()]}),
+        ] {
+            let (status, refused) = answer(
+                router
+                    .clone()
+                    .oneshot(call("POST", admin.clone(), Some(body.clone())))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {refused}");
+        }
+
+        let (status, body) =
+            answer(router.oneshot(call("DELETE", admin, None)).await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["configured"], json!(false));
+        assert_eq!(body["pins"], json!([]));
+    }
+
+    /// A registration into a workspace with a record delivers it; without one the member is
+    /// absent, never null.
+    #[tokio::test]
+    async fn the_registration_answer_carries_the_workspace_mesh_record_when_set() {
+        let console = real_console();
+        let router = console.router();
+        let answer = register_a_device(&console, router.clone(), 9).await;
+        assert!(
+            answer.get("mesh").is_none(),
+            "an unset record is absent, not null: {answer}"
+        );
+
+        // The admin writes the record through the route under test, then a second device
+        // registers: the answer is the workspace's record, not a per-device fact.
+        let pin = summrise_mesh::Identity::generate().public_hex();
+        let admin = session_bearer(&console).await;
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/workspace/mesh")
+                    .header("authorization", admin)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"broker": "https://broker.example.test:8443", "pins": [pin.clone()]})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the record is written before it can be delivered"
+        );
+        let answer = register_a_device(&console, router, 10).await;
+        assert_eq!(
+            answer["mesh"],
+            json!({"broker": "https://broker.example.test:8443", "pins": [pin]}),
+            "the workspace record is delivered"
+        );
+    }
+
+    /// The rotation drill: a real TLS broker is restarted on the same origin with its next
+    /// identity, and the pin set - not the broker's identity - decides who still connects.
+    #[tokio::test]
+    async fn a_two_pin_trust_carries_a_client_across_a_broker_identity_swap() {
+        use summrise_mesh::{Broker, BrokerTrust, Identity, Rendezvous, RendezvousError};
+
+        let current = Identity::generate();
+        let next = Identity::generate();
+        let (current_pin, next_pin) = (current.public_bytes(), next.public_bytes());
+        let peer = Identity::generate();
+        let dial = |trust: BrokerTrust| {
+            Rendezvous::new(peer.clone(), Vec::new(), 30_000)
+                .with_timeout(std::time::Duration::from_secs(5))
+                .with_broker_trust(trust)
+        };
+
+        // 1. The broker serves its current identity on a loopback origin.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback listener");
+        let address = listener.local_addr().expect("the bound address");
+        let broker_url = format!("https://{address}");
+        let serving = tokio::spawn(async move {
+            Broker::new()
+                .serve_tls(listener, current)
+                .await
+                .expect("the drill broker serves")
+        });
+        dial(BrokerTrust::pinned(vec![current_pin]))
+            .register(&broker_url)
+            .await
+            .expect("the current identity is trusted");
+
+        // 2. The identity swaps: the same origin now presents the next key.
+        serving.abort();
+        let _ = serving.await;
+        let mut rebound = None;
+        for _ in 0..50 {
+            match tokio::net::TcpListener::bind(address).await {
+                Ok(listener) => {
+                    rebound = Some(listener);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+        let listener = rebound.expect("the origin is bindable again after the swap");
+        tokio::spawn(async move {
+            Broker::new()
+                .serve_tls(listener, next)
+                .await
+                .expect("the drill broker serves")
+        });
+
+        // 3. A client that trusted [old, next] still connects; the old pin alone now refuses,
+        //    and the new pin alone connects.
+        dial(BrokerTrust::pinned(vec![current_pin, next_pin]))
+            .register(&broker_url)
+            .await
+            .expect("the rotation pin carries the client across the swap");
+        assert!(
+            matches!(
+                dial(BrokerTrust::pinned(vec![current_pin]))
+                    .register(&broker_url)
+                    .await,
+                Err(RendezvousError::Tls(_))
+            ),
+            "the old pin alone refuses the new identity"
+        );
+        dial(BrokerTrust::pinned(vec![next_pin]))
+            .register(&broker_url)
+            .await
+            .expect("the new identity is trusted on its own");
     }
 
     /// `GET /mesh` reports the trust this console would dial with: the pins are public keys, so
