@@ -48,11 +48,11 @@ pub(crate) fn enabled() -> bool {
 /// credential the router verifies for itself before it issues a route.
 pub(crate) struct RouteRequest<'a> {
     /// The page's portable credential, forwarded as it arrived.
-    // The router leg of this release is not configured yet; the field is the injected client's.
+    // The production router leg sends only the service to the console; a test route source
+    // reads these to prove what the entry asked with.
     #[allow(dead_code)]
     pub credential: &'a PrincipalCredential,
     /// The service the call names (the one `ServiceName` rule, no second schema).
-    // The router leg of this release is not configured yet; the fields are the injected client's.
     #[allow(dead_code)]
     pub service: &'a ServiceName,
     /// The assertion's signed workspace claim; the router decides whether it admits it.
@@ -62,8 +62,6 @@ pub(crate) struct RouteRequest<'a> {
 
 /// Why no route was issued. Closed, fieldless, and no variant carries a device id or a label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// `Unknown` is the real router's answer; this release's route leg only answers `Unavailable`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum RouteRefusal {
     /// The router resolved no admitted device for this service.
     Unknown,
@@ -181,7 +179,7 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         root_key,
         pin: None,
         peer_id,
-        routes: Arc::new(UnavailableRoute),
+        routes: route_source(config),
         calls: Arc::new(MeshCall {
             dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(link)),
             key: root_key,
@@ -191,7 +189,107 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
     }))
 }
 
-/// The router leg until the console answers a signed route on its peer-resolve door.
+/// The router leg this process can run: the console's peer door when the console URL and this
+/// node's token are both configured, else the typed `Unavailable`.
+///
+/// The token file is the console channel's own registration response, read by the channel's
+/// loader so there is one parser and one private-file rule. A process without a console link has
+/// nothing to ask, and says so instead of inventing a route.
+fn route_source(config: &crate::config::Config) -> Arc<dyn RouteSource> {
+    let endpoint = crate::console::ConsoleEndpoint::from_config(config)
+        .ok()
+        .flatten();
+    match (
+        config.console_url.as_deref().and_then(http_origin),
+        endpoint,
+    ) {
+        (Some(origin), Some(endpoint)) => Arc::new(ConsoleRoute {
+            origin,
+            token: endpoint.token,
+            client: route_client(),
+        }),
+        _ => Arc::new(UnavailableRoute),
+    }
+}
+
+/// The HTTP client one router call uses: bounded, and a redirect is a refusal, never a second
+/// host this node's token is sent to.
+fn route_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// The console's peer door as the router leg: one bounded POST for a signed route.
+struct ConsoleRoute {
+    /// The console's HTTP origin, no trailing slash (`http_origin`).
+    origin: String,
+    /// This node's console token, the same credential its channel authenticates with.
+    token: String,
+    client: reqwest::Client,
+}
+
+#[axum::async_trait]
+impl RouteSource for ConsoleRoute {
+    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+        // Only what the router needs: the service. The browser's credential and workspace stay at
+        // the entry - the console authenticates this node by its own token, and the entry already
+        // refused a foreign workspace before asking.
+        let answer = self
+            .client
+            .post(format!("{}/peer/resolve", self.origin))
+            .bearer_auth(&self.token)
+            .header("content-type", "application/json")
+            .body(json!({ "service": request.service.as_str() }).to_string())
+            .send()
+            .await
+            .map_err(|_| RouteRefusal::Unavailable)?;
+        let status = answer.status().as_u16();
+        let bytes = answer
+            .bytes()
+            .await
+            .map_err(|_| RouteRefusal::Unavailable)?;
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| RouteRefusal::Unavailable)?;
+        route_from_answer(status, &body)
+    }
+}
+
+/// The console's answer as a route.
+///
+/// A signed v1 envelope is consumed; a policy refusal is the bare `unknown` the door already
+/// answered; anything else - the flag off, no broker view, an unreadable or absent route - is the
+/// typed `unavailable`. No variant names a device or a workspace.
+fn route_from_answer(status: u16, body: &Value) -> Result<RouteGrantEnvelope, RouteRefusal> {
+    if status == 403 {
+        return Err(RouteRefusal::Unknown);
+    }
+    if status != 200 {
+        return Err(RouteRefusal::Unavailable);
+    }
+    let route = body.get("route").ok_or(RouteRefusal::Unavailable)?;
+    RouteGrantEnvelope::from_value(route).map_err(|_| RouteRefusal::Unavailable)
+}
+
+/// The console's HTTP origin from the channel URL: `ws` is `http`, `wss` is `https`, no trailing
+/// slash. `None` for a value that is not a console URL (the channel loader refuses it too).
+fn http_origin(console_url: &str) -> Option<String> {
+    let base = console_url.trim().trim_end_matches('/');
+    let (scheme, rest) = base.split_once("://")?;
+    let scheme = match scheme.to_ascii_lowercase().as_str() {
+        "ws" | "http" => "http",
+        "wss" | "https" => "https",
+        _ => return None,
+    };
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(format!("{scheme}://{rest}"))
+}
+
+/// The router leg when this process cannot ask one.
 ///
 /// A typed `Unavailable` is the only honest answer: the entry cannot mint a route (the signing
 /// key is the console's and never travels), and a plaintext broker lookup is not a routing fact.
@@ -788,5 +886,154 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(answer, json!({ "error": "unauthorized" }));
         assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The router leg: the console's answer becomes the route the dialer reads.
+    // -------------------------------------------------------------------------------------------
+
+    /// One recorded console request: the bearer it saw and the JSON body.
+    type Seen = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
+    /// A console peer door on loopback answering `answer`, recording every request.
+    async fn console_door(answer: (u16, Value)) -> (String, Seen) {
+        use axum::extract::State;
+        use axum::http::HeaderMap;
+
+        async fn resolve(
+            State((seen, answer)): State<(Seen, (u16, Value))>,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> Response {
+            let bearer = headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            seen.lock()
+                .expect("the request record")
+                .push((bearer, request));
+            let status = StatusCode::from_u16(answer.0).expect("a status");
+            (status, Json(answer.1.clone())).into_response()
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback listener");
+        let address = listener.local_addr().expect("the door's address");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let state = (seen.clone(), answer);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/peer/resolve", post(resolve))
+                    .with_state(state),
+            )
+            .await
+            .expect("the console door serves");
+        });
+        (format!("http://{address}"), seen)
+    }
+
+    /// The console origin a channel URL names, with the HTTP scheme a request needs.
+    #[test]
+    fn the_console_origin_is_the_channel_origin_with_an_http_scheme() {
+        assert_eq!(
+            http_origin("wss://work.example/").as_deref(),
+            Some("https://work.example")
+        );
+        assert_eq!(
+            http_origin("ws://127.0.0.1:7738").as_deref(),
+            Some("http://127.0.0.1:7738")
+        );
+        assert_eq!(
+            http_origin("https://work.example/prefix/").as_deref(),
+            Some("https://work.example/prefix")
+        );
+        for bad in ["", "ftp://work.example", "work.example", "wss://"] {
+            assert_eq!(http_origin(bad), None, "{bad:?} is not a console URL");
+        }
+    }
+
+    /// **FLAG OFF IS THE TYPED `UNAVAILABLE`.** A resolved peer answer without a signed route is
+    /// the console saying it cannot mint one; the entry has nothing to dial and says so.
+    #[test]
+    fn a_console_answer_without_a_route_is_unavailable() {
+        let answer = json!({ "resolution": "resolved", "device": target_peer() });
+        assert_eq!(
+            route_from_answer(200, &answer),
+            Err(RouteRefusal::Unavailable)
+        );
+    }
+
+    /// A refusal keeps its bare code: the door's policy refusal is `unknown`, everything else is
+    /// the router not being reachable.
+    #[test]
+    fn a_console_refusal_keeps_the_bare_code() {
+        let refused = json!({ "error": "workspace_policy_denied" });
+        assert_eq!(route_from_answer(403, &refused), Err(RouteRefusal::Unknown));
+        assert_eq!(
+            route_from_answer(503, &json!({ "error": "unavailable" })),
+            Err(RouteRefusal::Unavailable)
+        );
+    }
+
+    /// A route this build cannot read whole is no route: never a partial grant.
+    #[test]
+    fn a_malformed_route_is_unavailable() {
+        let answer = json!({ "route": { "route_grant": { "v": 2 }, "signature": "00" } });
+        assert_eq!(
+            route_from_answer(200, &answer),
+            Err(RouteRefusal::Unavailable)
+        );
+    }
+
+    /// **THE CONSOLE'S SIGNED ROUTE IS THE ROUTE THE DIALER READS.** One POST, the service the call
+    /// names and this node's own bearer - never the browser's credential or workspace.
+    #[tokio::test]
+    async fn a_console_answer_with_a_signed_grant_is_consumed_as_a_route() {
+        let grant = route_to(&target_peer());
+        let (origin, seen) = console_door((
+            200,
+            json!({
+                "resolution": "resolved",
+                "device": target_peer(),
+                "route": serde_json::to_value(&grant).expect("a wire shape"),
+            }),
+        ))
+        .await;
+        let routes = ConsoleRoute {
+            origin,
+            token: "srm_test".to_owned(),
+            client: reqwest::Client::new(),
+        };
+        let service = ServiceName::parse("state.get").expect("a service name");
+        let credential = credential_for(&target_peer(), &call_request(1));
+
+        let route = routes
+            .route(RouteRequest {
+                credential: &credential,
+                service: &service,
+                workspace: &workspace(),
+            })
+            .await
+            .expect("a signed route");
+        assert_eq!(route.route_grant.target, target_peer());
+        assert_eq!(route.signature, grant.signature);
+
+        let seen = seen.lock().expect("the request record");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0.as_deref(), Some("Bearer srm_test"));
+        assert_eq!(seen[0].1, json!({ "service": "state.get" }));
+        let body = seen[0].1.to_string();
+        assert!(
+            !body.contains(&workspace()),
+            "the browser's workspace never leaves the entry: {body}"
+        );
+        assert!(
+            !body.contains("proof"),
+            "the browser's credential never leaves the entry: {body}"
+        );
     }
 }

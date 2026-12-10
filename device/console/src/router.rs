@@ -180,6 +180,31 @@ pub fn enabled() -> bool {
     router_enabled(std::env::var_os(ROUTER_FLAG).as_deref())
 }
 
+/// The flag that gates the peer door's signed `RouteGrant` answer.
+///
+/// Off is the default: `/peer/resolve` answers exactly what it answered before - the resolution
+/// and the device id. On, a resolved node call also carries a signed route naming the target's
+/// broker candidates, so an entry node can dial instead of answering the typed `unavailable`.
+pub const ROUTE_GRANT_FLAG: &str = "SUMMRISE_P5_ROUTE";
+
+/// How long one peer route may live: a one-shot routing fact, not a seven-day grant.
+pub const PEER_ROUTE_TTL_MS: u64 = 30_000;
+
+/// A route lifetime is a route's: non-zero and at most the wire maximum.
+const _: () = assert!(PEER_ROUTE_TTL_MS > 0 && PEER_ROUTE_TTL_MS <= MAX_ROUTE_TTL_MS);
+
+/// Whether one flag value enables the signed route: exactly `1`, and nothing else.
+fn route_grant_enabled(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
+/// Whether this process's peer door answers a signed route.
+///
+/// The pure parse beside it is what the tests pin, without mutating the process env.
+pub fn route_grant_on() -> bool {
+    route_grant_enabled(std::env::var_os(ROUTE_GRANT_FLAG).as_deref())
+}
+
 /// The facts one [`route`] reads. The door computes every one under its existing locks; the
 /// router adds no query of its own.
 pub struct RouteInput<'a> {
@@ -356,6 +381,59 @@ pub fn issue_route(
         _ => return Err(GrantRefusal::NotResolved),
     };
     let target = reply.device.clone().ok_or(GrantRefusal::NotResolved)?;
+    issue_route_for(
+        TargetGrantInput {
+            target: &target,
+            service: input.service,
+            workspace: input.workspace,
+            caller: input.caller,
+            grant_epoch: input.grant_epoch,
+            id: input.id,
+            candidates: input.candidates,
+            now_ms: input.now_ms,
+            ttl_ms: input.ttl_ms,
+        },
+        key,
+    )
+}
+
+/// The facts a signed route needs once a door has already named the one target.
+///
+/// Every field is a verified fact of the door, except `service` (the parsed request) and the
+/// candidates (the target's own registration, read through the broker).
+pub struct TargetGrantInput<'a> {
+    /// The 64-lower-hex peer id of the target the router resolved.
+    pub target: &'a str,
+    /// The service the caller asked to reach, from the parsed request.
+    pub service: ServiceRef,
+    /// The caller's workspace, 32 lowercase hex.
+    pub workspace: &'a str,
+    /// The caller device's mesh peer id, 64 lowercase hex (the id the mesh authenticates).
+    pub caller: &'a str,
+    /// The workspace's grant epoch at issue.
+    pub grant_epoch: u64,
+    /// The one-shot route id, 16 lowercase hex. The caller refuses a second use.
+    pub id: &'a str,
+    /// The ordered candidates the target's registration named, signed as one list.
+    pub candidates: &'a [RouteCandidate],
+    /// The issue instant, Unix milliseconds.
+    pub now_ms: u64,
+    /// How long the route may live; at most [`MAX_ROUTE_TTL_MS`].
+    pub ttl_ms: u64,
+}
+
+/// Turn one already-named target into a signed `RouteGrant v1`.
+///
+/// [`issue_route`] is its decision-shaped wrapper; a door that resolved the peer itself (the
+/// console's peer door) calls this directly, so there is still exactly one validator and one
+/// signer for the wire type.
+pub fn issue_route_for(
+    input: TargetGrantInput<'_>,
+    key: &SigningKey,
+) -> Result<RouteGrantEnvelope, GrantRefusal> {
+    if input.service.scheme != UriScheme::Mcp {
+        return Err(GrantRefusal::WrongDoor);
+    }
     if input.candidates.len() > MAX_ROUTE_CANDIDATES {
         return Err(GrantRefusal::TooManyCandidates);
     }
@@ -367,7 +445,7 @@ pub fn issue_route(
         id: input.id.to_owned(),
         workspace: input.workspace.to_owned(),
         caller: input.caller.to_owned(),
-        target,
+        target: input.target.to_owned(),
         service: input.service,
         grant_epoch: input.grant_epoch,
         issued_at_ms: input.now_ms,
@@ -964,7 +1042,10 @@ mod route_tests {
         CandidateKind, RouteCandidate, RouteGrantEnvelope, MAX_ROUTE_TTL_MS,
     };
 
-    use super::{issue_route, GrantInput, GrantRefusal};
+    use super::{
+        issue_route, issue_route_for, route_grant_enabled, GrantInput, GrantRefusal,
+        TargetGrantInput, PEER_ROUTE_TTL_MS,
+    };
     use crate::hex;
 
     const WORKSPACE: &str = "0123456789abcdef0123456789abcdef";
@@ -1159,6 +1240,115 @@ mod route_tests {
             RouteGrantEnvelope::from_value(&value).expect("the wire reader accepts it"),
             grant,
             "the issuer writes exactly the shape the P5-1 reader validates"
+        );
+    }
+
+    #[test]
+    fn the_route_grant_flag_is_off_unless_it_is_exactly_one() {
+        assert!(route_grant_enabled(Some(OsStr::new("1"))));
+        for off in [
+            None,
+            Some(OsStr::new("0")),
+            Some(OsStr::new("true")),
+            Some(OsStr::new("on")),
+            Some(OsStr::new("")),
+        ] {
+            assert!(!route_grant_enabled(off), "{off:?} is not 1");
+        }
+    }
+
+    #[test]
+    fn a_named_target_issues_the_same_signed_grant_without_a_decision() {
+        let target = id(0xa1);
+        let (_, request) = resolved(&target);
+        let candidates = [candidate("10.0.0.2:51820")];
+
+        let grant = issue_route_for(
+            TargetGrantInput {
+                target: &target,
+                service: service(&request),
+                workspace: WORKSPACE,
+                caller: &caller(),
+                grant_epoch: 7,
+                id: ROUTE_ID,
+                candidates: &candidates,
+                now_ms: NOW,
+                ttl_ms: PEER_ROUTE_TTL_MS,
+            },
+            &signing(),
+        )
+        .expect("a named target issues a grant");
+
+        assert_eq!(grant.route_grant.target, target);
+        assert_eq!(grant.route_grant.candidates, candidates.to_vec());
+        let value = serde_json::to_value(&grant).expect("the grant is JSON");
+        assert_eq!(
+            RouteGrantEnvelope::from_value(&value).expect("the wire reader accepts it"),
+            grant,
+            "one validator, whether the target came from a decision or a door"
+        );
+    }
+
+    #[test]
+    fn a_named_target_still_refuses_a_bad_lifetime_and_a_panel_service() {
+        let target = id(0xa1);
+        let (_, request) = resolved(&target);
+        let candidates = [candidate("10.0.0.2:51820")];
+
+        assert_eq!(
+            issue_route_for(
+                TargetGrantInput {
+                    target: &target,
+                    service: service(&request),
+                    workspace: WORKSPACE,
+                    caller: &caller(),
+                    grant_epoch: 7,
+                    id: ROUTE_ID,
+                    candidates: &candidates,
+                    now_ms: NOW,
+                    ttl_ms: 0,
+                },
+                &signing(),
+            ),
+            Err(GrantRefusal::BadTtl)
+        );
+        assert_eq!(
+            issue_route_for(
+                TargetGrantInput {
+                    target: &target,
+                    service: service(&request),
+                    workspace: WORKSPACE,
+                    caller: &caller(),
+                    grant_epoch: 7,
+                    id: ROUTE_ID,
+                    candidates: &candidates,
+                    now_ms: NOW,
+                    ttl_ms: MAX_ROUTE_TTL_MS + 1,
+                },
+                &signing(),
+            ),
+            Err(GrantRefusal::BadTtl)
+        );
+        // The panel door never travels a mesh route.
+        assert_eq!(
+            issue_route_for(
+                TargetGrantInput {
+                    target: &target,
+                    service: summrise_protocol::ServiceRef::new(
+                        UriScheme::Panel,
+                        ServiceName::parse("frames").expect("a service name"),
+                    ),
+                    workspace: WORKSPACE,
+                    caller: &caller(),
+                    grant_epoch: 7,
+                    id: ROUTE_ID,
+                    candidates: &candidates,
+                    now_ms: NOW,
+                    ttl_ms: PEER_ROUTE_TTL_MS,
+                },
+                &signing(),
+            ),
+            Err(GrantRefusal::WrongDoor)
         );
     }
 }
