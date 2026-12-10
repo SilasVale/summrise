@@ -328,6 +328,8 @@ mod tests {
             std::fs::set_permissions(&other_key, std::fs::Permissions::from_mode(0o600))
                 .expect("the second key's mode");
         }
+        #[cfg(windows)]
+        summrise_winsec::protect_file(&other_key).expect("the second key is protected");
         let error = load(&cert, &other_key).expect_err("a mismatched pair is refused");
         assert!(matches!(error, TlsError::KeyMismatch), "{error:?}");
         std::fs::remove_dir_all(&dir).ok();
@@ -345,6 +347,10 @@ mod tests {
             std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o600))
                 .expect("the file's mode");
         }
+        #[cfg(windows)]
+        // This file is also the key argument below, so its DACL must pass verify_private_key
+        // before load() reaches the missing-certificate check.
+        summrise_winsec::protect_file(&cert).expect("the file is protected");
         let error = load(&cert, &cert).expect_err("no certificate");
         assert!(matches!(error, TlsError::NoCertificate { .. }), "{error:?}");
         std::fs::remove_dir_all(&dir).ok();
