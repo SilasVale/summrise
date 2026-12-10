@@ -2,6 +2,7 @@
 //!
 //! The broker knows four verbs:
 //!
+//! - `GET /health` - liveness: `{v, service, status}` and nothing about the table.
 //! - `POST /register` — upsert one [`Registration`] by `peer_id`, after
 //!   verifying its signature. A forged entry is refused; it never replaces
 //!   the good one.
@@ -256,6 +257,7 @@ impl Broker {
     /// The axum router, ready for `axum::serve` or `tower::ServiceExt`.
     pub fn router(&self) -> Router {
         Router::new()
+            .route("/health", get(health))
             .route("/register", post(register))
             .route("/lookup/:peer_id", get(lookup))
             .route("/request/:target", post(leave_request))
@@ -374,6 +376,14 @@ fn poisoned_inbox() -> ApiError {
         "broker_state",
         "the broker's connect-request inbox is poisoned",
     )
+}
+
+/// `GET /health` - liveness only.
+///
+/// It names the service and nothing else: no peer id, no registration count, no version of
+/// the table. The proof that it cannot leak is `the_broker_health_route_never_names_a_peer_or_a_count`.
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "v": 1, "service": "summrise-broker", "status": "ok" }))
 }
 
 /// `POST /register` — verify one registration and upsert it by peer id.
@@ -1738,5 +1748,42 @@ mod tests {
             let ip: IpAddr = ip.parse().expect("a test address parses");
             assert!(!is_local_address(ip), "{ip} is outside the local boundary");
         }
+    }
+
+    /// **`/health` IS LIVENESS, NOT THE TABLE.** It answers the same three members with an
+    /// empty table or a full one: no peer id, no registration count, no version of what the
+    /// broker holds. The registered peer below is what the answer must not name.
+    #[tokio::test]
+    async fn the_broker_health_route_never_names_a_peer_or_a_count() {
+        let app = app();
+        let peer_id = register_empty(&app, &Identity::generate()).await;
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/health")
+            .body(Body::empty())
+            .expect("the request builds");
+        let response = app.oneshot(request).await.expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the body is readable");
+        let answer: Value = serde_json::from_slice(&bytes).expect("the body is JSON");
+
+        assert_eq!(
+            answer,
+            json!({ "v": 1, "service": "summrise-broker", "status": "ok" })
+        );
+        assert_eq!(
+            answer.as_object().expect("an object").len(),
+            3,
+            "exactly v, service and status - no count member"
+        );
+        let text = String::from_utf8(bytes.to_vec()).expect("the body is UTF-8");
+        assert!(!text.contains(&peer_id), "the answer names no peer: {text}");
+        assert!(
+            !text.contains("registration"),
+            "the answer says nothing about the table: {text}"
+        );
     }
 }

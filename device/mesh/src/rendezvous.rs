@@ -846,6 +846,27 @@ pub async fn lookup_candidates(
     }
 }
 
+/// Ask a broker whether it is alive, WITHOUT holding an identity.
+///
+/// `GET /health` is the broker's liveness answer and names nothing about its
+/// table, so a console (or any readiness probe) can ask it with no key of its
+/// own. A timeout is [`RendezvousError::Timeout`]; any other status is
+/// [`RendezvousError::Refused`].
+pub async fn broker_health(
+    broker_url: &str,
+    timeout: Duration,
+    trust: &BrokerTrust,
+) -> Result<(), RendezvousError> {
+    let (status, body) = request(broker_url, trust, "GET", "/health", None, timeout).await?;
+    match status {
+        200 => Ok(()),
+        status => Err(RendezvousError::Refused {
+            status,
+            detail: response_detail(&body),
+        }),
+    }
+}
+
 /// It is [`Clone`] because a serving session hands one copy to its inbox
 /// poller task while the session keeps its own.
 #[derive(Clone)]

@@ -364,6 +364,14 @@ online answer to the page. `GET /fleet/:id/mesh` is the registration read; `GET 
 The fixture pair `a_mesh_registration_does_not_change_the_page_presence_answer` and
 `an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh` pins that split.
 
+**Broker health is liveness, and the endpoint view says only that.** The broker's `GET /health`
+answers `{v, service, status}` - it names the service and nothing about its table: no peer id, no
+registration count. The console's `GET /mesh` keeps the legacy `broker` and adds
+`brokers: [{url, reachable}]`, one address-and-boolean per configured endpoint, and
+`GET /fleet/:id/mesh` asks every broker: `reachable` is true when any holds a fresh registration,
+a broker that does not answer is named per endpoint (`broker_unreachable`/`broker_timeout`), and a
+stale registration is still only candidate liveness - never presence.
+
 **A route is a routing fact, not an authorization.** `RouteGrant v1` names the caller, the target,
 the service, an epoch floor, an expiry and at most eight signed candidates. The caller checks it and
 writes one ingress row; the callee checks the binding inside its one `remote::admit` pass, then runs
