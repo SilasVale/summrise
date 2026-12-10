@@ -122,6 +122,8 @@ pub(crate) enum GrantRefusal {
     PrincipalDenied(&'static str),
     /// The route binding was refused; the closed route code is the only detail that may escape.
     Route(RouteError),
+    /// The channel's peer is named in the console's signed revocation snapshot.
+    PeerRevoked,
 }
 
 impl GrantRefusal {
@@ -147,6 +149,7 @@ impl GrantRefusal {
                 RouteError::CallerMismatch => "route_caller_mismatch",
                 RouteError::WrongDoor => "wrong_door",
             },
+            GrantRefusal::PeerRevoked => "revoked_peer",
         }
     }
 
@@ -189,8 +192,21 @@ impl GrantRefusal {
                     "the route grant names a service this device does not serve"
                 }
             },
+            GrantRefusal::PeerRevoked => "this peer has been revoked",
         }
     }
+}
+
+/// The authenticated mesh peer, and the snapshot that may refuse it.
+///
+/// The session already proved the peer's key; this is the console's signed statement that the
+/// identity is revoked. It is a transport refusal inside the one admission pass, never a second
+/// authorization function.
+pub(crate) struct PeerDoor<'a> {
+    /// The peer id the channel authenticated.
+    pub(crate) peer: &'a str,
+    /// The device's pinned revocation snapshot.
+    pub(crate) revocations: &'a crate::revocations::RevocationPin,
 }
 
 /// Admit one remote frame, or say why not.
@@ -507,7 +523,15 @@ pub(crate) fn admit_mesh<'a>(
     nonces: &NonceLog,
     principal: Option<&PrincipalDoor<'_>>,
     route: Option<&RouteDoor<'_>>,
+    peer: Option<&PeerDoor<'_>>,
 ) -> Result<Admitted<'a>, GrantRefusal> {
+    // One more condition inside this pass, before any grant, route or principal is read: a peer
+    // the console revoked gets no admission, so `authorize` is never reached.
+    if let Some(door) = peer {
+        if door.revocations.is_revoked(door.peer) {
+            return Err(GrantRefusal::PeerRevoked);
+        }
+    }
     if let Some(door) = route {
         admit_route(door, device_id, key, now_ms)?;
     }
@@ -670,6 +694,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         }
     }
 
@@ -712,6 +737,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         };
         assert!(
             matches!(
@@ -748,6 +774,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         };
         assert!(admit(
             &covered,
@@ -769,6 +796,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         };
         assert_eq!(
             admit(
@@ -804,6 +832,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         };
         assert!(
             matches!(
@@ -918,6 +947,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         };
         assert_eq!(
             admit(
@@ -1343,6 +1373,7 @@ pub(crate) mod tests {
             principal: credential,
             trace: None,
             control: None,
+            revocations: None,
         }
     }
 
@@ -1914,6 +1945,7 @@ pub(crate) mod tests {
             &NonceLog::new(),
             None,
             door.as_ref(),
+            None,
         )
     }
 
@@ -1980,6 +2012,7 @@ pub(crate) mod tests {
             &NonceLog::new(),
             None,
             Some(&door),
+            None,
         )
         .expect_err("an unknown version is refused whole");
         assert_eq!(refusal, GrantRefusal::Route(RouteError::UnsupportedVersion));
@@ -2062,6 +2095,7 @@ pub(crate) mod tests {
                 Some(&signing().verifying_key()),
                 now_ms(),
                 &NonceLog::new(),
+                None,
                 None,
                 None,
             ),

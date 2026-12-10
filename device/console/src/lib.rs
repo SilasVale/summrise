@@ -39,6 +39,7 @@ mod joins;
 mod jsonl;
 mod mcp;
 mod migration;
+mod revocations;
 pub mod router;
 mod running;
 mod setup;

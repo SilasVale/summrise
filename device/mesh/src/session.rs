@@ -237,6 +237,13 @@ pub struct MeshConfig {
     pub broker_trust: BrokerTrust,
 }
 
+/// A caller-supplied predicate over an authenticated peer id: `true` serves it.
+///
+/// The session adds no policy of its own: it never reads a workspace, a grant or a revocation
+/// list. A device supplies the console's signed revocation snapshot here, so a revoked peer takes
+/// no serve slot; the mesh crate stays a transport.
+pub type PeerFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 impl MeshConfig {
     /// The broker the single-endpoint paths speak to: the first configured.
     pub fn primary_broker(&self) -> &BrokerEndpoint {
@@ -1131,7 +1138,27 @@ impl MeshSession {
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.serve_with_cap(handshake_timeout, handler, MAX_SERVED_SESSIONS)
+        self.serve_with_filter(handshake_timeout, Arc::new(|_| true), handler)
+            .await
+    }
+
+    /// The same accept loop with a caller-supplied filter over the peer id.
+    ///
+    /// The filter is asked once per relay note, before the note takes a serve slot. The session
+    /// adds no policy of its own: it never reads a workspace, a grant or a revocation list, and
+    /// the default `serve` serves everyone. A device supplies the console's signed revocation
+    /// snapshot here so a revoked requester is dropped without a slot, a pairing or a handler.
+    pub async fn serve_with_filter<H, Fut>(
+        &self,
+        handshake_timeout: Duration,
+        filter: PeerFilter,
+        handler: H,
+    ) -> Result<(), SessionError>
+    where
+        H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.serve_with_cap_and_filter(handshake_timeout, filter, handler, MAX_SERVED_SESSIONS)
             .await
     }
 
@@ -1149,6 +1176,22 @@ impl MeshSession {
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
+        self.serve_with_cap_and_filter(handshake_timeout, Arc::new(|_| true), handler, max_served)
+            .await
+    }
+
+    /// [`serve_with_cap`](Self::serve_with_cap) with the peer filter of [`serve_with_filter`].
+    pub async fn serve_with_cap_and_filter<H, Fut>(
+        &self,
+        handshake_timeout: Duration,
+        filter: PeerFilter,
+        handler: H,
+        max_served: usize,
+    ) -> Result<(), SessionError>
+    where
+        H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         let handler = Arc::new(handler);
         // ONE PERMIT PER SERVED SESSION. The permit is taken BEFORE the handshake (a dialer that has
         // completed a handshake but says nothing still costs a connection and a task) and is carried
@@ -1158,7 +1201,8 @@ impl MeshSession {
         // hold the direct accept loop. The guard aborts the poller when this
         // future ends or is dropped, so an aborted `serve` does not leave a
         // task polling the broker forever.
-        let _relay_poller = self.spawn_relay_poller(Arc::clone(&handler), Arc::clone(&slots));
+        let _relay_poller =
+            self.spawn_relay_poller(Arc::clone(&handler), Arc::clone(&slots), filter);
         loop {
             let incoming = match self.endpoint.accept_incoming().await {
                 Ok(incoming) => incoming,
@@ -1715,6 +1759,7 @@ impl MeshSession {
         &self,
         handler: Arc<H>,
         slots: Arc<Semaphore>,
+        filter: PeerFilter,
     ) -> Option<AbortOnDrop>
     where
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
@@ -1751,6 +1796,11 @@ impl MeshSession {
                         // verifies, or our own key: refuse it, keep polling.
                         continue;
                     };
+                    // The caller's predicate, before the note costs a serve slot: a revoked
+                    // requester is dropped like any other refused note.
+                    if !filter(&request.requester_id) {
+                        continue;
+                    }
                     let Some(relay) = target_relay(&relays, &request.session_id) else {
                         if let (_, Some(named)) = split_relay_session(&request.session_id) {
                             eprintln!(
@@ -3612,6 +3662,88 @@ mod tests {
             .expect("the handler reports the dialer");
         assert_eq!(seen, dialer_peer);
         echo_once(&mut channel, 52).await;
+        serve.abort();
+        drop(dead_udp);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_requester_note_takes_no_slot() {
+        // The same relayed pair as above, with a caller filter that refuses everyone: the note is
+        // asked about at intake and dropped before it can take a serve slot or reach the handler.
+        let broker = start_broker().await;
+        let dead = start_dead_relay().await;
+        let live = start_relay().await;
+        let relays = vec![dead, live];
+        let listener_identity = Identity::generate();
+        let listener_peer = listener_identity.public_hex();
+        let listener = Arc::new(
+            MeshSession::join(
+                listener_identity.clone(),
+                config_with_relays(&broker, relays.clone(), FALLBACK_TIMEOUT_MS),
+            )
+            .await
+            .expect("the listener joins"),
+        );
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<String>();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let filter: PeerFilter = Arc::new(move |_peer: &str| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            false
+        });
+        let serve = {
+            let listener = Arc::clone(&listener);
+            tokio::spawn(async move {
+                listener
+                    .serve_with_filter(HANDSHAKE_TIMEOUT, filter, move |peer_id, channel| {
+                        let seen_tx = seen_tx.clone();
+                        async move {
+                            let _ = seen_tx.send(peer_id);
+                            echo_frames(channel).await;
+                        }
+                    })
+                    .await
+            })
+        };
+
+        // A published candidate nobody answers: the direct punch must fail so the path orders
+        // the relay and the note is what the poller reads.
+        let dead_udp = UdpSocket::bind(loopback()).await.expect("a dead UDP port");
+        Rendezvous::new(
+            listener_identity.clone(),
+            vec![Candidate::new(
+                CandidateKind::Udp,
+                dead_udp.local_addr().expect("the dead address").to_string(),
+                now_ms(),
+            )],
+            REGISTRATION_TTL_MS,
+        )
+        .register(&broker)
+        .await
+        .expect("the dead candidate is registered");
+
+        let dialer_identity = dialer_for(&listener_identity.public_bytes());
+        let mut dialer = MeshSession::join(
+            dialer_identity,
+            config_with_relays(&broker, relays, FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+        // The filtered note never pairs, so the dialer's connect does not succeed; the timeout
+        // is the test's bound, not the session's patience.
+        let _pending = timeout(
+            Duration::from_secs(3),
+            dialer.connect(&listener_peer, now_ms()),
+        )
+        .await;
+        assert!(
+            asked.load(Ordering::SeqCst) >= 1,
+            "the filter was asked at note intake"
+        );
+        assert!(
+            seen_rx.try_recv().is_err(),
+            "the handler never ran for a refused requester"
+        );
         serve.abort();
         drop(dead_udp);
     }

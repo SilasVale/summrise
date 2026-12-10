@@ -115,6 +115,25 @@ pub(crate) async fn ingress_row(audit: &crate::mcp::Audit, target: &str, call: &
         .await
 }
 
+/// One ingress row for a dial this device refused before it opened anything: the closed reason
+/// travels in the row, and no device call was made.
+pub(crate) async fn ingress_refused_row(
+    audit: &crate::mcp::Audit,
+    target: &str,
+    call: &str,
+    reason: &'static str,
+) -> bool {
+    audit
+        .begin_refused(
+            "mesh.dial",
+            reason,
+            crate::mcp::Arrival::Mesh,
+            Some(target),
+            Some(call),
+        )
+        .await
+}
+
 /// Verify the grant on one `/ops/frames` request, or say why not. Flag off is today's path.
 ///
 /// The legacy test entry point: it has no principal door, so the binding it passes is never read.

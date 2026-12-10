@@ -49,6 +49,7 @@ mod remote;
 mod repair_task;
 mod restart;
 mod restarts;
+mod revocations;
 mod runs_dedupe;
 mod runs_exit;
 mod runs_live;

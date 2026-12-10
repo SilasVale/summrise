@@ -27,6 +27,8 @@ pub mod principal;
 
 pub mod route;
 
+pub mod revocations;
+
 pub use enrollment::{
     Enrollment, EnrollmentEnvelope, EnrollmentError, EnrollmentV1, ENROLLMENT_VERSION,
 };
@@ -45,6 +47,10 @@ pub use principal::{
 pub use route::{
     CandidateKind, RouteCandidate, RouteError, RouteGrantEnvelope, RouteGrantV1,
     MAX_ROUTE_CANDIDATES, MAX_ROUTE_TTL_MS, ROUTE_VERSION,
+};
+
+pub use revocations::{
+    PeerRevocationsV1, RevocationsError, MAX_REVOKED_PEERS, REVOCATIONS_VERSION,
 };
 
 pub use service::{
@@ -88,6 +94,10 @@ pub struct Frame {
     /// A signed current-epoch fact. A control-only frame carries no call and writes no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<ControlStateV1>,
+    /// A signed peer-revocation snapshot. A control-only frame carries no call and writes no
+    /// answer; a frame with two control members is dropped whole by the device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocations: Option<PeerRevocationsV1>,
 }
 
 impl Frame {
@@ -104,6 +114,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         }
     }
 
@@ -120,6 +131,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         }
     }
 
@@ -136,6 +148,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         }
     }
 
@@ -152,6 +165,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            revocations: None,
         }
     }
 }

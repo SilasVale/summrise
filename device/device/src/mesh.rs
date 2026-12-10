@@ -339,6 +339,8 @@ pub(crate) enum DialError {
     Timeout,
     /// The peer answered with something that is not a response frame.
     UnexpectedAnswer,
+    /// The target (or this device's own identity) is in the pinned revocation snapshot.
+    RevokedPeer,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -358,6 +360,7 @@ impl std::fmt::Display for DialError {
             Self::Session(error) => write!(f, "{error}"),
             Self::Timeout => f.write_str("the dialed peer did not answer in time"),
             Self::UnexpectedAnswer => f.write_str("the dialed peer did not answer with a response"),
+            Self::RevokedPeer => f.write_str("the mesh identity is revoked"),
         }
     }
 }
@@ -401,17 +404,23 @@ pub(crate) struct Dialer {
     /// route in flight, not one per route ever dialed, for the process lifetime.
     used: HashMap<String, u64>,
     next_frame: u64,
+    /// The device's pinned revocation snapshot: a revoked identity is never dialed.
+    revocations: std::sync::Arc<crate::revocations::RevocationPin>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Dialer {
     /// A dialer over `link`. Nothing is opened until a dial needs it.
-    pub(crate) fn new(link: MeshLink) -> Dialer {
+    pub(crate) fn new(
+        link: MeshLink,
+        revocations: std::sync::Arc<crate::revocations::RevocationPin>,
+    ) -> Dialer {
         Dialer {
             link,
             session: None,
             used: HashMap::new(),
             next_frame: 1,
+            revocations,
         }
     }
 
@@ -526,6 +535,18 @@ impl Dialer {
         }
         if body.target == own {
             return Err(DialError::SamePeer);
+        }
+        // A revoked identity is never dialed: no note, no punch, no device call. This device's
+        // own revocation stops it dialing at all (it can never be un-revoked).
+        if self.revocations.is_revoked(&own) {
+            eprintln!("summrise-device: this device's mesh identity is revoked; it stops dialing");
+            return Err(DialError::RevokedPeer);
+        }
+        if self.revocations.is_revoked(&body.target) {
+            let audit = crate::mcp::Audit::new(&self.link.data);
+            crate::ops_console::ingress_refused_row(&audit, &body.target, call, "revoked_peer")
+                .await;
+            return Err(DialError::RevokedPeer);
         }
         let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
         if now >= body.expires_at_ms {
@@ -647,15 +668,24 @@ pub(crate) async fn serve(
     device_id: String,
     route_enabled: bool,
 ) -> Result<(), MeshError> {
+    // The session's relay-note poller asks this before it takes a serve slot: the predicate is
+    // the console's signed snapshot, and the mesh itself stays policy-free.
+    let revocations = server.revocations().clone();
+    let filter: summrise_mesh::PeerFilter =
+        std::sync::Arc::new(move |peer: &str| !revocations.is_revoked(peer));
     session
-        .serve(HANDSHAKE_TIMEOUT, move |peer, channel| {
-            let server = server.clone();
-            let device_id = device_id.clone();
-            let key = key;
-            async move {
-                handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
-            }
-        })
+        .serve_with_filter(
+            HANDSHAKE_TIMEOUT,
+            filter,
+            move |peer, channel| {
+                let server = server.clone();
+                let device_id = device_id.clone();
+                let key = key;
+                async move {
+                    handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
+                }
+            },
+        )
         .await
         .map_err(MeshError::Session)
 }
@@ -672,6 +702,17 @@ async fn handle_channel(
     mut channel: Channel,
     route_enabled: bool,
 ) {
+    // A revoked peer is closed at handler entry, before any frame is read: the channel is
+    // authenticated but the identity behind it is revoked, and nothing it sends is worth parsing.
+    if server.revocations().is_revoked(&peer) {
+        eprintln!("summrise-device: closing a mesh channel from a revoked peer");
+        return;
+    }
+    // A device whose own identity was revoked cannot be un-revoked: it stops serving the mesh.
+    if server.revocations().is_revoked(device_id) {
+        eprintln!("summrise-device: this device's mesh identity is revoked; it stops serving");
+        return;
+    }
     while let Ok(frame) = channel.recv_frame().await {
         // Only a request is answered. A frame that is not one is ignored rather than refused: the
         // session's own frames (a challenge, a hello, a response) are the transport's business, and
@@ -764,6 +805,10 @@ async fn answer(
         server.nonces(),
         principal,
         route,
+        Some(&remote::PeerDoor {
+            peer,
+            revocations: server.revocations(),
+        }),
     ) {
         Ok(envelope) => envelope,
         Err(refusal) => {
@@ -1191,7 +1236,7 @@ mod tests {
     fn dialer(device: &Device, dial: bool) -> Dialer {
         let mut link = device.link.clone();
         link.dial = dial;
-        Dialer::new(link)
+        Dialer::new(link, device.server.revocations().clone())
     }
 
     /// Start a device's serving session, keeping the task alive for the fixture's lifetime.
@@ -2782,5 +2827,165 @@ mod tests {
         assert_eq!(lines[0]["decision"], "allow");
         assert_eq!(lines[1]["event"], "end");
         assert_eq!(lines[1]["ok"], true);
+    }
+
+    // ---- C2-5: peer revocation ----
+
+    /// Pin one signed revocation snapshot naming `peers` into `pin`.
+    fn revoke(pin: &crate::revocations::RevocationPin, peers: &[&str]) {
+        let signer = signing();
+        let workspace = "07".repeat(16);
+        let peers: Vec<String> = peers.iter().map(|peer| (*peer).to_owned()).collect();
+        let mut snapshot = summrise_protocol::revocations::PeerRevocationsV1::new(
+            &workspace,
+            1,
+            1_000,
+            peers,
+            &"00".repeat(64),
+        )
+        .expect("a valid snapshot");
+        snapshot.signature = hex(&signer
+            .sign(snapshot.canonical_message().as_bytes())
+            .to_bytes());
+        pin.apply(&snapshot, &signer.verifying_key(), &workspace, 1)
+            .expect("the snapshot applies");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_peer_channel_is_refused_before_a_frame() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer, target) = ordered(
+            device("mesh-revoked-entry-a", &broker, Some(relay)),
+            device("mesh-revoked-entry-b", &broker, Some(relay)),
+        );
+        revoke(&target.server.revocations(), &[&dialer.peer_id()]);
+        let (_session, mut channel, _serving) = connect(&dialer, &target).await;
+        let read = timeout(PATIENCE, channel.recv_frame())
+            .await
+            .expect("the close is bounded");
+        assert!(
+            read.is_err(),
+            "a revoked peer's channel is closed before a frame is read: {read:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_revoked_peer_frame_is_one_admit_pass_one_audit_row() {
+        let mut pair = pair("mesh-revoked-admit").await;
+        // One warm-up exchange proves the channel's handler is already in its read loop: the
+        // entry check has run, so the next frame reaches the admission pass.
+        let warmup = pair
+            .exchange(json!({ "id": 6, "mcp": state_call(400) }))
+            .await;
+        assert!(
+            warmup.get("error").is_some(),
+            "a grantless frame is refused, not run: {warmup}"
+        );
+        revoke(
+            &pair.target.server.revocations(),
+            &[&pair._dialer.peer_id()],
+        );
+        crate::mcp::reset_authorize_calls();
+        let before = audit_lines(&pair.target.config).len();
+        let reply = pair
+            .ask(
+                state_call(401),
+                Some(grant_for(
+                    &pair.target.peer_id(),
+                    &["state.get"],
+                    now_ms() + 60_000,
+                )),
+            )
+            .await;
+        assert!(
+            reply.get("error").is_some(),
+            "the frame is refused, not run: {reply}"
+        );
+        assert_eq!(
+            reply["error"]["error"]["code"],
+            remote::GRANT_REFUSAL_CODE,
+            "{reply}"
+        );
+        assert_eq!(
+            crate::mcp::authorize_calls(),
+            0,
+            "the refusal never reaches the one authorize"
+        );
+        let lines = audit_lines(&pair.target.config);
+        let written = &lines[before..];
+        assert_eq!(written.len(), 2, "exactly one begin/end pair: {written:?}");
+        assert_eq!(written[0]["event"], "begin");
+        assert_eq!(written[0]["decision"], "deny");
+        assert_eq!(written[1]["event"], "end");
+        assert_eq!(written[1]["error_kind"], "revoked_peer");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_target_is_not_dialled() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device("mesh-revoked-dial-a", &broker, Some(relay)),
+            device("mesh-revoked-dial-b", &broker, Some(relay)),
+        );
+        let _target_serving = start_serving(&target).await;
+        revoke(dialer_device.server.revocations(), &[&target.peer_id()]);
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        let grant = grant_for(&target.peer_id(), &["state.get"], now_ms() + 60_000);
+        let error = dialer
+            .dial(
+                &route,
+                &signing().verifying_key(),
+                state_call(402),
+                Some(grant),
+                "call-402",
+            )
+            .await
+            .expect_err("a revoked target is not dialled");
+        assert!(matches!(error, DialError::RevokedPeer), "{error}");
+        assert!(!dialer.has_session(), "no second session was opened");
+        let lines = audit_lines(&dialer_device.config);
+        assert_eq!(lines.len(), 1, "one ingress row: {lines:?}");
+        assert_eq!(lines[0]["tool"], "mesh.dial");
+        assert_eq!(lines[0]["refused"], "revoked_peer");
+    }
+
+    #[tokio::test]
+    async fn a_non_revoked_peer_is_unaffected() {
+        let mut pair = pair("mesh-revoked-other").await;
+        revoke(&pair.target.server.revocations(), &[&"ef".repeat(32)]);
+        let reply = pair
+            .ask(
+                state_call(403),
+                Some(grant_for(
+                    &pair.target.peer_id(),
+                    &["state.get"],
+                    now_ms() + 60_000,
+                )),
+            )
+            .await;
+        assert!(reply.get("result").is_some(), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_device_with_its_own_id_revoked_stops_serving() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer, target) = ordered(
+            device("mesh-revoked-self-a", &broker, Some(relay)),
+            device("mesh-revoked-self-b", &broker, Some(relay)),
+        );
+        revoke(&target.server.revocations(), &[&target.peer_id()]);
+        let (_session, mut channel, _serving) = connect(&dialer, &target).await;
+        let read = timeout(PATIENCE, channel.recv_frame())
+            .await
+            .expect("the close is bounded");
+        assert!(
+            read.is_err(),
+            "a device whose own identity is revoked stops serving: {read:?}"
+        );
     }
 }
