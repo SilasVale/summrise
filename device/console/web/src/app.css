@@ -1806,6 +1806,9 @@ summary:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(
   background: var(--surface-recessed);
 }
 .picker { list-style: none; width: 100%; margin: 0; padding: 0; display: grid; gap: var(--sp-1-5); }
+/* A long session list scrolls inside this box, so the page draws only the rows in view instead of
+   every session the machine has. Short lists keep the plain list and never see it. */
+.picker-window { max-height: min(50vh, 24rem); overflow-y: auto; overscroll-behavior: contain; }
 .picker li {
   display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2-5);
   border: 1px solid var(--line); border-radius: var(--radius-sm2);

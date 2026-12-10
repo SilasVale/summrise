@@ -8,7 +8,7 @@
 //
 // A row render is counted without a test-only hook: `kind` is read exactly once per rendered row,
 // through a getter on the entry, so the number of getter reads IS the number of row renders.
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { SessionListEntry } from "./sessionActivity";
 import { reconcileSessionRows, SessionPicker, sessionRowRev } from "./sessionRows";
@@ -195,6 +195,176 @@ describe("371-row poll harness", () => {
 
     console.log(
       `371 rows x ${POLLS} polls: before ${before} row renders, after ${perPoll.reduce((a, b) => a + b, 0)} (unchanged) + 1 (one changed row)`
+    );
+  });
+});
+
+// The list at hundreds of rows must draw only the slice a person can see. These tests use the
+// browser's own signals (a scroll offset, a container height, a row's offsetHeight) the way the
+// page does; jsdom reports zero for layout, so each test sets exactly the one number it needs.
+const LONG_ROWS = 400;
+
+function longCorpus(count = LONG_ROWS): SessionListEntry[] {
+  return Array.from({ length: count }, (_, index) => entry(`session-${index}`, 1_000 + index));
+}
+
+function pickerWindow(container: HTMLElement): HTMLElement {
+  const el = container.querySelector<HTMLElement>(".picker-window");
+  if (!el) throw new Error("the long picker did not draw its scroll window");
+  return el;
+}
+
+/** The row positions the window actually put in the DOM, in order. */
+function rowIndexes(container: HTMLElement): number[] {
+  return [...container.querySelectorAll<HTMLElement>(".picker-window [data-row-index]")].map((row) =>
+    Number(row.getAttribute("data-row-index"))
+  );
+}
+
+function scrollWindow(container: HTMLElement, scrollTop: number, clientHeight = 200): void {
+  const el = pickerWindow(container);
+  Object.defineProperty(el, "clientHeight", { configurable: true, value: clientHeight });
+  fireEvent.scroll(el, { target: { scrollTop } });
+}
+
+describe("windowed picker", () => {
+  it("draws every row of a short list, with no window at all", () => {
+    const { container } = render(<SessionPicker entries={longCorpus(3)} onAttach={() => {}} />);
+    expect(container.querySelector(".picker-window")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Attach" })).toHaveLength(3);
+  });
+
+  it("draws only the visible slice and its overscan for a long list", () => {
+    const { container } = render(<SessionPicker entries={longCorpus()} onAttach={() => {}} />);
+    const indexes = rowIndexes(container);
+    expect(indexes[0]).toBe(0);
+    expect(indexes.length).toBeGreaterThan(0);
+    expect(indexes.length).toBeLessThan(LONG_ROWS / 4);
+    // The drawn rows are one contiguous run from the top.
+    expect(indexes).toEqual(indexes.map((_, position) => position));
+    // The rows that are not drawn still hold their space, so the scroll range covers the list.
+    const list = container.querySelector<HTMLElement>(".picker-window .picker");
+    expect(list?.style.paddingBottom).not.toBe("0px");
+  });
+
+  it("moves the window when the list scrolls", () => {
+    const { container } = render(<SessionPicker entries={longCorpus()} onAttach={() => {}} />);
+    const before = rowIndexes(container)[0];
+    scrollWindow(container, 4_400);
+    const after = rowIndexes(container);
+    expect(after[0]).toBeGreaterThan(before);
+    expect(after[0]).toBeLessThanOrEqual(100);
+    // The row at the top of the viewport is drawn...
+    expect(after).toContain(100);
+    // ...and the run stays contiguous.
+    expect(after).toEqual(after.map((_, position) => after[0] + position));
+  });
+
+  it("keeps the focused row mounted when the window scrolls away from it", () => {
+    const { container } = render(<SessionPicker entries={longCorpus()} onAttach={() => {}} />);
+    const button = container.querySelectorAll<HTMLElement>(".picker-window button")[2];
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    scrollWindow(container, 8_800);
+    expect(rowIndexes(container)).toContain(2);
+    expect(container.querySelector('[data-row-index="2"]')).not.toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("renders no row again for an unchanged poll of a long list", () => {
+    const reads = new Map<string, number>();
+    const onAttach = () => {};
+    const rows = longCorpus().map((row) => counted(row.id, row.started_at_ms ?? 0, reads, row.kind));
+    const { rerender } = render(<SessionPicker entries={rows} onAttach={onAttach} />);
+    expect(total(reads)).toBeGreaterThan(0);
+    reads.clear();
+    // The poll hands over a new array of the same reconciled rows: the page renders, no row does.
+    rerender(<SessionPicker entries={[...rows]} onAttach={onAttach} />);
+    expect(total(reads)).toBe(0);
+  });
+
+  it("windows by a row height measured from the rows it drew", () => {
+    const { container } = render(<SessionPicker entries={longCorpus()} onAttach={() => {}} />);
+    const before = rowIndexes(container).length;
+    for (const row of container.querySelectorAll<HTMLElement>(".picker-window li")) {
+      Object.defineProperty(row, "offsetHeight", { configurable: true, value: 100 });
+    }
+    scrollWindow(container, 100, 300);
+    // A taller row means fewer rows fit, so the window shrinks after the measurement.
+    expect(rowIndexes(container).length).toBeLessThan(before);
+  });
+
+  it("keeps the same row at the top of the window when rows are prepended", () => {
+    const onAttach = () => {};
+    const rows = longCorpus();
+    const { container, rerender } = render(<SessionPicker entries={rows} onAttach={onAttach} />);
+    scrollWindow(container, 4_400);
+    const el = pickerWindow(container);
+    const topBefore = el.scrollTop;
+    expect(container.querySelector('[data-row-index="100"]')).not.toBeNull();
+    rerender(
+      <SessionPicker
+        entries={[entry("fresh-a", 9_001), entry("fresh-b", 9_002), entry("fresh-c", 9_003), ...rows]}
+        onAttach={onAttach}
+      />
+    );
+    const anchor = container.querySelector('[data-row-index="103"]');
+    expect(anchor?.textContent).toContain("session-100");
+    expect(el.scrollTop).toBeGreaterThan(topBefore);
+  });
+});
+
+describe("400-row window harness", () => {
+  function PlainList({ entries }: { entries: readonly SessionListEntry[] }) {
+    return (
+      <ul className="picker">
+        {entries.map((row) => (
+          <li key={row.id}>
+            <span className="mono">{row.kind}</span>
+            <span className="mono muted">{row.id}</span>
+            <button type="button" className="mini">
+              Attach
+            </button>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  it("counts the DOM nodes and row renders 400 rows cost before and after the window", () => {
+    const onAttach = () => {};
+    const base = longCorpus();
+
+    // BEFORE: every row drawn, no memo. One poll hands over new objects, so every row renders.
+    const plainReads = new Map<string, number>();
+    const plain = render(
+      <PlainList entries={base.map((row) => counted(row.id, row.started_at_ms ?? 0, plainReads, row.kind))} />
+    );
+    const plainNodes = plain.container.querySelectorAll("*").length;
+    plainReads.clear();
+    plain.rerender(
+      <PlainList entries={base.map((row) => counted(row.id, row.started_at_ms ?? 0, plainReads, row.kind))} />
+    );
+    const plainRenders = total(plainReads);
+
+    // AFTER: reconciled by id+rev, then the windowed picker.
+    const reads = new Map<string, number>();
+    const rows = base.map((row) => counted(row.id, row.started_at_ms ?? 0, reads, row.kind));
+    const windowed = render(<SessionPicker entries={rows} onAttach={onAttach} />);
+    const windowNodes = windowed.container.querySelectorAll("*").length;
+    const firstPaint = total(reads);
+    const polled = reconcileSessionRows(
+      rows,
+      base.map((row) => counted(row.id, row.started_at_ms ?? 0, reads, row.kind))
+    );
+    reads.clear();
+    windowed.rerender(<SessionPicker entries={polled} onAttach={onAttach} />);
+    const pollRenders = total(reads);
+
+    expect(windowNodes).toBeLessThan(plainNodes / 10);
+    expect(pollRenders).toBe(0);
+    console.log(
+      `400 rows: DOM nodes before ${plainNodes}, after ${windowNodes}; row renders before ${plainRenders} (one poll), after ${pollRenders} (unchanged poll); first paint ${firstPaint}`
     );
   });
 });

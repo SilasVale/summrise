@@ -15,9 +15,19 @@
  * (`holder`, `goal`) stay on the fresh entry in TerminalWorkspace's `sessionsById`, which is what the
  * session card reads, so a stale picker row cannot stale the card.
  */
-import { memo } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
+import type { FocusEvent as ReactFocusEvent, UIEvent as ReactUIEvent } from "react";
 import { age } from "./age";
 import type { SessionListEntry } from "./sessionActivity";
+
+/** A list this long, or shorter, is drawn whole: there is no window to move. */
+export const WINDOW_MIN_ROWS = 40;
+/** Rows kept drawn on each side of the visible slice, so a small scroll does not blank an edge. */
+export const WINDOW_OVERSCAN = 3;
+/** The row pitch a window assumes before it has measured one (first paint, jsdom, hidden panel). */
+export const ROW_HEIGHT_ESTIMATE = 44;
+/** The viewport a window assumes before its container reports a height. */
+export const VIEWPORT_ESTIMATE = 320;
 
 /** The fields a picker row draws. Two entries with the same revision render the same row. */
 export function sessionRowRev(entry: SessionListEntry): string {
@@ -50,16 +60,19 @@ export const SessionRow = memo(function SessionRow({
   entry,
   onAttach,
   showAge = false,
-  now
+  now,
+  index
 }: {
   entry: SessionListEntry;
   onAttach: SessionAttach;
   showAge?: boolean;
   /** The clock the age line reads, passed only by the modal so the line keeps ticking as it did. */
   now?: number;
+  /** Position in the full list, drawn only by the windowed picker so focus can be tracked. */
+  index?: number;
 }) {
   return (
-    <li>
+    <li data-row-index={index}>
       <span className="mono">{entry.kind}</span>
       <span className="mono muted">{entry.id}</span>
       {showAge && typeof entry.started_at_ms === "number" && (
@@ -76,6 +89,150 @@ export const SessionRow = memo(function SessionRow({
   );
 });
 
+/**
+ * The picker for a long list: only the rows in and around the viewport are in the DOM.
+ *
+ * The window is driven by three browser facts, each measured rather than assumed: the container's
+ * height, the row pitch (a row's drawn height, or the distance between two rows when the list's
+ * gap is part of it), and the scroll offset. Rows that are not drawn still hold their space through
+ * padding on the list, so the scrollbar covers the whole list and the reader can reach every row.
+ *
+ * Two behaviours need care at this size:
+ * - Focus: a focused row must never be unmounted (that drops focus to the document). The window
+ *   therefore always contains the focused index, even when a scroll would have moved past it.
+ * - Scroll restoration: the device lists newest first, so a poll inserts rows at the top; the row
+ *   under the reader is kept at the same offset instead of sliding down with the insert.
+ */
+function WindowedSessionPicker({
+  entries,
+  onAttach,
+  showAge = false,
+  now
+}: {
+  entries: readonly SessionListEntry[];
+  onAttach: SessionAttach;
+  showAge?: boolean;
+  now?: number;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scroll, setScroll] = useState({ top: 0, height: 0 });
+  const [rowHeight, setRowHeight] = useState(ROW_HEIGHT_ESTIMATE);
+  const [focused, setFocused] = useState<number | null>(null);
+  const previousEntries = useRef<readonly SessionListEntry[] | null>(null);
+  const anchor = useRef<{ id: string; index: number } | null>(null);
+
+  const count = entries.length;
+  const viewport = scroll.height || VIEWPORT_ESTIMATE;
+  let start = Math.max(0, Math.floor(scroll.top / rowHeight) - WINDOW_OVERSCAN);
+  let end = Math.min(count, Math.ceil((scroll.top + viewport) / rowHeight) + WINDOW_OVERSCAN);
+  if (focused !== null && focused < count) {
+    if (focused < start) start = focused;
+    else if (focused >= end) end = Math.min(count, focused + 1);
+  }
+
+  // The container's height: read once it exists, then followed as the page changes.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      const height = el.clientHeight;
+      setScroll((previous) => (height > 0 && previous.height !== height ? { ...previous, height } : previous));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // The row pitch: a drawn row's height, or the distance between two drawn rows when the list's
+  // gap is part of it. jsdom reports zero for both, and the estimate is kept then.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const rows = el.querySelectorAll<HTMLElement>("[data-row-index]");
+    const heights: number[] = [];
+    rows.forEach((row) => {
+      const height = row.offsetHeight;
+      if (height > 0) heights.push(height);
+    });
+    if (heights.length === 0) return;
+    let measured = heights.reduce((sum, height) => sum + height, 0) / heights.length;
+    if (rows.length > 1) {
+      const pitch = rows[1].offsetTop - rows[0].offsetTop;
+      if (pitch > 0) measured = pitch;
+    }
+    setRowHeight((previous) => (Math.abs(previous - measured) >= 1 ? measured : previous));
+  });
+
+  // Scroll restoration: keep the row under the reader at the same offset when rows arrive above it
+  // (or leave). The anchor is remembered after every commit, so it is the row last seen at the top.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const previous = previousEntries.current;
+    previousEntries.current = entries;
+    if (el && previous !== null && previous !== entries && anchor.current) {
+      const held = anchor.current;
+      const next = entries.findIndex((row) => row.id === held.id);
+      if (next >= 0 && next !== held.index) {
+        const top = Math.max(0, el.scrollTop + (next - held.index) * rowHeight);
+        el.scrollTop = top;
+        setScroll((current) => (current.top === top ? current : { ...current, top }));
+      }
+    }
+    // A row that kept focus across the change corrects the remembered index.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      const row = active.closest<HTMLElement>("[data-row-index]");
+      if (row) setFocused(Number(row.getAttribute("data-row-index")));
+    }
+    const top = el?.scrollTop ?? scroll.top;
+    const index = Math.min(count - 1, Math.max(0, Math.floor(top / rowHeight)));
+    anchor.current = entries[index] ? { id: entries[index].id, index } : null;
+  });
+
+  const handleScroll = (event: ReactUIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    const height = el.clientHeight;
+    setScroll((previous) =>
+      previous.top === el.scrollTop && (height === 0 || previous.height === height)
+        ? previous
+        : { top: el.scrollTop, height: height || previous.height }
+    );
+  };
+
+  const handleFocus = (event: ReactFocusEvent<HTMLUListElement>) => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>("[data-row-index]");
+    if (row) setFocused(Number(row.getAttribute("data-row-index")));
+  };
+
+  const handleBlur = (event: ReactFocusEvent<HTMLUListElement>) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && event.currentTarget.contains(next)) return;
+    setFocused(null);
+  };
+
+  const rows = [];
+  for (let index = start; index < end; index += 1) {
+    const entry = entries[index];
+    rows.push(
+      <SessionRow key={entry.id} index={index} entry={entry} onAttach={onAttach} showAge={showAge} now={now} />
+    );
+  }
+  return (
+    <div className="picker-window" ref={scrollRef} onScroll={handleScroll}>
+      <ul
+        className="picker"
+        style={{ paddingTop: start * rowHeight, paddingBottom: Math.max(0, (count - end) * rowHeight) }}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
+      >
+        {rows}
+      </ul>
+    </div>
+  );
+}
+
 /** The picker list itself, memoized so an unchanged reconciled array skips it whole. */
 export const SessionPicker = memo(function SessionPicker({
   entries,
@@ -88,6 +245,9 @@ export const SessionPicker = memo(function SessionPicker({
   showAge?: boolean;
   now?: number;
 }) {
+  if (entries.length > WINDOW_MIN_ROWS) {
+    return <WindowedSessionPicker entries={entries} onAttach={onAttach} showAge={showAge} now={now} />;
+  }
   return (
     <ul className="picker">
       {entries.map((entry) => (
