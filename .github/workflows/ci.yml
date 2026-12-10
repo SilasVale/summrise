@@ -263,14 +263,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: device/console/web/package-lock.json
+          cache-dependency-path: tools/playwright/package-lock.json
       - name: install the page's build dependencies
         working-directory: device/console/web
+        run: npm ci
+      - name: install the gate's browser tooling
+        working-directory: tools/playwright
         run: npm ci
       # The gate is a browser proof, not a jsdom one; the browser is installed explicitly so the
       # cache does not have to carry it and the version is the one package-lock pins.
       - name: install the browser the gate drives
-        working-directory: device/console/web
+        working-directory: tools/playwright
         run: npx playwright install --with-deps chromium
       # THE LOGIC IS RUST, AND ITS ARTIFACT IS COMMITTED. This check needs only Node: it recomputes
       # the source stamp and decodes the inlined base64 back to the committed wasm, so a source edit

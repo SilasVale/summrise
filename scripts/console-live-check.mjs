@@ -25,7 +25,7 @@ const PLAYWRIGHT_CANDIDATES = [
   process.env.PLAYWRIGHT_CORE_DIR,
   'playwright-core',
   '/home/zss/summrise/agent/resources/panel-react/node_modules/playwright-core',
-  path.resolve(path.dirname(new URL(import.meta.url).pathname), '../device/console/web/node_modules/playwright-core')
+  path.resolve(path.dirname(new URL(import.meta.url).pathname), '../tools/playwright/node_modules/playwright-core')
 ].filter(Boolean);
 
 let playwright = null;

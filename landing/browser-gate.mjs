@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local landing fixtures. All release responses below are synthetic, never publication evidence.
-// --unit requires Console's provisioned jsdom; the browser gate requires its locked Playwright and Chromium.
+// --unit requires the jsdom pinned in tools/playwright; the browser gate requires its locked Playwright and Chromium.
 // CI's console-web job provisions those dependencies. The landing-only job does not; missing tools fail.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { withAuthorPaintScope } from '../scripts/author-paint-scope.mjs';
 
-const requireConsole = createRequire(new URL("../device/console/web/package.json", import.meta.url));
+const requireTools = createRequire(new URL("../tools/playwright/package.json", import.meta.url));
 const publicDir = new URL("./public/", import.meta.url);
 const html = readFileSync(new URL("index.html", publicDir), "utf8");
 const languageScript = readFileSync(new URL("assets/lang-zh.6cdb5127c3.js", publicDir), "utf8");
@@ -253,7 +253,7 @@ async function focusedControl(page, nativeSlotSelector = '') {
 }
 
 async function unitGate() {
-  const { JSDOM } = requireConsole("jsdom");
+  const { JSDOM } = requireTools("jsdom");
   const cases = [];
   const test = (name, run) => cases.push({ name, run });
   function open({ query = "", saved, blockedStorage = false, scripts = true } = {}) {
@@ -492,7 +492,7 @@ async function unitGate() {
 }
 
 async function browserGate() {
-  const { chromium } = requireConsole("playwright");
+  const { chromium } = requireTools("playwright");
   const { mkdir } = await import("node:fs/promises");
   const shots = process.env.LANDING_SHOTS;
   if (shots) await mkdir(shots, { recursive: true });

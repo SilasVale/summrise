@@ -29,7 +29,7 @@ const out = resolve(root, "public/assets/activity-redacted.b8776750c3.png");
 const cargo = process.env.CARGO || resolve(process.env.HOME || "", ".cargo/bin/cargo");
 const chrome = process.env.CHROME || "/home/zss/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome";
 const pwPath = process.env.PLAYWRIGHT_CORE
-  || "/home/zss/summrise-product/device/console/web/node_modules/playwright-core";
+  || resolve(worktree, "tools/playwright/node_modules/playwright-core");
 const pw = require(pwPath);
 
 // 1. Render the real panel fixtures with the product's own test hook.

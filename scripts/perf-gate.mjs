@@ -30,7 +30,7 @@ import { gzipSync } from "node:zlib";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const requireConsole = createRequire(new URL("../device/console/web/package.json", import.meta.url));
+const requireTools = createRequire(new URL("../tools/playwright/package.json", import.meta.url));
 
 // ---------------------------------------------------------------------------
 // Thresholds configuration
@@ -188,7 +188,7 @@ export function classifyFailure(failure) {
 export const DEFAULT_CHROME = "/home/zss/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome";
 
 export function launchBrowser() {
-  const { chromium } = requireConsole("playwright");
+  const { chromium } = requireTools("playwright");
   const executablePath = process.env.CHROME || process.env.PERF_GATE_CHROME || DEFAULT_CHROME;
   if (!existsSync(executablePath)) throw new Error(`Chromium not found at ${executablePath} (set CHROME=...)`);
   return chromium.launch({
