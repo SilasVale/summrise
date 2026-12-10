@@ -44,6 +44,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "73df66440ec24df7cd053e6d8ae548fb82812566767cfaffb86721d759e1bac8",
     why: "R48 C4-6 console web: the machine's page draws the workspace epoch, control delivery and the bounded windows from /health and /fleet - bfd745eb",
   },
+  {
+    sha: "87b472dcce268c653a9b4fb1e452637bd5d11abf909993bdd8ac0a9cee278016",
+    why: "R48 a11y (b8200966) merged over R48 C4-6 console web (bfd745eb): the activity tab panel is not a tab stop of its own, and the machine page draws the epoch",
+  },
 ];
 
 describe("flag-off legacy page", () => {

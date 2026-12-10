@@ -1168,6 +1168,17 @@ export function ActivityTimeline(props: {
       )}
       {filterable && (!phone || filtersOpen) && (
         <div className="timeline-filters" id="activity-filters">
+          {/* THE SEARCH FIELD IS DRAWN FIRST (grid row 1, both columns), so it is first in the DOM
+              too: a keyboard user must not meet the chips before the field above them. */}
+          <label className="audit-field timeline-search">
+            <span>Search activity</span>
+            <input
+              type="search"
+              value={query}
+              placeholder="sentence, tool, machine or detail"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
           <div className="filter-block">
             <span className="filter-label" id="timeline-machines-label">
               Machines
@@ -1231,15 +1242,6 @@ export function ActivityTimeline(props: {
               ]}
             />
           </div>
-          <label className="audit-field timeline-search">
-            <span>Search activity</span>
-            <input
-              type="search"
-              value={query}
-              placeholder="sentence, tool, machine or detail"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
         </div>
       )}
       {filterable && (

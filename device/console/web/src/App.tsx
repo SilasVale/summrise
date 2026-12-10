@@ -2028,7 +2028,6 @@ export function App() {
               role="tabpanel"
               id={`activity-panel-${activityView}`}
               aria-labelledby={`activity-section-${activityView}`}
-              tabIndex={0}
             >
               {/* **THE VIEW SWITCH LIVES IN THE HEAD, NOT ON A ROW OF ITS OWN (the hundred-and-sixtieth list).** Measured at
                   1440: the segmented control stood alone in a 40 px bar above the filters, so the record began at y=369 —
