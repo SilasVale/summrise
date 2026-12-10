@@ -2811,4 +2811,154 @@ mod tests {
         assert_eq!(lines[1]["event"], "end");
         assert_eq!(lines[1]["ok"], true);
     }
+
+    /// E2E over the shipped halves: two devices that are both serving dial each other in turn,
+    /// each time on a signed one-shot route, and each callee's audit holds exactly one
+    /// begin/end pair for the call - same audit id, the trace the begin names minted from that
+    /// id, and the authenticated peer both halves carry. The single-direction cases above pin
+    /// each half alone (a serving device second-session dial, one route dial, one audit pair);
+    /// this pins the two directions composed: both serving at once, both dialing, and neither
+    /// callee nor caller record bleeding into the other direction's pair.
+    #[tokio::test]
+    async fn two_serving_devices_dial_each_other_and_each_callee_audits_one_traced_pair() {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (a, b) = ordered(
+            device("mesh-e2e-mutual-a", &broker, Some(relay)),
+            device("mesh-e2e-mutual-b", &broker, Some(relay)),
+        );
+        // Both devices serve, with the route door on: each direction's callee checks the route
+        // the caller's dialer already checked.
+        let mut a = a;
+        let mut b = b;
+        a.link.route = true;
+        b.link.route = true;
+        let _a_serving = start_serving(&a).await;
+        let _b_serving = start_serving(&b).await;
+
+        // The callee's pair for one `state.get` call from `caller_peer`, and nothing else: one
+        // begin and its end, sharing the audit id the begin's trace (`call`) is minted from,
+        // both naming the authenticated caller peer over the mesh transport.
+        fn callee_pair(device: &Device, caller_peer: &str) -> (u64, String) {
+            // The `end` line carries no tool name - the pair is joined on its audit id, which is
+            // what a reader of this log does for every call.
+            let all = audit_lines(&device.config);
+            let begins: Vec<Value> = all
+                .iter()
+                .filter(|line| line["event"] == "begin" && line["tool"] == "state.get")
+                .cloned()
+                .collect();
+            assert_eq!(begins.len(), 1, "one state.get begin: {all:?}");
+            let ends: Vec<Value> = all
+                .iter()
+                .filter(|line| line["event"] == "end" && line["id"] == begins[0]["id"])
+                .cloned()
+                .collect();
+            assert_eq!(ends.len(), 1, "one end for that begin: {all:?}");
+            let lines = [begins[0].clone(), ends[0].clone()];
+            assert_eq!(lines[0]["decision"], "allow");
+            assert_eq!(lines[1]["ok"], true);
+            assert_eq!(
+                lines[0]["id"], lines[1]["id"],
+                "the pair shares one audit id: {lines:?}"
+            );
+            let id = lines[0]["id"].as_u64().expect("the audit id is a number");
+            let trace = lines[0]["call"]
+                .as_str()
+                .expect("the begin line names its trace")
+                .to_owned();
+            assert_eq!(
+                trace,
+                format!("call-{id}"),
+                "the begin trace is minted from the pair's id: {lines:?}"
+            );
+            assert_eq!(lines[0]["peer"], caller_peer, "{lines:?}");
+            assert_eq!(lines[1]["peer"], caller_peer, "{lines:?}");
+            assert_eq!(lines[0]["transport"], "mesh", "{lines:?}");
+            assert_eq!(lines[1]["transport"], "mesh", "{lines:?}");
+            (id, trace)
+        }
+
+        crate::mcp::reset_authorize_calls();
+
+        // A dials B on a signed one-shot route.
+        let mut a_dialer = dialer(&a, true);
+        a_dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route_ab = route_with_epoch(&a.peer_id(), &b.peer_id(), u64::MAX);
+        let grant_b = grant_for(&b.peer_id(), &["state.get"], now_ms() + 60_000);
+        let dialed_ab = timeout(
+            PATIENCE,
+            a_dialer.dial(
+                &route_ab,
+                &signing().verifying_key(),
+                state_call(501),
+                Some(grant_b),
+                "call-501",
+            ),
+        )
+        .await
+        .expect("the A-to-B dial timed out")
+        .expect("A dials the serving B on the signed route");
+        assert_eq!(
+            dialed_ab.answer["result"]["id"], 501,
+            "{}",
+            dialed_ab.answer
+        );
+        assert_eq!(dialed_ab.peer_id, b.peer_id());
+
+        // B dials A back, on its own signed one-shot route, while A is still serving.
+        let mut b_dialer = dialer(&b, true);
+        b_dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route_ba = route_with_epoch(&b.peer_id(), &a.peer_id(), u64::MAX);
+        let grant_a = grant_for(&a.peer_id(), &["state.get"], now_ms() + 60_000);
+        let dialed_ba = timeout(
+            PATIENCE,
+            b_dialer.dial(
+                &route_ba,
+                &signing().verifying_key(),
+                state_call(502),
+                Some(grant_a),
+                "call-502",
+            ),
+        )
+        .await
+        .expect("the B-to-A dial timed out")
+        .expect("B dials the serving A on the signed route");
+        assert_eq!(
+            dialed_ba.answer["result"]["id"], 502,
+            "{}",
+            dialed_ba.answer
+        );
+        assert_eq!(dialed_ba.peer_id, a.peer_id());
+
+        // One authorize per direction, counted where it ran: both callees, same process here.
+        assert_eq!(
+            crate::mcp::authorize_calls(),
+            2,
+            "one authorize for each direction's call"
+        );
+
+        // Each callee wrote exactly its own pair, against the other's authenticated peer key.
+        // The trace is minted per device process from that device's audit counter, so the two
+        // in-process devices may mint the same `call-{id}` spelling for their own pairs; what
+        // must hold is each pair's internal consistency (checked in `callee_pair`) and that the
+        // pairs name opposite peers.
+        let (_b_id, _b_trace) = callee_pair(&b, &a.peer_id());
+        let (_a_id, _a_trace) = callee_pair(&a, &b.peer_id());
+
+        // Each caller left its one defer ingress row under the call name the dial carried,
+        // naming the peer the route named - and no second ingress row from the other direction.
+        for (device, target_peer, call) in
+            [(&a, b.peer_id(), "call-501"), (&b, a.peer_id(), "call-502")]
+        {
+            let ingress: Vec<Value> = audit_lines(&device.config)
+                .into_iter()
+                .filter(|line| line["tool"] == "mesh.dial")
+                .collect();
+            assert_eq!(ingress.len(), 1, "one caller ingress row: {ingress:?}");
+            assert_eq!(ingress[0]["decision"], "defer", "{ingress:?}");
+            assert_eq!(ingress[0]["call"], call, "{ingress:?}");
+            assert_eq!(ingress[0]["peer"], target_peer, "{ingress:?}");
+        }
+    }
 }
