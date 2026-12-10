@@ -138,11 +138,12 @@ describe("console a11y audit guards", () => {
   });
 
   // The record wrapper is a flat box on the page canvas, not an elevated card: a second opaque
-  // fill behind it is both redundant and unmeasurable (the audit read 1.000:1). The filter bars
-  // keep their white fill: browser-gate.mjs pins that surface, so the two gates disagree there.
-  it("does not paint a card fill behind the activity record wrapper", () => {
+  // fill behind it is both redundant and unmeasurable (the audit read 1.000:1). FB-1 ruling
+  // (Lead, 2026-12-10, option (a)): the filter bar gets the same transparent treatment, and
+  // browser-gate.mjs expects rgba(0,0,0,0) there while keeping its border expectation.
+  it("does not paint a card fill behind the activity record wrapper or filter bar", () => {
     const css = readFileSync(path.join(here, "styles", "activity.css"), "utf8");
-    for (const selector of ["\\.activity-panel"]) {
+    for (const selector of ["\\.activity-panel", "\\.activity-filterbar"]) {
       expect(css, `${selector} must not paint a second surface`).toMatch(
         new RegExp(`${selector}[^{}]*\\{[^}]*background:\\s*transparent`, "s")
       );

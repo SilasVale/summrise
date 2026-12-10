@@ -1944,7 +1944,8 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       surfaceRoles = selector ? whitePlane('.activity-inspector') : [
         ...requiredRole('.panel.activity-panel.is-record', 'activity wrapper', 'backgroundColor', 'rgba(0, 0, 0, 0)'),
         ...['Top', 'Right', 'Bottom', 'Left'].flatMap((side) => requiredRole('.panel.activity-panel.is-record', 'activity wrapper border', `border${side}Width`, '0px')),
-        ...whitePlane('.activity-filterbar'),
+        ...requiredRole('.activity-filterbar', 'filterbar', 'backgroundColor', 'rgba(0, 0, 0, 0)'),
+        ...requiredRole('.activity-filterbar', 'filterbar border', 'borderTopColor', 'rgb(236, 236, 240)'),
         ...whitePlane('.activity-record'),
         ...(matchMedia('(min-width: 1024px)').matches ? whitePlane('.activity-inspector') : [])
       ];
