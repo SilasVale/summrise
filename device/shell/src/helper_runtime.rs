@@ -3,9 +3,23 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard,
 };
 use std::time::Duration;
+
+/// Take the registration lock, recovering from a poison instead of panicking.
+///
+/// The guarded value is only the current `(token, listener)` pair: a panic elsewhere cannot leave
+/// it in a state that is unsafe to read or replace, and refusing to register forever because some
+/// other thread panicked would hide the helper from the device. The one invariant is that the
+/// listener in the slot is the one being registered, and taking or clearing the slot preserves it.
+fn lock_current(
+    current: &Mutex<Option<(String, crate::helper::Server)>>,
+) -> MutexGuard<'_, Option<(String, crate::helper::Server)>> {
+    current
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 pub struct RegistrationConfig {
     pub token_file: PathBuf,
@@ -44,7 +58,7 @@ impl Registration {
                         .filter(|t| !t.is_empty())
                     {
                         let endpoint = {
-                            let mut current = state.lock().unwrap();
+                            let mut current = lock_current(&state);
                             if stop.load(Ordering::SeqCst) {
                                 break;
                             }
@@ -98,7 +112,7 @@ impl Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
-        self.current.lock().unwrap().take();
+        lock_current(&self.current).take();
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
@@ -248,6 +262,39 @@ mod tests {
         assert!(auth(port, "private-only").starts_with("HTTP/1.1 400"));
         registration.stop();
         closed(port);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn poisoned_registration_lock_is_recovered_by_worker_and_drop() {
+        let root = private_root("poison");
+        let token_file = root.join("token.fixture");
+        std::fs::write(&token_file, "fixture-poison").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let _rx = registrar(listener);
+        let registration = Registration::start(RegistrationConfig {
+            token_file,
+            device_addr: addr,
+            interval: Duration::from_millis(40),
+        })
+        .unwrap();
+        // Let the worker take the lock at least once, then poison it from another thread.
+        std::thread::sleep(Duration::from_millis(150));
+        let current = registration.current.clone();
+        assert!(std::thread::spawn(move || {
+            let _guard = current.lock().unwrap();
+            panic!("poison the registration mutex on purpose");
+        })
+        .join()
+        .is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        // The worker must recover and keep running instead of panicking on the next lock.
+        assert!(
+            !registration.thread.as_ref().unwrap().is_finished(),
+            "the registration worker must recover from a poisoned mutex"
+        );
+        // Drop takes the same lock; it must recover too rather than panic.
+        drop(registration);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
