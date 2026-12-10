@@ -353,7 +353,8 @@ pub enum RunsError {
     ProgramNotFound,
     /// The command could not be spawned or the history could not be read or written.
     Io(io::Error),
-    /// `runs.get` named an id no history row carries.
+    /// `runs.get` named an id no history row carries, or a replay named a run whose live row is
+    /// gone (evicted, or from a previous boot).
     UnknownRun,
     /// `runs.list` was asked for more rows than the cap.
     LimitTooLarge {
@@ -639,7 +640,13 @@ impl Runs {
                 // replay facts; a missing duration is left at zero rather than invented, and a
                 // run still running or unconfirmed carries no exit code. Wire clients use
                 // `exec_with_key` directly, so these convenience fields never reach them.
-                let page = self.live.page(&id, 0).expect("a replayed run is live");
+                //
+                // The live row is not guaranteed: a replay can be answered from the durable key
+                // ledger after a restart or eviction, when no live page exists. Report that as the
+                // typed missing-run error instead of panicking on a row the caller cannot see.
+                let Some(page) = self.live.page(&id, 0) else {
+                    return Err(RunsError::UnknownRun);
+                };
                 let history_recorded = self.get(&id).is_ok();
                 Ok(ExecResult {
                     id,
@@ -2825,6 +2832,27 @@ mod tests {
                 idempotency_key: Some(key.to_owned()),
                 ..ExecRequest::default()
             }
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_replay_after_restart_without_a_live_row_is_an_error_not_a_panic() {
+            let dir = crate::test_support::TempDir::new("runs-replay-evicted");
+            let data = dir.join("data");
+            let root = dir.join("root");
+            fs::create_dir_all(&data).expect("the data directory is creatable");
+            fs::create_dir_all(&root).expect("the files root is creatable");
+            let request = keyed("sh", &["-c", "true"], "restart-key");
+            // The first boot accepts and completes the keyed run, reserving the key durably.
+            Runs::new(&data, &root)
+                .exec_with_key(request.clone())
+                .expect("the first run starts");
+            // A second boot has the durable key but an empty live set: the replay has no page.
+            let replayed = Runs::new(&data, &root).exec(request);
+            assert!(
+                matches!(replayed, Err(RunsError::UnknownRun)),
+                "a replay whose live row is gone must be a typed error, never a panic"
+            );
         }
 
         #[cfg(unix)]
