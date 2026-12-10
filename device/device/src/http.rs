@@ -8316,9 +8316,15 @@ mod tests {
             assert_eq!(value["error"], "unknown_session", "{value}");
         }
 
+        /// The longest one readiness probe may run before the wait counts it as a miss and samples
+        /// again. A probe that parks forever must not eat the whole budget: the deadline bounds the
+        /// wait, not a single sample, or a later probe that would have answered never gets a turn.
+        const PROBE_SLICE: Duration = Duration::from_secs(2);
+
         /// Poll a readiness condition until it succeeds or the budget expires. Every probe is
-        /// bounded by the remaining time, so a CDP endpoint that hangs cannot turn a bounded test
-        /// into an unbounded one; the failure records the last observation and the poll count.
+        /// bounded by a slice of the remaining time, so a CDP endpoint that hangs cannot turn a
+        /// bounded test into an unbounded one and cannot starve the probes after it; the failure
+        /// records the last observation and the poll count.
         async fn wait_for_ready<F, Fut>(
             timeout: Duration,
             interval: Duration,
@@ -8343,10 +8349,11 @@ mod tests {
                     return Err(expired(polls, &last));
                 }
                 polls += 1;
-                match tokio::time::timeout(remaining, probe()).await {
+                let slice = remaining.min(PROBE_SLICE);
+                match tokio::time::timeout(slice, probe()).await {
                     Ok(Ok(())) => return Ok(polls),
                     Ok(Err(reason)) => last = reason,
-                    Err(_) => last = format!("the probe exceeded the {timeout:?} readiness budget"),
+                    Err(_) => last = format!("the probe did not answer within its {slice:?} slice"),
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
@@ -8397,6 +8404,30 @@ mod tests {
             })
             .await;
             assert_eq!(result, Ok(4), "late readiness is still readiness");
+        }
+
+        /// ONE HUNG PROBE MUST NOT EAT THE WHOLE BUDGET. The first sample never answers; if it ran
+        /// against the remaining deadline the wait would expire without asking again, even though
+        /// the very next sample succeeds. The virtual clock keeps the proof instant.
+        #[tokio::test(start_paused = true)]
+        async fn a_hung_probe_does_not_starve_the_next_one() {
+            let attempts = std::sync::Arc::new(AtomicU64::new(0));
+            let result =
+                wait_for_ready(Duration::from_secs(12), Duration::from_millis(100), || {
+                    let attempts = std::sync::Arc::clone(&attempts);
+                    async move {
+                        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                            std::future::pending::<()>().await;
+                        }
+                        Ok(())
+                    }
+                })
+                .await;
+            assert_eq!(
+                result,
+                Ok(2),
+                "the second probe still gets a turn after a hung first one"
+            );
         }
 
         /// A condition that never arrives must fail closed with its last observation, not pass.
