@@ -6,8 +6,22 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BINARY="${1:-$ROOT/device/target/debug/summrise-device}"
+BUILD_CWD="$(pwd -P)"
+if [ "${CARGO_TARGET_DIR+x}" != x ]; then
+    TARGET_DIR="$ROOT/device/target"
+else
+    case "$CARGO_TARGET_DIR" in
+        '') printf '%s\n' 'CARGO_TARGET_DIR must not be empty (Cargo rejects an empty target directory)' >&2; exit 1 ;;
+        /*) TARGET_DIR="$CARGO_TARGET_DIR" ;;
+        *) TARGET_DIR="$BUILD_CWD/$CARGO_TARGET_DIR" ;;
+    esac
+fi
+BINARY="${1:-$TARGET_DIR/debug/summrise-device}"
 if [ ! -x "$BINARY" ]; then
+    if [ "${VERIFY_LINUX_UNIT_SKIP_IF_MISSING:-}" = 1 ]; then
+        echo "verify-linux-unit: SKIP (no executable at $BINARY; build first or run full check.sh)"
+        exit 0
+    fi
     echo "verify-linux-unit: no executable at $BINARY" >&2
     exit 1
 fi
