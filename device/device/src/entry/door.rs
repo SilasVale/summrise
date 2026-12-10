@@ -1,9 +1,10 @@
 //! The public router and its TLS listener.
 //!
 //! The router is the static page, `/entry/identity`, the two entry-local probes and the matrix
-//! demultiplexer, and nothing else: no loopback route is ever merged into it. The listener accepts
-//! TLS, then hands each connection to hyper with the router; a plaintext connection fails the
-//! handshake and is dropped without an HTTP answer.
+//! demultiplexer - and, when `SUMMRISE_P5_ENTRY=1` arms it, the browser call door `/entry/mcp`.
+//! Nothing else: no loopback route is ever merged into it. The listener accepts TLS, then hands
+//! each connection to hyper with the router; a plaintext connection fails the handshake and is
+//! dropped without an HTTP answer.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -45,6 +46,8 @@ pub struct DoorState {
     pub version: Arc<str>,
     /// When the door started, so `/health` can report an uptime.
     pub started: std::time::Instant,
+    /// The browser call door, when `SUMMRISE_P5_ENTRY=1` and its facts exist.
+    pub browser: Option<Arc<super::browser::BrowserEntry>>,
 }
 
 /// The public router: the page, the identity document, the entry-local probes, the matrix
@@ -56,9 +59,15 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     // One demultiplexer for every answer no mounted handler produced, including a known path
     // with the wrong method: axum's own 405 would be an answer outside the closed vocabulary.
     let dispatch = |request: Request<axum::body::Body>| async move { dispatch(request).await };
-    static_router(Arc::clone(&state.page))
+    let mut router = static_router(Arc::clone(&state.page))
         .merge(identity)
-        .merge(local_router(state.clone()))
+        .merge(local_router(state.clone()));
+    // The browser call door is a separate opt-in router, mounted beside the matrix like the page
+    // and identity routers: with the flag off it is not there at all.
+    if let Some(browser) = state.browser.clone() {
+        router = router.merge(super::browser::router(browser));
+    }
+    router
         .method_not_allowed_fallback(dispatch)
         .fallback(dispatch)
         // Outermost first: every answer, including a refusal, carries the store policy; the host

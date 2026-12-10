@@ -105,6 +105,7 @@ pub(crate) async fn start() -> StartedDoor {
         trusted_proxy: None,
         version: Arc::from("test"),
         started: std::time::Instant::now(),
+        browser: None,
     };
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
@@ -132,6 +133,7 @@ pub(crate) fn state() -> DoorState {
         trusted_proxy: None,
         version: Arc::from("test"),
         started: std::time::Instant::now(),
+        browser: None,
     }
 }
 
