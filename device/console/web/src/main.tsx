@@ -1,14 +1,124 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
+import {
+  browserEntryIdentityStorage,
+  checkEntryIdentity,
+  type EntryIdentityVerdict,
+} from "./entryIdentity";
 import "./tokens.css";
 import "./app.css";
 
+// The entry identity gate (brief C3-7, web half): before the app mounts, this
+// origin's `/entry/identity` document is checked and pinned per origin (see
+// entryIdentity.ts). An origin with no identity route — the loopback console —
+// answers `not-entry-origin` and the app mounts exactly as before. A blocked
+// verdict (pin mismatch, invalid document, unreachable endpoint) replaces the
+// app with the warning: the app is never mounted behind a door whose identity
+// changed under this origin. A first visit shows the pinned device id for
+// comparison against the console's fleet list; it stays dismissible, not a gate.
+
+const PANEL_STYLE: CSSProperties = {
+  maxWidth: "42rem",
+  margin: "4rem auto",
+  padding: "1.5rem",
+  lineHeight: 1.5,
+};
+
+const CODE_STYLE: CSSProperties = {
+  fontFamily: "ui-monospace, monospace",
+  overflowWrap: "anywhere",
+};
+
+/** The identity fetch, bounded so a door that accepts the page but never answers cannot hang the boot. */
+const timedFetch: typeof fetch = async (input, init) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    return await fetch(input, { ...init, signal: init?.signal ?? controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+function EntryGate() {
+  const [verdict, setVerdict] = useState<EntryIdentityVerdict | null>(null);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void checkEntryIdentity({
+      origin: window.location.origin,
+      storage: browserEntryIdentityStorage(),
+      fetchFn: timedFetch,
+    }).then((result) => {
+      if (!cancelled) setVerdict(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (verdict === null) {
+    return (
+      <main style={PANEL_STYLE}>
+        <p role="status">Checking this door’s identity…</p>
+      </main>
+    );
+  }
+
+  if (verdict.status === "blocked") {
+    return (
+      <main style={PANEL_STYLE} role="alert">
+        <h1>This door’s identity did not check out</h1>
+        <p>{verdict.message}</p>
+        {verdict.deviceId !== null && (
+          <p>
+            Presented device id: <code style={CODE_STYLE}>{verdict.deviceId}</code>
+          </p>
+        )}
+        <p>
+          Do not sign in here. Compare the device id above against the fleet list in the console on a
+          trusted path, and treat a mismatch as a compromised door until it is explained.
+        </p>
+      </main>
+    );
+  }
+
+  if (verdict.status === "not-entry-origin") {
+    return (
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    );
+  }
+
+  const showNotice = !noticeDismissed && (verdict.firstVisit || !verdict.signatureVerified);
+  return (
+    <>
+      {showNotice && (
+        <div role="status" style={{ padding: "0.75rem 1rem", lineHeight: 1.5 }}>
+          <p style={{ margin: 0 }}>
+            {verdict.firstVisit
+              ? "First visit to this door: its device identity is now pinned in this browser. Compare this device id with the fleet list in the console: "
+              : "This browser could not verify the door’s signature, so the identity below is pinned but unverified. Compare this device id with the fleet list in the console: "}
+            <code style={CODE_STYLE}>{verdict.deviceId}</code>{" "}
+            <button type="button" onClick={() => setNoticeDismissed(true)}>
+              Got it
+            </button>
+          </p>
+        </div>
+      )}
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </>
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>
+    <EntryGate />
+  </StrictMode>,
 );
