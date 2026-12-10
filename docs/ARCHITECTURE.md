@@ -73,6 +73,13 @@ rollback, and the default), `shadow` (the relay answers, a route is observed bes
 (`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
 call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
 
+**The broker hop is pinned over TLS, and only that hop changed.** In phase 2b a mesh client pins
+the broker's Ed25519 key over TLS 1.3 (`https://` with `#pin=`, or a configured `BrokerTrust`);
+there is no CA, hostname check or expiry, so the certificate is only an envelope for the key the
+client already trusts. The pin authenticates the broker only: the QUIC peer pin and the
+relay-splice pin are unchanged, and the relay and the STUN reflector stay untrusted/public. It
+does not authenticate clients, hide metadata from the broker host, or rate-limit `/lookup`.
+
 ## Console roles (A2)
 
 The console process plays four roles - page host, directory, token minting and relay (the
