@@ -12,7 +12,7 @@ axum = "0.7"
 # backoff and the stable-window reset — are `summrise-core`'s. The session only
 # carries them out; it adds no rule of its own.
 summrise-core = { path = "../core" }
-ed25519-dalek = { version = "2", features = ["rand_core", "std"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 # The broker's TLS listener serves the axum router through hyper's HTTP/1
 # connection, with the request body mapped into `axum::body::Body`.
 hyper = { version = "1", features = ["http1", "server"] }

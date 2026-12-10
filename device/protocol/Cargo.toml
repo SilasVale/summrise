@@ -14,4 +14,4 @@ summrise-core = { path = "../core" }
 [dev-dependencies]
 # The cross-protocol test signs an assertion and offers it to the grant verifier: the same key,
 # the same signature, a different document. Test-only; the wire types themselves stay crypto-free.
-ed25519-dalek = "2"
+ed25519-dalek = "3"

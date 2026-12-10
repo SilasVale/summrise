@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # The operator `--apply` path reads the device's rollback memory from `state.json`, whose shape
 # `summrise-core` owns; the launcher does not get a second definition of the document.
 summrise-core = { path = "../core" }

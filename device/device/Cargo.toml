@@ -31,7 +31,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 # `ServiceExt::map_request` adapts the axum router to hyper's request body type.
 tower = { version = "0.5", features = ["util"] }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # The one new dependency of the downloader. A hand-rolled HTTPS client would be a TLS verifier
 # written from scratch; `reqwest` with `rustls-tls` and no default features is a verified TLS stack
 # and nothing else: no native-tls, no HTTP/2, no proxy discovery, no charset decoding.

@@ -66,8 +66,11 @@ impl std::fmt::Debug for Identity {
 impl Identity {
     /// Generate a fresh identity from the OS CSPRNG.
     pub fn generate() -> Self {
+        use rand_core::RngCore as _;
+        let mut bytes = [0u8; PUBLIC_KEY_BYTES];
+        rand_core::OsRng.fill_bytes(&mut bytes);
         Self {
-            signing: SigningKey::generate(&mut rand_core::OsRng),
+            signing: SigningKey::from_bytes(&bytes),
         }
     }
 
