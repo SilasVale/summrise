@@ -1,8 +1,8 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **66 pairs** (recounted
-2026-12-09) — 61 registered by the control role in `device/console/src/http.rs` (`router()`)
-and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 66 is
+The console's complete HTTP surface, one row per method and path: **69 pairs** (recounted
+2026-12-09) — 64 registered by the control role in `device/console/src/http.rs` (`router()`)
+and 5 by the page role in `device/console-page/src/lib.rs` (`router()`). One of the 69 is
 flag-gated: the C1 mint row is mounted only when `SUMMRISE_C1_ASSERTIONS=1` (and is not a route
 at all when it is off).
 
@@ -90,7 +90,7 @@ holder key.
 | DELETE | `/tokens/:id` | `OperatorSession + admin` | Revoke a token. | Status (no body) |
 | POST | `/tokens/:id/rotate` | `OperatorSession + admin` | Replace a token's secret; the new one is shown once. | JSON `CreatedToken` |
 
-### Fleet, tools and workspace (18)
+### Fleet, tools and workspace (21)
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
@@ -107,6 +107,9 @@ holder key.
 | GET | `/workspace` | `OperatorSession` | The workspace trust profile. | JSON `WorkspaceView` |
 | POST | `/workspace/policy` | `OperatorSession + admin` | Set the workspace policy explicitly. | JSON `WorkspaceView` |
 | POST | `/workspace/grants` | `OperatorSession + admin` | Grant one device to the workspace. | JSON `WorkspaceView` |
+| GET | `/workspace/mesh` | `OperatorSession` | The workspace's mesh broker record: the provisioning source for enrolled devices. | JSON `{configured, broker, pins}` |
+| POST | `/workspace/mesh` | `OperatorSession + admin` | Set it: a broker origin and 0-2 pins, validated by the mesh broker policy. | JSON `{configured, broker, pins}` |
+| DELETE | `/workspace/mesh` | `OperatorSession + admin` | Clear it; devices keep their last file. | JSON `{configured, broker, pins}` |
 | GET | `/members` | `OperatorSession` | Read the workspace's members (principal ids, roles, join times). | JSON `MembersView` |
 | POST | `/members/join-codes` | `OperatorSession + admin` | Mint a one-time member/operator join code; `admin` is never minted. | JSON `{code, expires_at_ms}` |
 | POST | `/join` | credential in body | Spend a join code and mint a new principal's session; needs no prior session. | JSON `{token, expires_at_ms}` + `Set-Cookie` |

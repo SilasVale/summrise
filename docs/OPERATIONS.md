@@ -114,6 +114,146 @@ and `console-token.json` under the data directory. The running app builds its co
 The machine appears online in **Machines** when the channel is up. Choosing it opens **Device →
 Overview**.
 
+## The mesh broker's key: provisioning and rotation
+
+A client trusts the mesh broker by pinning its Ed25519 public key - there is no CA fallback. The
+pin is a deployment fact: read it from the broker's identity file, never from the network on first
+contact. The workspace record in `workspace.json` is the one provisioning source: an admin writes
+it once, and every device enrolled afterwards receives it.
+
+### Provisioning a workspace
+
+1. Mint the broker identity once, on the broker host. It prints the pin and writes the key 0600; a
+   second mint refuses rather than overwrite:
+
+   ```bash
+   summrise-broker --init-identity <data>/broker.key     # prints: pin <64 hex>
+   ```
+
+2. Start the broker with TLS. `stdout` is the address it serves on; `stderr` repeats the pin:
+
+   ```bash
+   summrise-broker --bind <addr:port> --tls-identity <data>/broker.key
+   summrise-broker --print-pin --tls-identity <data>/broker.key   # the pin, any time
+   ```
+
+3. Write the workspace record once, from an admin session on the console:
+
+   ```bash
+   curl -s -X POST http://127.0.0.1:19000/workspace/mesh \
+     -H "Authorization: Bearer $(cat session)" -H 'content-type: application/json' \
+     -d '{"broker":"https://broker.example:8443","pins":["<64 hex>"]}'
+   ```
+
+   `pins` has 0-2 entries. `https` needs at least one pin; `http` is accepted only for a
+   loopback/private address, never a public one; a pin on plaintext is refused. The audit row names
+   the broker origin and the pin count, never a pin value.
+
+4. Read it back: `GET /workspace/mesh` answers `{configured, broker, pins}` to any operator
+   session.
+
+5. Enroll each device. The registration answer carries the record, and `--enroll` merges it into
+   `<data>\console.json` (`mesh_broker`, `mesh_broker_pin`, `mesh_broker_pin_next`) with the same
+   owner-only atomic write as the console token:
+
+   ```bat
+   summrise-device.exe --enroll <console-url> <code> --data <data>
+   ```
+
+   A device enrolled before the record existed keeps its file: re-enroll with `--force`, or edit
+   `console.json` by hand. A delivery with no pins removes a stale `mesh_broker_pin`/`_pin_next`
+   (a leftover pin beside a plaintext broker would make the app refuse to start).
+
+6. Verify per host - there is no fleet-wide configuration read this round. On the console,
+   `GET /mesh` answers the broker and pins in force (the workspace record wins; the command-line
+   broker is the fallback) and `GET /fleet/<device-id>/mesh` asks the broker whether that device is
+   registered. On a device, read `<data>\console.json`; the app validates the pair at startup and
+   refuses a pin/broker mismatch, so a running app is the check.
+
+### Planned rotation (no node stranded)
+
+The pin set is the rotation mechanism: a client accepts the primary **and** the next pin, while the
+broker presents exactly one identity at a time.
+
+1. Mint the next identity without using it; note its pin:
+
+   ```bash
+   summrise-broker --init-identity <data>/broker.next.key
+   ```
+
+2. Trust both pins, then update every node until each client trusts both:
+
+   ```bash
+   curl -s -X POST http://127.0.0.1:19000/workspace/mesh \
+     -H "Authorization: Bearer $(cat session)" -H 'content-type: application/json' \
+     -d '{"broker":"https://broker.example:8443","pins":["<old>","<new>"]}'
+   ```
+
+   Verify per host (step 6): a node still on the old pin alone has not been updated.
+
+3. Swap the identity and restart the broker. Clients that trusted both accept the new identity
+   through `pin_next`:
+
+   ```bash
+   mv <data>/broker.key <data>/broker.old.key
+   mv <data>/broker.next.key <data>/broker.key
+   summrise-broker --bind <addr:port> --tls-identity <data>/broker.key
+   ```
+
+4. Drop the old pin in the record, then promote/drop it on the nodes (re-enroll `--force` or edit
+   `console.json`):
+
+   ```bash
+   curl -s -X POST http://127.0.0.1:19000/workspace/mesh \
+     -H "Authorization: Bearer $(cat session)" -H 'content-type: application/json' \
+     -d '{"broker":"https://broker.example:8443","pins":["<new>"]}'
+   ```
+
+5. Delete the old identity file once no node lists it.
+
+### Compromise: rotate now, reconnect after
+
+If the broker key may be known to someone else, do not wait for every node. Swap the identity,
+restart the broker, write the new pin to the record and update nodes as fast as you can. Broker
+connections fail until a node is updated; peer mesh connections keep working (peer QUIC pins are
+independent of the broker pin).
+
+### A node that was missed
+
+- It trusts only the old pin: broker lookups fail (it cannot find peers), existing peer
+  connections are unaffected.
+- While the old pin is still in the record, it reconnects as soon as the broker presents the old
+  identity - which is why step 4 waits.
+- Otherwise re-enroll it (`--force`) or edit its `console.json` when it is reachable.
+
+`workspace.json` is written whole: an older console ignores the `mesh` object on read but drops it
+on its next write, so keep a copy before downgrading. `DELETE /workspace/mesh` clears the record;
+devices keep the last written `console.json` until an operator edits it.
+
+### Rolling back to plaintext-loopback
+
+`https://` is additive: the plaintext path is still the default, so a rollback returns the broker
+hop to the loopback/tailnet boundary the bind guard already enforces. Peer-to-peer security is
+unchanged (the QUIC peer pins are untouched); only the broker hop changes.
+
+1. Stop the app and the launcher service: `taskkill /F /IM summrise-device.exe` and
+   `Stop-Service SummriseLaunch` (or the console equivalent), so no process re-reads
+   `console.json` while it is being rewritten.
+2. Rewrite `<data>\console.json`: set `mesh_broker` to `http://127.0.0.1:<port>` and remove
+   `mesh_broker_pin`, `mesh_broker_pin_next` and `mesh_broker_allow_insecure`. **This step is
+   required before an older binary starts**: the old device and launcher refuse unknown fields
+   (`deny_unknown_fields`), and the old client refuses `https://` anyway.
+3. Start the broker without TLS: `summrise-broker --bind 127.0.0.1:<port>`. The bind guard
+   accepts loopback unchanged; a public bind is refused again unless `--allow-public-bind` (a
+   plaintext control plane behind an explicitly accepted terminator).
+4. Install the previous binaries. No credential rotates: the pin is public and the broker
+   identity file is not read by the plaintext path.
+5. Verify on the console: `GET /mesh` reports the broker and `GET /fleet/<device-id>/mesh`
+   answers.
+6. If `workspace.json` holds a `mesh` record, keep a copy before downgrading: an older console
+   ignores it on read but drops it on its next persist. `DELETE /workspace/mesh` clears it
+   deliberately.
+
 ## The audit log and its rotation
 
 The console's audit is **one record, not a set of rotated files**: `<data>/audit.db` (SQLite,
