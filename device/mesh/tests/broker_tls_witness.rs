@@ -220,8 +220,8 @@ async fn a_man_in_the_middle_cannot_impersonate_the_broker() {
         .await
         .expect_err("the client's pin names the broker, not the rogue");
     assert!(
-        matches!(error, RendezvousError::Tls(_)),
-        "a rogue certificate is a typed TLS error: {error}"
+        matches!(error, RendezvousError::PinMismatch),
+        "a rogue certificate is a typed pin mismatch: {error}"
     );
     assert_eq!(
         broker.requests(),
@@ -251,8 +251,8 @@ async fn a_man_in_the_middle_cannot_impersonate_the_broker() {
         .await
         .expect_err("forwarding does not help: the client's TLS ends at the rogue");
     assert!(
-        matches!(error, RendezvousError::Tls(_)),
-        "the pin mismatch is a typed TLS error even with a forwarding rogue: {error}"
+        matches!(error, RendezvousError::PinMismatch),
+        "the pin mismatch is a typed pin mismatch even with a forwarding rogue: {error}"
     );
     assert_eq!(
         broker.requests(),
@@ -285,8 +285,8 @@ async fn a_wrong_pin_is_refused() {
         .await
         .expect_err("a pin that names no key in the chain fails the handshake");
     assert!(
-        matches!(error, RendezvousError::Tls(_)),
-        "a wrong pin is a typed TLS error: {error}"
+        matches!(error, RendezvousError::PinMismatch),
+        "a wrong pin is a typed pin mismatch: {error}"
     );
     assert_eq!(
         broker.requests(),
@@ -326,8 +326,8 @@ async fn a_two_pin_trust_survives_a_rotation() {
         .await
         .expect_err("the old pin alone refuses the new identity");
     assert!(
-        matches!(error, RendezvousError::Tls(_)),
-        "a pin outside the presented chain is a typed TLS error: {error}"
+        matches!(error, RendezvousError::PinMismatch),
+        "a pin outside the presented chain is a typed pin mismatch: {error}"
     );
     assert_eq!(
         broker_b.requests(),

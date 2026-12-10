@@ -13672,7 +13672,7 @@ mod ops_http_tests {
                 dial(BrokerTrust::pinned(vec![current_pin]))
                     .register(&broker_url)
                     .await,
-                Err(RendezvousError::Tls(_))
+                Err(RendezvousError::PinMismatch)
             ),
             "the old pin alone refuses the new identity"
         );
