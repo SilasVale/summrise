@@ -1821,7 +1821,12 @@ impl BrowserRegistry {
             // A FRESH BROWSER CANNOT BE WATCHED BY THE OLD READERS. Their tabs died with the process
             // that hosted them, so each entry is an 8 MiB last frame plus a task handle that nothing
             // would ever collect; aborting them here is what keeps the table bounded across crashes.
-            for (_, cast) in self.casts.lock().expect("the cast table").drain() {
+            for (_, cast) in self
+                .casts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .drain()
+            {
                 cast.task.abort();
             }
             // A fresh launch is a new life for streams too.
@@ -2050,7 +2055,11 @@ impl BrowserRegistry {
         asked_at_ms.store(now_unix_ms(), Ordering::Relaxed);
         let deadline = Instant::now() + Duration::from_millis(CAST_WAIT_MS);
         loop {
-            if let Some(frame) = latest.lock().expect("the frame slot").clone() {
+            if let Some(frame) = latest
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+            {
                 return Ok(frame);
             }
             // A reader that has already ended will never fill the slot: report that instead of
@@ -2083,7 +2092,11 @@ impl BrowserRegistry {
 
     /// Stop one screencast; `false` when none was running.
     pub async fn cast_stop(&self, target: &str) -> bool {
-        let cast = self.casts.lock().expect("the cast table").remove(target);
+        let cast = self
+            .casts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(target);
         match cast {
             Some(cast) => {
                 cast.stop.notify_one();
@@ -2129,7 +2142,10 @@ impl BrowserRegistry {
             let browser = slot.as_mut().expect("the registry just found it live");
             browser.page_url(target).await?
         };
-        let mut casts = self.casts.lock().expect("the cast table");
+        let mut casts = self
+            .casts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // A shutdown that ran while the endpoint was resolved wins: no stream starts after it.
         if self.closed.load(Ordering::SeqCst) {
             return Err(if existing_only {
@@ -2173,7 +2189,10 @@ impl BrowserRegistry {
 
     /// The live cast for `target`, if its reader has not ended.
     fn live_cast(&self, target: &str) -> Option<CastSlot> {
-        let mut casts = self.casts.lock().expect("the cast table");
+        let mut casts = self
+            .casts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let cast = casts.get(target)?;
         if cast.task.is_finished() {
             // The reader ended on its own: its last frame and its handle have no owner now, and a
@@ -2191,7 +2210,10 @@ impl BrowserRegistry {
     /// Stop every screencast, waiting for each reader to finish.
     async fn stop_all_casts(&self) {
         let casts: Vec<Cast> = {
-            let mut table = self.casts.lock().expect("the cast table");
+            let mut table = self
+                .casts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             table.drain().map(|(_, cast)| cast).collect()
         };
         for cast in casts {
@@ -2405,7 +2427,9 @@ async fn run_cast(
         };
         for message in parked {
             if let Some(frame) = frame_from(&message) {
-                *latest.lock().expect("the frame slot") = Some(frame);
+                *latest
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
             }
             let session = message["params"]["sessionId"].as_i64().unwrap_or(0);
             if client
@@ -2426,7 +2450,9 @@ async fn run_cast(
             Ok(Ok(message)) => {
                 if event_name(&message) == Some("Page.screencastFrame") {
                     if let Some(frame) = frame_from(&message) {
-                        *latest.lock().expect("the frame slot") = Some(frame);
+                        *latest
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
                     }
                     let session = message["params"]["sessionId"].as_i64().unwrap_or(0);
                     // The ack keeps Chrome sending; a failed one ends the stream below.
@@ -2480,7 +2506,6 @@ fn now_unix_ms() -> u64 {
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
 }
-
 #[cfg(test)]
 mod registry_launch_mode_tests {
     use super::*;

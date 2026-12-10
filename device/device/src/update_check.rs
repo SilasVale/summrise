@@ -148,7 +148,10 @@ impl UpdateChecker {
     pub fn note_channel_connected(self: &Arc<Self>) -> Option<JoinHandle<()>> {
         let now = (self.clock)();
         let wake = {
-            let mut guard = self.guard.lock().expect("the update guard is not poisoned");
+            let mut guard = self
+                .guard
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let wake = match guard.last_channel_connect_ms {
                 None => true,
                 Some(last) => now.saturating_sub(last) > millis(CHANNEL_AWAY),
@@ -169,7 +172,10 @@ impl UpdateChecker {
     pub async fn trigger(&self, trigger: UpdateCheckTrigger) -> CheckRun {
         let now = (self.clock)();
         {
-            let mut guard = self.guard.lock().expect("the update guard is not poisoned");
+            let mut guard = self
+                .guard
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if guard.in_flight {
                 return CheckRun::Skipped(Skip::InFlight);
             }
@@ -211,7 +217,10 @@ impl UpdateChecker {
         // The attempt is recorded before the network, not after: an update that exits the process
         // (a supervised pointer move) must still leave the line that says it checked.
         {
-            let mut guard = self.guard.lock().expect("the update guard is not poisoned");
+            let mut guard = self
+                .guard
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.last_check_ms = Some(now);
         }
         if let Err(error) = self.store.record_update_check(now, trigger) {
@@ -220,7 +229,10 @@ impl UpdateChecker {
 
         match (self.probe)(state).await {
             Ok(()) => {
-                let mut guard = self.guard.lock().expect("the update guard is not poisoned");
+                let mut guard = self
+                    .guard
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.in_flight = false;
                 guard.backoff_until_ms = None;
                 CheckRun::Ran
@@ -239,7 +251,10 @@ impl UpdateChecker {
     /// Release the slot and start the failure backoff.
     fn finish_failure(&self) {
         let now = (self.clock)();
-        let mut guard = self.guard.lock().expect("the update guard is not poisoned");
+        let mut guard = self
+            .guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.in_flight = false;
         guard.backoff_until_ms = Some(now.saturating_add(millis(FAILURE_BACKOFF)));
     }
