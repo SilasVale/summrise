@@ -80,6 +80,15 @@ const browser = await pw.chromium.launch({ executablePath: chrome, headless: tru
 try {
   const page = await browser.newPage({ viewport: { width: 1155, height: 778 }, deviceScaleFactor: 2 });
   await page.goto(base + "panel.html", { waitUntil: "domcontentloaded", timeout: 20000 });
+  // The final-view layout renders every route's view and hides all but the route's own; the
+  // AI-activity section lives in the `work` view. Show that view exactly as its route does (one
+  // visible pane and the body's view fact) instead of screenshotting a hidden element.
+  await page.evaluate(() => {
+    const pane = document.querySelector('[data-view-pane="work"]');
+    if (!pane) throw new Error("no work view pane in the rendered panel");
+    for (const other of document.querySelectorAll('[data-view-pane]')) other.hidden = other !== pane;
+    document.body.dataset.machineView = 'work';
+  });
   const section = await page.$("section.workspace-activity");
   if (!section) throw new Error("no AI-activity section in the rendered panel");
   const text = await section.innerText();
