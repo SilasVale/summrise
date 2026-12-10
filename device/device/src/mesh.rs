@@ -889,8 +889,8 @@ async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey, dial_slot:
                 // The serve half must be taken before the session moves into the dial
                 // handle; publishing that handle is what lets this same session dial out.
                 let half = session.serve_half();
-                let handle = DialHandle::new(session);
                 let serving = tokio::spawn(serve(half, server.clone(), key, device_id, link.route));
+                let handle = DialHandle::new(session);
                 generation = generation.saturating_add(1);
                 dial_slot.publish(generation, handle);
                 match serving.await {
@@ -2037,6 +2037,64 @@ mod tests {
         );
     }
 
+    /// A dial handle over a freshly joined session, for slot tests: joining binds and
+    /// registers with the broker, but nothing dials a peer.
+    async fn joined_handle(label: &str, broker: &str) -> (Device, DialHandle) {
+        let device = device(label, broker, None);
+        let session = device
+            .link
+            .join()
+            .await
+            .expect("the slot-test device joins");
+        (device, DialHandle::new(session))
+    }
+
+    #[test]
+    fn a_new_dial_slot_snapshots_generation_zero_and_no_handle() {
+        let (generation, handle) = DialSlot::new().snapshot();
+        assert_eq!(generation, 0, "a fresh slot has published nothing");
+        assert!(handle.is_none(), "a fresh slot holds no dial handle");
+    }
+
+    #[tokio::test]
+    async fn a_published_handle_is_visible_through_a_cloned_slot() {
+        let broker = start_broker().await;
+        let (_device, handle) = joined_handle("mesh-slot-publish", &broker).await;
+        let slot = DialSlot::new();
+        let reader = slot.clone();
+        slot.publish(1, handle);
+        let (generation, handle) = reader.snapshot();
+        assert_eq!(
+            generation, 1,
+            "a cloned slot sees the generation published through the original"
+        );
+        assert!(
+            handle.is_some(),
+            "a cloned slot sees the handle published through the original"
+        );
+    }
+
+    #[tokio::test]
+    async fn publishing_a_newer_generation_replaces_the_snapshot_handle() {
+        let broker = start_broker().await;
+        let (_first_device, first) = joined_handle("mesh-slot-gen1", &broker).await;
+        let (_second_device, second) = joined_handle("mesh-slot-gen2", &broker).await;
+        let slot = DialSlot::new();
+        slot.publish(1, first);
+        let (generation, _) = slot.snapshot();
+        assert_eq!(generation, 1, "the first publish lands at generation 1");
+        slot.publish(2, second);
+        let (generation, handle) = slot.snapshot();
+        assert_eq!(
+            generation, 2,
+            "publishing a newer generation replaces the snapshot's generation"
+        );
+        assert!(
+            handle.is_some(),
+            "the replaced snapshot still carries a dial handle"
+        );
+    }
+
     #[tokio::test]
     async fn a_build_with_no_pinned_console_key_serves_no_mesh() {
         // The placeholder build is the one CI compiles. It must refuse to arm a link whose frames
@@ -2047,10 +2105,21 @@ mod tests {
         let broker = start_broker().await;
         let target = device("mesh-no-key", &broker, None);
 
-        let handle = spawn(target.link.clone(), target.server.clone(), DialSlot::new());
+        let slot = DialSlot::new();
+        let reader = slot.clone();
+        let handle = spawn(target.link.clone(), target.server.clone(), slot);
         let _ = timeout(Duration::from_secs(1), handle)
             .await
             .expect("a placeholder build starts no link and never retries one");
+        let (generation, dial_handle) = reader.snapshot();
+        assert_eq!(
+            generation, 0,
+            "a disabled mesh build publishes no generation into its slot"
+        );
+        assert!(
+            dial_handle.is_none(),
+            "a disabled mesh build holds no dial handle in its slot"
+        );
     }
 
     #[tokio::test]
