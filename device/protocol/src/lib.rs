@@ -193,22 +193,32 @@ pub const ENTRY_OP_EXCHANGE: &str = "auth.exchange";
 /// The refresh operation: rotate a refresh credential into a fresh assertion.
 pub const ENTRY_OP_REFRESH: &str = "auth.refresh";
 
+/// The http request operation: carry one inner `entry.request.v1` page request.
+pub const ENTRY_OP_HTTP_REQUEST: &str = "http.request";
+
 /// The largest entry body one call may carry, before any allocation of its text.
 pub const MAX_ENTRY_BODY_BYTES: usize = 64 * 1024;
+
+/// The largest http entry request body one call may carry, as serialized inner text.
+pub const MAX_ENTRY_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// The largest http entry reply body one reply may carry, as serialized inner text.
+pub const MAX_ENTRY_HTTP_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// One call the entry door makes to the control plane, carried on a [`Frame`].
 ///
 /// This is the transport-neutral envelope: the entry never speaks the control plane's HTTP
-/// itself, it asks over the device channel it already holds. Both operations are bootstrap
-/// operations (see `c3-briefs.md` C3-3): a signed-in browser does not need the control plane.
+/// itself, it asks over the device channel it already holds. The exchange and refresh
+/// operations are bootstrap operations (see `c3-briefs.md` C3-3): a signed-in browser does
+/// not need the control plane. The http operation carries an inner `entry.request.v1` body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryCall {
     /// The schema version; only [`ENTRY_CALL_VERSION`] is understood.
     pub v: u8,
-    /// [`ENTRY_OP_EXCHANGE`] or [`ENTRY_OP_REFRESH`].
+    /// [`ENTRY_OP_EXCHANGE`], [`ENTRY_OP_REFRESH`] or [`ENTRY_OP_HTTP_REQUEST`].
     pub op: String,
-    /// The operation's body, bounded by [`MAX_ENTRY_BODY_BYTES`].
+    /// The operation's body, bounded by the per-operation limit for `op`.
     pub body: Value,
 }
 
@@ -219,13 +229,14 @@ pub enum EntryCallError {
     UnsupportedVersion,
     /// The operation is not one this build serves.
     UnknownOp,
-    /// The body is not an object, or its text exceeds [`MAX_ENTRY_BODY_BYTES`].
+    /// The body is not an object, exceeds its per-operation limit, or breaks that
+    /// operation's inner closed shape.
     Malformed,
 }
 
 impl EntryCall {
-    /// The two operations this slice serves.
-    pub const OPS: [&'static str; 2] = [ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH];
+    /// The operations this build serves.
+    pub const OPS: [&'static str; 3] = [ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH, ENTRY_OP_HTTP_REQUEST];
 
     /// One call of a known operation.
     pub fn new(op: &str, body: Value) -> Self {
@@ -247,11 +258,105 @@ impl EntryCall {
         let Some(object) = self.body.as_object() else {
             return Err(EntryCallError::Malformed);
         };
-        if serde_json::to_vec(object).map_or(true, |text| text.len() > MAX_ENTRY_BODY_BYTES) {
+        let Some(max_body_bytes) = max_body_bytes(&self.op) else {
+            return Err(EntryCallError::UnknownOp);
+        };
+        if serde_json::to_vec(object).map_or(true, |text| text.len() > max_body_bytes) {
             return Err(EntryCallError::Malformed);
+        }
+        if self.op == ENTRY_OP_HTTP_REQUEST {
+            validate_http_request_body(object)?;
         }
         Ok(())
     }
+}
+
+fn max_body_bytes(op: &str) -> Option<usize> {
+    match op {
+        ENTRY_OP_EXCHANGE | ENTRY_OP_REFRESH => Some(MAX_ENTRY_BODY_BYTES),
+        ENTRY_OP_HTTP_REQUEST => Some(MAX_ENTRY_HTTP_BODY_BYTES),
+        _ => None,
+    }
+}
+
+fn validate_http_request_body(
+    object: &serde_json::Map<String, Value>,
+) -> Result<(), EntryCallError> {
+    const FIELDS: [&str; 10] = [
+        "schema",
+        "method",
+        "route",
+        "path",
+        "query",
+        "headers",
+        "body_b64",
+        "assertion",
+        "entry_device",
+        "request_id",
+    ];
+    if object.len() != FIELDS.len() || FIELDS.iter().any(|field| !object.contains_key(*field)) {
+        return Err(EntryCallError::Malformed);
+    }
+    let string = |name: &str| -> Result<&str, EntryCallError> {
+        object
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or(EntryCallError::Malformed)
+    };
+    if string("schema")? != "entry.request.v1" {
+        return Err(EntryCallError::Malformed);
+    }
+    let method = string("method")?;
+    if method.is_empty()
+        || method.chars().count() > 16
+        || !method
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(EntryCallError::Malformed);
+    }
+    if string("route")?.is_empty() {
+        return Err(EntryCallError::Malformed);
+    }
+    let path = string("path")?;
+    if path.is_empty() || !path.starts_with('/') || path.len() > 2048 {
+        return Err(EntryCallError::Malformed);
+    }
+    match object.get("query") {
+        Some(Value::Null) => {}
+        Some(Value::String(query)) if query.len() <= 8192 => {}
+        _ => return Err(EntryCallError::Malformed),
+    }
+    match object.get("body_b64") {
+        Some(Value::Null) | Some(Value::String(_)) => {}
+        _ => return Err(EntryCallError::Malformed),
+    }
+    let headers = object
+        .get("headers")
+        .and_then(Value::as_object)
+        .ok_or(EntryCallError::Malformed)?;
+    if headers.len() > 32
+        || headers.iter().any(|(name, value)| {
+            name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+                || !value.is_string()
+        })
+        || serde_json::to_vec(headers).map_or(true, |text| text.len() > 8192)
+    {
+        return Err(EntryCallError::Malformed);
+    }
+    if string("assertion")?.is_empty() {
+        return Err(EntryCallError::Malformed);
+    }
+    if !is_lower_hex(string("entry_device")?, 64) {
+        return Err(EntryCallError::Malformed);
+    }
+    if !is_lower_hex(string("request_id")?, 32) {
+        return Err(EntryCallError::Malformed);
+    }
+    Ok(())
 }
 
 /// The control plane's answer to one [`EntryCall`], correlated by the frame id.
@@ -816,5 +921,120 @@ mod entry_tests {
 
         let ok = EntryReply::ok(json!({"assertion": "x"}));
         assert!(ok.ok);
+    }
+
+    fn entry_http_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../device/tests/fixtures/entry/entry-http-v1.json"
+        ))
+        .expect("the http entry fixture parses")
+    }
+
+    fn valid_http_body() -> Value {
+        entry_http_fixture()["request"]["body"].clone()
+    }
+
+    #[test]
+    fn entry_http_v1_round_trips_and_refuses_an_unknown_schema() {
+        let fixture = entry_http_fixture();
+        let frame_id = fixture["frame_id"].as_u64().expect("frame id is a number");
+        assert_eq!(frame_id, 7);
+
+        let call: EntryCall =
+            serde_json::from_value(fixture["request"].clone()).expect("the fixture request reads");
+        assert_eq!(call.validate(), Ok(()));
+        assert_eq!(
+            serde_json::to_value(&call).expect("the call serializes"),
+            fixture["request"]
+        );
+
+        let reply: EntryReply =
+            serde_json::from_value(fixture["reply"].clone()).expect("the fixture reply reads");
+        assert_eq!(
+            serde_json::to_value(&reply).expect("the reply serializes"),
+            fixture["reply"]
+        );
+
+        let frame = Frame::entry(frame_id, call);
+        let text = serde_json::to_value(&frame).expect("the frame serializes");
+        assert_eq!(text["id"], 7);
+        assert_eq!(text["entry"]["op"], "http.request");
+
+        let refused: EntryCall =
+            serde_json::from_value(fixture["refuses_unknown_schema"]["request"].clone())
+                .expect("the unknown-schema request reads");
+        assert_eq!(refused.validate(), Err(EntryCallError::Malformed));
+
+        let mut unknown = refused;
+        unknown.body = valid_http_body();
+        unknown.op = "http.unknown".to_owned();
+        assert_eq!(unknown.validate(), Err(EntryCallError::UnknownOp));
+    }
+
+    #[test]
+    fn an_http_entry_body_over_8mib_is_malformed_but_bootstrap_keeps_64kib() {
+        let mut over_body = valid_http_body();
+        over_body["body_b64"] = json!("a".repeat(MAX_ENTRY_HTTP_BODY_BYTES));
+        let over = EntryCall::new(ENTRY_OP_HTTP_REQUEST, over_body);
+        assert_eq!(over.validate(), Err(EntryCallError::Malformed));
+
+        let mut middle_body = valid_http_body();
+        middle_body["body_b64"] = json!("a".repeat(128 * 1024));
+        let middle_http = EntryCall::new(ENTRY_OP_HTTP_REQUEST, middle_body.clone());
+        assert_eq!(middle_http.validate(), Ok(()));
+
+        let middle_bootstrap = EntryCall::new(ENTRY_OP_REFRESH, middle_body);
+        assert_eq!(middle_bootstrap.validate(), Err(EntryCallError::Malformed));
+    }
+
+    #[test]
+    fn an_entry_http_inner_body_must_name_its_schema_route_and_request_id() {
+        let valid = valid_http_body();
+        let refused = |body: Value| {
+            let call = EntryCall::new(ENTRY_OP_HTTP_REQUEST, body);
+            assert_eq!(call.validate(), Err(EntryCallError::Malformed));
+        };
+
+        let mut missing_schema = valid.clone();
+        missing_schema
+            .as_object_mut()
+            .expect("body is object")
+            .remove("schema");
+        refused(missing_schema);
+
+        let mut wrong_schema = valid.clone();
+        wrong_schema["schema"] = json!("entry.request.v999");
+        refused(wrong_schema);
+
+        let mut missing_route = valid.clone();
+        missing_route
+            .as_object_mut()
+            .expect("body is object")
+            .remove("route");
+        refused(missing_route);
+
+        let mut uppercase_request_id = valid.clone();
+        uppercase_request_id["request_id"] = json!("0123456789ABCDEF0123456789ABCDEF");
+        refused(uppercase_request_id);
+
+        let mut short_request_id = valid.clone();
+        short_request_id["request_id"] = json!("0".repeat(31));
+        refused(short_request_id);
+
+        let mut long_path = valid.clone();
+        long_path["path"] = json!(format!("/{}", "a".repeat(2048)));
+        refused(long_path);
+
+        let mut many_headers = valid.clone();
+        let mut headers = serde_json::Map::new();
+        for i in 0..33 {
+            headers.insert(format!("x-{i}"), json!("v"));
+        }
+        many_headers["headers"] = Value::Object(headers);
+        refused(many_headers);
+
+        let mut extra_field = valid;
+        extra_field["surprise"] = json!(true);
+        refused(extra_field);
     }
 }

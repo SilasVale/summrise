@@ -1,0 +1,47 @@
+{
+  "frame_id": 7,
+  "request": {
+    "v": 1,
+    "op": "http.request",
+    "body": {
+      "schema": "entry.request.v1",
+      "method": "GET",
+      "route": "fleet.list",
+      "path": "/fleet",
+      "query": null,
+      "headers": { "accept": "application/json" },
+      "body_b64": null,
+      "assertion": "fixture-assertion-not-a-real-credential",
+      "entry_device": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  "reply": {
+    "v": 1, "ok": true,
+    "body": {
+      "schema": "entry.reply.v1",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "body_b64": "eyJmaXh0dXJlIjp0cnVlfQ==",
+      "truncated": false
+    }
+  },
+  "refuses_unknown_schema": {
+    "request": {
+      "v": 1, "op": "http.request",
+      "body": {
+        "schema": "entry.request.v999",
+        "method": "GET",
+        "route": "fleet.list",
+        "path": "/fleet",
+        "query": null,
+        "headers": { "accept": "application/json" },
+        "body_b64": null,
+        "assertion": "fixture-assertion-not-a-real-credential",
+        "entry_device": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "request_id": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    "expected": "EntryCallError::Malformed"
+  }
+}
