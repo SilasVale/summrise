@@ -396,3 +396,63 @@ contract, not a deployed enablement.
   committed and embedded in the console binary.
 - `device/device/src/panel.rs` — the device's own panel, rendered in Rust from the same design tokens.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.
+
+## The mesh trust root (C2)
+
+C2 adds broker and relay redundancy without adding a trust root. The one root for console-signed
+facts stays the console grant key, and everything the mesh pins is a service or peer pin that
+authenticates a connection, never an authorization input.
+
+**The grant key is pinned in the device at build time; its seed never leaves the console.**
+`summrise-device` embeds the grant *public* key as `CONSOLE_GRANT_KEY_HEX`, taken from
+`SUMMRISE_CONSOLE_GRANT_KEY` at compile time (`device/device/src/console.rs`); a build that pins
+only the all-zero placeholder accepts no console frame, because `parse_console_key` refuses the
+placeholder by name. The matching seed lives only with the console, read once at startup from the
+required `--grant-key-file` by `load_grant_key` (`device/console/src/config.rs`), which refuses a
+grant-key file another account can read. There is no runtime reload on the device side: rotating
+this key means rebuilding devices with a new `SUMMRISE_CONSOLE_GRANT_KEY` — a new trust-root
+ceremony, not a configuration change.
+
+**A broker pin is a service pin, stored with its endpoint.** Each broker endpoint may carry its
+Ed25519 pin as a `#pin=<64 lowercase hex>` fragment (`BrokerEndpoint` in
+`device/mesh/src/rendezvous.rs`), and the client trusts the listed keys through `BrokerTrust`,
+checked against the certificate's SPKI. The pin authenticates the broker endpoint for the
+rendezvous hop; it never authorizes a peer, a grant or a revocation. The broker's own identity is
+a hex-seed file minted only by an explicit `mint_identity` (`device/mesh/src/broker_tls.rs`),
+created owner-only (0600) and never replaced in place — a second mint over a published identity is
+refused, so a broker rotation mints a new identity and endpoint pin and drains the old endpoint
+from configuration.
+
+**Brokers are independent caches, not replicas.** The broker table is an in-memory, metadata-only
+map (`device/mesh/src/broker.rs`): it stores signed registrations and connect notes and never a
+frame or tool call. A peer publishes its registration at every configured broker and reads union
+the answers (`device/mesh/src/session.rs`); there is no quorum, no broker-to-broker replication
+and no shared broker secret. A peer can meet another only at a broker both can reach. One lying
+broker can therefore deny service or leak metadata, but it cannot impersonate a peer — peers pin
+each other's public keys (`peer_key_matches` in `device/mesh/src/endpoint.rs`), and there is no
+CA: the public key is the peer's name (`device/mesh/src/keys.rs`). Nor can it forge a grant: grants
+verify against the pinned console key above.
+
+**The relay adds availability, not trust.** The relay is a splicer, not a party
+(`device/mesh/src/relay.rs`): it pairs two clients by session id and copies opaque,
+length-prefixed bodies without inspecting them. Relay choice can travel in the signed session id
+(the `<32 hex>@<SocketAddr>` form parsed in `device/mesh/src/session.rs`, with the relay set from
+`parse_relay_list` in `device/mesh/src/rendezvous.rs`), and the pinned TLS inside the splice runs
+peer to peer (`RelayTlsSession::for_peer` in `device/mesh/src/relay_tls.rs`). A redundant relay
+gives a pair another meeting place; it grants the relay no identity and no authority.
+
+**Brokers and relays hold no trust root and enforce no revocation.** Neither broker nor relay code
+carries the grant key or makes an authorization decision, so neither can enforce a peer
+revocation; this record claims no peer-revocation snapshot on their behalf. The revocation hook
+that does ship today is the signed release list (`Revocations` in
+`device/release/src/revocations.rs`), verified against the separately pinned release key
+(`RELEASE_PUBKEY_HEX` from `SUMMRISE_RELEASE_PUBKEY` in `device/device/src/update.rs`): a withdrawn
+release artifact is refused before staging. A peer identity rotates the same way its pin does — a
+new Ed25519 key is a new peer id, with the seed kept in the device's owner-only identity file
+(`device/device/src/identity.rs`) — while broker pins rotate inside the two-key limit
+`BrokerTrust` allows (the current key and the next one, trusted before it is presented).
+
+**C2 does not make the control plane highly available.** The grant key above is a single
+`SigningKey` loaded from one file by one console process, and C2 replicates neither that key nor
+the signer. Broker and relay redundancy removes those components as single points of failure; signer
+availability remains P6-D2 plus operator failover, and the key stays on one signing host.
