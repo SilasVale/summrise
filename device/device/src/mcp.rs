@@ -2427,6 +2427,20 @@ impl Audit {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Append one entry ingress row - the entry's only audit line for a relayed call.
+    ///
+    /// The row's schema lives in [`crate::entry::audit`]; this is the narrow sink because the
+    /// append handle and the rotation are private to this module. It is deliberately not a
+    /// `begin`/`end` pair: the entry is not the decision point, so there is no decision to open or
+    /// close, and the row carries no `decision` field at all.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn record_entry_route(
+        &self,
+        row: &crate::entry::audit::EntryRouteRow<'_>,
+    ) -> bool {
+        self.append_line(row).await
+    }
+
     /// Legacy spelling. Callers outside the MCP dispatch keep this signature and their
     /// byte-identical begin line: no `call` key is written when none was minted.
     #[allow(clippy::too_many_arguments)]
