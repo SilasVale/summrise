@@ -322,6 +322,12 @@ mod tests {
         let (cert, _) = test_support::write_fixtures(&dir);
         let other_key = dir.join("other-key.pem");
         std::fs::write(&other_key, test_support::OTHER_KEY).expect("the second key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&other_key, std::fs::Permissions::from_mode(0o600))
+                .expect("the second key's mode");
+        }
         let error = load(&cert, &other_key).expect_err("a mismatched pair is refused");
         assert!(matches!(error, TlsError::KeyMismatch), "{error:?}");
         std::fs::remove_dir_all(&dir).ok();
@@ -333,6 +339,12 @@ mod tests {
         let dir = test_support::temp_dir("empty-cert");
         let cert = dir.join("leaf.pem");
         std::fs::write(&cert, b"not a certificate").expect("the file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o600))
+                .expect("the file's mode");
+        }
         let error = load(&cert, &cert).expect_err("no certificate");
         assert!(matches!(error, TlsError::NoCertificate { .. }), "{error:?}");
         std::fs::remove_dir_all(&dir).ok();
