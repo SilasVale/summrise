@@ -53,13 +53,13 @@ pub use broker_tls::{IdentityFileError, HTTP11_ALPN};
 pub use cert::CertError;
 pub use endpoint::{EndpointError, MeshEndpoint, PROTOCOL_VERSION};
 pub use frame::{Frame, FrameError, Kind};
-pub use hello::{Challenge, Hello, HelloError, PinResolver, CHALLENGE_BYTES};
+pub use hello::{Challenge, Hello, HelloError, PinResolver, PublicKey, CHALLENGE_BYTES};
 pub use keys::{Identity, KeyError};
 pub use punch::{PunchOutcome, Puncher};
 pub use relay::{RelayClient, RelayError, RelayServer};
 pub use relay_tls::{RelayTlsError, RelayTlsRole, RelayTlsSession};
 pub use rendezvous::{
-    lookup_candidates, validate_broker_url, Candidate, CandidateKind, ConnectRequest,
+    lookup_candidates, validate_broker_url, BrokerTrust, Candidate, CandidateKind, ConnectRequest,
     LookupResponse, Registration, Rendezvous, RendezvousError, RequestsResponse,
 };
 pub use session::{

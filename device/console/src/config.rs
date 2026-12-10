@@ -355,7 +355,10 @@ impl Config {
                 takeover: ops_takeover.unwrap_or(false),
             },
             mesh_broker: match mesh_broker {
-                Some(value) => match summrise_mesh::validate_broker_url(&value) {
+                Some(value) => match summrise_mesh::validate_broker_url(
+                    &value,
+                    &summrise_mesh::BrokerTrust::default(),
+                ) {
                     // Store the URL the lookup will use: validated once, at startup, so a request never
                     // interprets the operator's spelling again.
                     Ok(authority) => Some(format!("http://{authority}")),

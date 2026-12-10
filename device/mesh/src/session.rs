@@ -116,7 +116,7 @@ use crate::keys::{self, Identity};
 use crate::relay::{RelayClient, RelayError};
 use crate::relay_tls::{RelayTlsError, RelayTlsSession};
 use crate::rendezvous::{
-    self, Candidate, CandidateKind, ConnectRequest, Rendezvous, RendezvousError,
+    self, BrokerTrust, Candidate, CandidateKind, ConnectRequest, Rendezvous, RendezvousError,
 };
 
 /// The broker the session registers with.
@@ -227,6 +227,10 @@ pub struct MeshConfig {
     /// [`RendezvousError::Timeout`], never a `Path` tick: the path deadline
     /// has not been reached, so the session must not claim it has.
     pub lookup_timeout_ms: u64,
+    /// What this session trusts about the broker: its pinned keys and whether
+    /// public plaintext was explicitly allowed. The default trusts no pin, which
+    /// is exactly the plaintext loopback broker; an `https` broker needs one.
+    pub broker_trust: BrokerTrust,
 }
 
 /// Why a session could not be joined or a peer could not be reached.
@@ -510,7 +514,8 @@ impl MeshSession {
         let endpoint = MeshEndpoint::server_with_socket(identity.clone(), socket)?;
         let broker = config.broker.to_string();
         let registration = Rendezvous::new(identity.clone(), candidates.clone(), ttl_ms)
-            .with_timeout(Duration::from_millis(config.lookup_timeout_ms.max(1)));
+            .with_timeout(Duration::from_millis(config.lookup_timeout_ms.max(1)))
+            .with_broker_trust(config.broker_trust.clone());
         registration.register(&broker).await?;
 
         // The refresh is a task, not a hook on every call: a session that is
@@ -521,9 +526,11 @@ impl MeshSession {
         let refresh_candidates = candidates.clone();
         let refresh_broker = broker.clone();
         let period = Duration::from_millis(refresh_ms.max(1));
+        let refresh_trust = config.broker_trust.clone();
         let refresh = tokio::spawn(async move {
             let registration = Rendezvous::new(refresh_identity, refresh_candidates, ttl_ms)
-                .with_timeout(Duration::from_millis(config.lookup_timeout_ms.max(1)));
+                .with_timeout(Duration::from_millis(config.lookup_timeout_ms.max(1)))
+                .with_broker_trust(refresh_trust);
             loop {
                 tokio::time::sleep(period).await;
                 let _ = registration.register(&refresh_broker).await;
@@ -1541,6 +1548,7 @@ mod tests {
             stun_server: None,
             punch_timeout_ms,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         }
     }
 
@@ -1618,6 +1626,7 @@ mod tests {
             stun_server: Some(reflector),
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         };
 
         let session = MeshSession::join(identity, config)
@@ -1672,6 +1681,7 @@ mod tests {
             stun_server: Some(reflector),
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         };
 
         let session = MeshSession::join(Identity::generate(), config)
@@ -1717,6 +1727,7 @@ mod tests {
             stun_server: Some(server),
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         };
 
         let started = Instant::now();
@@ -1764,6 +1775,7 @@ mod tests {
             stun_server: None,
             punch_timeout_ms: DIRECT_TIMEOUT_MS,
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
+            broker_trust: BrokerTrust::default(),
         };
 
         let session = MeshSession::join(identity, config)
@@ -2803,6 +2815,7 @@ mod tests {
                 stun_server: None,
                 punch_timeout_ms: 5_000,
                 lookup_timeout_ms,
+                broker_trust: BrokerTrust::default(),
             },
         )
         .await

@@ -213,6 +213,7 @@ impl MeshLink {
             stun_server: self.stun_server,
             punch_timeout_ms: self.punch_timeout_ms,
             lookup_timeout_ms: self.lookup_timeout_ms,
+            broker_trust: summrise_mesh::BrokerTrust::default(),
         }
     }
 

@@ -8485,8 +8485,14 @@ async fn device_mesh_readiness(
     if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
         return error.into_response();
     }
-    match summrise_mesh::lookup_candidates(&broker, &device_id, (app.now)(), Duration::from_secs(3))
-        .await
+    match summrise_mesh::lookup_candidates(
+        &broker,
+        &device_id,
+        (app.now)(),
+        Duration::from_secs(3),
+        &summrise_mesh::BrokerTrust::default(),
+    )
+    .await
     {
         Ok(candidates) => (
             StatusCode::OK,

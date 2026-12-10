@@ -36,13 +36,17 @@
 //! key, not an owner: no field in a registration could say what a peer offers
 //! or whose it is.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 
+use crate::endpoint;
 use crate::frame::MAX_FRAME_BYTES;
 use crate::hello::PublicKey;
 use crate::keys::{self, Identity, KeyError, SIGNATURE_BYTES};
@@ -366,6 +370,14 @@ pub enum RendezvousError {
     Io(std::io::ErrorKind),
     /// The exchange did not complete in time.
     Timeout,
+    /// The broker URL is `https` but no broker pin is configured.
+    MissingPin,
+    /// A broker pin is configured but the broker URL is plaintext `http`.
+    PinRequiresTls,
+    /// Plaintext HTTP to a non-local broker address was not explicitly allowed.
+    PlaintextRefused(String),
+    /// The TLS handshake with the broker failed, including a pin mismatch.
+    Tls(String),
 }
 
 impl std::fmt::Display for RendezvousError {
@@ -388,6 +400,20 @@ impl std::fmt::Display for RendezvousError {
             }
             Self::Io(kind) => write!(f, "the rendezvous connection failed: {kind:?}"),
             Self::Timeout => f.write_str("the rendezvous did not answer in time"),
+            Self::MissingPin => f.write_str(
+                "the broker URL is https but no broker pin is configured; pin the broker's \
+                 public key (summrise-broker --print-pin)",
+            ),
+            Self::PinRequiresTls => f.write_str(
+                "a broker pin is configured but the broker URL is plaintext http; a pin that is \
+                 never used is a lie - use https or remove the pin",
+            ),
+            Self::PlaintextRefused(host) => write!(
+                f,
+                "refusing plaintext HTTP to the public broker {host}; use https with the \
+                 broker's pin, or allow insecure plaintext explicitly"
+            ),
+            Self::Tls(detail) => write!(f, "the broker's TLS handshake failed: {detail}"),
         }
     }
 }
@@ -398,6 +424,122 @@ impl From<std::io::Error> for RendezvousError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error.kind())
     }
+}
+
+/// What a client trusts about the broker it dials.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrokerTrust {
+    pins: Vec<PublicKey>,
+    allow_insecure_plaintext: bool,
+}
+
+impl BrokerTrust {
+    /// Trust these broker pins: one is the broker's key, two are a rotation
+    /// (the current key and the next one).
+    pub fn pinned(pins: impl Into<Vec<PublicKey>>) -> Self {
+        Self {
+            pins: pins.into(),
+            allow_insecure_plaintext: false,
+        }
+    }
+
+    /// Explicitly allow plaintext HTTP to a non-local broker address.
+    ///
+    /// This is for a broker behind an external TLS terminator, where the hop
+    /// from the terminator to the broker is plaintext and trusted. On an
+    /// untrusted network it hands the broker hop to anyone on the path; it is
+    /// never the default.
+    pub fn with_insecure_plaintext(mut self, allow: bool) -> Self {
+        self.allow_insecure_plaintext = allow;
+        self
+    }
+
+    /// The pinned broker keys, in trust order.
+    pub fn pins(&self) -> &[PublicKey] {
+        &self.pins
+    }
+
+    /// Whether public plaintext was explicitly allowed.
+    pub fn allows_insecure_plaintext(&self) -> bool {
+        self.allow_insecure_plaintext
+    }
+
+    /// Build a trust from the hex pins a configuration surface carries.
+    ///
+    /// `primary` is the broker's current key and `next` the rotation key that
+    /// is trusted before the broker presents it. Each pin must be 64 hex
+    /// characters naming a valid Ed25519 point. A next pin without a primary,
+    /// a duplicate and a third pin are refused: the set is at most two keys.
+    pub fn from_hex(
+        primary: Option<&str>,
+        next: Option<&str>,
+        allow_insecure: bool,
+    ) -> Result<Self, KeyError> {
+        if primary.is_none() && next.is_some() {
+            return Err(KeyError::InvalidPublicKey);
+        }
+        let mut pins = Vec::new();
+        for hex in [primary, next].into_iter().flatten() {
+            push_pin(&mut pins, Identity::public_from_hex(hex)?)?;
+        }
+        Ok(Self {
+            pins,
+            allow_insecure_plaintext: allow_insecure,
+        })
+    }
+}
+
+/// Add one pin to a trust set, refusing a duplicate and a third key.
+fn push_pin(pins: &mut Vec<PublicKey>, pin: PublicKey) -> Result<(), KeyError> {
+    if pins.len() >= 2 || pins.contains(&pin) {
+        return Err(KeyError::InvalidPublicKey);
+    }
+    pins.push(pin);
+    Ok(())
+}
+
+/// A parsed broker origin: the scheme, the authority to connect to and put in
+/// `Host`, and the bare host for `ServerName`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Origin {
+    /// Whether the URL is `https`.
+    tls: bool,
+    /// `host:port`, with the IPv6 brackets a connect needs.
+    authority: String,
+    /// The bare host: no port, no brackets.
+    host: String,
+}
+
+/// The local boundary: an IP literal the broker guard accepts, or `localhost`.
+///
+/// A DNS name is deliberately not local: resolving it here would be network
+/// I/O at parse time and a TOCTOU against the address actually connected to.
+fn host_is_local(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .map(crate::broker::is_local_address)
+        .unwrap_or(false)
+}
+
+/// Parse a broker URL and apply the trust policy: the one rule every request
+/// and every startup check shares.
+fn dialable(broker_url: &str, trust: &BrokerTrust) -> Result<Origin, RendezvousError> {
+    let origin = origin(broker_url)?;
+    if origin.tls {
+        if trust.pins.is_empty() {
+            return Err(RendezvousError::MissingPin);
+        }
+        return Ok(origin);
+    }
+    if !trust.pins.is_empty() {
+        return Err(RendezvousError::PinRequiresTls);
+    }
+    if !host_is_local(&origin.host) && !trust.allow_insecure_plaintext {
+        return Err(RendezvousError::PlaintextRefused(origin.host));
+    }
+    Ok(origin)
 }
 
 /// The clock a client uses, as a pure input rather than a hidden `SystemTime`.
@@ -416,17 +558,20 @@ pub fn now_ms() -> u64 {
 /// and the clock that stamps both the registration and the lookup.
 ///
 /// It speaks HTTP/1.1 over one TCP connection per request — `Connection:
-/// close`, a bounded answer. There is no TLS and no connection pool here on
-/// purpose: phase 2's broker is a local process, and phase 2b owns the
-/// relay/broker reachable over the internet.
+/// close`, a bounded answer. The stream is plaintext on the local/tailnet
+/// boundary and TLS 1.3 when the broker URL is `https` and [`BrokerTrust`]
+/// carries its pin. There is no connection pool on purpose.
 ///
 /// Validate a broker URL without contacting it: the same rule every request applies.
 ///
 /// Returns the canonical `host:port` authority (a trailing slash is accepted and stripped). This is
 /// the console's startup check — a console that named an impossible broker should say so at start,
 /// not on the first readiness request.
-pub fn validate_broker_url(broker_url: &str) -> Result<String, RendezvousError> {
-    origin(broker_url)
+pub fn validate_broker_url(
+    broker_url: &str,
+    trust: &BrokerTrust,
+) -> Result<String, RendezvousError> {
+    Ok(dialable(broker_url, trust)?.authority)
 }
 
 /// Ask a broker for a peer's current candidates, WITHOUT holding an identity.
@@ -440,6 +585,7 @@ pub async fn lookup_candidates(
     peer_id: &str,
     now_ms: u64,
     timeout: std::time::Duration,
+    trust: &BrokerTrust,
 ) -> Result<Vec<Candidate>, RendezvousError> {
     // The broker's path segment is a hex key; canonicalising it here keeps the request path to bytes
     // that cannot mean anything else.
@@ -449,7 +595,7 @@ pub async fn lookup_candidates(
     let peer_id = keys::hex_encode(&key);
     let path = format!("/lookup/{peer_id}?now_ms={now_ms}");
 
-    let (status, body) = request(broker_url, "GET", &path, None, timeout).await?;
+    let (status, body) = request(broker_url, trust, "GET", &path, None, timeout).await?;
     match status {
         200 => {
             let answer: LookupResponse = serde_json::from_slice(&body)
@@ -483,6 +629,9 @@ pub struct Rendezvous {
     /// session sets this from its configuration; a standalone client gets
     /// [`REQUEST_TIMEOUT`].
     request_timeout: Duration,
+    /// What this client trusts about the broker: its pins and whether public
+    /// plaintext was explicitly allowed. Empty by default (the loopback broker).
+    broker_trust: BrokerTrust,
 }
 
 impl Rendezvous {
@@ -507,6 +656,7 @@ impl Rendezvous {
             ttl_ms,
             clock: Arc::new(clock),
             request_timeout: REQUEST_TIMEOUT,
+            broker_trust: BrokerTrust::default(),
         }
     }
 
@@ -517,6 +667,13 @@ impl Rendezvous {
     /// into a typed rendezvous error rather than a `Path` tick.
     pub fn with_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = request_timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Trust `broker_trust` when dialing: the broker's pins and whether public
+    /// plaintext was explicitly allowed.
+    pub fn with_broker_trust(mut self, broker_trust: BrokerTrust) -> Self {
+        self.broker_trust = broker_trust;
         self
     }
 
@@ -542,6 +699,7 @@ impl Rendezvous {
             .map_err(|error| RendezvousError::Malformed(error.to_string()))?;
         let (status, answer) = request(
             broker_url,
+            &self.broker_trust,
             "POST",
             "/register",
             Some(&body),
@@ -566,7 +724,14 @@ impl Rendezvous {
         broker_url: &str,
         peer_id: &str,
     ) -> Result<Vec<Candidate>, RendezvousError> {
-        lookup_candidates(broker_url, peer_id, (self.clock)(), self.request_timeout).await
+        lookup_candidates(
+            broker_url,
+            peer_id,
+            (self.clock)(),
+            self.request_timeout,
+            &self.broker_trust,
+        )
+        .await
     }
 
     /// Leave a signed connect request for `target_id` at `broker_url`.
@@ -593,8 +758,15 @@ impl Rendezvous {
         let body = serde_json::to_vec(&note)
             .map_err(|error| RendezvousError::Malformed(error.to_string()))?;
         let path = format!("/request/{target_id}");
-        let (status, answer) =
-            request(broker_url, "POST", &path, Some(&body), self.request_timeout).await?;
+        let (status, answer) = request(
+            broker_url,
+            &self.broker_trust,
+            "POST",
+            &path,
+            Some(&body),
+            self.request_timeout,
+        )
+        .await?;
         match status {
             // 204 is the broker's answer; any 2xx means the note was taken.
             200..=299 => Ok(note),
@@ -627,7 +799,15 @@ impl Rendezvous {
             "/requests/{peer_id}?now_ms={polled_at_ms}&sig={}",
             keys::hex_encode(&signature)
         );
-        let (status, body) = request(broker_url, "GET", &path, None, self.request_timeout).await?;
+        let (status, body) = request(
+            broker_url,
+            &self.broker_trust,
+            "GET",
+            &path,
+            None,
+            self.request_timeout,
+        )
+        .await?;
         match status {
             200 => {
                 let answer: RequestsResponse = serde_json::from_slice(&body)
@@ -657,19 +837,54 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Send one request and read one response.
 async fn request(
     broker_url: &str,
+    trust: &BrokerTrust,
     method: &str,
     path: &str,
     body: Option<&[u8]>,
     request_timeout: Duration,
 ) -> Result<(u16, Vec<u8>), RendezvousError> {
-    let authority = origin(broker_url)?;
-    let mut stream = tokio::time::timeout(request_timeout, TcpStream::connect(&authority))
-        .await
-        .map_err(|_| RendezvousError::Timeout)?
-        .map_err(RendezvousError::from)?;
+    let origin = dialable(broker_url, trust)?;
+    tokio::time::timeout(request_timeout, async {
+        let stream = TcpStream::connect(&origin.authority).await?;
+        if origin.tls {
+            let config = endpoint::rustls_client_config_pins(&trust.pins, b"http/1.1")
+                .map_err(|error| RendezvousError::Tls(error.to_string()))?;
+            let connector = TlsConnector::from(Arc::new(config));
+            let server_name = ServerName::try_from(origin.host.clone()).map_err(|error| {
+                RendezvousError::Tls(format!(
+                    "the broker host {:?} is not a TLS server name: {error}",
+                    origin.host
+                ))
+            })?;
+            let mut stream = connector
+                .connect(server_name, stream)
+                .await
+                .map_err(|error| RendezvousError::Tls(error.to_string()))?;
+            write_request(&mut stream, &origin, method, path, body).await
+        } else {
+            let mut stream = stream;
+            write_request(&mut stream, &origin, method, path, body).await
+        }
+    })
+    .await
+    .map_err(|_| RendezvousError::Timeout)?
+}
 
-    let mut head =
-        format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+/// Write one HTTP/1.1 request and read its answer, over plain TCP or TLS over it.
+async fn write_request<S>(
+    stream: &mut S,
+    origin: &Origin,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+) -> Result<(u16, Vec<u8>), RendezvousError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        origin.authority
+    );
     if let Some(body) = body {
         use std::fmt::Write as _;
         head.push_str("Content-Type: application/json\r\n");
@@ -678,41 +893,73 @@ async fn request(
     }
     head.push_str("\r\n");
 
-    tokio::time::timeout(request_timeout, async {
-        stream.write_all(head.as_bytes()).await?;
-        if let Some(body) = body {
-            stream.write_all(body).await?;
-        }
-        stream.flush().await?;
-        read_response(&mut stream).await
-    })
-    .await
-    .map_err(|_| RendezvousError::Timeout)?
+    stream.write_all(head.as_bytes()).await?;
+    if let Some(body) = body {
+        stream.write_all(body).await?;
+    }
+    stream.flush().await?;
+    read_response(stream).await
 }
 
-/// The `http://host:port` authority, refusing anything the phase-2 broker is not.
-fn origin(broker_url: &str) -> Result<String, RendezvousError> {
-    if broker_url.starts_with("https://") {
-        return Err(RendezvousError::BadUrl(format!(
-            "{broker_url:?} uses TLS; the local broker is plain HTTP (TLS is phase 2b)"
-        )));
-    }
-    let Some(rest) = broker_url.strip_prefix("http://") else {
-        return Err(RendezvousError::BadUrl(format!(
-            "a mesh broker URL is http://host:port; {broker_url:?} is not"
-        )));
+/// Parse `http://host[:port]` or `https://host[:port]` into an [`Origin`].
+fn origin(broker_url: &str) -> Result<Origin, RendezvousError> {
+    let bad = || {
+        RendezvousError::BadUrl(format!(
+            "a mesh broker URL is an origin such as http://127.0.0.1:8080 or \
+             https://broker.example; {broker_url:?} is not"
+        ))
     };
-    let authority = rest.trim_end_matches('/');
-    if authority.is_empty()
-        || authority.contains('/')
-        || authority.contains('?')
-        || authority.contains('#')
-    {
-        return Err(RendezvousError::BadUrl(format!(
-            "a mesh broker URL is an origin such as http://127.0.0.1:8080; {broker_url:?} is not"
-        )));
+    let (tls, rest) = if let Some(rest) = broker_url.strip_prefix("http://") {
+        (false, rest)
+    } else if let Some(rest) = broker_url.strip_prefix("https://") {
+        (true, rest)
+    } else {
+        return Err(bad());
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if !tail.is_empty() && tail != "/" {
+        return Err(bad());
     }
-    Ok(authority.to_owned())
+    // Userinfo is not part of a broker origin: a credential in the URL would be
+    // a second, silent authentication story on a hop that pins a key.
+    if authority.is_empty() || authority.contains('@') {
+        return Err(bad());
+    }
+    let (host, authority) =
+        split_authority(authority, if tls { 443 } else { 80 }).ok_or_else(bad)?;
+    Ok(Origin {
+        tls,
+        authority,
+        host,
+    })
+}
+
+/// The bare host and the `host:port` authority, filling in `default_port`.
+fn split_authority(authority: &str, default_port: u16) -> Option<(String, String)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        if host.is_empty() {
+            return None;
+        }
+        let port = match after {
+            "" => default_port,
+            after => after.strip_prefix(':')?.parse::<u16>().ok()?,
+        };
+        return Some((host.to_owned(), format!("[{host}]:{port}")));
+    }
+    // An IPv6 literal must be bracketed in a URL authority.
+    if authority.matches(':').count() > 1 {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().ok()?),
+        None => (authority, default_port),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_owned(), format!("{host}:{port}")))
 }
 
 /// Read one complete HTTP/1.x response.
@@ -721,7 +968,10 @@ fn origin(broker_url: &str) -> Result<String, RendezvousError> {
 /// simple; `Content-Length` and chunked bodies are both decoded. The whole
 /// answer is capped at [`MAX_FRAME_BYTES`]: a broker that says more than a
 /// frame is not one this client will buffer.
-async fn read_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), RendezvousError> {
+async fn read_response<S>(stream: &mut S) -> Result<(u16, Vec<u8>), RendezvousError>
+where
+    S: AsyncRead + Unpin,
+{
     let mut raw = Vec::new();
     stream
         .take((MAX_FRAME_BYTES + 1) as u64)
@@ -1257,6 +1507,185 @@ mod tests {
         Rendezvous::with_clock(identity.clone(), candidates, ttl_ms, move || now_ms)
     }
 
+    fn broker_pin(identity: &Identity) -> PublicKey {
+        identity.public_bytes()
+    }
+
+    #[test]
+    fn an_origin_is_parsed_with_its_scheme_port_and_bare_host() {
+        let parsed = origin("https://h").expect("an https origin");
+        assert!(parsed.tls);
+        assert_eq!(parsed.authority, "h:443");
+        assert_eq!(parsed.host, "h");
+
+        let parsed = origin("http://h:1/").expect("an http origin with a trailing slash");
+        assert!(!parsed.tls);
+        assert_eq!(parsed.authority, "h:1");
+        assert_eq!(parsed.host, "h");
+
+        let parsed = origin("http://[::1]:8080").expect("an IPv6 origin");
+        assert_eq!(parsed.authority, "[::1]:8080");
+        assert_eq!(parsed.host, "::1", "the host is bare for ServerName");
+
+        let parsed = origin("http://[::1]").expect("an IPv6 origin without a port");
+        assert_eq!(parsed.authority, "[::1]:80");
+    }
+
+    #[test]
+    fn an_origin_that_is_not_an_origin_is_refused() {
+        for bad in [
+            "broker.example:1",
+            "ftp://h:1",
+            "http://",
+            "http://h:1/path",
+            "http://h:1?x=1",
+            "http://h:1#frag",
+            "http://user:pass@h:1",
+            "http://h:1//",
+            "http://h:not-a-port",
+            "http://:8080",
+            "http://::1",
+        ] {
+            assert!(
+                matches!(origin(bad), Err(RendezvousError::BadUrl(_))),
+                "{bad:?} must be refused as a broker URL"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plaintext_broker_is_dialable_only_on_the_local_boundary() {
+        for url in [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+            "http://10.1.2.3:8080",
+            "http://192.168.1.2:8080",
+            "http://100.64.0.1:8080",
+            "http://169.254.1.1:8080",
+            "http://[fd00::1]:8080",
+        ] {
+            dialable(url, &BrokerTrust::default())
+                .unwrap_or_else(|error| panic!("{url} is local: {error}"));
+        }
+
+        let error = dialable("http://203.0.113.9:8080", &BrokerTrust::default())
+            .expect_err("a public plaintext broker is refused by default");
+        assert_eq!(
+            error,
+            RendezvousError::PlaintextRefused("203.0.113.9".to_owned())
+        );
+        assert!(error.to_string().contains("203.0.113.9"), "{error}");
+
+        // A DNS name is not local: only `localhost` is local by name.
+        assert!(matches!(
+            dialable("http://broker.example:80", &BrokerTrust::default()),
+            Err(RendezvousError::PlaintextRefused(_))
+        ));
+
+        // The explicit opt-in is the only way to allow it.
+        dialable(
+            "http://203.0.113.9:8080",
+            &BrokerTrust::default().with_insecure_plaintext(true),
+        )
+        .expect("the operator's explicit opt-in allows public plaintext");
+    }
+
+    #[test]
+    fn an_https_broker_needs_a_pin_and_a_plaintext_broker_refuses_one() {
+        assert_eq!(
+            dialable("https://broker.example", &BrokerTrust::default()).unwrap_err(),
+            RendezvousError::MissingPin
+        );
+
+        let pin = broker_pin(&Identity::generate());
+        for url in ["http://127.0.0.1:8080", "http://broker.example:80"] {
+            assert_eq!(
+                dialable(url, &BrokerTrust::pinned(vec![pin])).unwrap_err(),
+                RendezvousError::PinRequiresTls,
+                "{url}: a pin with a plaintext broker is refused"
+            );
+        }
+
+        dialable("https://broker.example", &BrokerTrust::pinned(vec![pin]))
+            .expect("https with a pin is dialable");
+    }
+
+    #[test]
+    fn a_pin_set_verifier_accepts_every_pin_in_the_set_and_nothing_else() {
+        use rustls::client::danger::ServerCertVerifier;
+
+        let broker = Identity::generate();
+        let other = Identity::generate();
+        let certificate = crate::cert::self_signed(&broker).expect("a certificate");
+        let name = rustls::pki_types::ServerName::try_from("broker.example").expect("a name");
+        let now = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(0));
+
+        assert_eq!(
+            crate::endpoint::PinnedServerVerifier::with_pins(Vec::new()).unwrap_err(),
+            crate::endpoint::EndpointError::MissingPin,
+            "an empty pin set is never an accept-all verifier"
+        );
+
+        for pins in [
+            vec![broker_pin(&broker)],
+            vec![broker_pin(&other), broker_pin(&broker)],
+            vec![broker_pin(&broker), broker_pin(&other)],
+        ] {
+            let verifier =
+                crate::endpoint::PinnedServerVerifier::with_pins(pins).expect("a non-empty set");
+            verifier
+                .verify_server_cert(&certificate, &[], &name, &[], now)
+                .expect("the broker's key is in the set");
+        }
+
+        let verifier = crate::endpoint::PinnedServerVerifier::with_pins(vec![broker_pin(&other)])
+            .expect("a non-empty set");
+        assert!(
+            verifier
+                .verify_server_cert(&certificate, &[], &name, &[], now)
+                .is_err(),
+            "a set that does not carry the broker's key is refused"
+        );
+    }
+
+    #[test]
+    fn a_trust_is_built_from_the_hex_pins_a_config_carries() {
+        let primary = Identity::generate();
+        let next = Identity::generate();
+        let trust =
+            BrokerTrust::from_hex(Some(&primary.public_hex()), Some(&next.public_hex()), false)
+                .expect("two valid pins");
+        assert_eq!(
+            trust.pins().to_vec(),
+            vec![broker_pin(&primary), broker_pin(&next)]
+        );
+        assert!(!trust.allows_insecure_plaintext());
+
+        assert_eq!(
+            BrokerTrust::from_hex(None, None, true).expect("no pins"),
+            BrokerTrust::default().with_insecure_plaintext(true)
+        );
+
+        assert!(
+            BrokerTrust::from_hex(None, Some(&next.public_hex()), false).is_err(),
+            "a rotation pin without a primary is refused"
+        );
+        assert!(
+            BrokerTrust::from_hex(
+                Some(&primary.public_hex()),
+                Some(&primary.public_hex()),
+                false
+            )
+            .is_err(),
+            "a duplicate pin is refused"
+        );
+        assert!(
+            BrokerTrust::from_hex(Some("not-a-pin"), None, false).is_err(),
+            "a malformed pin is refused"
+        );
+    }
+
     #[test]
     fn the_client_signs_with_its_own_identity() {
         let identity = Identity::generate();
@@ -1292,6 +1721,7 @@ mod tests {
         // The wire answer is the candidates and their stamp: no name, no owner, no service.
         let (status, body) = request(
             &broker,
+            &BrokerTrust::default(),
             "GET",
             &format!("/lookup/{}?now_ms=1000", identity.public_hex()),
             None,
@@ -1339,20 +1769,36 @@ mod tests {
     #[test]
     fn a_broker_url_is_validated_without_contacting_it() {
         assert_eq!(
-            validate_broker_url("http://127.0.0.1:8080/").expect("a plain origin"),
+            validate_broker_url("http://127.0.0.1:8080/", &BrokerTrust::default())
+                .expect("a plain origin"),
             "127.0.0.1:8080"
         );
         for bad in [
-            "https://broker.example",
             "http://host:1/path",
             "broker.example:1",
             "http://host:1?x=1",
         ] {
             assert!(
-                matches!(validate_broker_url(bad), Err(RendezvousError::BadUrl(_))),
+                matches!(
+                    validate_broker_url(bad, &BrokerTrust::default()),
+                    Err(RendezvousError::BadUrl(_))
+                ),
                 "{bad:?} must be refused at startup, not at the first lookup"
             );
         }
+        // `https` is a shape the parser accepts; the policy refuses it without a pin.
+        assert_eq!(
+            validate_broker_url("https://broker.example", &BrokerTrust::default()).unwrap_err(),
+            RendezvousError::MissingPin
+        );
+        assert_eq!(
+            validate_broker_url(
+                "https://broker.example",
+                &BrokerTrust::pinned(vec![broker_pin(&Identity::generate())])
+            )
+            .expect("https with a pin"),
+            "broker.example:443"
+        );
     }
 
     #[tokio::test]
@@ -1367,19 +1813,39 @@ mod tests {
             .expect("the peer registers");
 
         // The free function answers with the candidates and signs nothing.
-        let candidates = lookup_candidates(&broker, &peer_id, 1_000, Duration::from_secs(2))
-            .await
-            .expect("a registered peer is found");
+        let candidates = lookup_candidates(
+            &broker,
+            &peer_id,
+            1_000,
+            Duration::from_secs(2),
+            &BrokerTrust::default(),
+        )
+        .await
+        .expect("a registered peer is found");
         assert!(candidates.is_empty(), "no candidates were published");
 
         let unknown = Identity::generate().public_hex();
         assert_eq!(
-            lookup_candidates(&broker, &unknown, 1_000, Duration::from_secs(2)).await,
+            lookup_candidates(
+                &broker,
+                &unknown,
+                1_000,
+                Duration::from_secs(2),
+                &BrokerTrust::default()
+            )
+            .await,
             Err(RendezvousError::UnknownPeer(unknown))
         );
         assert!(
             matches!(
-                lookup_candidates(&broker, "not-a-key", 1_000, Duration::from_secs(2)).await,
+                lookup_candidates(
+                    &broker,
+                    "not-a-key",
+                    1_000,
+                    Duration::from_secs(2),
+                    &BrokerTrust::default()
+                )
+                .await,
                 Err(RendezvousError::Malformed(_))
             ),
             "a malformed peer id is refused before any request leaves"
@@ -1525,14 +1991,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_https_broker_url_is_refused_without_a_connection() {
+    async fn an_https_broker_url_without_a_pin_is_refused_without_a_connection() {
         let client = client(&Identity::generate(), Vec::new(), 1_000, 30_000);
 
         let error = client
             .register("https://127.0.0.1:8443")
             .await
-            .expect_err("TLS is phase 2b, not a client fallback");
-        assert!(matches!(error, RendezvousError::BadUrl(_)), "{error}");
+            .expect_err("https without a pin is refused before any socket");
+        assert_eq!(error, RendezvousError::MissingPin);
     }
 
     #[tokio::test]

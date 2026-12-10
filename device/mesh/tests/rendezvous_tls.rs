@@ -1,0 +1,193 @@
+//! The rendezvous client over TLS: a pinned broker answers, and a wrong or
+//! missing pin never reaches HTTP.
+//!
+//! The broker here is the real one (`Broker::serve_tls`), so the handshake, the
+//! certificate and the pin check are the production ones. What the tests add is
+//! the client's side of the trust decision.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use summrise_mesh::{
+    Broker, BrokerTrust, Candidate, CandidateKind, Identity, PublicKey, Rendezvous, RendezvousError,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn candidate() -> Candidate {
+    Candidate::new(CandidateKind::Udp, "10.0.0.1:5000", 900)
+}
+
+fn client(identity: &Identity, trust: BrokerTrust) -> Rendezvous {
+    Rendezvous::new(identity.clone(), vec![candidate()], 30_000)
+        .with_timeout(TIMEOUT)
+        .with_broker_trust(trust)
+}
+
+/// Start the broker's TLS listener on an ephemeral loopback port.
+///
+/// Returns its URL and the pin a client must trust.
+async fn start_tls_broker() -> (String, PublicKey) {
+    let identity = Identity::generate();
+    let pin = identity.public_bytes();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let address = listener.local_addr().expect("the bound address");
+    tokio::spawn(async move {
+        Broker::new()
+            .serve_tls(listener, identity)
+            .await
+            .expect("the test broker serves")
+    });
+    (format!("https://{address}"), pin)
+}
+
+#[tokio::test]
+async fn an_https_broker_answers_register_lookup_request_and_poll() {
+    let (broker, pin) = start_tls_broker().await;
+    let requester_identity = Identity::generate();
+    let requester = client(&requester_identity, BrokerTrust::pinned(vec![pin]));
+
+    requester
+        .register(&broker)
+        .await
+        .expect("the broker accepts a registration over TLS");
+    assert_eq!(
+        requester
+            .lookup(&broker, &requester_identity.public_hex())
+            .await
+            .expect("the registration is fresh"),
+        vec![candidate()]
+    );
+
+    let target_identity = Identity::generate();
+    let target = client(&target_identity, BrokerTrust::pinned(vec![pin]));
+    target
+        .register(&broker)
+        .await
+        .expect("the target registers over TLS");
+    let request = requester
+        .request(&broker, &target_identity.public_hex(), "relay-session", 500)
+        .await
+        .expect("the broker accepts the connect request over TLS");
+    assert_eq!(
+        target
+            .requests(&broker, &target_identity.public_hex())
+            .await
+            .expect("the inbox answers over TLS"),
+        vec![request]
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_pin_is_refused() {
+    let (broker, pin) = start_tls_broker().await;
+    let peer = Identity::generate();
+    let wrong = Identity::generate().public_bytes();
+
+    let error = client(&peer, BrokerTrust::pinned(vec![wrong]))
+        .register(&broker)
+        .await
+        .expect_err("a certificate that does not carry the pinned key fails the handshake");
+    assert!(
+        matches!(error, RendezvousError::Tls(_)),
+        "a pin mismatch is a typed TLS error: {error}"
+    );
+
+    // No HTTP request reached the broker: a client that trusts the real pin
+    // still sees the peer as unregistered.
+    let reader = client(&Identity::generate(), BrokerTrust::pinned(vec![pin]));
+    assert_eq!(
+        reader.lookup(&broker, &peer.public_hex()).await,
+        Err(RendezvousError::UnknownPeer(peer.public_hex())),
+        "the refused registration never reached the broker"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_pin_is_refused_before_connecting() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let address = listener.local_addr().expect("the bound address");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let error = client(&Identity::generate(), BrokerTrust::default())
+        .register(&format!("https://{address}"))
+        .await
+        .expect_err("https without a pin is refused");
+    assert_eq!(error, RendezvousError::MissingPin);
+
+    // Give a connection the time it would need to arrive, then count.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        0,
+        "the URL policy refuses before any socket is opened"
+    );
+}
+
+#[tokio::test]
+async fn a_two_pin_trust_accepts_the_broker() {
+    let (broker, pin) = start_tls_broker().await;
+    let next = Identity::generate().public_bytes();
+    let peer = Identity::generate();
+
+    let trusted = client(&peer, BrokerTrust::pinned(vec![next, pin]));
+    trusted
+        .register(&broker)
+        .await
+        .expect("either pin in the set is accepted");
+    trusted
+        .lookup(&broker, &peer.public_hex())
+        .await
+        .expect("the broker answers");
+
+    // Neither pin matching is still a refusal.
+    let stranger = client(&peer, BrokerTrust::pinned(vec![next]));
+    assert!(matches!(
+        stranger.register(&broker).await,
+        Err(RendezvousError::Tls(_))
+    ));
+}
+
+#[tokio::test]
+async fn plaintext_loopback_still_works() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let address = listener.local_addr().expect("the bound address");
+    tokio::spawn(async move {
+        Broker::new()
+            .serve(listener)
+            .await
+            .expect("the test broker serves")
+    });
+    let broker = format!("http://{address}");
+    let peer = Identity::generate();
+
+    let trusted = client(&peer, BrokerTrust::default());
+    trusted
+        .register(&broker)
+        .await
+        .expect("plaintext loopback registers");
+    assert_eq!(
+        trusted
+            .lookup(&broker, &peer.public_hex())
+            .await
+            .expect("lookup answers"),
+        vec![candidate()]
+    );
+}
