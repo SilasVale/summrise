@@ -514,7 +514,6 @@ impl Config {
         // A Host header is case-insensitive and every browser lowercases it: normalize the
         // allowlist here, whether a value came from `--entry-host` or the file, so a mixed-case
         // flag still matches the header it is compared with.
-        let mut entry = entry;
         entry.allowed_hosts = entry
             .allowed_hosts
             .iter()
