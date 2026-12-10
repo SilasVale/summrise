@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { LiveNow } from "./LiveNow";
 import { PageHeading } from "./PageHeading";
 import type { LiveLine, StartedCall } from "./liveActivity";
-import { api, type AuditLine, type Device } from "./api";
+import { api, type AuditLine, type ConsoleHealth, type Device } from "./api";
+import { EpochControl } from "./EpochControl";
 import { AttemptReason, attemptCount, attemptReason } from "./attempt";
 import { clockTime, coverageClause, isoDate, lastHeardMs, seenAgo, shortId } from "./format";
 import { listPlugins } from "./pluginApi";
@@ -52,6 +53,13 @@ export type OverviewPageProps = {
    * the machine's absence from the console's own downtime inside the gap.
    */
   consoleStartedAt?: number | null;
+  /**
+   * The console's own `/health` answer, for the facts beyond this machine's row: the presence
+   * window, the epoch credential's life and the aggregate control-delivery counts. Absent until
+   * the first read lands, and every member of an older answer is absent - the control section
+   * then draws nothing rather than a zero.
+   */
+  consoleHealth?: ConsoleHealth | null;
 };
 
 type PluginCount = number | null;
@@ -484,6 +492,7 @@ export function OverviewPage(props: OverviewPageProps) {
               <RecoveryLine device={device} consoleStartedAt={props.consoleStartedAt} />
             </div>
           </section>
+          <EpochControl device={device} health={props.consoleHealth} now={now} />
           {!offline && (
             <section className="card overview-activity" aria-label="This machine's activity">
               <div className="section-heading"><h3>Recent work</h3></div>

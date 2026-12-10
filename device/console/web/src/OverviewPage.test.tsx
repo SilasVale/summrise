@@ -1,6 +1,6 @@
 // Copy expectation updated per ux-copy-audit.md #12; ux-audit-console.md P1.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditLine, Device, LiveTool } from "./api";
 import { exactMoment } from "./format";
 import { OverviewPage } from "./OverviewPage";
@@ -1187,5 +1187,54 @@ describe("Machine overview — the machine's live page", () => {
     expect(view.onTab).toHaveBeenCalledWith("memory");
     fireEvent.click(screen.getByRole("button", { name: /Watch a service/ }));
     expect(view.onTab).toHaveBeenCalledWith("machine");
+  });
+});
+
+// C4-6: the console's /health and /fleet answers carry the workspace epoch, the two bounded
+// windows and the control-delivery counts. The machine's page draws them, and draws nothing for a
+// member an older console did not send.
+describe("Workspace control facts on the machine's page", () => {
+  const now = new Date(2026, 10, 5, 14, 45, 0).getTime();
+  let clock: { mockRestore: () => void };
+  beforeEach(() => {
+    clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  });
+  afterEach(() => {
+    clock.mockRestore();
+  });
+
+  it("draws the epoch, its confirmation age and the pending chip from the machine's row", async () => {
+    draw({
+      device: { ...workshop, epoch: 12, epoch_confirmed_at_ms: now - 8_000, control_pending: true },
+      consoleHealth: {
+        version: "0.3.292",
+        devices: 1,
+        presence_window_ms: 150_000,
+        max_epoch_credential_age_ms: 600_000
+      }
+    });
+    expect(await screen.findByText("Workspace epoch")).toBeInTheDocument();
+    expect(screen.getByText("#12 · confirmed 8s ago")).toBeInTheDocument();
+    expect(screen.getByText("pending")).toBeInTheDocument();
+    expect(screen.getByText("Presence window")).toBeInTheDocument();
+    expect(screen.getByText("2m 30s")).toBeInTheDocument();
+    expect(screen.getByText("Epoch credential life")).toBeInTheDocument();
+    expect(screen.getByText("10m")).toBeInTheDocument();
+  });
+
+  it("draws no control section for an older console that sends none of the fields", async () => {
+    draw();
+    await screen.findByText("online");
+    expect(screen.queryByText("Workspace epoch")).toBeNull();
+    expect(screen.queryByText("Presence window")).toBeNull();
+  });
+
+  it("bounds a stale confirmation at the credential life instead of counting upward", async () => {
+    draw({
+      device: { ...workshop, epoch: 7, epoch_confirmed_at_ms: now - 20 * 60_000 },
+      consoleHealth: { version: "0.3.292", devices: 1, max_epoch_credential_age_ms: 600_000 }
+    });
+    expect(await screen.findByText("#7 · confirmed more than 10m ago")).toBeInTheDocument();
+    expect(screen.queryByText(/20m/)).toBeNull();
   });
 });
