@@ -333,6 +333,23 @@ before, while the device's status epoch member stays additive and ignored. The o
 ledger is bounded by registration, not by process lifetime: a channel that closes or a device
 that is revoked drops its entries (`device/console/src/channels.rs`).
 
+**Peer revocation is a control-plane fact, never a mesh authority.** `PeerRevocations v1`
+(`device/protocol/src/revocations.rs`) is a full, signed snapshot of revoked peer ids with its own
+monotonic `revocation_epoch` - separate from the workspace grant epoch, so revoking one peer does
+not invalidate every unrelated grant. The console grant key signs it; a device re-verifies the
+signature and its pinned workspace on every load, persists it atomically at
+`<data>/peer-revocations.json`, and replaces it only on a strictly higher epoch. A frame is a
+control-only member: it writes no audit or journal row, and a frame with two control members (or a
+control member beside a call) is dropped whole. Enforcement is one condition inside existing
+passes, never a second authorization function: a revoked peer is closed at channel entry and
+dropped at relay-note intake before a serve slot, `remote::admit` refuses it as `revoked_peer`
+(one audit pair, `authorize` never reached), an outbound dial records one ingress row with
+`refused: revoked_peer` and opens nothing, and the router issues no `RouteGrant` to a revoked
+target (the caller sees the existing `Unknown` collapse, the console writes one denial row with
+detail `revoked_peer`). Brokers and relays never enforce it: they hold no trust root. The device
+rollback is `SUMMRISE_C2_REVOCATIONS=0` (frames ignored, file retained); the stale offline window
+is C4's bounded credential age, not this snapshot.
+
 ## Looking at the page without a live console
 
 The screenshot harness serves the built file from loopback, answers the JSON routes with fixtures,
@@ -447,8 +464,10 @@ gives a pair another meeting place; it grants the relay no identity and no autho
 
 **Brokers and relays hold no trust root and enforce no revocation.** Neither broker nor relay code
 carries the grant key or makes an authorization decision, so neither can enforce a peer
-revocation; this record claims no peer-revocation snapshot on their behalf. The revocation hook
-that does ship today is the signed release list (`Revocations` in
+revocation; this record claims no peer-revocation snapshot on their behalf. The enforcing
+peer-revocation fact is the console-signed `PeerRevocations v1` snapshot (C2-5, above), which
+the device verifies, persists and enforces; brokers and relays hold none of it. A second
+revocation hook is the signed release list (`Revocations` in
 `device/release/src/revocations.rs`), verified against the separately pinned release key
 (`RELEASE_PUBKEY_HEX` from `SUMMRISE_RELEASE_PUBKEY` in `device/device/src/update.rs`): a withdrawn
 release artifact is refused before staging. A peer identity rotates the same way its pin does — a

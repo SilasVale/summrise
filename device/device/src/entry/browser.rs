@@ -181,7 +181,10 @@ pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserE
         peer_id,
         routes: route_source(config),
         calls: Arc::new(MeshCall {
-            dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(link)),
+            dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(
+                link,
+                crate::revocations::shared(&config.data),
+            )),
             key: root_key,
         }),
         data: config.data.clone(),

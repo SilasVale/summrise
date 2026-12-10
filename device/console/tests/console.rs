@@ -5071,6 +5071,212 @@ async fn pinned_device(
     (device_id, token, device)
 }
 
+/// A device whose status frame advertises the revocation snapshot capability.
+/// The three revocation tests below flip the process-wide `SUMMRISE_NODE` flag around a
+/// removal; serialized so one test's cleanup cannot pull the flag out from under another's
+/// removal running beside it in the same binary.
+static NODE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+async fn revocation_device(
+    fixture: &Fixture,
+    server: &TestServer,
+    key: &SigningKey,
+) -> (String, DeviceSocket) {
+    let (device_id, _token, mut device) = connected_device(fixture, server, key).await;
+    device
+        .send(WsMessage::Text(
+            json!({
+                "host": { "machine": "workshop", "caps": [] },
+                "features": { "revocations": 1 }
+            })
+            .to_string(),
+        ))
+        .await
+        .expect("the status frame is sent");
+    let session = fixture.authenticate().await;
+    wait_until_online(fixture.app(), &session, &device_id).await;
+    (device_id, device)
+}
+
+/// The persisted revocation snapshot under a fixture's data directory.
+fn stored_revocations(fixture: &Fixture) -> Value {
+    let text = fs::read_to_string(fixture.config.data.join("peer-revocations.json"))
+        .expect("the revocation snapshot is persisted");
+    serde_json::from_str(&text).expect("the snapshot is JSON")
+}
+
+/// **REMOVING A DEVICE REVOKES ITS PEER ID ONCE.** The snapshot is signed, persisted, delivered to
+/// a live device that advertised it, and a second removal (404) appends nothing.
+#[tokio::test]
+async fn removing_a_device_revokes_its_peer_id_once() {
+    let _node_guard = NODE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let fixture = Fixture::new("revocation-remove");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, mut device) = revocation_device(&fixture, &server, &signing_key(0x93)).await;
+    let session = fixture.authenticate().await;
+
+    // The node identity check is the deployment rule that makes the device id the mesh peer id.
+    std::env::set_var("SUMMRISE_NODE", "1");
+    let (status, body) = send(
+        fixture.app(),
+        delete(&format!("/fleet/{device_id}"), Some(&session)),
+    )
+    .await;
+    std::env::remove_var("SUMMRISE_NODE");
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let stored = stored_revocations(&fixture);
+    assert_eq!(stored["v"], 1);
+    assert_eq!(stored["revocation_epoch"], 1);
+    assert_eq!(stored["peers"], json!([device_id]));
+
+    // The live device received the control-only frame before its close.
+    let delivered = loop {
+        let value = next_json(&mut device).await;
+        if value.get("revocations").is_some() {
+            break value;
+        }
+    };
+    assert!(
+        delivered.get("mcp").is_none(),
+        "a control frame is not a call"
+    );
+    assert_eq!(delivered["revocations"]["revocation_epoch"], 1);
+    assert_eq!(delivered["revocations"]["peers"], json!([device_id]));
+
+    // A second removal is a 404: the id is gone, and the snapshot does not move.
+    let (status, _) = send(
+        fixture.app(),
+        delete(&format!("/fleet/{device_id}"), Some(&session)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let again = stored_revocations(&fixture);
+    assert_eq!(again["revocation_epoch"], 1, "one removal, one bump");
+    assert_eq!(again["peers"], json!([device_id]), "one entry");
+
+    // A channel opened after the revoke is owed the snapshot on open, once it advertises it.
+    let (_late_id, mut late) = revocation_device(&fixture, &server, &signing_key(0x97)).await;
+    let late_frame = loop {
+        let value = next_json(&mut late).await;
+        if value.get("revocations").is_some() {
+            break value;
+        }
+    };
+    assert_eq!(
+        late_frame["revocations"]["revocation_epoch"], 1,
+        "the snapshot is delivered on open too"
+    );
+}
+
+/// **AN OLD DEVICE GETS NO REVOCATION FRAME.** It never advertised the capability, so the
+/// unknown control member is never sent to it: its next message after a removal is the close.
+#[tokio::test]
+async fn an_old_device_gets_no_revocation_frame() {
+    let _node_guard = NODE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let fixture = Fixture::new("revocation-old-device");
+    let server = TestServer::start(&fixture.console).await;
+    let (device_id, _token, mut device) =
+        connected_device(&fixture, &server, &signing_key(0x94)).await;
+    let session = fixture.authenticate().await;
+    std::env::set_var("SUMMRISE_NODE", "1");
+    let (status, _) = send(
+        fixture.app(),
+        delete(&format!("/fleet/{device_id}"), Some(&session)),
+    )
+    .await;
+    std::env::remove_var("SUMMRISE_NODE");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(5), device.next())
+            .await
+            .expect("a frame arrives or the socket closes");
+        match next {
+            Some(Ok(WsMessage::Text(text))) => {
+                let value: Value = serde_json::from_str(&text).expect("json");
+                assert!(
+                    value.get("revocations").is_none(),
+                    "an old device must never see the unknown frame: {value}"
+                );
+            }
+            Some(Ok(WsMessage::Close(_))) | None => break,
+            Some(Ok(_)) => {}
+            Some(Err(error)) => panic!("the socket failed: {error}"),
+        }
+    }
+}
+
+/// **A REVOKED IDENTITY ROTATES TO A NEW KEY AND RE-ENROLS.** The old id stays in the snapshot; a
+/// new key registers under a new id and its channel opens.
+#[tokio::test]
+async fn a_revoked_identity_rotates_to_a_new_key_and_re_enrols() {
+    let _node_guard = NODE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let fixture = Fixture::new("revocation-rotate");
+    let server = TestServer::start(&fixture.console).await;
+    let old_id = fixture.register(&signing_key(0x95)).await.0;
+    let session = fixture.authenticate().await;
+    std::env::set_var("SUMMRISE_NODE", "1");
+    let (status, _) = send(
+        fixture.app(),
+        delete(&format!("/fleet/{old_id}"), Some(&session)),
+    )
+    .await;
+    std::env::remove_var("SUMMRISE_NODE");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let revoked = |id: &str| {
+        stored_revocations(&fixture)["peers"]
+            .as_array()
+            .expect("peers")
+            .iter()
+            .any(|peer| peer == &json!(id))
+    };
+    assert!(revoked(&old_id), "the removed identity is revoked");
+
+    let (new_id, new_token) = fixture.register(&signing_key(0x96)).await;
+    assert_ne!(new_id, old_id, "a rotation is a new key, hence a new id");
+    open_channel(&server, &new_id, &new_token)
+        .await
+        .expect("the rotated identity re-enrols and opens its channel");
+    assert!(revoked(&old_id), "the old id cannot be un-revoked");
+    assert!(!revoked(&new_id), "the new identity is not in the snapshot");
+}
+
+/// **A REVOKED IDENTITY CANNOT RE-REGISTER UNDER THE SAME KEY.** Removal put the id in the
+/// signed snapshot; the rotation rule then in force is a new key, so the same key with a fresh
+/// enrollment code is refused before the code is spent.
+#[tokio::test]
+async fn a_revoked_identity_cannot_re_register_under_the_same_key() {
+    let _node_guard = NODE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let fixture = Fixture::new("revocation-reregister");
+    let key = signing_key(0x98);
+    let (old_id, _token) = fixture.register(&key).await;
+    let session = fixture.authenticate().await;
+    std::env::set_var("SUMMRISE_NODE", "1");
+    let (status, _) = send(
+        fixture.app(),
+        delete(&format!("/fleet/{old_id}"), Some(&session)),
+    )
+    .await;
+    std::env::remove_var("SUMMRISE_NODE");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (code, _) = fixture.enroll(&session).await;
+    let (status, body) = fixture
+        .register_with_code(&key, &code, fixture.now_ms())
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!("revoked_peer"));
+}
+
 /// The `services` field `/fleet` serves for `device_id`, or `None` when the row omits it.
 async fn fleet_services(fixture: &Fixture, session: &str, device_id: &str) -> Option<Vec<String>> {
     let row = fleet_row(fixture.app(), session, device_id).await;
