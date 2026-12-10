@@ -61,6 +61,13 @@ pub(crate) fn write_fixtures(dir: &Path) -> (PathBuf, PathBuf) {
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
             .expect("the fixture key's mode");
     }
+    #[cfg(windows)]
+    {
+        // A fresh temp file inherits the runner user's DACL, which winsec::verify refuses:
+        // only a DACL of SYSTEM + Administrators passes the door's key check on Windows.
+        summrise_winsec::protect_file(&key).expect("the fixture key is protected");
+        summrise_winsec::protect_file(&cert).expect("the fixture certificate is protected");
+    }
     (cert, key)
 }
 
