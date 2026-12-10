@@ -10,10 +10,13 @@
 /* A RECORD WRAPPER IS NOT A CARD. It is a flat box on the page canvas: the fill was the same
    white as the canvas behind it, so it added no level - and the audit measured it as 1.000:1
    against the atom's 1.072 floor. The hairline border still draws the box; this keeps its pixels
-   and stops claiming a surface it does not have. The filter bars above keep their white fill on
-   purpose: scripts/browser-gate.mjs pins `.activity-filterbar` as a white surface, so the two
-   gates disagree about that box and the CI-enforced one wins until the Lead rules. */
+   and stops claiming a surface it does not have.
+   FB-1 ruling (Lead, 2026-12-10, triage E/r48-a11y-findings-triage-2.md §6, option (a)): the
+   filter bar gets the same treatment - transparent fill + hairline border like `.activity-panel`
+   - and scripts/browser-gate.mjs expects rgba(0,0,0,0) for `.activity-filterbar` while keeping
+   its border-color expectation. Option (b), a real tint, was rejected. */
 .panel.activity-panel { background: transparent; }
+.panel.activity-filterbar { background: transparent; border: 1px solid var(--line); }
 .activity-timeline .activity-filterbar { display: grid; gap: var(--sp-3); }
 .activity-timeline .timeline-filters {
   display: grid;
