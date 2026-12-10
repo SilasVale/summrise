@@ -43,7 +43,7 @@ job="$(awk '/^  device:/{inside=1; next} /^  [a-z][a-z0-9-]*:/{inside=0} inside'
 mapfile -t commands < <(
     printf '%s\n' "$job" |
         sed -n 's/^        run: //p' |
-        grep -E '^cargo (test|fmt|clippy)( |$)'
+        grep -E '^cargo (test|fmt|clippy|run)( |$)'
 )
 
 if [[ ${#commands[@]} -eq 0 ]]; then

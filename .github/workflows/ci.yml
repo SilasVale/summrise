@@ -7,7 +7,7 @@
 #     writes light/dark/390 renders to /tmp/console-react-shot/<tag>/ — look at them.
 #   · THE DISK IS THE CONSTRAINT (one HDD). `device/target` grows after a full run; clean it.
 #   · THE PAGE'S PURE DECISIONS ARE RUST-RUN. `cargo test --manifest-path device/console-logic/Cargo.toml` and
-#     `node scripts/check-console-logic.mjs` — the wasm artifact is committed and the check fails when it is stale.
+#     `cargo run --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic` (device job) — the wasm artifact is committed and the check fails when it is stale.
 
 name: ci
 
@@ -79,7 +79,7 @@ jobs:
       # this job from drifting apart. `working-directory: device` would make the command correct only
       # in this file, and the same command pasted into a terminal would fail.
       - name: the device workspace (unit tests)
-        run: cargo test --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell
+        run: cargo test --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask
       - name: the complete signed release bundle regressions
         env:
           SUMMRISE_RELEASE_TEST_SIGNER: ${{ github.workspace }}/device/target/debug/summrise-release
@@ -136,10 +136,12 @@ jobs:
         run: |
           cargo fmt --manifest-path device/console-logic/Cargo.toml -- --check
           cargo test --manifest-path device/console-logic/Cargo.toml
+      - name: the wasm logic matches its sources
+        run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic
       - name: the device workspace formats
         run: cargo fmt --manifest-path device/Cargo.toml --all -- --check
       - name: the device workspace is clippy-clean
-        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell --all-targets -- -D warnings
+        run: cargo clippy --manifest-path device/Cargo.toml -p summrise-core -p summrise-protocol -p summrise-record -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell -p summrise-xtask --all-targets -- -D warnings
 
       # **A FORWARD IS A RULE, AND THE ONLY HONEST PROOF OF A FORWARDED CHANNEL IS A REAL sshd.**
       # `capabilities::forward`'s unit tests drive an IN-PROCESS SSH server, and that fixture cannot
@@ -275,11 +277,6 @@ jobs:
       - name: install the browser the gate drives
         working-directory: tools/playwright
         run: npx playwright install --with-deps chromium
-      # THE LOGIC IS RUST, AND ITS ARTIFACT IS COMMITTED. This check needs only Node: it recomputes
-      # the source stamp and decodes the inlined base64 back to the committed wasm, so a source edit
-      # with no rebuild fails here. `build-web.sh --check` runs it again; this step names the failure.
-      - name: the wasm logic matches its sources
-        run: node scripts/check-console-logic.mjs
       - name: the page typechecks
         working-directory: device/console/web
         run: npm run typecheck

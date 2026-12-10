@@ -75,6 +75,10 @@ const RULES = {
   "summrise-winsec": { mayUse: [] },
   "summrise-winsys": { mayUse: [] },
   "summrise-ui": { mayUse: [] },
+  // The checks binary: a host tool over the whole tree. It names no workspace crate,
+  // and nothing may name it — it is run, never linked (Slice 4 ports this table into
+  // the binary itself; the row moves with it).
+  "summrise-xtask": { mayUse: [] },
 
   // Vendored, and a member only because Cargo auto-includes a path dependency under the workspace
   // root. It must stay a leaf: the app depends on the PTY, never the PTY on the app.
