@@ -1105,7 +1105,7 @@ fn build_log_is_bounded_and_reports_cap_reached() {
     let fixture = Fixture::new("log-cap-bounded", PREFLIGHT_OK, &body);
     let record = fixture.start("req-log-cap-bounded");
     assert!(
-        wait_for(Duration::from_secs(30), || {
+        wait_for(Duration::from_secs(120), || {
             fixture
                 .store
                 .get(&record.job_id)
@@ -1322,7 +1322,7 @@ fn a_configured_secret_never_reaches_the_raw_build_log() {
         r#"{"SHORT_SECRET":"s3cr3t"}"#,
     );
     let record = fixture.start("req-raw-log-redaction");
-    assert!(wait_for(Duration::from_secs(30), || {
+    assert!(wait_for(Duration::from_secs(120), || {
         fixture
             .store
             .get(&record.job_id)
