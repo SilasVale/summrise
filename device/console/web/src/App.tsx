@@ -7,6 +7,7 @@ import {
   type AuditDay,
   type AuditLine,
   type AuditSource,
+  type ConsoleHealth,
   type Device,
   type Session,
   type TokenMeta
@@ -511,6 +512,12 @@ export function App() {
   const [grantStale, setGrantStale] = useState(false);
   const [consoleVersion, setConsoleVersion] = useState<string | null>(null);
   /**
+   * The console's own answer at `/health`, kept for the facts the page draws beyond the version
+   * label: the presence window, the epoch credential's life and the control-delivery counts.
+   * Null until the first read lands; every member of an older answer is absent, never a zero.
+   */
+  const [consoleHealth, setConsoleHealth] = useState<ConsoleHealth | null>(null);
+  /**
    * Whether this console advertises the service-URI capability (`/health`'s
    * `features.service_uri`). Until it answers, the page takes the older path: a service
    * selection is handed up as the bare name, which every console has always accepted.
@@ -532,7 +539,10 @@ export function App() {
     const check = async () => {
       try {
         const health = await api.health();
-        if (current) setConsoleVersion(health.version);
+        if (current) {
+          setConsoleVersion(health.version);
+          setConsoleHealth(health);
+        }
       } catch {
         /* the label keeps its last answer; a failed read is not news about the build */
       }
@@ -1057,6 +1067,7 @@ export function App() {
       const health = await api.health();
       if (owner !== activitySession.current) return;
       setConsoleVersion(health.version);
+      setConsoleHealth(health);
       setServiceUriCapability(health.features?.service_uri === 1);
       // THE HOLDER IS THE PAGE'S SECOND AUTHORITY, AND IT NEVER BLOCKS THE FIRST. The console
       // advertises (a versioned number, like every other capability) that it mints principal
@@ -2169,6 +2180,7 @@ export function App() {
                 {page === "device" && tab === "overview" && chosen ? (
                   <OverviewPage
                     device={chosen}
+                    consoleHealth={consoleHealth}
                     onTools={() => setTab("tools")}
                     onActivity={() => setPage("activity")}
                     onTab={(next) => setTab(next)}
