@@ -9409,37 +9409,255 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
         .unwrap_or(true)
 }
 
-/// `GET /mesh`: whether this console has a mesh view at all.
+/// How long one broker gets to answer the console's `/health` probe on `GET /mesh`.
 ///
-/// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not a
-/// failure of the request.
+/// The view is an operator read, not a call path: a slow broker is reported unreachable rather
+/// than holding the answer for a rendezvous timeout.
+const MESH_HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long one broker gets to answer a readiness lookup.
+const MESH_READINESS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The broker endpoints this console would ask, in configured order.
+///
+/// The stored value is one origin today; it is read through the set grammar the mesh already
+/// defines, so the view and its fan-out do not change when the configuration carries a list.
+fn mesh_endpoints(
+    broker: &str,
+    trust: &summrise_mesh::BrokerTrust,
+) -> Vec<summrise_mesh::BrokerEndpoint> {
+    summrise_mesh::parse_broker_list_trusted(broker, trust).unwrap_or_default()
+}
+
+/// One endpoint as the view spells it: the origin without a trailing slash, exactly as the
+/// configuration stores a single broker.
+fn endpoint_url(endpoint: &summrise_mesh::BrokerEndpoint) -> String {
+    endpoint.origin.to_string().trim_end_matches('/').to_owned()
+}
+
+/// One health probe per endpoint, concurrently, answered in configured order.
+///
+/// Each member is exactly `{url, reachable}`: an address and a boolean, never a peer id or a
+/// count from the broker's table.
+async fn broker_health_view(
+    endpoints: &[summrise_mesh::BrokerEndpoint],
+    trust: &summrise_mesh::BrokerTrust,
+) -> Vec<serde_json::Value> {
+    let urls: Vec<String> = endpoints.iter().map(endpoint_url).collect();
+    let mut probes = tokio::task::JoinSet::new();
+    for (index, url) in urls.iter().enumerate() {
+        let url = url.clone();
+        let trust = trust.clone();
+        probes.spawn(async move {
+            let reachable = summrise_mesh::broker_health(&url, MESH_HEALTH_TIMEOUT, &trust)
+                .await
+                .is_ok();
+            (index, json!({ "url": url, "reachable": reachable }))
+        });
+    }
+    let mut answers: Vec<Option<serde_json::Value>> = urls.iter().map(|_| None).collect();
+    while let Some(joined) = probes.join_next().await {
+        if let Ok((index, answer)) = joined {
+            answers[index] = Some(answer);
+        }
+    }
+    urls.iter()
+        .zip(answers)
+        .map(|(url, answer)| answer.unwrap_or_else(|| json!({ "url": url, "reachable": false })))
+        .collect()
+}
+
+/// `GET /mesh`: whether this console has a mesh view at all, and which endpoints it would ask.
+///
+/// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not
+/// a failure of the request. `broker` is the legacy primary origin; `brokers` is one
+/// `{url, reachable}` per configured endpoint, in order, and carries nothing else.
 async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<serde_json::Value> {
     let Some((broker, trust)) = app.effective_mesh() else {
         return Json(json!({
             "configured": false,
             "broker": null,
+            "brokers": [],
             "pinned": false,
             "pins": [],
         }));
     };
+    let endpoints = mesh_endpoints(&broker, &trust);
     let pins: Vec<String> = trust
         .pins()
         .iter()
         .map(|pin| crate::hex::encode(pin))
         .collect();
+    let brokers = broker_health_view(&endpoints, &trust).await;
     Json(json!({
         "configured": true,
-        "broker": broker,
+        "broker": endpoints.first().map(endpoint_url).unwrap_or(broker),
+        "brokers": brokers,
         "pinned": !pins.is_empty(),
         "pins": pins,
     }))
 }
 
-/// `GET /fleet/:id/mesh`: ask the broker whether this device is registered **right now**.
+/// One broker's answer to the readiness lookup.
+enum Readiness {
+    /// The broker answered with this peer's candidates (possibly an empty list).
+    Registered(Vec<summrise_mesh::Candidate>),
+    /// The broker answered that it holds no fresh registration for the peer.
+    Unknown,
+    /// The broker did not answer; `kind` is the member name and `detail` the sentence.
+    Failed { kind: &'static str, detail: String },
+}
+
+/// Ask every endpoint whether `device_id` is registered, concurrently.
 ///
-/// This contacts the broker, never the device: no operator frame and no tool call moves on this route. A
-/// device the broker does not know is `reachable: false` (200); a broker that does not answer in time is
-/// 504, another broker refusal is 502.
+/// The answers come back as `(url, readiness)` in configured order.
+async fn readiness_answers(
+    endpoints: &[summrise_mesh::BrokerEndpoint],
+    trust: &summrise_mesh::BrokerTrust,
+    device_id: &str,
+    now_ms: u64,
+) -> Vec<(String, Readiness)> {
+    let mut probes = tokio::task::JoinSet::new();
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        let url = endpoint_url(endpoint);
+        let trust = trust.clone();
+        let device_id = device_id.to_owned();
+        probes.spawn(async move {
+            let answer = summrise_mesh::lookup_candidates(
+                &url,
+                &device_id,
+                now_ms,
+                MESH_READINESS_TIMEOUT,
+                &trust,
+            )
+            .await;
+            let readiness = match answer {
+                Ok(candidates) => Readiness::Registered(candidates),
+                Err(summrise_mesh::RendezvousError::UnknownPeer(_)) => Readiness::Unknown,
+                Err(summrise_mesh::RendezvousError::Timeout) => Readiness::Failed {
+                    kind: "broker_timeout",
+                    detail: "the mesh broker did not answer in time".to_owned(),
+                },
+                Err(error) => Readiness::Failed {
+                    kind: "broker_unreachable",
+                    detail: error.to_string(),
+                },
+            };
+            (index, url, readiness)
+        });
+    }
+    let mut answers = Vec::with_capacity(endpoints.len());
+    while let Some(joined) = probes.join_next().await {
+        if let Ok(answer) = joined {
+            answers.push(answer);
+        }
+    }
+    answers.sort_by_key(|(index, _, _)| *index);
+    answers
+        .into_iter()
+        .map(|(_, url, readiness)| (url, readiness))
+        .collect()
+}
+
+/// The readiness route's answer: one member per endpoint, and yes if any broker knows the peer.
+///
+/// `reachable` is candidate liveness, never presence: a registration says a dial could reach the
+/// peer, not that the machine is present. A broker that answered "no such peer" is not an error;
+/// only a broker that did not answer names `broker_unreachable`/`broker_timeout`.
+fn readiness_body(answers: &[(String, Readiness)]) -> (StatusCode, serde_json::Value) {
+    let mut brokers = Vec::with_capacity(answers.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = 0usize;
+    let mut reachable = false;
+    let mut answered = false;
+    let mut all_timeout = true;
+    let mut first_failure: Option<String> = None;
+    if answers.is_empty() {
+        return (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "configured": true,
+                "error": "broker_unreachable",
+                "detail": "no broker endpoint could be read from the configuration",
+                "brokers": [],
+            }),
+        );
+    }
+    for (url, readiness) in answers {
+        match readiness {
+            Readiness::Registered(list) => {
+                reachable = true;
+                answered = true;
+                all_timeout = false;
+                for candidate in list {
+                    if seen.insert((candidate.kind.as_str(), candidate.addr.clone())) {
+                        candidates += 1;
+                    }
+                }
+                brokers.push(json!({ "url": url, "reachable": true }));
+            }
+            Readiness::Unknown => {
+                answered = true;
+                all_timeout = false;
+                brokers.push(json!({ "url": url, "reachable": false }));
+            }
+            Readiness::Failed { kind, detail } => {
+                if *kind != "broker_timeout" {
+                    all_timeout = false;
+                }
+                if first_failure.is_none() && *kind == "broker_unreachable" {
+                    first_failure = Some(detail.clone());
+                }
+                brokers.push(json!({ "url": url, "reachable": false, "error": kind }));
+            }
+        }
+    }
+    if reachable {
+        return (
+            StatusCode::OK,
+            json!({
+                "configured": true,
+                "reachable": true,
+                "candidates": candidates.min(summrise_mesh::MAX_CANDIDATES),
+                "brokers": brokers,
+            }),
+        );
+    }
+    if answered {
+        return (
+            StatusCode::OK,
+            json!({
+                "configured": true,
+                "reachable": false,
+                "candidates": 0,
+                "brokers": brokers,
+            }),
+        );
+    }
+    if all_timeout {
+        (
+            StatusCode::GATEWAY_TIMEOUT,
+            json!({ "configured": true, "error": "broker_timeout", "brokers": brokers }),
+        )
+    } else {
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "configured": true,
+                "error": "broker_unreachable",
+                "detail": first_failure.unwrap_or_default(),
+                "brokers": brokers,
+            }),
+        )
+    }
+}
+
+/// `GET /fleet/:id/mesh`: ask every broker whether this device is registered **right now**.
+///
+/// This contacts the brokers, never the device: no operator frame and no tool call moves on this route.
+/// A device no broker knows is `reachable: false` (200); brokers that do not answer in time or at all
+/// are named per endpoint (`broker_timeout`/`broker_unreachable`) and decide the status only when none
+/// answered.
 async fn device_mesh_readiness(
     State(app): State<AppState>,
     _: OperatorSession,
@@ -9457,48 +9675,10 @@ async fn device_mesh_readiness(
     if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
         return error.into_response();
     }
-    match summrise_mesh::lookup_candidates(
-        &broker,
-        &device_id,
-        (app.now)(),
-        Duration::from_secs(3),
-        &trust,
-    )
-    .await
-    {
-        Ok(candidates) => (
-            StatusCode::OK,
-            Json(json!({
-                "configured": true,
-                "reachable": true,
-                "candidates": candidates.len(),
-            })),
-        )
-            .into_response(),
-        Err(summrise_mesh::RendezvousError::UnknownPeer(_)) => (
-            StatusCode::OK,
-            Json(json!({
-                "configured": true,
-                "reachable": false,
-                "candidates": 0,
-            })),
-        )
-            .into_response(),
-        Err(summrise_mesh::RendezvousError::Timeout) => (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({ "configured": true, "error": "broker_timeout" })),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "configured": true,
-                "error": "broker_unreachable",
-                "detail": error.to_string(),
-            })),
-        )
-            .into_response(),
-    }
+    let endpoints = mesh_endpoints(&broker, &trust);
+    let answers = readiness_answers(&endpoints, &trust, &device_id, (app.now)()).await;
+    let (status, body) = readiness_body(&answers);
+    (status, Json(body)).into_response()
 }
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
@@ -13810,7 +13990,9 @@ mod ops_http_tests {
         let pin = summrise_mesh::Identity::generate().public_hex();
         {
             let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
-            inner.mesh_broker = Some("https://broker.example.test:8443".to_owned());
+            // A loopback endpoint nothing listens on: the probe fails fast, and the test is about
+            // what the view reports, not about a live broker.
+            inner.mesh_broker = Some("https://127.0.0.1:1".to_owned());
             inner.mesh_broker_trust = summrise_mesh::BrokerTrust::from_hex(Some(&pin), None, false)
                 .expect("the pin is a public key");
         }
@@ -13833,9 +14015,212 @@ mod ops_http_tests {
             .unwrap();
         let answer: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(answer["configured"], json!(true));
-        assert_eq!(answer["broker"], json!("https://broker.example.test:8443"));
+        assert_eq!(answer["broker"], json!("https://127.0.0.1:1"));
         assert_eq!(answer["pinned"], json!(true));
         assert_eq!(answer["pins"], json!([pin]));
+    }
+
+    /// Start a real broker on an ephemeral loopback port and return its origin.
+    async fn start_test_broker() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral port binds");
+        let address = listener.local_addr().expect("a bound address");
+        tokio::spawn(async move {
+            summrise_mesh::Broker::new()
+                .serve(listener)
+                .await
+                .expect("the test broker serves");
+        });
+        format!("http://{address}")
+    }
+
+    /// Register `key`'s peer id at `broker`: registration alone is what readiness asks about.
+    async fn register_test_peer(broker: &str, key: &SigningKey) {
+        summrise_mesh::Rendezvous::new(
+            summrise_mesh::Identity::from_private_bytes(key.to_bytes()),
+            Vec::new(),
+            30_000,
+        )
+        .register(broker)
+        .await
+        .expect("the test peer registers");
+    }
+
+    /// One operator GET, answered as `(status, JSON)`.
+    async fn operator_get(console: &Console, uri: &str) -> (StatusCode, Value) {
+        let router = console.router();
+        let operator = session_bearer(console).await;
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("authorization", operator)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// **THE MESH VIEW NAMES EVERY ENDPOINT AND NO PEER.** The console's mesh answer is addresses
+    /// and booleans: the configured order is kept, each endpoint says whether it answered, and
+    /// nothing from the broker's table (a peer id, a registration count) is copied into it.
+    #[tokio::test]
+    async fn the_console_mesh_status_shows_each_endpoint_and_no_peer_id() {
+        let mut console = real_console();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            // Two loopback ports nothing listens on: the view is about the endpoints, not a live
+            // broker.
+            inner.mesh_broker = Some("http://127.0.0.1:1,http://127.0.0.1:2".to_owned());
+        }
+
+        let (status, answer) = operator_get(&console, "/mesh").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["broker"], json!("http://127.0.0.1:1"));
+        let brokers = answer["brokers"]
+            .as_array()
+            .expect("the endpoints are one array");
+        assert_eq!(
+            brokers.len(),
+            2,
+            "one member per configured endpoint: {answer}"
+        );
+        assert_eq!(brokers[0]["url"], json!("http://127.0.0.1:1"));
+        assert_eq!(brokers[1]["url"], json!("http://127.0.0.1:2"));
+        for broker in brokers {
+            let object = broker.as_object().expect("an endpoint is an object");
+            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["reachable", "url"],
+                "an address and a boolean: {broker}"
+            );
+            assert_eq!(
+                broker["reachable"],
+                json!(false),
+                "nothing listens on that port: {broker}"
+            );
+        }
+        assert!(
+            !answer.to_string().contains("peer"),
+            "the view names no peer: {answer}"
+        );
+    }
+
+    /// **A BROKER OUTAGE IS NOT A DEVICE OUTAGE.** The readiness route failing is a fact about the
+    /// broker hop; presence is the console channel's answer and does not move.
+    #[tokio::test]
+    async fn a_dead_broker_is_not_an_offline_device() {
+        let mut console = real_console();
+        let workspace = console.inner.workspace_id();
+        let key = SigningKey::from_bytes(&[0x5d; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("http://127.0.0.1:1".to_owned());
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+            inner
+                .channels
+                .test_bring_online(&workspace, &device_id, &[])
+                .await;
+        }
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a frame just arrived: the device is present"
+        );
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_GATEWAY,
+            "the broker is dead: {answer}"
+        );
+        assert_eq!(answer["error"], json!("broker_unreachable"));
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a broker failure changes no presence answer: {answer}"
+        );
+    }
+
+    /// **ANY BROKER WITH THE REGISTRATION IS ENOUGH.** The readiness route asks every configured
+    /// endpoint: a dead one is reported by name, and a registration at any live one answers yes.
+    #[tokio::test]
+    async fn the_readiness_route_is_reachable_if_any_broker_has_the_registration() {
+        let broker = start_test_broker().await;
+        let mut console = real_console();
+        let key = SigningKey::from_bytes(&[0x5e; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        register_test_peer(&broker, &key).await;
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some(format!("http://127.0.0.1:1,{broker}"));
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+        }
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["reachable"], json!(true), "{answer}");
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers.len(), 2, "one member per endpoint: {answer}");
+        assert_eq!(brokers[0]["reachable"], json!(false));
+        assert_eq!(brokers[0]["error"], json!("broker_unreachable"));
+        assert_eq!(brokers[1]["reachable"], json!(true));
+        assert!(
+            brokers[1].get("error").is_none(),
+            "an answer is not an error"
+        );
+    }
+
+    /// **A TIMEOUT IS NAMED PER ENDPOINT.** A broker that accepts the connection and never
+    /// answers is a `broker_timeout` for that endpoint only; the other endpoint's registration
+    /// still answers the route.
+    #[tokio::test]
+    async fn a_broker_that_times_out_is_reported_per_endpoint() {
+        let hung = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral port binds");
+        let hung_address = hung.local_addr().expect("a bound address");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (socket, _) = hung.accept().await.expect("the listener accepts");
+                held.push(socket);
+            }
+        });
+        let broker = start_test_broker().await;
+        let mut console = real_console();
+        let key = SigningKey::from_bytes(&[0x5f; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        register_test_peer(&broker, &key).await;
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some(format!("http://{hung_address},{broker}"));
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+        }
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["reachable"], json!(true), "{answer}");
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers[0]["reachable"], json!(false));
+        assert_eq!(brokers[0]["error"], json!("broker_timeout"));
+        assert_eq!(brokers[1]["reachable"], json!(true));
     }
 
     /// The real `Console::router`, not a synthetic table: two devices share one ring, the snapshot
