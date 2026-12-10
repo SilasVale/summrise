@@ -4579,7 +4579,21 @@ async fn resolve_peer(
                 machine_seq: None,
             })
             .await;
-            Json(json!({ "resolution": "resolved", "device": device_id })).into_response()
+            // The route is additive: the same one decision and the same one row, plus a signed
+            // routing fact when this console can name the target's way in.
+            let route = if crate::router::route_grant_on() {
+                peer_route(&app, &caller, &service, &device_id).await
+            } else {
+                None
+            };
+            let mut answer = json!({ "resolution": "resolved", "device": device_id });
+            if let Some(route) = route {
+                match serde_json::to_value(&route) {
+                    Ok(value) => answer["route"] = value,
+                    Err(_) => eprintln!("summrise-console: the peer route did not serialize"),
+                }
+            }
+            Json(answer).into_response()
         }
         Err(code) => {
             app.record_facts(AuditFacts {
@@ -4602,6 +4616,77 @@ async fn resolve_peer(
             ApiError::forbidden(code).into_response()
         }
     }
+}
+
+/// The signed route for one resolved peer, when this console can name a way in.
+///
+/// This is not a second decision: the peer door already resolved and admitted the target and
+/// writes its one row either way. The grant only says *where* the admitted caller may dial it, and
+/// the target still runs its one admission pass. `None` - no node identity, no broker view, no
+/// candidate, or a value the wire reader refuses - leaves the door's existing answer exactly as it
+/// was, so no new refusal code and no name is ever invented here.
+async fn peer_route(
+    app: &AppState,
+    caller: &PeerCaller,
+    service: &ServiceName,
+    target: &str,
+) -> Option<summrise_protocol::route::RouteGrantEnvelope> {
+    use summrise_protocol::route::{
+        CandidateKind as RouteCandidateKind, RouteCandidate, MAX_ROUTE_CANDIDATES,
+    };
+
+    use crate::router::{issue_route_for, TargetGrantInput, PEER_ROUTE_TTL_MS};
+
+    // An operator session is not a node: a route names the peer id the mesh authenticates, and
+    // only a device token carries one.
+    let caller_peer = caller.node.as_deref()?;
+    let broker = app.mesh_broker.as_deref()?;
+    let now_ms = (app.now)();
+    // The broker is candidate liveness, never presence: the directory already said the target is
+    // online, and this only reads the addresses a dial would try.
+    let registered = summrise_mesh::lookup_candidates(
+        broker,
+        target,
+        now_ms,
+        Duration::from_secs(3),
+        &app.mesh_broker_trust,
+    )
+    .await
+    .ok()?;
+    let candidates: Vec<RouteCandidate> = registered
+        .iter()
+        .take(MAX_ROUTE_CANDIDATES)
+        .map(|candidate| {
+            let kind = match candidate.kind {
+                summrise_mesh::rendezvous::CandidateKind::Udp => RouteCandidateKind::Udp,
+                summrise_mesh::rendezvous::CandidateKind::Tcp => RouteCandidateKind::Tcp,
+            };
+            RouteCandidate::new(kind, &candidate.addr)
+        })
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if candidates.is_empty() {
+        return None;
+    }
+    // One-shot id from the console's one CSPRNG: a route is a routing fact, not a bearer secret,
+    // but a second use of the same id must still be refusable.
+    let id = hex::encode(&random_32()[..8]);
+    let workspace = caller.workspace.as_hex();
+    issue_route_for(
+        TargetGrantInput {
+            target,
+            service: ServiceRef::new(UriScheme::Mcp, service.clone()),
+            workspace: &workspace,
+            caller: caller_peer,
+            grant_epoch: app.workspace().grant_epoch,
+            id: &id,
+            candidates: &candidates,
+            now_ms,
+            ttl_ms: PEER_ROUTE_TTL_MS,
+        },
+        &app.grant_key,
+    )
+    .ok()
 }
 
 /// The members list the page reads. Every field is server-derived: no request chooses a role.
