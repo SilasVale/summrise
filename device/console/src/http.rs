@@ -29,6 +29,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
+use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+use tower_http::compression::CompressionLayer;
 
 use crate::assertion::{self, DeviceScope, MintRequest};
 use crate::audit::{self, Absence, Audit, Caller};
@@ -37,8 +39,11 @@ use crate::auth::{
 };
 use crate::channels::{
     Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
+    PRESENCE_WINDOW,
 };
-use crate::codes::{ConsumeError, EnrollmentCodes, IssueError};
+use crate::codes::{
+    ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
+};
 use crate::config::{
     load_grant_key, load_operator_token, load_ops_device_token, Config, OpsPolicy, StartupError,
 };
@@ -217,6 +222,51 @@ struct Inner {
     /// it owns. All of it comes from startup configuration only; a request can neither read nor
     /// replace it.
     ops_frames: Arc<ops::frames::FeedRegistry>,
+}
+
+/// Compress only a JSON answer.
+#[derive(Clone, Copy, Debug, Default)]
+struct OnlyJson;
+
+impl Predicate for OnlyJson {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// The smallest body worth encoding: below this a coding's own header costs more than it saves.
+const COMPRESS_MIN_BYTES: u16 = 256;
+
+/// What the compression layer may encode: a JSON answer, and nothing else.
+///
+/// The console carries bodies that must cross untouched: the terminal stream and the page's event
+/// feed are server-sent events (a reader consumes them as they are written, so a coding on top
+/// would have to buffer to buy anything), the page and the brand mark are already compressed by
+/// their own crate, the installer download is a two-hundred-megabyte executable, and a screenshot
+/// is PNG. The allow-list is the content type, not a list of paths: every JSON answer - the MCP
+/// door included, which answers JSON by contract and refuses a stream-only client - is covered,
+/// and a route added later is covered without touching this.
+fn compressible() -> impl Predicate {
+    SizeAbove::new(COMPRESS_MIN_BYTES)
+        .and(NotForContentType::GRPC)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::SSE)
+        .and(OnlyJson)
 }
 
 impl Console {
@@ -429,6 +479,7 @@ impl Console {
             .route("/session", get(session_probe))
             .route("/logout", post(logout))
             .route("/enroll", post(enroll))
+            .route("/enroll/status", get(enroll_status))
             // Two namespaces, because two audiences with different gates. `/devices…` is what a
             // DEVICE calls: it registers and then holds a channel, and Cloudflare Access must let it
             // through without an email login (the `console.saisi.online/devices` bypass application).
@@ -565,7 +616,7 @@ impl Console {
             control = control.route(assertion::MINT_PATH, post(mint_assertion));
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
-        control
+        let router = control
             .merge(summrise_console_page::router(page))
             // The page holds no credential and cannot authenticate anyone. The operator gate belongs
             // to this role's state, and it asks only the page route that needs it.
@@ -583,7 +634,10 @@ impl Console {
             .layer(axum::middleware::from_fn_with_state(
                 self.inner.clone(),
                 ops_capability_gate,
-            ))
+            ));
+        // Outermost layer: every answer, from the page's to the MCP door's, meets the client's
+        // offered codings - and only a JSON one is taken up on the offer.
+        router.layer(CompressionLayer::new().compress_when(compressible()))
     }
 }
 
@@ -1816,6 +1870,8 @@ pub(crate) struct ApiError {
     /// Present only when nothing was written and a retry is safe: the body's `retry_after_ms`
     /// and the HTTP `Retry-After` header carry the same fact.
     retry_after_ms: Option<u64>,
+    /// Present only on the enrollment-cap refusal: live capacity, never a code or hash.
+    enrollment_status: Option<EnrollmentStatus>,
     /// Set only by a transport failure that proved no frame was sent.
     not_sent: bool,
     /// The `WWW-Authenticate` challenge, on the 401s whose credential is a bearer.
@@ -1835,6 +1891,7 @@ impl ApiError {
             code: "unauthorized",
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1846,6 +1903,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1857,6 +1915,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1868,6 +1927,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1879,6 +1939,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1890,6 +1951,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1901,6 +1963,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1912,6 +1975,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1923,6 +1987,7 @@ impl ApiError {
             code: "internal",
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1934,6 +1999,7 @@ impl ApiError {
             code,
             message: None,
             retry_after_ms: None,
+            enrollment_status: None,
             not_sent: false,
             challenge: None,
         }
@@ -1948,6 +2014,12 @@ impl ApiError {
     /// Mark the refusal as safe to retry, and say how long the caller should wait.
     fn retrying(mut self, retry_after_ms: u64) -> Self {
         self.retry_after_ms = Some(retry_after_ms);
+        self
+    }
+
+    /// Attach the live code count and earliest expiry. The type has no code or hash field.
+    fn with_enrollment_status(mut self, status: EnrollmentStatus) -> Self {
+        self.enrollment_status = Some(status);
         self
     }
 
@@ -1981,6 +2053,10 @@ impl IntoResponse for ApiError {
         }
         if let Some(retry_after_ms) = self.retry_after_ms {
             body["retry_after_ms"] = json!(retry_after_ms);
+        }
+        if let Some(status) = self.enrollment_status {
+            body["outstanding_codes"] = json!(status.outstanding_codes);
+            body["earliest_expires_at_ms"] = json!(status.earliest_expires_at_ms);
         }
         let mut response = (self.status, Json(body)).into_response();
         if let Some(retry_after_ms) = self.retry_after_ms {
@@ -2036,6 +2112,8 @@ struct AuthResponse {
 struct EnrollResponse {
     code: String,
     expires_at_ms: u64,
+    #[serde(flatten)]
+    status: EnrollmentStatus,
 }
 
 #[derive(Serialize)]
@@ -2059,6 +2137,19 @@ struct Health {
     /// give — on 2026-10-29 this field said 3 while the one device an agent talked to had been
     /// reconnecting for twenty minutes.
     online: usize,
+    /// The window every `online` above was judged by. The page and the operator read the same
+    /// number the console used, so "seen 2m ago" and an offline row mean the same thing on both
+    /// sides.
+    presence_window_ms: u64,
+    /// The longest life an epoch-bearing credential may have. A revocation is only as prompt as
+    /// this bound, so it is stated with the counts rather than buried in the code.
+    max_epoch_credential_age_ms: u64,
+    /// Epoch facts still owed to a device: a bump reached fewer devices than it should have and
+    /// the console is still retrying them. Aggregate only - the per-device answer is `/fleet`.
+    control_pending: usize,
+    /// Owed facts that have waited past the 60 s gate. Non-zero is the one number that says a
+    /// connected device is not applying its workspace's epoch, and it is never silently dropped.
+    control_stuck: usize,
     uptime_s: u64,
     /// Whether Cloudflare Access is configured as an operator identity. The first thing to check when
     /// the sign-in asks for a token: with this false, it always will.
@@ -2092,6 +2183,16 @@ struct HealthFeatures {
     /// The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh
     /// route. It is `0` whenever no route can be issued, whatever the stage asks for.
     data_plane: u32,
+    /// `1` = a device may be asked for its applied epoch and the console keeps a retried delivery
+    /// ledger for it (C4-4/C4-6). A page that does not see it draws no epoch column.
+    presence_view: u32,
+    /// `1` = the delivery ledger acknowledges applied epochs and retries owed facts (C4-4).
+    control_ack: u32,
+    /// `1` = the console mints principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so a page may
+    /// start its holder key and prove its requests. Absent when the flag is off: the member is
+    /// additive, so a page that does not see it keeps today's cookie path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assertion: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -2636,6 +2737,10 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         status: "ok",
         devices: devices.len(),
         online,
+        presence_window_ms: PRESENCE_WINDOW.as_millis() as u64,
+        max_epoch_credential_age_ms: summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
+        control_pending: app.channels.control_pending(),
+        control_stuck: app.channels.control_stuck((app.now)()),
         uptime_s: app.started.elapsed().as_secs(),
         access_configured: app.access.is_some(),
         max_queued_frames: app.channels.peak_queued_frames(),
@@ -2649,6 +2754,11 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
             data_plane: stage
                 .data_plane(crate::cutover::ROUTE_ISSUER_AVAILABLE)
                 .version(),
+            presence_view: 1,
+            control_ack: 1,
+            // The mint route is mounted exactly when this is set; the page asks only when it sees
+            // the capability, so a console without it never receives a holder start.
+            assertion: app.c1_assertions.then_some(1),
         },
     })
 }
@@ -3538,6 +3648,32 @@ fn refuses_wait_ms(sentence: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+/// The refusal for a console that already holds [`crate::codes::MAX_OUTSTANDING_CODES`] pairing codes.
+///
+/// The machine code stays `too_many_codes`; what changes is that a person reading the answer is
+/// told **when a slot frees**. The wait is the earliest live code's expiry, rounded up to whole
+/// minutes in the sentence and carried exactly in `retry_after_ms` / `Retry-After`.
+///
+/// The expiry is the fact the codes module found when it refused to mint: there is always a live
+/// code at that point, so the sentence always names a real moment rather than a fallback.
+fn too_many_codes(now_ms: u64, status: EnrollmentStatus) -> ApiError {
+    let wait_ms = status
+        .earliest_expires_at_ms
+        .map_or(ENROLLMENT_TTL_MS, |earliest| {
+            earliest.saturating_sub(now_ms).max(1)
+        });
+    let minutes = wait_ms.div_ceil(60_000).max(1);
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    ApiError::too_many("too_many_codes")
+        .saying(format!(
+            "the console already holds {} pairing codes that no machine has spent; it keeps only their hashes, so a reloaded page cannot list or release them; the next one frees in about {minutes} {unit}, or sooner if a machine spends one",
+            status.outstanding_codes
+        ))
+        .with_enrollment_status(status)
+        // Nothing was issued, so waiting and asking again is safe.
+        .retrying(wait_ms)
+}
+
 /// `POST /enroll`: the operator mints one one-time code for a device.
 async fn enroll(
     State(app): State<AppState>,
@@ -3545,11 +3681,19 @@ async fn enroll(
 ) -> Result<Json<EnrollResponse>, ApiError> {
     // The code carries the verified principal's issuer workspace, never anything from the request.
     let principal = app.principal();
-    let issued = lock(&app.codes).issue_for((app.now)(), &principal.workspace);
+    let now = (app.now)();
+    let (issued, status) = {
+        let mut codes = lock(&app.codes);
+        let issued = codes.issue_for(now, &principal.workspace);
+        let status = codes.status(now);
+        (issued, status)
+    };
     let (code, expires_at_ms) = match issued {
         Ok(issued) => issued,
         Err(IssueError::TooMany) => {
-            return Err(app.deny(None, ApiError::too_many("too_many_codes")).await)
+            // The cap is not a fault the operator can fix by pressing again; the sentence says when
+            // a slot frees, so the page can offer a wait instead of a dead end.
+            return Err(app.deny(None, too_many_codes(now, status)).await);
         }
         Err(IssueError::Storage) => return Err(app.deny(None, ApiError::internal()).await),
     };
@@ -3559,7 +3703,14 @@ async fn enroll(
     Ok(Json(EnrollResponse {
         code,
         expires_at_ms,
+        status,
     }))
+}
+
+/// `GET /enroll/status`: the live, non-secret capacity facts for an authenticated operator.
+async fn enroll_status(State(app): State<AppState>, _: OperatorSession) -> Json<EnrollmentStatus> {
+    let now = (app.now)();
+    Json(lock(&app.codes).status(now))
 }
 
 /// `POST /devices`: a device proves possession of a key and a one-time code, then receives the token
@@ -3741,14 +3892,19 @@ async fn create_grant(
         return Err(app.deny(device_id.as_deref(), error).await);
     }
 
-    let signed = grants::sign(
+    // A device that never advertised the epoch pin in its status frame verifies only the legacy
+    // five-line message; the compatibility branch keeps that grant readable. A device that did
+    // advertise the pin keeps the workspace epoch. Both paths keep one consent and one audit row.
+    let signed = grants::sign_for_device(
         &app.grant_key,
         &request.device_id,
         request.tools,
         request.expires_in_s,
         request.allow_destructive,
         (app.now)(),
-        app.workspace().grant_epoch,
+        app.channels
+            .supports_control(&request.device_id)
+            .then_some(app.workspace().grant_epoch),
     );
     let signed = match signed {
         Ok(signed) => signed,
@@ -8736,10 +8892,17 @@ async fn rename_device(
         .channels
         .presence_view(&app.principal().workspace)
         .with_last_lefts(&window.boundaries.last_lefts);
+    let row = presence.row(&device.id);
+    let epoch = app.channels.applied_epoch(&device.id);
+    let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
+    // A fact is owed until the device reports applying the epoch or a newer one: the ledger
+    // clears it on `pending.epoch <= reported`, so a reported epoch above the workspace's owes
+    // nothing either.
+    let control_pending = app.channels.supports_control(&device.id)
+        && epoch.is_none_or(|applied| applied < app.workspace().grant_epoch);
     Ok(Json(DeviceView {
-        online: presence.row(&device.id).is_some_and(|row| row.online),
-        services: presence
-            .row(&device.id)
+        online: row.is_some_and(|row| row.online),
+        services: row
             .map(|row| {
                 row.services
                     .iter()
@@ -8757,15 +8920,17 @@ async fn rename_device(
         }),
         today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
         last_outage: outage_view(last_outages.get(&device.id).copied()),
-        last_left_ms: presence
-            .row(&device.id)
+        last_left_ms: row
             .and_then(|row| row.last_left_ms)
             .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
         channel_activity: channel_activity_view(
             window.boundaries.activity.get(&device.id).copied(),
             window.read,
         ),
-        last_frame_ms: presence.row(&device.id).and_then(|row| row.last_frame_ms),
+        last_frame_ms: row.and_then(|row| row.last_frame_ms),
+        epoch,
+        epoch_confirmed_at_ms,
+        control_pending,
         id: device.id,
         public_key: device.public_key,
         registered_at_ms: device.registered_at_ms,
@@ -9082,6 +9247,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
     // read and the timeline's window, but a count that shrinks while the day runs is not a day.
     let day = app.audit.day((app.now)()).await;
     let workspace = app.principal().workspace;
+    let workspace_epoch = app.workspace().grant_epoch;
     // One presence read for the whole answer: a row's online state, services and moments come
     // from the authority's view, never from a second walk of the live channel map.
     let presence = app
@@ -9096,48 +9262,64 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
     lock(&app.devices)
         .list_for(&workspace)
         .into_iter()
-        .map(|device| DeviceView {
-            online: presence.row(&device.id).is_some_and(|row| row.online),
-            services: presence
-                .row(&device.id)
-                .map(|row| {
-                    row.services
-                        .iter()
-                        .map(|name| name.as_str().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            // The live channel wins; the registry's last announced version is the offline answer.
-            version: app
-                .channels
-                .version(&device.id)
-                .or_else(|| device.last_version.clone()),
-            host: app.channels.host(&device.id),
-            update: app.channels.update(&device.id),
-            last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
-                attempts: note.attempts,
-                reason: note.reason,
-            }),
-            today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-            last_outage: outage_view(last_outages.get(&device.id).copied()),
-            // The view owns a known device's silence start; for one it does not know (a registry
-            // restarted since the channel last left) the audit's durable pair is the only evidence.
-            last_left_ms: presence
-                .row(&device.id)
-                .and_then(|row| row.last_left_ms)
-                .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
-            channel_activity: channel_activity_view(
-                window.boundaries.activity.get(&device.id).copied(),
-                window.read,
-            ),
-            last_frame_ms: presence.row(&device.id).and_then(|row| row.last_frame_ms),
-            // A name given at registration wins; the machine's own name is a fallback for the
-            // devices that never gave one, which is all of them so far.
-            name: device.name.or_else(|| app.channels.name(&device.id)),
-            id: device.id,
-            public_key: device.public_key,
-            registered_at_ms: device.registered_at_ms,
-            last_seen_ms: device.last_seen_ms,
+        .map(|device| {
+            // One row read per device: every presence-derived member below is that row's, never a
+            // second walk of the authority.
+            let row = presence.row(&device.id);
+            // The applied epoch is the delivery ledger's, not the presence row's: the row's copy
+            // is rebuilt on reconnect while the ledger remembers the last ack.
+            let epoch = app.channels.applied_epoch(&device.id);
+            let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
+            // The ledger owes a capable device the workspace's epoch until it reports applying
+            // it (or a newer one); a device that never advertised control state is never sent one.
+            let control_pending = app.channels.supports_control(&device.id)
+                && epoch.is_none_or(|applied| applied < workspace_epoch);
+            DeviceView {
+                online: row.is_some_and(|row| row.online),
+                services: row
+                    .map(|row| {
+                        row.services
+                            .iter()
+                            .map(|name| name.as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                // The live channel wins; the registry's last announced version is the offline answer.
+                version: app
+                    .channels
+                    .version(&device.id)
+                    .or_else(|| device.last_version.clone()),
+                host: app.channels.host(&device.id),
+                update: app.channels.update(&device.id),
+                last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
+                    attempts: note.attempts,
+                    reason: note.reason,
+                }),
+                today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
+                last_outage: outage_view(last_outages.get(&device.id).copied()),
+                // The view owns a known device's silence start; for one it does not know (a registry
+                // restarted since the channel last left) the audit's durable pair is the only evidence.
+                last_left_ms: row
+                    .and_then(|row| row.last_left_ms)
+                    .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
+                channel_activity: channel_activity_view(
+                    window.boundaries.activity.get(&device.id).copied(),
+                    window.read,
+                ),
+                last_frame_ms: row.and_then(|row| row.last_frame_ms),
+                // The applied epoch is the ledger's; the confirmation moment is the presence
+                // row's, and stays absent until something records one.
+                epoch,
+                epoch_confirmed_at_ms,
+                control_pending,
+                // A name given at registration wins; the machine's own name is a fallback for the
+                // devices that never gave one, which is all of them so far.
+                name: device.name.or_else(|| app.channels.name(&device.id)),
+                id: device.id,
+                public_key: device.public_key,
+                registered_at_ms: device.registered_at_ms,
+                last_seen_ms: device.last_seen_ms,
+            }
         })
         .collect()
 }
@@ -9311,6 +9493,17 @@ struct DeviceView {
     /// including which sessions are disconnected, without minting a grant to ask.
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<serde_json::Value>,
+    /// The epoch the device reported applying, once it reports one. Omitted when it never said: a
+    /// device that sent nothing has no epoch, and zero would be an invented one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epoch: Option<u64>,
+    /// When that epoch was confirmed, when the console knows it. Omitted for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epoch_confirmed_at_ms: Option<u64>,
+    /// Whether the console still owes this device an epoch fact: it advertised control state and
+    /// has not reported applying the workspace's current epoch. `/health` carries the aggregate
+    /// counts; this is the per-device answer, and it is always a boolean, never a name.
+    control_pending: bool,
     /// The device's own update story, as the last frame carried it: the version it runs, the verdict
     /// of its last start and the updater's last answer. Opaque here — the page reads the device's
     /// fields and words — and omitted for a device that never sent one, so "never said" is not an
@@ -14459,5 +14652,104 @@ mod ops_http_tests {
                 "{bump:?}: the frame carries the new epoch"
             );
         }
+    }
+
+    // ---- R48: a grant the target device can actually verify ----
+
+    /// One real `POST /grants`; `capability` announces the device's pin before the call.
+    async fn grant_for(
+        console: &Console,
+        device_id: &str,
+        bearer: &HeaderValue,
+        capability: bool,
+    ) -> crate::grants::GrantEnvelope {
+        if capability {
+            console.inner.channels.announce_control_state(device_id, 1);
+        }
+        let request = Request::builder()
+            .method("POST")
+            .uri("/grants")
+            .header(header::AUTHORIZATION, bearer.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "device_id": device_id, "tools": ["files.read"], "expires_in_s": 60 })
+                    .to_string(),
+            ))
+            .expect("a request");
+        let response = console
+            .router()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        assert_eq!(response.status(), StatusCode::OK, "the grant is issued");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("the answer is readable");
+        serde_json::from_slice(&bytes).expect("a grant envelope")
+    }
+
+    /// A device that never advertised the pin gets a legacy grant a 2.0.47 verifier accepts;
+    /// one that did advertise it keeps the epoch-bearing form — no downgrade. Neither path
+    /// adds an authorization step or writes a second audit row.
+    #[tokio::test]
+    async fn an_old_device_gets_a_verifiable_legacy_grant_and_a_new_one_keeps_its_epoch() {
+        let console = real_console();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]);
+        let device_id = hex::encode(&key.verifying_key().to_bytes());
+        lock(&console.inner.devices)
+            .register(&device_id, &device_id, None, &[3u8; 32], 1_000)
+            .expect("the device registers");
+        let bearer = session_bearer(&console).await;
+        let workspace_epoch = lock(&console.inner.workspace).grant_epoch;
+        assert!(workspace_epoch >= 1, "a workspace opens with an epoch");
+        let verifying = console.inner.grant_key.verifying_key();
+
+        // No status frame yet: the console has no pin capability for this device.
+        let before = console.inner.audit.newest(50).await.len();
+        let legacy = grant_for(&console, &device_id, &bearer, false).await;
+        assert_eq!(
+            legacy.grant.grant_epoch, 0,
+            "no advertised pin means no epoch claim"
+        );
+        let canonical = crate::grants::canonical_2047(&legacy.grant);
+        assert_eq!(
+            summrise_core::grant::canonical_message(&legacy.grant),
+            canonical,
+            "the legacy message has no sixth line"
+        );
+        let bytes = hex::decode_64(&legacy.signature).expect("a 64-byte signature");
+        verifying
+            .verify_strict(
+                canonical.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&bytes),
+            )
+            .expect("the 2.0.47 device can verify the legacy grant");
+        let rows = console.inner.audit.newest(50).await;
+        assert_eq!(
+            rows.len(),
+            before + 1,
+            "one POST writes exactly one audit row"
+        );
+        assert_eq!(rows[0]["detail"], json!("allow_destructive=false"));
+
+        // The device then advertises the pin: the same handler signs the epoch-bearing form.
+        let epoch = grant_for(&console, &device_id, &bearer, true).await;
+        assert_eq!(
+            epoch.grant.grant_epoch, workspace_epoch,
+            "an advertised pin is not downgraded"
+        );
+        let canonical = summrise_core::grant::canonical_message(&epoch.grant);
+        assert_ne!(
+            canonical,
+            crate::grants::canonical_2047(&epoch.grant),
+            "the new device gets the sixth line"
+        );
+        let bytes = hex::decode_64(&epoch.signature).expect("a 64-byte signature");
+        verifying
+            .verify_strict(
+                canonical.as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&bytes),
+            )
+            .expect("a new device verifies the epoch grant");
     }
 }

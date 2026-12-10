@@ -1,0 +1,39 @@
+[Unit]
+Description=Summrise console staging mirror (P6-D2)
+Documentation=https://github.com/summrise/summrise
+# THE LIVE CONSOLE IS THE WINDOWS TASK SummriseConsole. This unit is the staged Linux instance the
+# P6-D2 mirror proof reads: it binds a spare loopback port and a separate data directory, so
+# enabling it moves nothing that console.saisi.online serves. The flip to a Linux default is a
+# separate operator-gated step (Lead ruling: stage this release, flip at a release boundary after
+# the passive mirror soak).
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=summrise
+Group=summrise
+# The same page-directory override the Windows console reads: the page bytes are served from disk
+# so a UI change needs no restart, and the binary stays the only signed artifact.
+Environment=SUMMRISE_CONSOLE_PAGE_DIR=/var/lib/summrise-console-staging/page
+# Loopback and a spare port on purpose: the production port (7736) belongs to the Windows console
+# and nothing here may shadow it. --version is not passed: the build's embedded label is the truth.
+ExecStart=/opt/summrise-console-staging/summrise-console --operator-token-file /var/lib/summrise-console-staging/operator.token --grant-key-file /var/lib/summrise-console-staging/grant.seed --data /var/lib/summrise-console-staging --bind 127.0.0.1 --port 17736
+Restart=on-failure
+RestartSec=3
+# The console starts no children today, but a stop must still take the whole group if one appears.
+KillMode=mixed
+TimeoutStopSec=20
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/summrise-console-staging
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

@@ -37,6 +37,12 @@ summrise-mesh = { path = "../mesh" }
 # the panel token to the browser. It is plain HTTP to the configured upstream's own origin, so no
 # TLS stack is added here; a `wss` upstream simply fails that loopback-only read closed.
 reqwest = { version = "0.12", default-features = false }
+# The JSON answers cross compressed (the MCP door's tool lists most of all). The layer is
+# content-aware, so the terminal stream, the page's event feed, the installer download and PNG
+# screenshots still cross untouched: only `application/json` is encoded. gzip is the one coding
+# this workspace's offline registry cache carries for tower-http; a client offering `br` gets
+# gzip, which it also offered.
+tower-http = { version = "0.6", features = ["compression-gzip"] }
 # The terminal stream is one `Stream` of SSE events; `unfold` is what makes it a stream rather than
 # a hand-written `Stream` impl, and axum already builds on this crate. `sink` is `SinkExt::split`:
 # the device feed reads and writes its upstream socket as separate halves.
@@ -62,6 +68,9 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = [
 # WebSocket tests need a real listener and a client, because a handshake is not a tower response.
 [dev-dependencies]
 futures-util = "0.3"
+# The compression tests decode what the wire carried: asserting the header alone would not
+# prove the bytes are the answer. Already in the workspace lock (console-page compresses the page).
+flate2 = "1"
 # `test-util` gives the approval gate's ten-minute deadline a virtual clock: a test that waits ten
 # real minutes is a test nobody runs, and the expiry path is the one a person never sees.
 tokio = { version = "1", features = ["test-util"] }

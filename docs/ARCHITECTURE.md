@@ -73,6 +73,15 @@ rollback, and the default), `shadow` (the relay answers, a route is observed bes
 (`features.data_plane`). Until the P5 mesh data plane ships there is no route issuer, so every
 call stays on the relay: the flag is staged, never a silent switch, and `legacy` is the rollback.
 
+**The console process location is staged too (P6-D2).** The live console this release is the
+Windows task `SummriseConsole` on DESKTOP-9VH92BJ. A Linux staging instance
+(`summrise-console-staging.service`) can run beside it on the always-on host, on a spare loopback
+port and a separate data directory, so a passive mirror can compare page, `/health` and the MCP
+door without serving a call. The flip to a Linux default is a separate operator-gated step after
+the mirror soak; the Windows console and its page directory stay the fallback until then.
+
+
+
 ## Console roles (A2)
 
 The console process plays four roles - page host, directory, token minting and relay (the
@@ -270,6 +279,42 @@ on the build host:
 
 Until those are recorded, the table proves the code path, not a deployed fleet.
 
+## Presence and bounded credential age
+
+Presence and revocation answer one question: what may the console or a device still believe about a
+peer it cannot see? Three numbers bound it, and each is a constant in the code rather than a
+policy:
+
+| Bound | Value | Meaning |
+|---|---|---|
+| Presence window | 150 s (`PRESENCE_WINDOW`, `device/console/src/channels.rs`) | A device is online only while a frame arrives on its live channel inside the window. An open socket is not presence: a channel silent past the window is offline, its service-directory rows are dropped at read time, and it routes no call. |
+| Epoch gate | 60 s (`CONTROL_GATE`; retried every 10 s, `CONTROL_RETRY_INTERVAL`) | Every epoch bump is queued for each device of the workspace and re-sent until the device acknowledges the epoch it applied. A fact still unapplied after the gate is counted stuck, never silently dropped. |
+| Epoch credential age | 10 min (`MAX_EPOCH_CREDENTIAL_AGE_MS`) plus 5 min clock skew (`CLOCK_SKEW_MS`, `device/core/src/grant.rs`) | An epoch-bearing grant or assertion may not outlive the revocation window. The console refuses to sign one longer and clamps an assertion's TTL to it; a device refuses one whose remaining life or age proves it older, with the fieldless code `credential_age`. An epoch-0 credential keeps the legacy ceiling: it carries no revocation claim. |
+
+Presence is one fact per (workspace, device), held by the process that owns the device's
+WebSocket - the relay's `ChannelRegistry`. `online_for(workspace, device)` and
+`presence_view(workspace)` in `device/console/src/channels.rs` are the only reads. A workspace
+that does not own the channel gets the unknown device's answer - `online: false`, no services, no
+error - so a foreign id is never an existence oracle. The view is bounded (`MAX_PRESENCE_ROWS` =
+1024 rows; a larger fleet sets `truncated`), and `/fleet`/`/fleet/:id` serialise from it rather
+than from a second walk of the channel map. The service directory stays derived: a registration
+exists only while the channel is online.
+
+`/health` is unauthenticated by design, so it is aggregate-only: counts, the presence window
+(`presence_window_ms`), the epoch credential-age bound (`max_epoch_credential_age_ms`) and the
+control ledger's totals (`control_pending`, `control_stuck`) - never a workspace, device, service
+or principal name. The operator-scoped `/fleet` carries the per-device view: the epoch a device
+reported applying (`epoch`), when that pin was confirmed (`epoch_confirmed_at_ms`, omitted when the
+console never saw one) and whether a fact is still owed (`control_pending`).
+
+A refusal names nothing either. `stale_epoch` (the credential's epoch is below the device's pin),
+`epoch_unconfirmed` (equal to it, but no signed fact confirmed the pin after an offline bump) and
+`credential_age` are closed codes; the denial audit row carries the code as its `detail` and no
+principal id, workspace or epoch number. Control frames are not calls: they write no journal or
+audit row. The device-side halves of the age and unconfirmed rules are behind
+`SUMMRISE_C4_MAX_AGE=1` and `SUMMRISE_C4_EPOCH_CONFIRM=1`; `SUMMRISE_C4_CONTROL_ACK=0` is the
+console's documented rollback to one best-effort control write.
+
 **The C4 flags.** Two device flags bound what an epoch-bearing credential may claim, and both
 default off. `SUMMRISE_C4_MAX_AGE=1` holds every epoch-bearing grant and assertion this device
 admits to the console's one maximum age plus the clock skew (`MAX_EPOCH_CREDENTIAL_AGE_MS` +
@@ -278,6 +323,14 @@ ops/panel doors (`device/device/src/remote.rs`, `principal.rs`, `ops_console.rs`
 epoch-0 grant makes no revocation claim to outlive, so it is never age-checked.
 `SUMMRISE_C4_EPOCH_CONFIRM=1` refuses an equal-epoch credential while the device's pin has not
 been confirmed by a signed fact. With either flag unset, admission is byte-for-byte unchanged.
+
+The console's one C4 flag points the other way: `SUMMRISE_C4_CONTROL_ACK` is **on by default**,
+because the epoch-delivery obligation (write the signed control frame, retry it every
+`CONTROL_RETRY_INTERVAL`, stop once the device's status frame reports the epoch applied) is what
+C4-4 promises. `SUMMRISE_C4_CONTROL_ACK=0` is the rollback: no retry, each fact written once as
+before, while the device's status epoch member stays additive and ignored. The owed/applied
+ledger is bounded by registration, not by process lifetime: a channel that closes or a device
+that is revoked drops its entries (`device/console/src/channels.rs`).
 
 ## Looking at the page without a live console
 
@@ -290,6 +343,43 @@ node scripts/screenshot.mjs r13
 ```
 
 The gallery is `/tmp/console-react-shot/r13/index.html`.
+
+## The mesh data plane (P5)
+
+The device mesh (`device/mesh`) is a second transport to the same MCP surface: a peer reaches a
+device over QUIC (direct) or the TCP relay, and the callee verifies the frame exactly as the console
+channel does. The console relay stays live until P6; a mesh call is additive, and a device serves on
+the mesh only when `--mesh-broker` is configured.
+
+**Presence has one source.** For routing and policy it is the console's workspace-keyed directory
+plus its live device channels (`presence_view`, `route_service`): a row is online only while its
+channel is. Mesh registration and broker lookups are *candidate liveness* - they answer "can a dial
+reach this peer", never "is this machine present" - and they write no audit row and add no second
+online answer to the page. `GET /fleet/:id/mesh` is the registration read; `GET /fleet` is presence.
+The fixture pair `a_mesh_registration_does_not_change_the_page_presence_answer` and
+`an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh` pins that split.
+
+**A route is a routing fact, not an authorization.** `RouteGrant v1` names the caller, the target,
+the service, an epoch floor, an expiry and at most eight signed candidates. The caller checks it and
+writes one ingress row; the callee checks the binding inside its one `remote::admit` pass, then runs
+one `authorize` and one journal/audit begin-end pair. A route never substitutes for a grant or
+token: a call with a route and no grant is refused as `NoGrant`, exactly as today.
+
+**The budgets are mirrored, never relaxed:**
+
+| Layer | Bound |
+|---|---|
+| mesh frame | 1 MiB (`MAX_FRAME_BYTES`), refused from the length prefix before the body is read |
+| mesh sessions | 64 served sessions; broker 64 KiB/row, 4096 rows, 32 requests/target, 4096 queued |
+| relay | bounded duplex, TLS inside the splice, ciphertext only, pair cap and pair timeout: `Busy`, not a queue |
+| console channel | 64 queued frames, 32 in flight per device, 5 s send, 30 s reply, 2 s reconnect wait |
+| terminal stream | 64 live streams, 20 s parked read |
+| ops frames | 4 feeds x queue slots x message ceiling <= 64 MiB, asserted at compile time |
+
+A slow reader applies backpressure; a full queue is a typed `Busy`, never unbounded growth. The
+caller side is gated by `SUMMRISE_P5_DIAL=1`; the callee-side flag (`SUMMRISE_P5_MESH`) and the
+route-binding fixtures are P5-3's slice (`r48-p5-callee-single-pass`), so this section describes the
+contract, not a deployed enablement.
 
 ## Where things are
 

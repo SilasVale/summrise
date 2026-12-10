@@ -156,6 +156,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-compression"
+version = "0.4.48"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb61aea1a7def73ee7c350a184f0e70b32c182344e2e75bf70c9b621b83417fd"
+dependencies = [
+ "compression-codecs",
+ "compression-core",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
 name = "async-executor"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -718,6 +730,23 @@ dependencies = [
  "bytes",
  "memchr",
 ]
+
+[[package]]
+name = "compression-codecs"
+version = "0.4.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef16c47ba2797aa6a909cc37d39911f3a6743811fe7408ac0b0cc0276b656e9"
+dependencies = [
+ "compression-core",
+ "flate2",
+ "memchr",
+]
+
+[[package]]
+name = "compression-core"
+version = "0.4.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e8ccc4ea9f6acc32d102c0f6d471d11d913ad15f20c04de743374861fa1d414"
 
 [[package]]
 name = "concurrent-queue"
@@ -4306,6 +4335,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-pemfile"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4994,6 +5032,7 @@ dependencies = [
  "axum",
  "chrono",
  "ed25519-dalek 2.2.0",
+ "flate2",
  "futures-util",
  "jsonwebtoken",
  "rand_core 0.6.4",
@@ -5010,6 +5049,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.24.0",
  "tower",
+ "tower-http",
 ]
 
 [[package]]
@@ -5045,6 +5085,8 @@ dependencies = [
  "chrono",
  "ed25519-dalek 2.2.0",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "maud",
  "nix 0.25.1",
  "portable-pty",
@@ -5052,11 +5094,14 @@ dependencies = [
  "reqwest 0.12.28",
  "rmcp",
  "russh",
+ "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "serialport",
  "sha2 0.10.9",
  "summrise-bus",
+ "summrise-console-page",
  "summrise-core",
  "summrise-launch",
  "summrise-mesh",
@@ -5067,6 +5112,7 @@ dependencies = [
  "summrise-winsec",
  "summrise-winsys",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tower",
  "zip",
@@ -5638,12 +5684,16 @@ version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
+ "async-compression",
  "bitflags 2.13.2",
  "bytes",
+ "futures-core",
  "futures-util",
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",

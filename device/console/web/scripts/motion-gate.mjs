@@ -91,6 +91,7 @@ const server = createServer(async (req, res) => {
     else if (route === "/session") payload = signedIn ? { authenticated: true, email: "motion@gate.test", via: "token" } : { authenticated: false, access: { configured: false } };
     else if (route === "/health") payload = { status: "ok", devices: 1, online: 1, uptime_s: 60, version: "motion-fixture" };
     else if (route === "/fleet") payload = [DEVICE];
+    else if (route === "/workspace") payload = { id: "motion-workspace", name: "Motion workspace", policy: "open", principals: 1, granted: [DEVICE.id] };
     else if (route === "/installer") payload = { available: false };
     else if (route === "/tokens") payload = [TOKEN];
     else if (route === "/denials" || /^\/fleet\/[^/]+\/connections$/.test(route)) payload = [];
@@ -171,7 +172,7 @@ try {
     }, { surface, overlay });
     if (!facts.reducedMotion) throw new Error(`${name}: context is not reduced motion`);
     const globalTitles = { signin: 'Sign in to the console', home: 'Overview', machines: 'Machines', activity: 'Activity', access: 'Access' };
-    const toolTitles = { overview: 'Overview', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
+    const toolTitles = { overview: 'At a glance', terminal: 'Terminal', screen: facts.browserMode ? 'Browser' : 'Screen', files: 'Files', runs: 'Run history', tools: 'Tools', memory: 'Memory', machine: 'Machine operations' };
     const expectedHeading = name === 'picker' ? 'Choose a machine' : globalTitles[surface] ?? DEVICE.name;
     if (facts.headings.length !== 1 || facts.headings[0] !== expectedHeading) throw new Error(`${name}: wrong A3 page/machine heading ${JSON.stringify(facts.headings)}`);
     if (name !== 'picker' && toolTitles[surface] && (facts.tools.length !== 1 || facts.tools[0] !== toolTitles[surface])) throw new Error(`${name}: wrong A3 active tool h2 ${JSON.stringify(facts.tools)}`);
@@ -187,7 +188,10 @@ try {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await measure("home", ".machine-work-card", "home");
   await page.waitForFunction(() => document.querySelectorAll(".metric-value").length === 4 && [...document.querySelectorAll(".metric-value")].every((node) => /^\d+$/.test(node.textContent.trim())), null, { timeout: 10000 });
-  await page.locator('nav.rail button[title="Device"]').click();
+  // The rail's machine destination is labelled `Machine` (Rail.tsx PAGE_LABELS.device); its
+  // title also carries the selected machine's name once one is chosen, so the role name - the
+  // visible label - is the stable handle, not the title.
+  await page.locator('nav.rail').getByRole('button', { name: 'Machine', exact: true }).click();
   await measure("picker", ".picker li", "terminal");
   await page.getByRole("button", { name: "Open DESKTOP-MOTION", exact: true }).click();
   const go = async (hash) => page.evaluate((value) => { location.hash = value; }, hash);
@@ -235,7 +239,9 @@ try {
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Connect a client", exact: true }).click();
   const connect = page.getByRole("dialog", { name: "Connect a client" });
-  for (const tab of ["Endpoint", "Clients", "Tokens"]) {
+  // The sheet has two sections now: the endpoint and the one credentials section that holds both
+  // the client configuration and the token list (ConnectSheet TAB_LABEL).
+  for (const tab of ["Endpoint", "Clients and tokens"]) {
     const selectedPanel = await selectSection(connect, tab);
     await measure(`connect-${tab.toLowerCase()}`, `[role="dialog"] ${selectedPanel}`, "machine", true);
   }

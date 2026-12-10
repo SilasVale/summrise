@@ -371,8 +371,10 @@ pub enum RendezvousError {
     Io(std::io::ErrorKind),
     /// The exchange did not complete in time.
     Timeout,
-    /// The TLS handshake with the broker failed, including a pin mismatch.
+    /// The TLS handshake with the broker failed.
     Tls(String),
+    /// The broker presented a certificate that does not carry the pinned key.
+    PinMismatch,
 }
 
 impl std::fmt::Display for RendezvousError {
@@ -396,6 +398,9 @@ impl std::fmt::Display for RendezvousError {
             Self::Io(kind) => write!(f, "the rendezvous connection failed: {kind:?}"),
             Self::Timeout => f.write_str("the rendezvous did not answer in time"),
             Self::Tls(detail) => write!(f, "the broker's TLS handshake failed: {detail}"),
+            Self::PinMismatch => {
+                f.write_str("the broker presented a certificate that does not carry the pinned key")
+            }
         }
     }
 }
@@ -971,17 +976,41 @@ impl Rendezvous {
         session_id: &str,
         ttl_ms: u64,
     ) -> Result<ConnectRequest, RendezvousError> {
+        let note = self.signed_request(target_id, session_id, ttl_ms)?;
+        self.leave_request(broker_url, &note).await?;
+        Ok(note)
+    }
+
+    /// Sign one connect request for `target_id` without sending it.
+    ///
+    /// A dialer that has several brokers signs once and leaves the same bytes
+    /// at each: the request is a value the brokers verify independently, so a
+    /// second signature would be a second note, not a copy of the first.
+    pub fn signed_request(
+        &self,
+        target_id: &str,
+        session_id: &str,
+        ttl_ms: u64,
+    ) -> Result<ConnectRequest, RendezvousError> {
         let target_id = canonical_peer(target_id)?;
-        let note = ConnectRequest::sign(
+        Ok(ConnectRequest::sign(
             &self.identity,
-            target_id.clone(),
+            target_id,
             session_id,
             (self.clock)(),
             ttl_ms,
-        );
-        let body = serde_json::to_vec(&note)
+        ))
+    }
+
+    /// Leave an already-signed connect request at `broker_url`.
+    pub async fn leave_request(
+        &self,
+        broker_url: &str,
+        note: &ConnectRequest,
+    ) -> Result<(), RendezvousError> {
+        let body = serde_json::to_vec(note)
             .map_err(|error| RendezvousError::Malformed(error.to_string()))?;
-        let path = format!("/request/{target_id}");
+        let path = format!("/request/{}", note.target_id);
         let (status, answer) = request(
             broker_url,
             &self.broker_trust,
@@ -993,8 +1022,8 @@ impl Rendezvous {
         .await?;
         match status {
             // 204 is the broker's answer; any 2xx means the note was taken.
-            200..=299 => Ok(note),
-            404 => Err(RendezvousError::UnknownPeer(target_id)),
+            200..=299 => Ok(()),
+            404 => Err(RendezvousError::UnknownPeer(note.target_id.clone())),
             status => Err(RendezvousError::Refused {
                 status,
                 detail: response_detail(&answer),
@@ -1084,7 +1113,13 @@ async fn request(
             let mut stream = connector
                 .connect(server_name, stream)
                 .await
-                .map_err(|error| RendezvousError::Tls(error.to_string()))?;
+                .map_err(|error| {
+                    if endpoint::is_pin_mismatch(&error) {
+                        RendezvousError::PinMismatch
+                    } else {
+                        RendezvousError::Tls(error.to_string())
+                    }
+                })?;
             write_request(&mut stream, &authority, method, path, body).await
         } else {
             let mut stream = stream;
@@ -2350,5 +2385,26 @@ mod tests {
                 "{refused} is outside the boundary"
             );
         }
+    }
+
+    /// The relay suffix travels inside `session_id`, so the requester's
+    /// signature covers it: moving a request to another relay breaks it.
+    #[test]
+    fn a_relay_suffix_is_part_of_the_signed_request() {
+        let identity = Identity::generate();
+        let target = Identity::generate().public_hex();
+        let session = "0123456789abcdef0123456789abcdef@127.0.0.1:9000";
+        let request = ConnectRequest::sign(&identity, &target, session, 1000, 500);
+        request
+            .verify_self()
+            .expect("the suffix is signed with the request");
+
+        let mut moved = request;
+        moved.session_id = "0123456789abcdef0123456789abcdef@127.0.0.1:9001".to_owned();
+        assert_eq!(
+            moved.verify_self(),
+            Err(RendezvousError::BadSignature),
+            "the relay choice is authenticated, not just carried"
+        );
     }
 }

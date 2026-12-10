@@ -92,7 +92,7 @@ async fn an_https_broker_answers_register_lookup_request_and_poll() {
 }
 
 #[tokio::test]
-async fn a_wrong_pin_is_refused() {
+async fn a_wrong_pin_is_a_typed_pin_mismatch() {
     let (address, pin) = start_tls_broker().await;
     let peer = Identity::generate();
     let wrong = Identity::generate().public_bytes();
@@ -102,9 +102,10 @@ async fn a_wrong_pin_is_refused() {
         .register(&wrong_broker)
         .await
         .expect_err("a certificate that does not carry the pinned key fails the handshake");
-    assert!(
-        matches!(error, RendezvousError::Tls(_)),
-        "a pin mismatch is a typed TLS error: {error}"
+    assert_eq!(
+        error,
+        RendezvousError::PinMismatch,
+        "a pin mismatch has its own typed name, not a generic TLS string"
     );
 
     // No HTTP request reached the broker: a client that trusts the real pin
@@ -114,6 +115,34 @@ async fn a_wrong_pin_is_refused() {
         reader.lookup(&url(address, &pin), &peer.public_hex()).await,
         Err(RendezvousError::UnknownPeer(peer.public_hex())),
         "the refused registration never reached the broker"
+    );
+}
+
+#[tokio::test]
+async fn a_handshake_failure_without_a_pinned_certificate_is_not_a_pin_mismatch() {
+    // A plaintext server answers the TLS client with bytes that are not TLS:
+    // the handshake fails, but no certificate was seen, so the error must stay
+    // the generic TLS one instead of claiming a pin mismatch.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback listener");
+    let address = listener.local_addr().expect("the bound address");
+    tokio::spawn(async move {
+        Broker::new()
+            .serve(listener)
+            .await
+            .expect("the test broker serves")
+    });
+    let pin = Identity::generate().public_bytes();
+    let broker = url(address, &pin);
+
+    let error = client(&Identity::generate(), BrokerTrust::pinned(vec![pin]))
+        .register(&broker)
+        .await
+        .expect_err("a plaintext server completes no TLS handshake");
+    assert!(
+        matches!(error, RendezvousError::Tls(_)),
+        "only a presented certificate with the wrong key is a PinMismatch: {error}"
     );
 }
 

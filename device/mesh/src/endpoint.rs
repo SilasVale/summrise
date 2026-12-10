@@ -298,8 +298,11 @@ impl ServerCertVerifier for PinnedServerVerifier {
         {
             Ok(ServerCertVerified::assertion())
         } else {
-            Err(TlsError::General(
-                "the server's certificate does not carry a pinned public key".into(),
+            // The marker, not a message string, is what a caller matches on:
+            // a pin mismatch has to stay distinguishable from every other
+            // handshake failure after rustls has wrapped it.
+            Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(Arc::new(PinMismatchError))),
             ))
         }
     }
@@ -337,6 +340,41 @@ impl ServerCertVerifier for PinnedServerVerifier {
             .signature_verification_algorithms
             .supported_schemes()
     }
+}
+
+/// The verifier's refusal marker: the certificate rustls received did not
+/// carry any pinned key.
+///
+/// It is carried inside
+/// `rustls::Error::InvalidCertificate(CertificateError::Other(..))`, so a
+/// caller can name a pin mismatch with [`is_pin_mismatch`] instead of matching
+/// on an error message.
+#[derive(Debug)]
+pub struct PinMismatchError;
+
+impl std::fmt::Display for PinMismatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server's certificate does not carry a pinned public key")
+    }
+}
+
+impl std::error::Error for PinMismatchError {}
+
+/// Whether `error` is [`PinnedServerVerifier`]'s pin mismatch, as opposed to
+/// any other TLS failure (a plaintext peer, a closed connection, a bad record).
+pub fn is_pin_mismatch(error: &std::io::Error) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = error
+        .get_ref()
+        .map(|inner| inner as &(dyn std::error::Error + 'static));
+    while let Some(error) = current {
+        if let Some(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))) =
+            error.downcast_ref::<rustls::Error>()
+        {
+            return other.0.downcast_ref::<PinMismatchError>().is_some();
+        }
+        current = error.source();
+    }
+    false
 }
 
 /// Does the certificate carry exactly `pinned`?
@@ -754,6 +792,32 @@ mod tests {
 
         assert!(peer_key_matches(&certificate, &identity.public_bytes()));
         assert!(!peer_key_matches(&certificate, &other.public_bytes()));
+    }
+
+    #[test]
+    fn the_pin_is_checked_on_the_spki_not_the_whole_certificate() {
+        let identity = Identity::generate();
+        let certificate = cert::self_signed(&identity).expect("a certificate");
+        // Tamper with the outer signatureValue: the DER structure is intact
+        // and the subject public key is untouched, so only a verifier that
+        // compares the SPKI still accepts it.
+        let mut tampered = certificate.as_ref().to_vec();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        let tampered = CertificateDer::from(tampered);
+        assert_ne!(
+            certificate.as_ref(),
+            tampered.as_ref(),
+            "the two certificates differ in bytes"
+        );
+        assert!(
+            peer_key_matches(&tampered, &identity.public_bytes()),
+            "the pin names the subject public key, not the certificate's bytes"
+        );
+        assert!(
+            !peer_key_matches(&certificate, &Identity::generate().public_bytes()),
+            "another key is still refused"
+        );
     }
 
     #[test]

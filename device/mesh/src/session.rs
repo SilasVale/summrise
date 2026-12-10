@@ -98,16 +98,17 @@
 //! `summrise_core::mesh::tests::a_path_up_for_the_stable_window_starts_the_retries_over`.
 //! A session cannot fake time; it takes every instant from its caller.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use summrise_core::mesh::{Path, PathAction, PathEvent, PathState};
 use tokio::sync::Semaphore;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::endpoint::{EndpointError, MeshEndpoint, PeerSession};
 use crate::frame::{self, Frame, FrameError};
@@ -390,6 +391,257 @@ impl From<FrameError> for SessionError {
     }
 }
 
+/// The most punch candidates a unioned lookup hands to the path.
+///
+/// Every broker may answer with its own list, and the same peer is registered
+/// at several of them; the union is deduped and then capped so a hostile or
+/// stale registration cannot turn one lookup into thousands of handshakes.
+pub const MAX_CANDIDATES: usize = 8;
+
+/// The first wait after one broker failure, and the cap. Consecutive failures
+/// double the wait: 1 s, 2 s, 4 s, 8 s, 16 s, then 30 s.
+const HEALTH_BACKOFF_BASE_MS: u64 = 1_000;
+const HEALTH_BACKOFF_MAX_MS: u64 = 30_000;
+
+/// How many seen connect notes the relay poll remembers, and for how long.
+///
+/// A note is carried by every broker the dialer could reach, so the same
+/// `(requester, session)` arrives more than once. Two request ttls is past the
+/// point where any copy can still be fresh.
+const NOTE_DEDUPE_CAP: usize = 256;
+const NOTE_DEDUPE_TTL_MS: u64 = REQUEST_TTL_MS * 2;
+
+/// One broker's liveness as this session sees it.
+///
+/// It is a reachability fact, never presence: a broker that answers says
+/// nothing about which devices are online. It lives in memory only.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct EndpointHealth {
+    consecutive_failures: u32,
+    retry_at_ms: u64,
+}
+
+impl EndpointHealth {
+    fn is_available(&self, now_ms: u64) -> bool {
+        self.consecutive_failures == 0 || now_ms >= self.retry_at_ms
+    }
+
+    fn record_success(&mut self) {
+        *self = Self::default();
+    }
+
+    fn record_failure(&mut self, now_ms: u64) {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.retry_at_ms = now_ms.saturating_add(health_backoff_ms(self.consecutive_failures));
+    }
+}
+
+/// The wait after `failures` consecutive failures: 1 s doubling to 30 s.
+fn health_backoff_ms(failures: u32) -> u64 {
+    let doublings = failures.saturating_sub(1).min(5);
+    (HEALTH_BACKOFF_BASE_MS << doublings).min(HEALTH_BACKOFF_MAX_MS)
+}
+
+/// Whether a failure count is worth a log line: the first, then each doubling.
+///
+/// A broker that stays down is retried every refresh; printing every failure
+/// would let an outage fill stderr without bound.
+fn should_log_failure(failures: u32) -> bool {
+    failures.is_power_of_two()
+}
+
+/// The configured brokers and the liveness this session keeps for them.
+///
+/// Shared by the session, the refresh task and the relay poller. Health is one
+/// in-memory fact per endpoint; it never removes an endpoint, and it is never
+/// persisted.
+#[derive(Clone)]
+struct BrokerSet {
+    endpoints: Vec<BrokerEndpoint>,
+    health: Vec<Arc<Mutex<EndpointHealth>>>,
+}
+
+impl BrokerSet {
+    fn new(endpoints: Vec<BrokerEndpoint>) -> Self {
+        let health = endpoints
+            .iter()
+            .map(|_| Arc::new(Mutex::new(EndpointHealth::default())))
+            .collect();
+        Self { endpoints, health }
+    }
+
+    fn origin(&self, index: usize) -> String {
+        self.endpoints[index].origin.to_string()
+    }
+
+    /// The endpoints to try, in order: the healthy ones first, in configured
+    /// order. An endpoint whose backoff has not expired is skipped while a
+    /// healthy one exists; when every endpoint is backed off they are all
+    /// tried again, because an outage is not a reason to stop trying.
+    fn attempt_order(&self, now_ms: u64) -> Vec<usize> {
+        let mut available = Vec::with_capacity(self.endpoints.len());
+        let mut backed_off = Vec::new();
+        for (index, health) in self.health.iter().enumerate() {
+            let health = health.lock().expect("the health lock is held briefly");
+            if health.is_available(now_ms) {
+                available.push(index);
+            } else {
+                backed_off.push(index);
+            }
+        }
+        if available.is_empty() {
+            backed_off
+        } else {
+            available
+        }
+    }
+
+    fn record_success(&self, index: usize) {
+        self.health[index]
+            .lock()
+            .expect("the health lock is held briefly")
+            .record_success();
+    }
+
+    fn record_failure(&self, index: usize, now_ms: u64) {
+        let failures = {
+            let mut health = self.health[index]
+                .lock()
+                .expect("the health lock is held briefly");
+            health.record_failure(now_ms);
+            health.consecutive_failures
+        };
+        if should_log_failure(failures) {
+            eprintln!(
+                "[summrise-mesh] broker {} failed {failures} time(s) in a row; \
+                 waiting {} ms before trying it again",
+                self.endpoints[index].origin,
+                health_backoff_ms(failures)
+            );
+        }
+    }
+}
+
+/// Publish the registration at every broker, concurrently.
+///
+/// Success is at least one broker; a failed endpoint is recorded in the shared
+/// health and retried by the next refresh. When none succeeded the last typed
+/// error is returned, so a caller can tell a refusal from a dead network.
+async fn register_everywhere(
+    registration: &Rendezvous,
+    brokers: &BrokerSet,
+) -> Result<usize, RendezvousError> {
+    let mut tasks = JoinSet::new();
+    for index in brokers.attempt_order(rendezvous::now_ms()) {
+        let registration = registration.clone();
+        let broker = brokers.origin(index);
+        tasks.spawn(async move { (index, registration.register(&broker).await) });
+    }
+    let mut succeeded = 0;
+    let mut last_error = None;
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((index, Ok(()))) => {
+                brokers.record_success(index);
+                succeeded += 1;
+            }
+            Ok((index, Err(error))) => {
+                brokers.record_failure(index, rendezvous::now_ms());
+                last_error = Some(error);
+            }
+            Err(_) => {
+                last_error = Some(RendezvousError::Malformed(
+                    "a broker registration task failed".to_owned(),
+                ));
+            }
+        }
+    }
+    if succeeded > 0 {
+        Ok(succeeded)
+    } else {
+        Err(last_error
+            .unwrap_or_else(|| RendezvousError::Malformed("no broker was tried".to_owned())))
+    }
+}
+
+/// Drain every broker's connect inbox once and merge the answers.
+///
+/// Each broker's inbox is one-shot, so this is the whole tick: whatever comes
+/// back is removed from the broker. A broker that fails is recorded in the
+/// shared health and contributes nothing; the next tick retries it.
+async fn poll_requests(
+    registration: &Rendezvous,
+    brokers: &BrokerSet,
+    peer_id: &str,
+) -> Vec<ConnectRequest> {
+    let mut tasks = JoinSet::new();
+    for index in brokers.attempt_order(rendezvous::now_ms()) {
+        let registration = registration.clone();
+        let broker = brokers.origin(index);
+        let peer_id = peer_id.to_owned();
+        tasks.spawn(async move { (index, registration.requests(&broker, &peer_id).await) });
+    }
+    let mut merged = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((index, Ok(requests))) => {
+                brokers.record_success(index);
+                merged.extend(requests);
+            }
+            Ok((index, Err(_))) => brokers.record_failure(index, rendezvous::now_ms()),
+            Err(_) => {}
+        }
+    }
+    merged
+}
+
+/// The bounded memory of connect notes the relay poller has already met.
+///
+/// The key is `(requester, session)`: that is the pair a duplicate broker note
+/// repeats, and the pairing it would cause twice. Oldest entries are evicted
+/// first, both by age ([`NOTE_DEDUPE_TTL_MS`]) and by count
+/// ([`NOTE_DEDUPE_CAP`]).
+struct NoteDedupe {
+    seen: VecDeque<(String, String, u64)>,
+    keys: HashSet<(String, String)>,
+}
+
+impl NoteDedupe {
+    fn new() -> Self {
+        Self {
+            seen: VecDeque::new(),
+            keys: HashSet::new(),
+        }
+    }
+
+    /// Remember `request` and say whether this is the first copy.
+    fn admit(&mut self, request: &ConnectRequest, now_ms: u64) -> bool {
+        self.expire(now_ms);
+        let key = (request.requester_id.clone(), request.session_id.clone());
+        if !self.keys.insert(key.clone()) {
+            return false;
+        }
+        self.seen.push_back((key.0, key.1, now_ms));
+        while self.seen.len() > NOTE_DEDUPE_CAP {
+            if let Some((requester, session, _)) = self.seen.pop_front() {
+                self.keys.remove(&(requester, session));
+            }
+        }
+        true
+    }
+
+    fn expire(&mut self, now_ms: u64) {
+        while let Some((_, _, seen_at)) = self.seen.front() {
+            if now_ms.saturating_sub(*seen_at) < NOTE_DEDUPE_TTL_MS {
+                break;
+            }
+            if let Some((requester, session, _)) = self.seen.pop_front() {
+                self.keys.remove(&(requester, session));
+            }
+        }
+    }
+}
+
 /// A joined mesh session.
 ///
 /// One session owns one path at a time: the peer most recently passed to
@@ -402,11 +654,13 @@ pub struct MeshSession {
     endpoint: MeshEndpoint,
     /// The client that signs and publishes this session's registration.
     registration: Rendezvous,
-    /// The broker set, in preference order. The single-endpoint paths use the
-    /// first; the set is kept whole for the redundancy slices that follow.
-    brokers: Vec<BrokerEndpoint>,
+    /// The broker set, in preference order, with its shared liveness.
+    brokers: Arc<BrokerSet>,
     /// The relay set, in preference order. Empty is a direct-only session.
     relays: Vec<SocketAddr>,
+    /// Where the next relay attempt starts: advanced when a pairing fails so a
+    /// dead relay is not tried forever.
+    relay_cursor: AtomicUsize,
     punch_timeout_ms: u64,
     lookup_timeout_ms: u64,
     /// What the broker currently holds for this session, served locally too.
@@ -422,7 +676,7 @@ impl fmt::Debug for MeshSession {
         f.debug_struct("MeshSession")
             .field("identity", &self.identity.public_hex())
             .field("path", &self.path.state())
-            .field("brokers", &self.brokers)
+            .field("brokers", &self.brokers.endpoints)
             .field("relays", &self.relays)
             .field("candidates", &self.candidates)
             .finish_non_exhaustive()
@@ -572,11 +826,13 @@ impl MeshSession {
             );
         }
         let endpoint = MeshEndpoint::server_with_socket(identity.clone(), socket)?;
-        let broker = config.primary_broker().origin.to_string();
+        let brokers = Arc::new(BrokerSet::new(config.brokers.clone()));
         let registration = Rendezvous::new(identity.clone(), candidates.clone(), ttl_ms)
             .with_timeout(Duration::from_millis(config.lookup_timeout_ms.max(1)))
             .with_broker_trust(config.broker_trust.clone());
-        registration.register(&broker).await?;
+        // At least one broker must take the registration; the others are
+        // recorded in the shared health and retried by the refresh.
+        register_everywhere(&registration, &brokers).await?;
 
         // The refresh is a task, not a hook on every call: a session that is
         // idle must stay findable. It re-signs (a fresh `issued_at_ms`), so the
@@ -584,7 +840,7 @@ impl MeshSession {
         // is retried on the next tick instead of ending the session.
         let refresh_identity = identity.clone();
         let refresh_candidates = candidates.clone();
-        let refresh_broker = broker.clone();
+        let refresh_brokers = Arc::clone(&brokers);
         let period = Duration::from_millis(refresh_ms.max(1));
         let refresh_trust = config.broker_trust.clone();
         let refresh = tokio::spawn(async move {
@@ -593,7 +849,7 @@ impl MeshSession {
                 .with_broker_trust(refresh_trust);
             loop {
                 tokio::time::sleep(period).await;
-                let _ = registration.register(&refresh_broker).await;
+                let _ = register_everywhere(&registration, &refresh_brokers).await;
             }
         });
 
@@ -602,8 +858,9 @@ impl MeshSession {
             path: Path::new(config.punch_timeout_ms, STABLE_WINDOW_MS),
             endpoint,
             registration,
-            brokers: config.brokers,
+            brokers,
             relays: config.relays,
+            relay_cursor: AtomicUsize::new(0),
             punch_timeout_ms: config.punch_timeout_ms,
             lookup_timeout_ms: config.lookup_timeout_ms,
             candidates,
@@ -1047,6 +1304,7 @@ impl Clock {
 }
 
 /// What the rendezvous lookup produced before the path's deadline.
+#[derive(Debug)]
 enum Lookup {
     Candidates(Vec<SocketAddr>),
     TimedOut,
@@ -1061,18 +1319,38 @@ enum DirectAttempt {
 }
 
 impl MeshSession {
-    /// The broker the single-endpoint paths speak to: the first configured.
-    fn broker_url(&self) -> String {
-        self.brokers[0].origin.to_string()
-    }
-
     /// The relay the single-relay paths meet at, when one is configured.
     fn relay_addr(&self) -> Option<SocketAddr> {
         self.relays.first().copied()
     }
 
-    /// Ask the broker where the peer said it was, bounded by the deadline
+    /// The relay the next connect attempt starts from.
+    fn relay_cursor(&self) -> usize {
+        self.relay_cursor.load(Ordering::Relaxed)
+    }
+
+    /// Leave a relay that failed to pair: the next connect starts after it.
+    fn advance_relay_cursor(&self) {
+        self.relay_cursor.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Probe the relay set from the cursor and return the relay to use.
+    async fn choose_relay(&self) -> Option<SocketAddr> {
+        choose_relay(&self.relays, self.relay_cursor()).await
+    }
+
+    /// Ask every broker where the peer said it was, bounded by the deadline
     /// `Path` armed for the rendezvous.
+    ///
+    /// The answers are unioned: the same peer is registered at more than one
+    /// broker, and each broker holds the candidate list it was last given. The
+    /// union is deduped by `(kind, address)`, kept in primary-broker order and
+    /// capped at [`MAX_CANDIDATES`]. Any hit wins; every broker answering 404 is
+    /// [`SessionError::UnknownPeer`]; when nothing answered and at least one
+    /// exchange failed, the last typed transport error is returned. If the
+    /// path's own deadline is what ran out, the answer is
+    /// [`Lookup::TimedOut`] - the existing distinction between "the path ran
+    /// out" and "one broker exchange did" is preserved.
     async fn lookup(
         &self,
         peer_id: &str,
@@ -1091,29 +1369,97 @@ impl MeshSession {
         // passed, so it stays a typed error.
         let lookup_ms = remaining.min(self.lookup_timeout_ms.max(1));
         let at_path_deadline = lookup_ms == remaining;
-        let broker = self.broker_url();
-        let answer = tokio::time::timeout(
-            Duration::from_millis(lookup_ms),
-            self.registration.lookup(&broker, peer_id),
-        )
-        .await;
-        match answer {
-            Err(_) if at_path_deadline => Ok(Lookup::TimedOut),
-            Err(_) => Err(SessionError::Rendezvous(RendezvousError::Timeout)),
-            Ok(Err(RendezvousError::UnknownPeer(peer))) => Err(SessionError::UnknownPeer(peer)),
-            Ok(Err(RendezvousError::Timeout)) if at_path_deadline => Ok(Lookup::TimedOut),
-            Ok(Err(RendezvousError::Timeout)) => {
-                Err(SessionError::Rendezvous(RendezvousError::Timeout))
-            }
-            Ok(Err(error)) => Err(SessionError::Rendezvous(error)),
-            Ok(Ok(candidates)) => Ok(Lookup::Candidates(
-                candidates
-                    .into_iter()
-                    .filter(|candidate| candidate.kind == CandidateKind::Udp)
-                    .filter_map(|candidate| candidate.addr.parse().ok())
-                    .collect(),
-            )),
+        let started = Instant::now();
+        let mut tasks = JoinSet::new();
+        for index in self.brokers.attempt_order(now) {
+            let registration = self.registration.clone();
+            let broker = self.brokers.origin(index);
+            let peer_id = peer_id.to_owned();
+            tasks.spawn(async move {
+                let answer = tokio::time::timeout(
+                    Duration::from_millis(lookup_ms),
+                    registration.lookup(&broker, &peer_id),
+                )
+                .await;
+                (index, answer)
+            });
         }
+        let mut hits: Vec<(usize, Vec<Candidate>)> = Vec::new();
+        let mut last_error: Option<RendezvousError> = None;
+        let mut failed = 0usize;
+        let mut timed_out = false;
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok((index, Ok(Ok(candidates)))) => {
+                    self.brokers.record_success(index);
+                    hits.push((index, candidates));
+                }
+                // A 404 is a live broker with nothing to say: the endpoint is
+                // healthy even when the peer is not there.
+                Ok((index, Ok(Err(RendezvousError::UnknownPeer(_))))) => {
+                    self.brokers.record_success(index);
+                }
+                Ok((index, Ok(Err(RendezvousError::Timeout)))) => {
+                    self.brokers.record_failure(index, rendezvous::now_ms());
+                    last_error = Some(RendezvousError::Timeout);
+                    failed += 1;
+                    timed_out = true;
+                }
+                Ok((index, Ok(Err(error)))) => {
+                    self.brokers.record_failure(index, rendezvous::now_ms());
+                    last_error = Some(error);
+                    failed += 1;
+                }
+                Ok((index, Err(_elapsed))) => {
+                    self.brokers.record_failure(index, rendezvous::now_ms());
+                    last_error = Some(RendezvousError::Timeout);
+                    failed += 1;
+                    timed_out = true;
+                }
+                Err(_) => {
+                    last_error = Some(RendezvousError::Malformed(
+                        "a broker lookup task failed".to_owned(),
+                    ));
+                    failed += 1;
+                }
+            }
+        }
+        if !hits.is_empty() {
+            hits.sort_by_key(|(index, _)| *index);
+            let mut seen = HashSet::new();
+            let mut addresses = Vec::new();
+            for (_, candidates) in hits {
+                for candidate in candidates {
+                    if !seen.insert((candidate.kind.as_str(), candidate.addr.clone())) {
+                        continue;
+                    }
+                    if candidate.kind != CandidateKind::Udp {
+                        continue;
+                    }
+                    let Ok(address) = candidate.addr.parse() else {
+                        continue;
+                    };
+                    if addresses.len() == MAX_CANDIDATES {
+                        break;
+                    }
+                    addresses.push(address);
+                }
+            }
+            return Ok(Lookup::Candidates(addresses));
+        }
+        if failed == 0 {
+            // Every broker answered 404: nobody has the peer.
+            return Err(SessionError::UnknownPeer(peer_id.to_owned()));
+        }
+        if at_path_deadline && (timed_out || started.elapsed() >= Duration::from_millis(remaining))
+        {
+            // The lookup ran out the path's own deadline, so this tick names an
+            // instant that really happened.
+            return Ok(Lookup::TimedOut);
+        }
+        Err(SessionError::Rendezvous(
+            last_error.unwrap_or(RendezvousError::Timeout),
+        ))
     }
 
     /// Try the direct path, under the deadline `Path` set.
@@ -1240,35 +1586,51 @@ impl MeshSession {
         peer_key: &PublicKey,
         peer_id: &str,
     ) -> Result<Channel, SessionError> {
-        let relay = self.relay_addr().ok_or(SessionError::RelayUnavailable)?;
+        // The operator's rollback: one relay and the legacy random id.
+        let relay_set = relay_set_enabled_from(std::env::var(RELAY_SET_ENV).ok().as_deref());
+        let relay = if relay_set {
+            self.choose_relay().await
+        } else {
+            self.relay_addr()
+        }
+        .ok_or(SessionError::RelayUnavailable)?;
         // THE SESSION ID IS RANDOM, not the two public keys concatenated. A derivable id let anyone
         // who can reach the relay open two connections under a pair's id and sit on the splice,
         // denying that pair the floor for as long as they cared to try. The id travels in the signed
         // request below, so the serving peer still learns it — from the requester, not from the keys.
-        let session_id = random_session_id();
+        // In the set form the id also names the relay this pair meets on: the suffix is inside the
+        // signed request, so a target can refuse a relay it does not configure.
+        let session_id = if relay_set {
+            relay_session_id(relay)
+        } else {
+            random_session_id()
+        };
 
         // Publish the meeting before joining the relay: the serving peer
         // learns the session id only from this request, so the note must exist
-        // before the dialer starts waiting for a counterpart.
-        let broker = self.broker_url();
-        let request = match self
-            .registration
-            .request(&broker, peer_id, &session_id, REQUEST_TTL_MS)
-            .await
-        {
-            Ok(request) => request,
-            Err(RendezvousError::UnknownPeer(peer)) => {
-                return Err(SessionError::UnknownPeer(peer));
-            }
-            Err(error) => return Err(SessionError::Rendezvous(error)),
-        };
+        // before the dialer starts waiting for a counterpart. The same signed
+        // note goes to every broker that answers, so a serving peer polling any
+        // surviving broker can learn it.
+        let request = self.leave_request_everywhere(peer_id, &session_id).await?;
         let patience = Duration::from_millis(request.ttl_ms).min(RELAY_PATIENCE);
 
-        let stream = tokio::time::timeout(patience, RelayClient::connect(relay, &session_id))
-            .await
-            .map_err(|_| SessionError::RequestExpired)?
-            .map_err(SessionError::from)?
-            .into_inner();
+        let stream =
+            match tokio::time::timeout(patience, RelayClient::connect(relay, &session_id)).await {
+                Ok(Ok(client)) => client.into_inner(),
+                Ok(Err(error)) => {
+                    // The relay never paired; the next connect starts at the next one.
+                    if relay_set {
+                        self.advance_relay_cursor();
+                    }
+                    return Err(SessionError::from(error));
+                }
+                Err(_) => {
+                    if relay_set {
+                        self.advance_relay_cursor();
+                    }
+                    return Err(SessionError::RequestExpired);
+                }
+            };
 
         // The server side of `for_peer` resolves the client's hex key; both
         // sessions already know that key, so one entry is the whole directory.
@@ -1288,6 +1650,61 @@ impl MeshSession {
         })
     }
 
+    /// Leave the same signed connect note at every reachable broker.
+    ///
+    /// The note is signed once, so every broker verifies identical bytes. One
+    /// accepted note is enough to continue to the relay; a broker that answers
+    /// 404 is alive (it simply has never seen the target) and is recorded as
+    /// such, while a broker that fails the exchange is recorded in the shared
+    /// health and retried by the next connect. When no broker took the note,
+    /// the last transport error is returned if there was one, and
+    /// [`SessionError::UnknownPeer`] only when every broker answered 404.
+    async fn leave_request_everywhere(
+        &self,
+        peer_id: &str,
+        session_id: &str,
+    ) -> Result<ConnectRequest, SessionError> {
+        let note = self
+            .registration
+            .signed_request(peer_id, session_id, REQUEST_TTL_MS)?;
+        let mut tasks = JoinSet::new();
+        for index in self.brokers.attempt_order(rendezvous::now_ms()) {
+            let registration = self.registration.clone();
+            let broker = self.brokers.origin(index);
+            let note = note.clone();
+            tasks.spawn(async move { (index, registration.leave_request(&broker, &note).await) });
+        }
+        let mut accepted = 0usize;
+        let mut last_error: Option<RendezvousError> = None;
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok((index, Ok(()))) => {
+                    self.brokers.record_success(index);
+                    accepted += 1;
+                }
+                Ok((index, Err(RendezvousError::UnknownPeer(_)))) => {
+                    self.brokers.record_success(index);
+                }
+                Ok((index, Err(error))) => {
+                    self.brokers.record_failure(index, rendezvous::now_ms());
+                    last_error = Some(error);
+                }
+                Err(_) => {
+                    last_error = Some(RendezvousError::Malformed(
+                        "a broker request task failed".to_owned(),
+                    ));
+                }
+            }
+        }
+        if accepted > 0 {
+            return Ok(note);
+        }
+        match last_error {
+            Some(error) => Err(SessionError::Rendezvous(error)),
+            None => Err(SessionError::UnknownPeer(note.target_id.clone())),
+        }
+    }
+
     /// Start the relay inbox poller for [`MeshSession::serve`].
     ///
     /// The task owns a copy of the rendezvous client, the identity and the
@@ -1303,29 +1720,43 @@ impl MeshSession {
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let relay = self.relay_addr()?;
+        // A relay gates the poller; the exact relay for each request comes from
+        // its signed session id, because a target refuses one it does not
+        // configure.
+        self.relay_addr()?;
+        let relays = self.relays.clone();
         let registration = self.registration.clone();
-        let broker = self.broker_url();
+        let brokers = Arc::clone(&self.brokers);
         let identity = self.identity.clone();
         let my_id = identity.public_hex();
         let my_key = identity.public_bytes();
         let task = tokio::spawn(async move {
             let mut ticks = tokio::time::interval(REQUEST_POLL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut dedupe = NoteDedupe::new();
             loop {
                 ticks.tick().await;
-                let requests = match registration.requests(&broker, &my_id).await {
-                    Ok(requests) => requests,
-                    // A broker that is unreachable, or that has forgotten this
-                    // session, is retried on the next tick: an idle device must
-                    // keep accepting direct connections even when the inbox
-                    // cannot be read.
-                    Err(_) => continue,
-                };
-                for request in requests {
+                // A broker that is unreachable, or that has forgotten this
+                // session, is retried on the next tick: an idle device must
+                // keep accepting direct connections even when the inbox
+                // cannot be read.
+                for request in poll_requests(&registration, &brokers, &my_id).await {
+                    // The same note waits at every broker the dialer reached;
+                    // meeting it twice would open two relays for one pair.
+                    if !dedupe.admit(&request, rendezvous::now_ms()) {
+                        continue;
+                    }
                     let Some(requester) = servable_requester(&request, &my_id, &my_key) else {
                         // A request for another target, one that no longer
                         // verifies, or our own key: refuse it, keep polling.
+                        continue;
+                    };
+                    let Some(relay) = target_relay(&relays, &request.session_id) else {
+                        if let (_, Some(named)) = split_relay_session(&request.session_id) {
+                            eprintln!(
+                                "[summrise-mesh] dropping a relay request naming {named}: not in this session's relay set"
+                            );
+                        }
                         continue;
                     };
                     // THE INBOX IS NOT A WAY AROUND THE CAP: a relayed session takes the same permit
@@ -1424,16 +1855,86 @@ async fn meet_at_relay(
     })
 }
 
-/// The relay session id for a pair: the two public keys in hex, lower key first.
+/// The legacy relay session id: 16 random bytes in hex.
 ///
-/// The relay caps a session id at 128 bytes and two 64-character keys
-/// concatenated are exactly that, so the pair names the session without a
-/// truncation or a collision-prone hash. Both peers compute the same id from
-/// the same two keys, whichever argument order they pass.
+/// It is random, not derived from the two public keys: a derivable id would let
+/// anyone who can reach the relay sit on a pair's splice. The id travels in the
+/// signed connect request, so the serving peer learns it from the requester.
 fn random_session_id() -> String {
     let mut bytes = [0u8; 16];
     rand::fill(&mut bytes);
     keys::hex_encode(&bytes)
+}
+
+/// The environment flag that restores the legacy single-relay path.
+const RELAY_SET_ENV: &str = "SUMMRISE_C2_RELAY_SET";
+
+/// Whether the relay set is enabled: on unless the operator sets `0`.
+///
+/// The rollback is one relay and the legacy random session id, exactly the path
+/// before this slice; nothing is deleted and an old target is unaffected.
+fn relay_set_enabled_from(value: Option<&str>) -> bool {
+    !matches!(value, Some("0"))
+}
+
+/// The relay session id for a set: the legacy random base plus the relay the
+/// pair meets on.
+///
+/// The suffix travels inside the signed [`ConnectRequest`], so the requester's
+/// key authenticates the relay choice. The relay treats the id as opaque bytes;
+/// only the peers parse it. Worst case `[<45-char IPv6>]:65535` is 47 bytes, so
+/// 32 + 1 + 47 = 80 is under the relay's 128-byte cap.
+fn relay_session_id(relay: SocketAddr) -> String {
+    format!("{}@{relay}", random_session_id())
+}
+
+/// Split a relay session id into its base and the relay it names.
+///
+/// A suffix that is not a socket address is treated as no suffix: the legacy id
+/// was hex only, so this can only come from a malformed or foreign writer, and
+/// the primary is then the safe meeting point.
+fn split_relay_session(session_id: &str) -> (&str, Option<SocketAddr>) {
+    match session_id.rsplit_once('@') {
+        Some((base, suffix)) => match suffix.parse() {
+            Ok(relay) => (base, Some(relay)),
+            Err(_) => (session_id, None),
+        },
+        None => (session_id, None),
+    }
+}
+
+/// The relay a target may meet one request on.
+///
+/// `None` is a refusal: the request names a relay this target does not
+/// configure, so dialing it would be a hop outside the operator's set. No
+/// suffix is the primary, the legacy meeting point.
+fn target_relay(relays: &[SocketAddr], session_id: &str) -> Option<SocketAddr> {
+    match split_relay_session(session_id).1 {
+        Some(relay) if relays.contains(&relay) => Some(relay),
+        Some(_) => None,
+        None => relays.first().copied(),
+    }
+}
+
+/// Probe the relays in cursor order and return the first reachable one.
+///
+/// A probe is a bounded TCP connect ([`RelayClient::probe`]), so a dead relay
+/// costs at most its bound instead of a pairing timeout. When none answers, the
+/// first in order is returned: the pairing then fails typed and rotates the
+/// cursor, which is better than claiming no relay is configured.
+async fn choose_relay(relays: &[SocketAddr], start: usize) -> Option<SocketAddr> {
+    let count = relays.len();
+    if count == 0 {
+        return None;
+    }
+    let start = start % count;
+    for offset in 0..count {
+        let relay = relays[(start + offset) % count];
+        if RelayClient::probe(relay).await {
+            return Some(relay);
+        }
+    }
+    Some(relays[start])
 }
 
 /// How long one candidate gets out of the punch budget still remaining.
@@ -1622,6 +2123,28 @@ mod tests {
             lookup_timeout_ms: LOOKUP_TIMEOUT_MS,
             broker_trust: BrokerTrust::default(),
         }
+    }
+
+    /// The same config with an explicit relay set, in preference order.
+    fn config_with_relays(
+        broker: &str,
+        relays: Vec<SocketAddr>,
+        punch_timeout_ms: u64,
+    ) -> MeshConfig {
+        MeshConfig {
+            relays,
+            ..config(broker, None, punch_timeout_ms)
+        }
+    }
+
+    /// An address that refuses connections: bound once, then closed.
+    async fn start_dead_relay() -> SocketAddr {
+        let listener = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let address = listener.local_addr().expect("the bound address");
+        drop(listener);
+        address
     }
 
     /// A fake STUN reflector: it answers one binding request with the source
@@ -2872,6 +3395,227 @@ mod tests {
         drop(dead);
     }
 
+    /// The grammar: a set id is the random legacy base plus the relay it names.
+    #[test]
+    fn a_suffixed_relay_session_id_round_trips_through_the_grammar() {
+        let relay: SocketAddr = "10.0.0.7:9000".parse().expect("an address");
+        let id = relay_session_id(relay);
+        let (base, parsed) = split_relay_session(&id);
+        assert_eq!(base.len(), 32, "the base stays the legacy 32 hex: {id}");
+        assert!(base.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(parsed, Some(relay));
+
+        let legacy = "0123456789abcdef0123456789abcdef";
+        assert_eq!(split_relay_session(legacy), (legacy, None));
+    }
+
+    /// The rollback flag: on by default, off only for the exact value `0`.
+    #[test]
+    fn the_relay_set_flag_is_on_unless_the_operator_sets_zero() {
+        assert!(relay_set_enabled_from(None));
+        assert!(relay_set_enabled_from(Some("1")));
+        assert!(!relay_set_enabled_from(Some("0")));
+    }
+
+    /// A suffix outside the target's configured set is a refusal; a suffix
+    /// inside it is that relay; no suffix is the primary.
+    #[test]
+    fn a_target_refuses_a_relay_it_does_not_configure() {
+        let primary: SocketAddr = "127.0.0.1:9000".parse().expect("an address");
+        let second: SocketAddr = "127.0.0.1:9001".parse().expect("an address");
+        let outside: SocketAddr = "127.0.0.1:9002".parse().expect("an address");
+        let base = "0123456789abcdef0123456789abcdef";
+
+        assert_eq!(
+            target_relay(&[primary, second], &format!("{base}@{second}")),
+            Some(second)
+        );
+        assert_eq!(
+            target_relay(&[primary, second], &format!("{base}@{outside}")),
+            None,
+            "a target must never dial a relay it does not configure"
+        );
+    }
+
+    #[test]
+    fn a_session_id_without_a_suffix_uses_the_primary() {
+        let primary: SocketAddr = "127.0.0.1:9000".parse().expect("an address");
+        let second: SocketAddr = "127.0.0.1:9001".parse().expect("an address");
+        let legacy = "0123456789abcdef0123456789abcdef";
+        assert_eq!(target_relay(&[primary, second], legacy), Some(primary));
+        assert_eq!(target_relay(&[], legacy), None);
+    }
+
+    /// The first relay that answers a probe is chosen; the second is never
+    /// connected.
+    #[tokio::test]
+    async fn the_first_reachable_relay_is_chosen_without_connecting_the_second() {
+        let first = start_relay().await;
+        let second_listener = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let second = second_listener.local_addr().expect("the bound address");
+        assert_eq!(choose_relay(&[first, second], 0).await, Some(first));
+        assert!(
+            timeout(Duration::from_millis(100), second_listener.accept())
+                .await
+                .is_err(),
+            "the second relay must not be probed once the first answered"
+        );
+    }
+
+    /// A dead first relay is skipped by the probe, so the note that follows
+    /// names the second one.
+    #[tokio::test]
+    async fn an_unreachable_first_relay_falls_to_the_second_before_the_note_is_left() {
+        let dead = start_dead_relay().await;
+        let live = start_relay().await;
+        assert_eq!(choose_relay(&[dead, live], 0).await, Some(live));
+    }
+
+    /// A relay that answers the probe but refuses the pairing is left behind:
+    /// the cursor advances and the next connect starts from the next relay.
+    #[tokio::test]
+    async fn a_failed_pairing_rotates_the_next_connect() {
+        let broker = start_broker().await;
+        let live = start_relay().await;
+        // A listener that accepts and immediately closes: the probe succeeds
+        // (the TCP connect does), the pairing handshake does not.
+        let refusing = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let refusing_address = refusing.local_addr().expect("the bound address");
+        tokio::spawn(async move {
+            loop {
+                if let Ok((stream, _)) = refusing.accept().await {
+                    drop(stream);
+                }
+            }
+        });
+
+        let target = Identity::generate();
+        Rendezvous::new(target.clone(), Vec::new(), REGISTRATION_TTL_MS)
+            .register(&broker)
+            .await
+            .expect("the target registers");
+
+        let mut dialer = MeshSession::join(
+            Identity::generate(),
+            config_with_relays(&broker, vec![refusing_address, live], FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+
+        let error = timeout(PATIENCE, dialer.connect(&target.public_hex(), now_ms()))
+            .await
+            .expect("the dead pairing hung")
+            .expect_err("a relay that never pairs cannot open a channel");
+        assert!(
+            matches!(error, SessionError::Relay(_)),
+            "expected a typed relay error, got {error:?}"
+        );
+        assert_eq!(
+            dialer.relay_cursor(),
+            1,
+            "the pairing failure advances the cursor"
+        );
+        assert_eq!(dialer.choose_relay().await, Some(live));
+    }
+
+    #[tokio::test]
+    async fn no_relay_is_still_relay_unavailable() {
+        let broker = start_broker().await;
+        let target = Identity::generate();
+        Rendezvous::new(target.clone(), Vec::new(), REGISTRATION_TTL_MS)
+            .register(&broker)
+            .await
+            .expect("the target registers");
+        let mut dialer = MeshSession::join(
+            Identity::generate(),
+            config(&broker, None, FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+        let error = timeout(PATIENCE, dialer.connect(&target.public_hex(), now_ms()))
+            .await
+            .expect("the connect hung")
+            .expect_err("no relay cannot produce a channel");
+        assert!(
+            matches!(error, SessionError::RelayUnavailable),
+            "expected RelayUnavailable, got {error:?}"
+        );
+    }
+
+    /// Two peers with the same relay set meet on the relay the note names,
+    /// even when the first configured relay is dead.
+    #[tokio::test]
+    async fn two_peers_meet_on_the_relay_named_in_the_note() {
+        let broker = start_broker().await;
+        let dead = start_dead_relay().await;
+        let live = start_relay().await;
+        let relays = vec![dead, live];
+        let listener_identity = Identity::generate();
+        let listener_peer = listener_identity.public_hex();
+
+        let listener = Arc::new(
+            MeshSession::join(
+                listener_identity.clone(),
+                config_with_relays(&broker, relays.clone(), FALLBACK_TIMEOUT_MS),
+            )
+            .await
+            .expect("the listener joins"),
+        );
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<String>();
+        let serve = spawn_serve(&listener, move |peer_id, channel| {
+            let seen_tx = seen_tx.clone();
+            async move {
+                let _ = seen_tx.send(peer_id);
+                echo_frames(channel).await;
+            }
+        });
+
+        // A published candidate nobody answers: the direct punch must fail so
+        // the path orders the relay.
+        let dead_udp = UdpSocket::bind(loopback()).await.expect("a dead UDP port");
+        Rendezvous::new(
+            listener_identity.clone(),
+            vec![Candidate::new(
+                CandidateKind::Udp,
+                dead_udp.local_addr().expect("the dead address").to_string(),
+                now_ms(),
+            )],
+            REGISTRATION_TTL_MS,
+        )
+        .register(&broker)
+        .await
+        .expect("the dead candidate is registered");
+
+        let dialer_identity = dialer_for(&listener_identity.public_bytes());
+        let dialer_peer = dialer_identity.public_hex();
+        let mut dialer = MeshSession::join(
+            dialer_identity,
+            config_with_relays(&broker, relays, FALLBACK_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+
+        let mut channel = timeout(PATIENCE, dialer.connect(&listener_peer, now_ms()))
+            .await
+            .expect("the relay connect timed out")
+            .expect("the pair meets on the relay named in the note");
+        assert!(!channel.is_direct(), "there is no live direct candidate");
+        assert_eq!(dialer.path(), PathState::Relayed);
+
+        let seen = timeout(PATIENCE, seen_rx.recv())
+            .await
+            .expect("the relay handler was never called")
+            .expect("the handler reports the dialer");
+        assert_eq!(seen, dialer_peer);
+        echo_once(&mut channel, 52).await;
+        serve.abort();
+        drop(dead_udp);
+    }
+
     #[tokio::test]
     async fn a_broker_that_never_answers_is_a_typed_timeout_at_the_configured_bound() {
         let broker = start_stalling_broker().await;
@@ -3045,6 +3789,524 @@ mod tests {
             !debug.to_ascii_lowercase().contains("seed")
                 && !debug.to_ascii_lowercase().contains("private"),
             "a debug shape never carries key material: {debug}"
+        );
+    }
+
+    // ---- C2-3: broker failover ---------------------------------------------------------------
+
+    /// An address nothing listens on: bind a port, note it, drop the listener.
+    async fn a_dead_broker() -> String {
+        let listener = TcpListener::bind(loopback())
+            .await
+            .expect("a loopback listener");
+        let address = listener.local_addr().expect("the bound address");
+        drop(listener);
+        format!("http://{address}")
+    }
+
+    fn config_set(
+        brokers: &[&str],
+        relay: Option<SocketAddr>,
+        punch_timeout_ms: u64,
+    ) -> MeshConfig {
+        config_set_with_lookup(brokers, relay, punch_timeout_ms, LOOKUP_TIMEOUT_MS)
+    }
+
+    fn config_set_with_lookup(
+        brokers: &[&str],
+        relay: Option<SocketAddr>,
+        punch_timeout_ms: u64,
+        lookup_timeout_ms: u64,
+    ) -> MeshConfig {
+        MeshConfig {
+            brokers: brokers
+                .iter()
+                .map(|broker| BrokerEndpoint::parse(broker).expect("a broker endpoint"))
+                .collect(),
+            relays: relay.into_iter().collect(),
+            bind: loopback(),
+            stun_server: None,
+            punch_timeout_ms,
+            lookup_timeout_ms,
+            broker_trust: BrokerTrust::default(),
+        }
+    }
+
+    /// Register `identity` with `addresses` at `broker`, as a peer that moved
+    /// would.
+    async fn publish_at(broker: &str, identity: &Identity, addresses: &[&str]) {
+        let candidates = addresses
+            .iter()
+            .map(|address| Candidate::new(CandidateKind::Udp, *address, now_ms()))
+            .collect();
+        Rendezvous::new(identity.clone(), candidates, REGISTRATION_TTL_MS)
+            .register(broker)
+            .await
+            .expect("the peer registers");
+    }
+
+    #[tokio::test]
+    async fn a_peer_is_registered_at_every_broker() {
+        let first = start_broker().await;
+        let second = start_broker().await;
+        let identity = Identity::generate();
+        let peer = identity.public_hex();
+
+        let _session = MeshSession::join(
+            identity,
+            config_set(&[&first, &second], None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the session joins both brokers");
+
+        for broker in [&first, &second] {
+            let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
+                .lookup(broker, &peer)
+                .await;
+            assert!(
+                lookup.is_ok(),
+                "the peer must be registered at every broker ({broker}): {lookup:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn one_dead_broker_does_not_fail_the_join() {
+        let live = start_broker().await;
+        let dead = a_dead_broker().await;
+
+        let session = MeshSession::join(
+            Identity::generate(),
+            config_set(&[&live, &dead], None, DIRECT_TIMEOUT_MS),
+        )
+        .await;
+        assert!(
+            session.is_ok(),
+            "one dead broker must not fail the join: {:?}",
+            session.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn every_broker_dead_fails_the_join_with_a_typed_error() {
+        let first = a_dead_broker().await;
+        let second = a_dead_broker().await;
+
+        let error = MeshSession::join(
+            Identity::generate(),
+            config_set(&[&first, &second], None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect_err("no broker can take the registration");
+        assert!(
+            matches!(error, SessionError::Rendezvous(_)),
+            "expected a typed rendezvous error, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_unions_and_dedupes_candidates_from_every_broker() {
+        let first = start_broker().await;
+        let second = start_broker().await;
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config_set(&[&first, &second], None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+        let peer_identity = Identity::generate();
+        let peer = peer_identity.public_hex();
+        let a = "127.0.0.1:41001";
+        let b = "127.0.0.1:41002";
+        let c = "127.0.0.1:41003";
+        publish_at(&first, &peer_identity, &[a, b]).await;
+        publish_at(&second, &peer_identity, &[b, c]).await;
+
+        let now = now_ms();
+        let found = dialer
+            .lookup(&peer, now + 5_000, now)
+            .await
+            .expect("each broker has an answer");
+        let Lookup::Candidates(addresses) = found else {
+            panic!("a registered peer has candidates");
+        };
+        let expected: Vec<SocketAddr> = [a, b, c]
+            .iter()
+            .map(|address| address.parse().expect("an address"))
+            .collect();
+        assert_eq!(
+            addresses, expected,
+            "the union is deduped and the primary broker's order comes first"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hit_at_one_broker_beats_an_unknown_at_another() {
+        let first = start_broker().await;
+        let second = start_broker().await;
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config_set(&[&first, &second], None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+        let peer_identity = Identity::generate();
+        let peer = peer_identity.public_hex();
+        publish_at(&second, &peer_identity, &["127.0.0.1:42001"]).await;
+
+        let now = now_ms();
+        let found = dialer
+            .lookup(&peer, now + 5_000, now)
+            .await
+            .expect("the second broker knows the peer");
+        let Lookup::Candidates(addresses) = found else {
+            panic!("a registered peer has candidates");
+        };
+        assert_eq!(
+            addresses,
+            vec!["127.0.0.1:42001".parse().expect("an address")]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_everywhere_is_unknown_peer() {
+        let first = start_broker().await;
+        let second = start_broker().await;
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config_set(&[&first, &second], None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+        let peer = Identity::generate().public_hex();
+
+        let now = now_ms();
+        let error = dialer
+            .lookup(&peer, now + 5_000, now)
+            .await
+            .expect_err("no broker knows the peer");
+        assert!(
+            matches!(&error, SessionError::UnknownPeer(unknown) if unknown == &peer),
+            "expected UnknownPeer, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hung_broker_does_not_eat_the_whole_punch_deadline() {
+        let live = start_broker().await;
+        let hung = start_stalling_broker().await;
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config_set_with_lookup(&[&live, &hung], None, 5_000, 150),
+        )
+        .await
+        .expect("the stalling broker takes a registration");
+        let peer_identity = Identity::generate();
+        let peer = peer_identity.public_hex();
+        publish_at(&live, &peer_identity, &["127.0.0.1:43001"]).await;
+
+        let now = now_ms();
+        let started = Instant::now();
+        let found = dialer
+            .lookup(&peer, now + 5_000, now)
+            .await
+            .expect("the live broker answers");
+        let elapsed = started.elapsed();
+        assert!(matches!(found, Lookup::Candidates(_)));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a hung broker must not spend the 5 s punch deadline: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_path_deadline_is_preserved_with_two_hung_brokers() {
+        let first = start_stalling_broker().await;
+        let second = start_stalling_broker().await;
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config_set_with_lookup(&[&first, &second], None, 300, 5_000),
+        )
+        .await
+        .expect("the stalling brokers take a registration");
+        let peer = Identity::generate().public_hex();
+
+        let now = now_ms();
+        let started = Instant::now();
+        let result = dialer.lookup(&peer, now + 300, now).await;
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(result, Ok(Lookup::TimedOut)),
+            "the path deadline is a TimedOut tick, not a transport error: {result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the lookup must honour the path's deadline: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_endpoint_is_skipped_until_its_backoff_expires() {
+        let brokers = BrokerSet::new(vec![
+            BrokerEndpoint::parse("http://127.0.0.1:8081").expect("an endpoint"),
+            BrokerEndpoint::parse("http://127.0.0.1:8082").expect("an endpoint"),
+        ]);
+        let now = 1_000_000;
+        assert_eq!(brokers.attempt_order(now), vec![0, 1]);
+
+        brokers.record_failure(0, now);
+        assert_eq!(
+            brokers.attempt_order(now),
+            vec![1],
+            "a failed endpoint is skipped while its backoff runs"
+        );
+        assert_eq!(brokers.attempt_order(now + 999), vec![1]);
+        assert_eq!(
+            brokers.attempt_order(now + 1_000),
+            vec![0, 1],
+            "the first backoff is one second"
+        );
+
+        // The second consecutive failure doubles the wait, measured from its
+        // own instant.
+        brokers.record_failure(0, now + 1_000);
+        assert_eq!(brokers.attempt_order(now + 2_999), vec![1]);
+        assert_eq!(brokers.attempt_order(now + 3_000), vec![0, 1]);
+
+        // The cap: a long outage never backs off past thirty seconds.
+        for _ in 0..10 {
+            brokers.record_failure(1, now);
+        }
+        assert_eq!(brokers.attempt_order(now + 29_999), vec![0]);
+        assert_eq!(
+            brokers.attempt_order(now + 30_000),
+            vec![0, 1],
+            "the backoff is capped at thirty seconds"
+        );
+    }
+
+    #[test]
+    fn a_recovered_endpoint_is_used_again() {
+        let brokers = BrokerSet::new(vec![
+            BrokerEndpoint::parse("http://127.0.0.1:8081").expect("an endpoint"),
+            BrokerEndpoint::parse("http://127.0.0.1:8082").expect("an endpoint"),
+        ]);
+        let now = 1_000_000;
+        brokers.record_failure(0, now);
+        assert_eq!(brokers.attempt_order(now), vec![1]);
+
+        brokers.record_success(0);
+        assert_eq!(
+            brokers.attempt_order(now),
+            vec![0, 1],
+            "a success resets the endpoint's health"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connect_request_is_left_at_every_reachable_broker() {
+        let first = start_broker().await;
+        let second = start_broker().await;
+        let target_identity = Identity::generate();
+        let target = target_identity.public_hex();
+        for broker in [&first, &second] {
+            Rendezvous::new(target_identity.clone(), Vec::new(), REGISTRATION_TTL_MS)
+                .register(broker)
+                .await
+                .expect("the target is registered");
+        }
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config_set(&[&first, &second], None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+
+        let note = dialer
+            .leave_request_everywhere(&target, "the-session")
+            .await
+            .expect("both brokers take the note");
+
+        for broker in [&first, &second] {
+            let polled = Rendezvous::new(target_identity.clone(), Vec::new(), REGISTRATION_TTL_MS)
+                .requests(broker, &target)
+                .await
+                .expect("the target polls its inbox");
+            assert_eq!(polled.len(), 1, "one note at {broker}");
+            assert_eq!(polled[0].session_id, note.session_id);
+            assert_eq!(
+                polled[0].sig, note.sig,
+                "the same signed note at every broker, not a re-signed one"
+            );
+        }
+    }
+
+    #[test]
+    fn a_note_seen_twice_is_met_once() {
+        let requester = Identity::generate();
+        let target = Identity::generate().public_hex();
+        let now = 1_000_000;
+        let note = ConnectRequest::sign(
+            &requester,
+            target.clone(),
+            "session-one",
+            now,
+            REQUEST_TTL_MS,
+        );
+        let mut dedupe = NoteDedupe::new();
+        assert!(dedupe.admit(&note, now), "the first copy is met");
+        assert!(
+            !dedupe.admit(&note, now + 1),
+            "the same note carried by a second broker is not met twice"
+        );
+        let other = ConnectRequest::sign(
+            &requester,
+            target.clone(),
+            "session-two",
+            now,
+            REQUEST_TTL_MS,
+        );
+        assert!(
+            dedupe.admit(&other, now + 2),
+            "a different session is a different note"
+        );
+
+        // Bounded: the 257th distinct note evicts the oldest.
+        for index in 0..NOTE_DEDUPE_CAP {
+            let note = ConnectRequest::sign(
+                &requester,
+                target.clone(),
+                format!("filler-{index}"),
+                now,
+                REQUEST_TTL_MS,
+            );
+            assert!(dedupe.admit(&note, now + 10));
+        }
+        assert!(
+            dedupe.admit(&note, now + 11),
+            "the oldest key was evicted, not remembered forever"
+        );
+
+        // Expired: two request ttls after it was seen, an entry is gone.
+        let mut dedupe = NoteDedupe::new();
+        assert!(dedupe.admit(&note, now));
+        assert!(
+            dedupe.admit(&note, now + 2 * REQUEST_TTL_MS),
+            "an entry older than two request ttls is forgotten"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_poll_merges_two_brokers_inboxes_in_one_tick() {
+        let first = start_broker().await;
+        let second = start_broker().await;
+        let target_identity = Identity::generate();
+        let target = target_identity.public_hex();
+        for broker in [&first, &second] {
+            Rendezvous::new(target_identity.clone(), Vec::new(), REGISTRATION_TTL_MS)
+                .register(broker)
+                .await
+                .expect("the target is registered");
+        }
+        let requester = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS);
+        requester
+            .request(&first, &target, "session-a", REQUEST_TTL_MS)
+            .await
+            .expect("the first note is left");
+        requester
+            .request(&second, &target, "session-b", REQUEST_TTL_MS)
+            .await
+            .expect("the second note is left");
+
+        let brokers = BrokerSet::new(vec![
+            BrokerEndpoint::parse(&first).expect("an endpoint"),
+            BrokerEndpoint::parse(&second).expect("an endpoint"),
+        ]);
+        let polled = poll_requests(
+            &Rendezvous::new(target_identity, Vec::new(), REGISTRATION_TTL_MS),
+            &brokers,
+            &target,
+        )
+        .await;
+        let mut sessions: Vec<&str> = polled
+            .iter()
+            .map(|request| request.session_id.as_str())
+            .collect();
+        sessions.sort_unstable();
+        assert_eq!(
+            sessions,
+            vec!["session-a", "session-b"],
+            "one tick drains every broker's inbox"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_failure_at_one_endpoint_does_not_stop_the_others() {
+        let live = start_broker().await;
+        let dead = a_dead_broker().await;
+        let identity = Identity::generate();
+        let peer = identity.public_hex();
+
+        let _session = MeshSession::join_with_ttl(
+            identity,
+            config_set(&[&live, &dead], None, DIRECT_TIMEOUT_MS),
+            200,
+            50,
+        )
+        .await
+        .expect("the join succeeds on the live broker");
+        // Past the 200 ms ttl by 150 ms: only the live endpoint's refreshes keep
+        // the registration findable.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        let lookup = Rendezvous::new(Identity::generate(), Vec::new(), REGISTRATION_TTL_MS)
+            .lookup(&live, &peer)
+            .await;
+        assert!(
+            lookup.is_ok(),
+            "one failing endpoint must not stop the refresh at the others: {lookup:?}"
+        );
+    }
+
+    #[test]
+    fn the_endpoint_log_is_bounded() {
+        let logged = (1..=1_000u32)
+            .filter(|failures| should_log_failure(*failures))
+            .count();
+        assert!(
+            logged <= 11,
+            "a thousand failures must not produce a thousand lines: {logged}"
+        );
+        assert!(
+            logged >= 10,
+            "the first failure and each doubling is still reported: {logged}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_single_broker_session_keeps_the_legacy_behaviour() {
+        let broker = start_broker().await;
+        let listener_identity = Identity::generate();
+        let listener_peer = listener_identity.public_hex();
+        let _listener =
+            MeshSession::join(listener_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+                .await
+                .expect("the listener joins");
+        let dialer = MeshSession::join(
+            Identity::generate(),
+            config(&broker, None, DIRECT_TIMEOUT_MS),
+        )
+        .await
+        .expect("the dialer joins");
+
+        let now = now_ms();
+        let found = dialer
+            .lookup(&listener_peer, now + 5_000, now)
+            .await
+            .expect("one broker answers as it always did");
+        assert!(
+            matches!(found, Lookup::Candidates(_)),
+            "a one-element set keeps today's answer"
         );
     }
 }

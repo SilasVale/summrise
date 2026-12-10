@@ -369,6 +369,9 @@ fn is_service_door(target: &str) -> bool {
 }
 
 /// Verify one credential against the compiled-in workspace root key.
+///
+/// Tests only: it presents no request, so no door may use it (see [`verify_with_key`]).
+#[cfg(test)]
 pub(crate) fn verify(
     credential: &PrincipalCredential,
     ctx: AssertionContext<'_>,
@@ -380,9 +383,10 @@ pub(crate) fn verify(
 
 /// The verifier proper: one pass, with the trust root injected for tests and future rotation.
 ///
-/// This entry point does not compare `proof.request_hash`: it serves a caller with no request in
-/// hand. A door that presents a holder proof must use [`verify_with_key_for_request`].
-/// `// deferred:` the door wiring (remote.rs, ops_console.rs, http.rs) is a separate change.
+/// This entry point does not compare `proof.request_hash`, so it is compiled for the verifier's
+/// own unit tests only: every door that presents a holder proof has the request in hand and calls
+/// [`verify_with_key_for_request`], which compares the binding inside the same pass.
+#[cfg(test)]
 pub(crate) fn verify_with_key(
     credential: &PrincipalCredential,
     ctx: AssertionContext<'_>,

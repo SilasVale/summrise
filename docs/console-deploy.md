@@ -464,6 +464,114 @@ Notes that have bitten before:
   upstream names); it answers at every mode and needs no capability header. A viewport that says
   "not wired" is stating that no target reached it, not that the machine has no browser.
 
+## The Linux console (P6-D2 staging)
+
+**Staged, not flipped.** The live console stays the Windows task `SummriseConsole` on
+DESKTOP-9VH92BJ, with `SUMMRISE_CONSOLE_PAGE_DIR` enabled as described above. This section stages a
+**second** console instance on the always-on Linux host, on a spare loopback port (17736) and its own
+data directory, for a passive mirror proof. The flip to a Linux default - port 7736, the proxy/DNS
+switch, retiring the Windows fallback - is a separate operator-gated step after the mirror soak and
+is **not** covered by these scripts. The standing ruling is in `arch-p6-briefs.md` (D2).
+
+### What gets staged
+
+| artifact | what it is |
+|---|---|
+| `summrise-console-<version>` | the Linux console binary, built on the Linux build box |
+| `console-page-<version>.tar.gz` | a deterministic bundle of `index.html` + `icon.png` |
+| `deploy-console-<version>.manifest.json` | G1: the exe digest and every page file digest |
+| `summrise-console-staging.service` | the staging unit, rendered with the chosen paths and port |
+| `deploy-console-linux-<version>.sh` | the GATED host installer (G1-G4) |
+| `mirror-proof-console.sh` | the read-only page/health/MCP comparison |
+| `planned-deploy-<version>.json` | G4: the facts a soak attributes a restart to |
+
+### G1-G4, the Windows guardrails on Linux
+
+| gate | Windows (page directory deploy) | Linux (this staging) |
+|---|---|---|
+| G1 lockstep | manifest carries the exe sha and every page file sha; the page bytes must be **embedded in the very exe** staged | same: `scripts/stage-console-linux.py lockstep` refuses a page the binary does not embed, and writes the manifest + deterministic bundle |
+| G2 permissions | per-item ACL rewrite to SYSTEM + Administrators | owner/group/mode: install `0755` root, data/page `0750` service user, page files `0640`; a world-writable directory is refused |
+| G3 atomic swap | extract to a temp dir, verify file by file, rename the live dir aside and the new one in, swap back on failure | same: `page.new` verified then renamed over `page` with `page.bak-<timestamp>`; the binary keeps `summrise-console.bak-<previous>-<timestamp>`; a failed health check rolls both back |
+| G4 records | planned record before the restart, outcome record after | same: `planned-<version>-<ts>.json` before the restart, `outcome-<version>-<ts>.json` after |
+
+### The GATED sequence
+
+Run every step in an operator window. The staging instance never answers `console.saisi.online` and
+none of these commands touch the Windows console. `<mirror>` is the mirror address the Linux host
+can reach (`http://100.85.163.159:18100` on the tailnet).
+
+1. **Build and stage** (Linux build box, no host contact):
+
+   ```bash
+   scripts/stage-console-linux.bash <version> --mirror-dir /tmp/console-linux-staging
+   ```
+
+   It refuses a dirty tree, a `HEAD` without `origin/main`, a stale page, a binary without the
+   version string and a page the binary does not embed; it prints the gated commands when it is
+   done. `--check` validates and prints the plan without writing anything.
+
+2. **Create the staging instance's identity and secrets** on the Linux host (GATED; the console
+   prints the operator token once - store it where the page expects it, never in a log):
+
+   ```bash
+   sudo useradd --system --home-dir /var/lib/summrise-console-staging --shell /usr/sbin/nologin summrise 2>/dev/null || true
+   curl -f -sS -o /tmp/summrise-console-<version> <mirror>/summrise-console-<version>
+   sudo install -d -o summrise -g summrise -m 0750 /var/lib/summrise-console-staging
+   sudo install -m 0755 /tmp/summrise-console-<version> /usr/local/bin/summrise-console-<version>
+   sudo -u summrise /usr/local/bin/summrise-console-<version> --setup /var/lib/summrise-console-staging
+   sudo rm -f /usr/local/bin/summrise-console-<version>
+   ```
+
+   A staging instance that must shadow live calls instead of starting empty can be given a copy of
+   the console data directory; that copy contains the operator token and the grant seed, so treat it
+   as a secret transfer (operator-owned, not scripted here).
+
+3. **Dry run** (GATED but read-only - it fetches, verifies every digest and prints each change):
+
+   ```bash
+   curl -f -sS -o /tmp/deploy-console-linux-<version>.sh <mirror>/deploy-console-linux-<version>.sh
+   bash /tmp/deploy-console-linux-<version>.sh --dry-run
+   ```
+
+4. **Execute** (GATED - installs the staging unit, swaps the binary and page, restarts only
+   `summrise-console-staging.service`):
+
+   ```bash
+   sudo bash /tmp/deploy-console-linux-<version>.sh --yes
+   ```
+
+   It ends with `STAGE_DEPLOY_OK <version>` or rolls back and prints `ROLLED_BACK`.
+
+5. **Mirror proof** (read-only; run it on the Linux host):
+
+   ```bash
+   curl -f -sS -o /tmp/mirror-proof-console.sh <mirror>/mirror-proof-console.sh
+   bash /tmp/mirror-proof-console.sh \
+       --mirror-origin http://127.0.0.1:17736 \
+       --live-origin https://console.saisi.online \
+       --out /tmp/mirror-proof-<version>.jsonl
+   ```
+
+   It compares the served page bytes, `/health` status+version, and the MCP door's unauthenticated
+   answer (status, body, challenge), writes one JSONL record per check and ends with
+   `MIRROR_PROOF_OK` or `MIRROR_PROOF_FAILED <checks>`. `devices`/`online` are recorded but not
+   compared: the staging instance has its own data directory. A soak that shadows live calls and
+   compares audit rows belongs to the D4 acceptance lane, not this proof.
+
+### Rollback and what is not touched
+
+The staging instance is disposable: `sudo systemctl disable --now summrise-console-staging.service`
+returns the host to its previous state, and the installer's `.bak-*` binary and page restore a
+previous staging version. The Windows console's own rollback is the section below and is unchanged;
+no command here stops, restarts or reconfigures it.
+
+### UNVERIFIED in this lane
+
+The Linux host (10.10.61.83) is not reachable from this box, so the steps above were not executed:
+the unit is syntax-verified, the installer's verification half is exercised against a loopback
+mirror, and the mirror proof is exercised against loopback stubs. A real staging run and the real
+mirror proof need the operator window; browser gates stay UNVERIFIED here (CDP unavailable).
+
 ## Rollback
 
 The previous binary is beside the live one. Rollback is the same three steps with the backup:

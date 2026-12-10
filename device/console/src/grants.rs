@@ -141,6 +141,55 @@ pub(crate) fn sign(
     Ok(SignedGrant { grant, signature })
 }
 
+/// Sign for one device in the shape that device can verify.
+///
+/// A device that never advertised the epoch pin verifies only the legacy five-line canonical
+/// message, so its grant carries no epoch claim: signing the workspace epoch for it would make
+/// the signature unreadable (`BadSignature`). A device that did advertise the pin keeps the
+/// epoch-bearing six-line form, so a revocation still reaches it. This is a choice about bytes,
+/// not a second authorization — the operator's consent and the single audit row are unchanged.
+pub(crate) fn sign_for_device(
+    grant_key: &SigningKey,
+    device_id: &str,
+    tools: Vec<String>,
+    expires_in_s: u64,
+    allow_destructive: bool,
+    now_ms: u64,
+    epoch_claim: Option<u64>,
+) -> Result<SignedGrant, GrantError> {
+    // `None` is a device that never advertised the pin: no epoch line, so its 2.0.47 verifier
+    // reads the same bytes. `Some` is the workspace epoch for a device that did advertise it.
+    let grant_epoch = epoch_claim.unwrap_or(0);
+    sign(
+        grant_key,
+        device_id,
+        tools,
+        expires_in_s,
+        allow_destructive,
+        now_ms,
+        grant_epoch,
+    )
+}
+
+/// The 2.0.47 verifier's canonical message (tag `197d6de4`, `device/core/src/grant.rs:89-104`):
+/// four facts plus the nonce line when present, with no epoch line. Kept under `cfg(test)` so the
+/// compatibility tests here and at the HTTP door replay the same mirror of the old device.
+#[cfg(test)]
+pub(crate) fn canonical_2047(grant: &Grant) -> String {
+    let facts = format!(
+        "grant\n{}\n{}\n{}\n{}",
+        grant.device_id,
+        grant.tools.join(","),
+        grant.expires_at_ms,
+        grant.allow_destructive
+    );
+    if grant.nonce.is_empty() {
+        facts
+    } else {
+        format!("{facts}\n{}", grant.nonce)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,23 +290,6 @@ mod tests {
                 &signed.signature,
             )
             .expect("the flag is part of the signed message");
-    }
-
-    /// `v2.0.47`'s canonical message (`device/core/src/grant.rs:89-104` at tag 197d6de4): four
-    /// fields, plus the nonce when it is non-empty. It has no epoch line.
-    fn canonical_2047(grant: &Grant) -> String {
-        let facts = format!(
-            "grant\n{}\n{}\n{}\n{}",
-            grant.device_id,
-            grant.tools.join(","),
-            grant.expires_at_ms,
-            grant.allow_destructive
-        );
-        if grant.nonce.is_empty() {
-            facts
-        } else {
-            format!("{facts}\n{}", grant.nonce)
-        }
     }
 
     /// **G8 mixed fleet, finding.** A 2.0.47 device verifies the five-line message above, while
@@ -429,5 +461,67 @@ mod tests {
         // as stale, so a rolling upgrade does not refuse every old console.
         let legacy = envelope(0);
         assert_eq!(verify(&key, &legacy, "ab12", 2_000, 2), Ok(()));
+    }
+
+    /// **R48 compat shim.** A device that never advertised the pin gets epoch 0 even when the
+    /// workspace is at 7: the signature is then byte-identical to the 2.0.47 mirror and verifies.
+    #[test]
+    fn a_device_without_the_pin_gets_a_verifiable_legacy_grant() {
+        let key = SigningKey::from_bytes(&SEED);
+        let signed = sign_for_device(
+            &key,
+            "ab12",
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            1_000,
+            None,
+        )
+        .expect("a valid grant");
+
+        assert_eq!(
+            signed.grant.grant_epoch, 0,
+            "no advertised pin, no epoch claim"
+        );
+        let mirrored = canonical_2047(&signed.grant);
+        assert_eq!(
+            canonical_message(&signed.grant),
+            mirrored,
+            "the legacy message has no sixth line"
+        );
+        key.verifying_key()
+            .verify_strict(mirrored.as_bytes(), &signed.signature)
+            .expect("a 2.0.47 device verifies the grant");
+    }
+
+    /// **R48 compat shim.** Once the pin is advertised, the workspace epoch is kept: no downgrade
+    /// to a legacy grant, and the epoch-bearing bytes still verify here and not on the old mirror.
+    #[test]
+    fn a_device_with_the_pin_keeps_the_epoch_grant() {
+        let key = SigningKey::from_bytes(&SEED);
+        let signed = sign_for_device(
+            &key,
+            "ab12",
+            vec!["files.read".to_owned()],
+            60,
+            false,
+            1_000,
+            Some(7),
+        )
+        .expect("a valid grant");
+
+        assert_eq!(signed.grant.grant_epoch, 7, "the pin is not downgraded");
+        let canonical = canonical_message(&signed.grant);
+        assert_ne!(
+            canonical,
+            canonical_2047(&signed.grant),
+            "the epoch occupies a sixth line"
+        );
+        key.verifying_key()
+            .verify_strict(canonical.as_bytes(), &signed.signature)
+            .expect("the new device verifies the epoch grant");
+        key.verifying_key()
+            .verify_strict(canonical_2047(&signed.grant).as_bytes(), &signed.signature)
+            .expect_err("a legacy verifier cannot read an epoch grant");
     }
 }

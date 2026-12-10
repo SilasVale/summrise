@@ -889,6 +889,17 @@ fn visible_by_request() -> bool {
     visible_from(std::env::var_os("SUMMRISE_BROWSER_VISIBLE").as_deref())
 }
 
+/// Whether the operator asked to run Chrome without its OS sandbox.
+///
+/// Chrome's Linux sandbox needs an unprivileged user namespace or a setuid helper. A host that
+/// allows neither (Ubuntu 24.04 restricts unprivileged namespaces through AppArmor) aborts the
+/// browser before its DevTools endpoint answers, and no readiness bound can help. Dropping the
+/// sandbox lowers the browser's isolation, so it is an explicit operator choice and the default
+/// stays sandboxed.
+fn no_sandbox_by_request() -> bool {
+    visible_from(std::env::var_os("SUMMRISE_CHROME_NO_SANDBOX").as_deref())
+}
+
 /// The flag's value as a decision: set and not "0" means yes, absent means headless.
 fn visible_from(value: Option<&std::ffi::OsStr>) -> bool {
     match value {
@@ -1429,7 +1440,11 @@ async fn launch_once(
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
-        .arg("--disable-gpu")
+        .arg("--disable-gpu");
+    if no_sandbox_by_request() {
+        command.arg("--no-sandbox");
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr_log));

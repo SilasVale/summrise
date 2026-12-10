@@ -184,6 +184,62 @@ the console ([console-deploy.md](console-deploy.md) has the start and rollback c
 delete or rename `audit.db` by hand: it is the record, the console holds it open, and the WAL is
 part of it.
 
+## The entry door (device-hosted page over TLS)
+
+A device can serve the secret-free operator page and a signed identity document over TLS on an
+explicitly configured address. It is **off by default**: with no `public_bind` the device binds
+only `127.0.0.1:<port>` exactly as before, and no certificate or identity is read.
+
+`entry.json` lives under the device data directory and must be private to its owner (0600 on
+Unix, a protected DACL on Windows):
+
+```json
+{
+  "public_bind": "0.0.0.0:7738",
+  "tls_cert_file": "C:\\ProgramData\\SummriseBridge\\entry\\leaf.pem",
+  "tls_key_file": "C:\\ProgramData\\SummriseBridge\\entry\\leaf-key.pem",
+  "allowed_hosts": ["9vh.summrise.internal"],
+  "trusted_proxy": "100.85.163.159"
+}
+```
+
+- `public_bind` absent = the door is off. Present requires `tls_cert_file`, `tls_key_file` and a
+  non-empty `allowed_hosts`; a half-configured door is a startup error and no listener is bound.
+- `allowed_hosts` are the `Host` values answered (lowercase; the port is not part of the name).
+  Everything else is refused with 421, which is the DNS-rebinding guard.
+- `trusted_proxy` is optional. Only that peer's `x-forwarded-user`/`x-forwarded-proto` are
+  believed; every other forwarded or identity header is stripped before a handler runs. When the
+  proxy terminates TLS, `/entry/identity` reports `"mode":"proxy"` and a null `spki_sha256` - a
+  weaker pin (device id only).
+
+The development flags override the file fact by fact: `--entry-bind`, `--entry-cert`,
+`--entry-key`, `--entry-host` (repeatable), `--entry-trusted-proxy`, `--entry-page-dir`.
+
+`GET /entry/identity?nonce=<32..128 lowercase hex>` answers:
+
+```json
+{"schema":"entry.identity.v1","device_id":"<64 hex>",
+ "tls":{"mode":"direct","spki_sha256":"<64 hex>"},
+ "host":"9vh.summrise.internal","nonce":"<echo>","issued_at_ms":1765000000000,
+ "signature":"<128 hex>"}
+```
+
+The device signs the newline-joined lines `entry.identity.v1`, device id, mode, `spki_sha256`,
+host, nonce, `issued_at_ms` with the mesh identity key (`<data>/identity.key`). A page pins
+`device_id` and, on a direct connection, `spki_sha256` (SHA-256 of the leaf certificate's
+SubjectPublicKeyInfo).
+
+**Certificate provisioning.** Use a certificate the browser trusts for the `allowed_hosts` name:
+a CA-issued certificate for the device host, or a fleet CA whose root is installed in the operator
+browser. A self-signed certificate still works for `curl --cacert`.
+
+**Verify.** `curl --cacert leaf.pem https://<host>:7738/` is the page;
+`curl --cacert leaf.pem 'https://<host>:7738/entry/identity?nonce=<32 hex>'` is the signed JSON;
+`curl http://<host>:7738/` fails before any HTTP answer.
+
+**Rollback.** Remove `entry.json` (or clear `public_bind`) and restart the device: the listener
+is gone and the loopback surface never changed. The certificate and key files may stay.
+
 ## Cutting a release
 
 1. **Build and sign**: `scripts/publish-canary.bash --version <v> --channel canary --mirror <url>

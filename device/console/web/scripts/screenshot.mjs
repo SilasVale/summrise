@@ -672,6 +672,10 @@ async function stopServer(server) {
 // truthful state of a harness that does not fake a shell. Any other tool is still a loud failure.
 // ---------------------------------------------------------------------------------------------
 
+const INSTALLER = { available: false };
+
+const WORKSPACE = { id: 'screenshot-workspace-01', name: 'Screenshot workspace', policy: 'open', principals: 2, granted: [] };
+
 const API_PATHS = new Set([
   '/session',
   '/auth',
@@ -685,6 +689,10 @@ const API_PATHS = new Set([
   '/mesh',
   '/enroll',
   '/grants',
+  '/workspace',
+  '/installer',
+  '/journal/read',
+  '/journal/day',
   '/mcp',
   '/mcp/all'
 ]);
@@ -720,6 +728,18 @@ function replyFor(request, url) {
 
   if (method === 'GET' && pathname === '/session') return json(SESSION);
   if (method === 'GET' && pathname === '/health') return json(HEALTH);
+  if (method === 'GET' && pathname === '/workspace') return json(WORKSPACE);
+  // A fixture device has no retained journal: the honest answer is `journal: false` with no rows,
+  // not a 404 the page has to guess about (the shape journal.read / journal.day return).
+  if (method === 'GET' && pathname === '/journal/read') {
+    return json({ device: url.searchParams.get('device') ?? '', journal: false, oldest_seq: 0, last_seq: 0, rows: [], more: false, read_at_ms: NOW, unknown: false });
+  }
+  if (method === 'GET' && pathname === '/journal/day') {
+    return json({ device: url.searchParams.get('device') ?? '', journal: false, day_start_ms: Number(url.searchParams.get('from')), day_end_ms: Number(url.searchParams.get('to')), oldest_seq: 0, last_seq: 0, scanned: 0, more: false,
+      calls: Object.fromEntries(['console', 'panel', 'mesh', 'loopback', 'unknown'].map((key) => [key, { calls: 0, failed: 0 }])), read_at_ms: NOW, unknown: false });
+  }
+  // No installer staged is a normal console answer, not a missing route.
+  if (method === 'GET' && pathname === '/installer') return json(INSTALLER);
   // **THE SHELL READS THESE AT BOOT.** They are companion facts (the day's counts and the file the
   // window reads); without an answer the whole audit read rejects and every page wears the failure
   // banner, which covers the machine menu the gallery clicks. Home draws neither, so the fixture's
@@ -802,6 +822,17 @@ function replyFor(request, url) {
         result: { content: [{ type: 'text', text: JSON.stringify({ echo: text }) }] }
       });
     }
+    if (name === 'monitor.list') {
+      // Watched services are Home's and the machine page's summary; none are configured here, the
+      // truthful empty state of a fixture console (monitorApi.readMonitors' contract).
+      return json({
+        result: {
+          content: [
+            { type: 'text', text: JSON.stringify({ ok: true, interval_secs: 15, targets: [] }) }
+          ]
+        }
+      });
+    }
     if (name === 'plugins.list') {
       const deviceId = body?.device_id;
       const plugins = deviceId === DEVICE.workshop ? PLUGINS : [];
@@ -842,6 +873,15 @@ function replyFor(request, url) {
           ]
         }
       });
+    }
+    if (name === 'state.get') {
+      // The machine's own health and last events; the fixture is a healthy machine with one recorded call.
+      return json({ result: { content: [{ type: 'text', text: JSON.stringify({ health: { status: 'ok', version: HEALTH.version, pid: 4242, poisoned: false }, state: {},
+        events: [{ id: 1, event: 'fixture.state.read', tool: 'state.get', decision: 'allow', ok: true, transport: 'console', ts_ms: NOW }] }) }] } });
+    }
+    if (name === 'forward.list') {
+      // The Machine tab reads the forward rules; none are configured in this fixture.
+      return json({ result: { content: [{ type: 'text', text: '[]' }] } });
     }
     if (name === 'files.list') {
       return json({
@@ -1028,20 +1068,20 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PAGES = [
   {
     id: 'home',
-    label: 'Home',
-    heading: 'Home',
+    label: 'Overview',
+    heading: 'Overview',
     state: 'the fleet zero state: each machine\'s build, reachability and the way in'
   },
   {
     id: 'overview',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Overview',
     heading: 'Overview',
     state: 'the machine at a glance: its status, the Now band, its counts and today'
   },
   {
     id: 'tools',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Tools',
     heading: 'Tools',
     state:
@@ -1055,21 +1095,21 @@ const PAGES = [
   },
   {
     id: 'terminal',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Terminal',
     heading: 'Terminal',
     state: 'the device workspace: terminal, the most direct way to take over'
   },
   {
     id: 'screen',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Screen',
     heading: 'Screen',
     state: 'the device workspace: the screen tab'
   },
   {
     id: 'browser',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Screen',
     view: 'Browser',
     heading: 'Screen',
@@ -1077,14 +1117,14 @@ const PAGES = [
   },
   {
     id: 'files',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Files',
     heading: 'Files',
     state: 'the device workspace: the files tab'
   },
   {
     id: 'runs',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Runs',
     heading: 'Runs',
     state:
@@ -1092,7 +1132,7 @@ const PAGES = [
   },
   {
     id: 'machine',
-    label: 'Device',
+    label: 'Machine',
     tab: 'Machine',
     heading: 'Machine',
     state: 'the device workspace: the machine tab'
@@ -1200,12 +1240,22 @@ async function installPage(page, state, origin) {
         return;
       }
       if (isApiPath(url.pathname)) {
+        // `/mcp` carries many tools behind one path: name the tool, or the failure does not say
+        // which answer the fixture is missing.
+        let tool = '';
+        if (url.pathname === '/mcp') {
+          try {
+            tool = requestBody(request)?.request?.params?.name ?? '';
+          } catch {
+            /* not a JSON body */
+          }
+        }
         state.apiFailures.push({
           page: state.label,
           method: request.method(),
           url: pathAndSearch(url),
           status: 404,
-          detail: 'no stub for this API route'
+          detail: `no stub for this API route${tool ? ` (${tool})` : ''}`
         });
         await fulfill(route, json({ error: 'screenshot_stub_missing', path: url.pathname }, 404));
         return;
@@ -1238,10 +1288,35 @@ async function settle(page, state, quietMs = 150) {
   await delay(quietMs);
 }
 
+const isDevicePage = (meta) => meta.tab !== undefined;
+
 async function assertPage(page, meta) {
   // THE PAGE NAME IS DRAWN ONCE, IN THE CONTENT. The top bar used to repeat it as a crumb; removing
-  // that duplicate means this gate now checks the rail's `aria-current` and the page's own heading
-  // (below) instead of two copies of the same string agreeing.
+  // that duplicate means this gate now checks the navigation's `aria-current` and the page's own
+  // heading (below) instead of two copies of the same string agreeing.
+  if (isDevicePage(meta)) {
+    // On a machine workspace the rail deliberately carries no `aria-current`: the machine tab is
+    // the page's one marker (Rail.tsx). Assert that marker and the machine page's own h1, which is
+    // the chosen machine's name.
+    try {
+      await page
+        .locator('nav.device-tabs')
+        .getByRole('button', { name: meta.tab, exact: true })
+        .and(page.locator('[aria-current="page"]'))
+        .waitFor({ state: 'visible', timeout: 5_000 });
+    } catch {
+      throw new Error(`the machine workspace did not land on the ${meta.tab} tab`);
+    }
+    await page
+      .locator('main .device-page h1.page-title')
+      .first()
+      .waitFor({ state: 'visible', timeout: 5_000 })
+      .catch(() => {
+        throw new Error('the machine workspace rendered without its machine heading');
+      });
+    return;
+  }
+
   try {
     await page.waitForFunction(
       ({ label }) => {
@@ -1273,10 +1348,29 @@ async function assertPage(page, meta) {
 }
 
 async function goTo(page, meta) {
-  // `title` carries the destination label: Rail.tsx sets `title={PAGE_LABELS[entry]}`.
-  const button = page.locator(`nav.rail button[title=${JSON.stringify(meta.label)}]`);
-  await button.waitFor({ state: 'visible', timeout: 5_000 });
-  await button.click();
+  const phone = (page.viewportSize()?.width ?? 1280) < 640;
+  if (isDevicePage(meta)) {
+    // The machine destination lives in the rail's context group; its title becomes the selected
+    // machine's name, so the group is the stable handle. At phone widths the rail is the drawer.
+    if (phone) {
+      await page.getByRole('button', { name: 'Navigation', exact: true }).click();
+      await page.locator('.workspace-sidebar:not([hidden]) nav.rail').waitFor({ state: 'visible', timeout: 5_000 });
+    }
+    const button = page.locator('nav.rail .rail-context button');
+    await button.waitFor({ state: 'visible', timeout: 5_000 });
+    await button.click();
+  } else if (phone) {
+    // The bottom tab bar is the primary navigation below 640 px; the rail is the drawer's overflow.
+    await page
+      .locator('nav.mobile-tabbar')
+      .getByRole('button', { name: meta.label, exact: true })
+      .click();
+  } else {
+    // `title` carries the destination label: Rail.tsx sets `title={PAGE_LABELS[entry]}`.
+    const button = page.locator(`nav.rail button[title=${JSON.stringify(meta.label)}]`);
+    await button.waitFor({ state: 'visible', timeout: 5_000 });
+    await button.click();
+  }
   if (meta.tab) {
     const tab = page.locator('nav.device-tabs').getByRole('button', { name: meta.tab, exact: true });
     await tab.waitFor({ state: 'visible', timeout: 5_000 });
@@ -1301,15 +1395,20 @@ async function boot(page, state, origin) {
   if (await page.locator('input#token').isVisible().catch(() => false)) {
     throw new Error('the page showed the sign-in form; /session was not accepted as authenticated');
   }
-  await page.locator('nav.rail').waitFor({ state: 'visible', timeout: 10_000 });
+  // Below 640 px the rail is the drawer's content and is hidden until Navigation opens it; the
+  // bottom tab bar is the primary navigation there. Above it the rail is the navigation.
+  const phone = (page.viewportSize()?.width ?? 1280) < 640;
+  if (phone) await page.locator('nav.mobile-tabbar').waitFor({ state: 'visible', timeout: 10_000 });
+  else await page.locator('nav.rail').waitFor({ state: 'visible', timeout: 10_000 });
   try {
-    // The fleet is the default; wait for its one h1 and for the fleet read to land.
-    await page.getByRole('heading', { name: 'Home', exact: true, level: 1 }).waitFor({
+    // The fleet is the default; wait for its one h1 and for the fleet read to land. Home's default
+    // view is the dashboard (one work card per machine); the fleet table is the Machines page.
+    await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({
       state: 'visible',
       timeout: 10_000
     });
     await page.waitForFunction(
-      () => document.querySelectorAll('.fleet-row').length > 0 || document.querySelector('.empty-state'),
+      () => document.querySelectorAll('.machine-work-card').length > 0 || document.querySelector('.empty-state'),
       null,
       { timeout: 10_000 }
     );
@@ -1495,7 +1594,10 @@ async function capturePage(page, state, meta, pass) {
     });
     console.log(`  ${pass.key.padEnd(6)} ${endpointFile}`);
 
-    await connect.getByRole('tab', { name: 'Tokens' }).click();
+    await connect.getByRole('tab', { name: 'Clients and tokens' }).click();
+    // The credentials section opens on the token list; the mint form is the door behind New token.
+    await connect.getByRole('heading', { name: 'Existing tokens' }).waitFor({ state: 'visible', timeout: 5_000 });
+    await connect.getByRole('button', { name: 'New token', exact: true }).click();
     await connect.getByRole('heading', { name: 'Create a token' }).waitFor({ state: 'visible', timeout: 5_000 });
     await settle(page, state, 250);
     const tokensFile = `connect-tokens${pass.suffix}.png`;
@@ -1514,8 +1616,10 @@ async function capturePage(page, state, meta, pass) {
     // The offline machine's highlighted row says it is away; the summary does not repeat that
     // state or an age, it only says the counts are not invented. Its own page (Device → Overview)
     // is where the Retry and the advice live.
+    // The dashboard's summary states the selected machine's presence; the fleet table is the
+    // Machines destination, not Home.
     await page
-      .locator('tr.fleet-row.is-current .fleet-state')
+      .locator('.machine-summary .machine-summary-presence')
       .filter({ hasText: 'offline' })
       .waitFor({ state: 'visible', timeout: 5_000 });
     await page
@@ -1569,7 +1673,12 @@ async function capturePage(page, state, meta, pass) {
         note: 'one timeline row open: the evidence panel above its Result, stacked on a phone'
       });
       console.log(`  ${pass.key.padEnd(6)} ${detailFile}`);
-      await firstLine.click();
+      // Close the inspector by its own control: a second press on the row is not the close it
+      // offers (the panel stays open and covers the rail for the next destination).
+      const closeEvidence = page.getByRole('button', { name: 'Close evidence', exact: true }).first();
+      if (await closeEvidence.isVisible().catch(() => false)) await closeEvidence.click();
+      else await firstLine.click();
+      await page.locator('.evidence').first().waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => undefined);
       // Opening the row scrolled the page; the table capture that follows must start at the top.
       await page.evaluate(() => {
         for (const node of document.querySelectorAll('main, .body, .shell')) {
@@ -1635,7 +1744,7 @@ async function captureWorkspace(page, state, pass) {
 
     // THE CANVAS IS THE PALETTE'S, so photograph it. Open the first pty; the answer above is empty
     // output, which is enough to mount xterm and show the white (light) / #131418 (dark) canvas.
-    await page.getByRole('button', { name: '+ New session' }).click();
+    await page.getByRole('button', { name: 'New session', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'New terminal session' });
     await dialog.getByRole('button', { name: 'Open' }).click();
     await page.locator('.term-host .xterm').first().waitFor({ state: 'visible', timeout: 5_000 });

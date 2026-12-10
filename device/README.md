@@ -171,6 +171,30 @@ present they must name the same single endpoint, because an older binary reads o
 A broker entry is `<origin>[#pin=<64 lowercase hex>]`: the pin travels with its endpoint, is required
 on `https` and refused on `http`.
 
+Every broker in the set is spoken to. The session publishes its registration at all of them (at join
+and on every refresh), unions their lookup answers (deduped by kind and address, primary order first,
+capped at `MAX_CANDIDATES`), leaves the same signed relay note at each, and polls every inbox. One
+broker down does not fail a join, lookup, relay request or poll: a failed endpoint is backed off for
+1 s..30 s and tried again later, never removed. A join fails only when no broker takes the
+registration, and a session whose brokers are all down keeps serving direct connections. Each broker
+keeps its own table, so one peer occupies one slot per broker.
+
+A relay entry is a `host:port` socket address, and the relay set is ordered. A connect probes the
+entries from its cursor with a bounded TCP connect, leaves **one** signed note naming the first
+reachable relay, and pairs there; a failed pairing advances the cursor to the next entry. The relay
+choice travels inside the signed session id (`<32 hex>@<relay>`), so the requester's key
+authenticates it: a target refuses a relay it does not configure (one typed log line, no dial)
+instead of dialing outside its operator's set. The relay stays opaque — no relay identity or pin is
+added, and the peers still pin each other inside the splice.
+
+Both ends of a pair must configure the same relay set. With drifted sets the target can refuse the
+note and the dialer sees its request expire; there is no negotiation. Mixed fleets: an old requester
+sends no suffix and a new target meets it at the primary relay; a new requester and an old target
+work while the primary relay is reachable, because the probe tries the primary first and the old
+target ignores the suffix, pairing on the primary under the whole string as the name.
+`SUMMRISE_C2_RELAY_SET=0` restores the legacy random session id and the primary relay; nothing is
+deleted.
+
 Resolution is per feature, and the order is **flag → environment → file**:
 
 | feature | flag | environment |
@@ -203,8 +227,9 @@ the file is how the operator disarms it.
 The same boundary decides which broker URLs are accepted: a plaintext `http://` broker must be a
 loopback or private/tailnet address literal (or `localhost`), because the rendezvous is unauthenticated
 plaintext; a public plaintext broker is a startup refusal. A host name is refused for plaintext because
-its address is not known before it is resolved. `https://` brokers need a pin, and are a config fact
-only until phase 2b serves TLS.
+its address is not known before it is resolved. `https://` brokers need a pin, and the client speaks
+TLS 1.3 to them: the pin is checked against the broker certificate's Ed25519 subject public key, with
+no CA store and no hostname check.
 
 The broker itself (`summrise-broker`) listens on loopback by default (`127.0.0.1:0`, an ephemeral
 port). While it is plaintext, it refuses a bind outside the local boundary: loopback, RFC 1918
@@ -219,10 +244,9 @@ the control plane is no longer plaintext. `--init-identity <path>` mints an iden
 overwriting an existing file) and prints its pin; `--print-pin --tls-identity <path>` prints an
 existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 lowercase hex), and
 a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
-exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. Until the
-client side of phase 2b lands, `https://` broker URLs are still refused by the console and the
-mesh client (`rendezvous::origin`), even though a pinned `https://` endpoint is accepted as
-configuration.
+exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. A client of a
+pinned `https://` broker uses no CA store and no hostname check: a certificate that does not carry
+the pin fails the handshake as a typed pin mismatch, and a TLS failure never retries plaintext.
 
 ## Health is readiness, not liveness
 
@@ -361,8 +385,8 @@ the launcher key cannot be applied as an update. That split is the point of the 
 - **The broker is plaintext by default.** `summrise-broker` speaks HTTP unless it is given
   `--tls-identity`, and a plaintext bind outside
   loopback/private/link-local/unique-local/tailnet needs `--allow-public-bind` and a TLS
-  terminator. The client side of phase 2b is not wired yet: `https://` broker URLs are still
-  refused by both the console and the mesh client.
+  terminator. The pinned TLS client is wired: the console and the mesh client accept
+  `https://` broker URLs that name the broker's key, and refuse one that does not.
 - **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
   configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
   peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
