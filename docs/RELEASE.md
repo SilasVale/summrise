@@ -44,7 +44,7 @@ part of the published docs tree).
 | draft / release | `474259758`, 16/16 assets; draft receipt `E/evidence-2.0.49/release-final-jefq2q1b/` (`DRAFT_VERIFIED`, `published:false`); finalize receipt `E/evidence-2.0.49/release-final-umw9t4xm/` (`PUBLISHED_DELIVERED_AND_POINTER_VERIFIED`, `pointer_last:true`); published as pre-release 20:28:49Z |
 | public pointer | `9d475bf543651b8417b9e59c15797452653bbb8f22739736375ef3663ddb7f27`, `605`, channel `canary`; `pointer_previous` = 2.0.47 raw 605 B sha `f8bf19708260c606b83d4af7a4b95398b78c3aa0cd2e0c219ab62ceb1f56293c`, never hand-edited |
 | deployment / verdict | `console 9VH single swap 2.0.48→2.0.49 at 20:48:20Z (exe 07aadbca…c266f, page a5b4ac3b…47109, one planned restart, rollback not used); devices auto-applied 2.0.49 (84T 20:37:36Z pid 5748, 9VH 20:48:33Z pid 63128), current/previous 2.0.49/2.0.47 on both, rolledBack=[]`; `wire matrix §(a)–(f) NOT RUN`; `41 PASS / 0 FAIL` / `PASS` (S6 public verifier); `SOAK-GREEN 5 rounds / 71.08 min` (S8); CPH4KB2 `offline/unupgraded, fleet version 2.0.0, not part of this release` |
-| known limits | `G0.5 local O1 gates, G7b wrapper self-test and G10 wire matrix not run; G11 notes page not verified; 5 cargo-audit advisories remain (rmcp ×2, url, cookie, curve25519-dalek); broker control plane still plaintext (mesh TLS is design only); O1 default off with the real-frame witness UNVERIFIED; P3/C1 features behind default-off gates; no natural 41 m gap witness; Windows runtime not exercised on the Linux host (A1 PowerShell mechanics UNVERIFIED); CPH4KB2 offline 2.0.0; /audit/source within 34–291 B of its 8 MiB cap during soak` |
+| known limits | `G0.5 local O1 gates, G7b wrapper self-test and G10 wire matrix not run; G11 notes page not verified; 5 cargo-audit advisories remain (rmcp ×2, url, cookie, curve25519-dalek); broker control plane TLS is opt-in (`--tls-identity`) and the pinned client is landed, but no public broker deployment is verified; O1 default off with the real-frame witness UNVERIFIED; P3/C1 features behind default-off gates; no natural 41 m gap witness; Windows runtime not exercised on the Linux host (A1 PowerShell mechanics UNVERIFIED); CPH4KB2 offline 2.0.0; /audit/source within 34–291 B of its 8 MiB cap during soak` |
 
 | asset (16) | bytes | sha256 |
 |---|---:|---|
@@ -913,9 +913,10 @@ identity: a redeploy replaces the **binary**, never the script.
   --bind                0.0.0.0 ^
   --port                19000
 :: optional, when the fleet has a mesh broker:
-::  --mesh-broker http://<broker>:<port>
-::  the broker speaks plaintext HTTP and refuses a public bind unless
-::  --allow-public-bind; a public bind needs a TLS terminator (phase 2b)
+::  --mesh-broker https://<broker-or-ip>:<port> --mesh-broker-pin <64 hex>
+::  (a plaintext loopback broker is the local-development form:
+::   --mesh-broker http://127.0.0.1:<port>)
+::  the pin is the broker's Ed25519 key; there is no CA fallback
 ```
 
 - `--data` holds `devices.json`, `codes.json`, `audit.jsonl` and `denials.jsonl`: the registry and the audit
@@ -927,6 +928,32 @@ identity: a redeploy replaces the **binary**, never the script.
 - `--access-jwks/--access-aud/--access-issuer` only applies to the Access deployment; there the JWT is the
   operator identity and the token box is skipped.
 - `--mesh-broker` is optional: without it `/mesh` reports `configured: false` and the device card says so.
+
+**A public broker bind: the checklist.** A broker bound outside loopback/private/tailnet must serve
+TLS (the bind refuses otherwise, unless `--allow-public-bind` accepts an external terminator). Before
+it is exposed:
+
+- [ ] **TLS identity present**: `summrise-broker --bind <addr>:<port> --tls-identity <data>/broker.key`
+  (mint it once with `--init-identity`; the identity is the pin, the certificate is only its
+  envelope).
+- [ ] **Pin distributed**: the broker's pin is in every client's trust before the bind is public -
+  the workspace record (`POST /workspace/mesh`) or each node's `console.json`
+  (`mesh_broker_pin`, plus `mesh_broker_pin_next` during a rotation). Never read a pin off the
+  network on first contact.
+- [ ] **Firewall**: only the broker port is reachable from where clients are; the console and the
+  devices are not exposed by the same rule.
+- [ ] **Monitoring**: something watches the broker port and the console's `/mesh` and
+  `/fleet/<device-id>/mesh` answers; a broker that stops answering looks like a mesh outage, not
+  like an authentication failure.
+- [ ] **Accepted residuals**: the broker host still sees metadata (who meets whom, poll URLs,
+  timings); `/lookup` stays anonymous and unrate-limited; a poll URL is replayable inside the
+  broker's skew window; TLS authenticates the broker, not clients, and not payloads (the mesh is
+  already end-to-end). No document claims TLS fixes these.
+
+**Upgrade order.** Deliver a pin only after the app **and** the launcher on every node are versions
+that know the pin fields. An older launcher's `ConsoleLink` rewrite replaces `console.json` and
+drops fields it does not know, so a pin delivered first can vanish on the next rewrite; an older
+device refuses that file (`deny_unknown_fields`) and does not start.
 
 **The rollback is the previous binary, not a code revert:**
 
