@@ -145,8 +145,10 @@ pub struct Console {
 }
 
 impl Console {
-    /// The state behind this console, for the sibling modules (the entry dispatch) that run
-    /// handlers through the same router.
+    /// The state behind this console, for the entry tests that drive the dispatch through
+    /// the same router. Test-only: production wiring in `router()` clones `self.inner`
+    /// directly, so no non-test caller exists.
+    #[cfg(test)]
     pub(crate) fn app(&self) -> AppState {
         Arc::clone(&self.inner)
     }
