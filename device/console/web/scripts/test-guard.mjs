@@ -2,7 +2,8 @@
 // The jsdom suite's honest exit code.
 //
 // WHAT CAN GO WRONG WITHOUT A RED SUMMARY. vitest starts forked workers with a HARD-CODED 60 s
-// startup budget (START_TIMEOUT / WORKER_START_TIMEOUT in vitest 5.0.5; there is no config option).
+// worker-start budget (START_TIMEOUT = 6e4; 90 s outer WORKER_START_TIMEOUT = 9e4 backstop,
+// vitest 5.1.2, the locked version; there is no config option).
 // On a loaded machine a fork can miss it. vitest then prints
 //
 //   Unhandled Error
@@ -138,8 +139,9 @@ export function classify(output, code, signal = null) {
       ok: false,
       // A worker that never started means its files never ran: never green, whatever vitest exited.
       exit: typeof code === "number" && code !== 0 ? code : 1,
-      reason: `vitest could not start ${workers.length || "a"} worker(s) within its hard-coded 60 s startup budget `
-        + `(host load); the tests in those files NEVER RAN and the pass counts above do not include them.${files}`
+      reason: `vitest could not start ${workers.length || "a"} worker(s) within its hard-coded 60 s `
+        + `worker-start budget (START_TIMEOUT = 6e4; 90 s outer WORKER_START_TIMEOUT = 9e4 backstop, `
+        + `vitest 5.1.2) (host load); the tests in those files NEVER RAN and the pass counts above do not include them.${files}`
         + (unique.length > 0
           ? `\n  ${unique.length} file(s) never ran and will be retried once, serially.`
           : "\n  No file is retried: a real failure was reported, a file from that worker did run, or the run was killed.")
