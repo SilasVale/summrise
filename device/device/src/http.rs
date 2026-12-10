@@ -4375,8 +4375,7 @@ struct ErrorBody {
 #[derive(serde::Deserialize)]
 struct HelperRegistration {
     port: u16,
-    /// Diagnostic only: the device records nothing about it and decides nothing from it.
-    #[allow(dead_code)]
+    /// The helper process that registered; the host facts report it and resolve its session.
     pid: u32,
 }
 

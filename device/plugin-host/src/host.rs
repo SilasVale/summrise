@@ -1917,7 +1917,6 @@ impl Inner {
                         entry.live = Some(Live {
                             session: Arc::clone(&session),
                             child: Arc::clone(&launched.child),
-                            pid,
                             broker: broker.clone(),
                         });
                         entry.starting_broker = None;
@@ -2250,8 +2249,6 @@ impl BrokerRuntime {
 struct Live {
     session: Arc<Session>,
     child: Arc<dyn ChildProcess>,
-    #[allow(dead_code)]
-    pid: Option<u32>,
     broker: Option<Arc<BrokerRuntime>>,
 }
 

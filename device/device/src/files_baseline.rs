@@ -5,12 +5,10 @@
 //! boot: a fresh `Baselines` models a fresh boot and knows nothing about earlier writes. Nothing
 //! here reads a file, logs, or puts a path or captured byte into any `Debug`/error text.
 
-// Stage 4 Task 1 lands this store before its callers: Task 2 wires `capture` into `files.write`,
+// Stage 4 Task 1 landed this store before its callers: Task 2 wires `capture` into `files.write`,
 // Task 3 adds the pure diff engine over `Baseline`, and Task 4 consumes `get`/`diff_text` from the
-// endpoint. Until those callers land, only the tests construct these items, so the whole module is
-// still dead code in a production build and this allowance remains necessary.
-#![allow(dead_code)]
-
+// endpoint. Those callers have landed, so the module no longer needs a whole-module dead-code
+// allowance: `cargo check --workspace --all-targets` is warning-free without it.
 use std::sync::Mutex;
 
 /// The most bytes any single baseline retains. A capture over this window is cut and flagged

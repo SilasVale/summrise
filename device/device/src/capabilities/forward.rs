@@ -4052,18 +4052,6 @@ impl ForwardRegistry {
             .collect()
     }
 
-    /// Every rule with its live state, in configuration order. The legacy state accessor:
-    /// `forward.list` now serves the enriched rows from [`Self::wire_rows`].
-    #[allow(dead_code)]
-    pub fn list(&self) -> Vec<ForwardState> {
-        let inner = lock(&self.inner);
-        inner
-            .rules
-            .iter()
-            .map(|rule| state_of(rule, inner.states.get(&rule.name)))
-            .collect()
-    }
-
     /// Add or replace a rule, then make its executor match it. The file is the commit point.
     pub fn add(self: &Arc<Self>, spec: &RuleSpec) -> Result<Rule, ForwardError> {
         let rule = spec.to_rule();
