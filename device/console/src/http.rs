@@ -39,6 +39,7 @@ use crate::auth::{
 };
 use crate::channels::{
     Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
+    PRESENCE_WINDOW,
 };
 use crate::codes::{
     ConsumeError, EnrollmentCodes, EnrollmentStatus, IssueError, ENROLLMENT_TTL_MS,
@@ -2136,6 +2137,19 @@ struct Health {
     /// give — on 2026-10-29 this field said 3 while the one device an agent talked to had been
     /// reconnecting for twenty minutes.
     online: usize,
+    /// The window every `online` above was judged by. The page and the operator read the same
+    /// number the console used, so "seen 2m ago" and an offline row mean the same thing on both
+    /// sides.
+    presence_window_ms: u64,
+    /// The longest life an epoch-bearing credential may have. A revocation is only as prompt as
+    /// this bound, so it is stated with the counts rather than buried in the code.
+    max_epoch_credential_age_ms: u64,
+    /// Epoch facts still owed to a device: a bump reached fewer devices than it should have and
+    /// the console is still retrying them. Aggregate only - the per-device answer is `/fleet`.
+    control_pending: usize,
+    /// Owed facts that have waited past the 60 s gate. Non-zero is the one number that says a
+    /// connected device is not applying its workspace's epoch, and it is never silently dropped.
+    control_stuck: usize,
     uptime_s: u64,
     /// Whether Cloudflare Access is configured as an operator identity. The first thing to check when
     /// the sign-in asks for a token: with this false, it always will.
@@ -2169,6 +2183,11 @@ struct HealthFeatures {
     /// The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh
     /// route. It is `0` whenever no route can be issued, whatever the stage asks for.
     data_plane: u32,
+    /// `1` = a device may be asked for its applied epoch and the console keeps a retried delivery
+    /// ledger for it (C4-4/C4-6). A page that does not see it draws no epoch column.
+    presence_view: u32,
+    /// `1` = the delivery ledger acknowledges applied epochs and retries owed facts (C4-4).
+    control_ack: u32,
     /// `1` = the console mints principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so a page may
     /// start its holder key and prove its requests. Absent when the flag is off: the member is
     /// additive, so a page that does not see it keeps today's cookie path.
@@ -2718,6 +2737,10 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         status: "ok",
         devices: devices.len(),
         online,
+        presence_window_ms: PRESENCE_WINDOW.as_millis() as u64,
+        max_epoch_credential_age_ms: summrise_core::grant::MAX_EPOCH_CREDENTIAL_AGE_MS,
+        control_pending: app.channels.control_pending(),
+        control_stuck: app.channels.control_stuck((app.now)()),
         uptime_s: app.started.elapsed().as_secs(),
         access_configured: app.access.is_some(),
         max_queued_frames: app.channels.peak_queued_frames(),
@@ -2731,6 +2754,8 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
             data_plane: stage
                 .data_plane(crate::cutover::ROUTE_ISSUER_AVAILABLE)
                 .version(),
+            presence_view: 1,
+            control_ack: 1,
             // The mint route is mounted exactly when this is set; the page asks only when it sees
             // the capability, so a console without it never receives a holder start.
             assertion: app.c1_assertions.then_some(1),
@@ -8867,10 +8892,17 @@ async fn rename_device(
         .channels
         .presence_view(&app.principal().workspace)
         .with_last_lefts(&window.boundaries.last_lefts);
+    let row = presence.row(&device.id);
+    let epoch = app.channels.applied_epoch(&device.id);
+    let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
+    // A fact is owed until the device reports applying the epoch or a newer one: the ledger
+    // clears it on `pending.epoch <= reported`, so a reported epoch above the workspace's owes
+    // nothing either.
+    let control_pending = app.channels.supports_control(&device.id)
+        && epoch.is_none_or(|applied| applied < app.workspace().grant_epoch);
     Ok(Json(DeviceView {
-        online: presence.row(&device.id).is_some_and(|row| row.online),
-        services: presence
-            .row(&device.id)
+        online: row.is_some_and(|row| row.online),
+        services: row
             .map(|row| {
                 row.services
                     .iter()
@@ -8888,15 +8920,17 @@ async fn rename_device(
         }),
         today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
         last_outage: outage_view(last_outages.get(&device.id).copied()),
-        last_left_ms: presence
-            .row(&device.id)
+        last_left_ms: row
             .and_then(|row| row.last_left_ms)
             .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
         channel_activity: channel_activity_view(
             window.boundaries.activity.get(&device.id).copied(),
             window.read,
         ),
-        last_frame_ms: presence.row(&device.id).and_then(|row| row.last_frame_ms),
+        last_frame_ms: row.and_then(|row| row.last_frame_ms),
+        epoch,
+        epoch_confirmed_at_ms,
+        control_pending,
         id: device.id,
         public_key: device.public_key,
         registered_at_ms: device.registered_at_ms,
@@ -9213,6 +9247,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
     // read and the timeline's window, but a count that shrinks while the day runs is not a day.
     let day = app.audit.day((app.now)()).await;
     let workspace = app.principal().workspace;
+    let workspace_epoch = app.workspace().grant_epoch;
     // One presence read for the whole answer: a row's online state, services and moments come
     // from the authority's view, never from a second walk of the live channel map.
     let presence = app
@@ -9227,48 +9262,64 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
     lock(&app.devices)
         .list_for(&workspace)
         .into_iter()
-        .map(|device| DeviceView {
-            online: presence.row(&device.id).is_some_and(|row| row.online),
-            services: presence
-                .row(&device.id)
-                .map(|row| {
-                    row.services
-                        .iter()
-                        .map(|name| name.as_str().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            // The live channel wins; the registry's last announced version is the offline answer.
-            version: app
-                .channels
-                .version(&device.id)
-                .or_else(|| device.last_version.clone()),
-            host: app.channels.host(&device.id),
-            update: app.channels.update(&device.id),
-            last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
-                attempts: note.attempts,
-                reason: note.reason,
-            }),
-            today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-            last_outage: outage_view(last_outages.get(&device.id).copied()),
-            // The view owns a known device's silence start; for one it does not know (a registry
-            // restarted since the channel last left) the audit's durable pair is the only evidence.
-            last_left_ms: presence
-                .row(&device.id)
-                .and_then(|row| row.last_left_ms)
-                .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
-            channel_activity: channel_activity_view(
-                window.boundaries.activity.get(&device.id).copied(),
-                window.read,
-            ),
-            last_frame_ms: presence.row(&device.id).and_then(|row| row.last_frame_ms),
-            // A name given at registration wins; the machine's own name is a fallback for the
-            // devices that never gave one, which is all of them so far.
-            name: device.name.or_else(|| app.channels.name(&device.id)),
-            id: device.id,
-            public_key: device.public_key,
-            registered_at_ms: device.registered_at_ms,
-            last_seen_ms: device.last_seen_ms,
+        .map(|device| {
+            // One row read per device: every presence-derived member below is that row's, never a
+            // second walk of the authority.
+            let row = presence.row(&device.id);
+            // The applied epoch is the delivery ledger's, not the presence row's: the row's copy
+            // is rebuilt on reconnect while the ledger remembers the last ack.
+            let epoch = app.channels.applied_epoch(&device.id);
+            let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
+            // The ledger owes a capable device the workspace's epoch until it reports applying
+            // it (or a newer one); a device that never advertised control state is never sent one.
+            let control_pending = app.channels.supports_control(&device.id)
+                && epoch.is_none_or(|applied| applied < workspace_epoch);
+            DeviceView {
+                online: row.is_some_and(|row| row.online),
+                services: row
+                    .map(|row| {
+                        row.services
+                            .iter()
+                            .map(|name| name.as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                // The live channel wins; the registry's last announced version is the offline answer.
+                version: app
+                    .channels
+                    .version(&device.id)
+                    .or_else(|| device.last_version.clone()),
+                host: app.channels.host(&device.id),
+                update: app.channels.update(&device.id),
+                last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
+                    attempts: note.attempts,
+                    reason: note.reason,
+                }),
+                today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
+                last_outage: outage_view(last_outages.get(&device.id).copied()),
+                // The view owns a known device's silence start; for one it does not know (a registry
+                // restarted since the channel last left) the audit's durable pair is the only evidence.
+                last_left_ms: row
+                    .and_then(|row| row.last_left_ms)
+                    .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
+                channel_activity: channel_activity_view(
+                    window.boundaries.activity.get(&device.id).copied(),
+                    window.read,
+                ),
+                last_frame_ms: row.and_then(|row| row.last_frame_ms),
+                // The applied epoch is the ledger's; the confirmation moment is the presence
+                // row's, and stays absent until something records one.
+                epoch,
+                epoch_confirmed_at_ms,
+                control_pending,
+                // A name given at registration wins; the machine's own name is a fallback for the
+                // devices that never gave one, which is all of them so far.
+                name: device.name.or_else(|| app.channels.name(&device.id)),
+                id: device.id,
+                public_key: device.public_key,
+                registered_at_ms: device.registered_at_ms,
+                last_seen_ms: device.last_seen_ms,
+            }
         })
         .collect()
 }
@@ -9442,6 +9493,17 @@ struct DeviceView {
     /// including which sessions are disconnected, without minting a grant to ask.
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<serde_json::Value>,
+    /// The epoch the device reported applying, once it reports one. Omitted when it never said: a
+    /// device that sent nothing has no epoch, and zero would be an invented one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epoch: Option<u64>,
+    /// When that epoch was confirmed, when the console knows it. Omitted for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epoch_confirmed_at_ms: Option<u64>,
+    /// Whether the console still owes this device an epoch fact: it advertised control state and
+    /// has not reported applying the workspace's current epoch. `/health` carries the aggregate
+    /// counts; this is the per-device answer, and it is always a boolean, never a name.
+    control_pending: bool,
     /// The device's own update story, as the last frame carried it: the version it runs, the verdict
     /// of its last start and the updater's last answer. Opaque here — the page reads the device's
     /// fields and words — and omitted for a device that never sent one, so "never said" is not an

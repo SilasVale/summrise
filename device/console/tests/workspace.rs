@@ -1579,6 +1579,139 @@ async fn every_existing_console_http_test_still_passes() {
     );
 }
 
+/// C4-6: `/health` is unauthenticated, so it may state aggregate numbers and nothing that names
+/// anything. The workspace, a device (id and operator-given name), the service its live channel
+/// serves and the operator's session are all in the state the answer is built from; none of them
+/// may appear in it, and every member it does carry is one of the aggregate fields below.
+#[tokio::test]
+async fn health_carries_no_workspace_device_service_or_principal_name() {
+    let mut fixture = Fixture::new("health-redaction");
+    let workspace = fixture.workspace_hex();
+    let named = "DESKTOP-OPERATOR-NAMED";
+    let named_id = fixture.seed_device(&workspace, &signing_key(DEVICE_A_KEY), named);
+    let (connected_id, token) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let session = fixture.authenticate().await;
+    let mut socket = open_channel(&server, &connected_id, &token).await;
+    register_services(&mut socket, &["healthprobe"]).await;
+    wait_for_services(&fixture, &session, &connected_id, Some(&["healthprobe"])).await;
+
+    let (status, body) = send(fixture.app(), get("/health")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = body.to_string();
+    for secret in [
+        workspace.as_str(),
+        named_id.as_str(),
+        connected_id.as_str(),
+        named,
+        "healthprobe",
+        session.as_str(),
+    ] {
+        assert!(
+            !text.contains(secret),
+            "the unauthenticated answer names {secret}: {text}"
+        );
+    }
+    let mut members: Vec<&str> = body
+        .as_object()
+        .expect("a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [
+            "access_configured",
+            "control_pending",
+            "control_stuck",
+            "devices",
+            "features",
+            "max_epoch_credential_age_ms",
+            "max_queued_frames",
+            "online",
+            "presence_window_ms",
+            "status",
+            "uptime_s",
+            "version",
+        ],
+        "every member is an aggregate field: {body}"
+    );
+}
+
+/// C4-6: the two bounds an operator reads from `/health` are the code's own numbers, and the
+/// counts are aggregates: `online` is a subset of `devices`, never a list, and an idle console
+/// owes no epoch fact and has none stuck.
+#[tokio::test]
+async fn health_counts_are_aggregate_and_presence_window_is_bounded() {
+    let fixture = Fixture::new("health-bounds");
+    let (status, body) = send(fixture.app(), get("/health")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["presence_window_ms"],
+        json!(150_000),
+        "a frame inside 150 s is presence: {body}"
+    );
+    assert_eq!(
+        body["max_epoch_credential_age_ms"],
+        json!(600_000),
+        "an epoch-bearing credential may not outlive 10 min: {body}"
+    );
+    assert_eq!(
+        body["control_pending"],
+        json!(0),
+        "an idle console owes no epoch fact: {body}"
+    );
+    assert_eq!(
+        body["control_stuck"],
+        json!(0),
+        "nothing has waited past the 60 s gate: {body}"
+    );
+    assert_eq!(body["features"]["presence_view"], json!(1), "{body}");
+    assert_eq!(body["features"]["control_ack"], json!(1), "{body}");
+    let devices = body["devices"].as_u64().expect("a count");
+    let online = body["online"].as_u64().expect("a count");
+    assert!(
+        online <= devices,
+        "online is a subset of the known devices: {body}"
+    );
+}
+
+/// C4-6: the new `/health` members are additive. A page written against the old answer still reads
+/// every field it knew, under the same name and type; serde ignores the members it does not name.
+#[tokio::test]
+async fn the_health_members_are_additive_so_an_old_page_ignores_them() {
+    #[derive(serde::Deserialize)]
+    struct OldFeatures {
+        service_uri: u32,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)] // The old page's whole struct: parsing it is the proof, not using each field.
+    struct OldHealth {
+        status: String,
+        devices: usize,
+        online: usize,
+        uptime_s: u64,
+        access_configured: bool,
+        max_queued_frames: usize,
+        version: String,
+        features: OldFeatures,
+    }
+
+    let fixture = Fixture::new("health-additive");
+    let (status, body) = send(fixture.app(), get("/health")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let old: OldHealth =
+        serde_json::from_value(body.clone()).expect("an old page reads the answer it knew");
+    assert_eq!(old.status, "ok");
+    assert_eq!(old.features.service_uri, 1);
+    assert!(
+        body.get("presence_window_ms").is_some()
+            && body.get("max_epoch_credential_age_ms").is_some(),
+        "the new members are present, not replacements: {body}"
+    );
+}
+
 /// The T6 hand-off proven over a real device channel: a fake device connects on the loopback
 /// WebSocket, the console records its owner at connect, and only then are the stream and journal
 /// cursors served. The foreign-id twins are refused before a frame or a row is produced.
@@ -3725,6 +3858,216 @@ async fn a_legacy_fixture_maps_every_fact_and_rolls_back_to_a_clean_legacy_load(
         "the re-read adds no mapping row: {:?}",
         second.mappings
     );
+}
+
+// --------------------------------------------------------------------------------------------
+// C4-6 observability: the epoch and control counters are the delivery ledger's, not constants.
+// --------------------------------------------------------------------------------------------
+
+/// Send a device status advert: the host report plus the control-state capability and the epoch
+/// pin this device has applied. The console reads all three from one unsolicited frame.
+async fn send_status(socket: &mut DeviceSocket, epoch: u64) {
+    socket
+        .send(WsMessage::Text(
+            json!({
+                "host": { "machine": "workshop", "caps": [] },
+                "features": { "control_state": 1 },
+                "epoch": epoch,
+            })
+            .to_string(),
+        ))
+        .await
+        .expect("the status frame is sent");
+}
+
+/// Wait until `/fleet` serves `epoch` for the device, then return its row.
+async fn wait_for_device_epoch(
+    fixture: &Fixture,
+    session: &str,
+    device_id: &str,
+    epoch: u64,
+) -> Value {
+    for _ in 0..100 {
+        let (status, fleet) = send(fixture.app(), get_bearer("/fleet", session)).await;
+        assert_eq!(status, StatusCode::OK, "the fleet reads: {fleet}");
+        if let Some(row) = fleet
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == json!(device_id)))
+        {
+            if row["epoch"] == json!(epoch) {
+                return row.clone();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the device's epoch never became {epoch}");
+}
+
+/// Wait until `/health` serves exactly these control counts.
+async fn wait_for_control_counts(fixture: &Fixture, pending: u64, stuck: u64) {
+    for _ in 0..200 {
+        let (status, health) = send(fixture.app(), get("/health")).await;
+        assert_eq!(status, StatusCode::OK, "health reads: {health}");
+        if health["control_pending"] == json!(pending) && health["control_stuck"] == json!(stuck) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the control counts never became pending={pending} stuck={stuck}");
+}
+
+/// Register two devices in this workspace, open A's channel advertising control state at epoch 1,
+/// then bump the workspace epoch to 2 by removing B. Returns A's socket, its id and the session.
+async fn a_capable_device_behind_the_bumped_epoch(
+    fixture: &Fixture,
+) -> (DeviceSocket, String, String) {
+    let (a_id, token) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (b_id, _) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let server = TestServer::start(&fixture.console).await;
+    let session = fixture.authenticate().await;
+    let mut socket = open_channel(&server, &a_id, &token).await;
+    send_status(&mut socket, 1).await;
+    wait_for_device_epoch(fixture, &session, &a_id, 1).await;
+    let (status, body) = send(
+        fixture.app(),
+        delete_bearer(&format!("/fleet/{b_id}"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the bump: {body}");
+    wait_for_control_counts(fixture, 1, 0).await;
+    (socket, a_id, session)
+}
+
+/// C4-6: the fleet row carries the epoch the device reported applying and says whether the
+/// console still owes it one - never inventing an epoch or a confirmation moment it never saw.
+#[tokio::test]
+async fn a_device_view_shows_the_applied_epoch_and_pending_flag() {
+    let fixture = Fixture::new("fleet-epoch");
+    let (mut socket, a_id, session) = a_capable_device_behind_the_bumped_epoch(&fixture).await;
+
+    let row = wait_for_device_epoch(&fixture, &session, &a_id, 1).await;
+    assert_eq!(
+        row["control_pending"],
+        json!(true),
+        "the bump is not applied yet: {row}"
+    );
+    assert!(
+        row.get("epoch_confirmed_at_ms").is_none(),
+        "an unconfirmed epoch has no moment, and zero would be invented: {row}"
+    );
+
+    send_status(&mut socket, 2).await;
+    let row = wait_for_device_epoch(&fixture, &session, &a_id, 2).await;
+    assert_eq!(
+        row["control_pending"],
+        json!(false),
+        "the ack delivered it: {row}"
+    );
+}
+
+/// C4-6: the control counters are the ledger's, not constants: an owed fact counts pending, the
+/// same fact counts stuck once it waits past the 60 s gate, and the device's ack clears both.
+#[tokio::test]
+async fn a_stuck_control_fact_is_counted_and_a_delivered_one_is_not() {
+    let fixture = Fixture::new("control-counters");
+    let (mut socket, _a_id, _session) = a_capable_device_behind_the_bumped_epoch(&fixture).await;
+
+    // The gate is measured from when the fact became owed, on the console's clock.
+    fixture.clock.fetch_add(61_000, Ordering::Relaxed);
+    wait_for_control_counts(&fixture, 1, 1).await;
+
+    send_status(&mut socket, 2).await;
+    wait_for_control_counts(&fixture, 0, 0).await;
+}
+
+/// C4-6: a refusal row is a closed code and nothing else. The denial log sits on the operator's
+/// side of the door, but an unauthenticated caller's attempt wrote it, so it may carry no device,
+/// workspace, principal or epoch number - only the code the wire answer already gave.
+#[tokio::test]
+async fn a_refusal_audit_row_carries_the_code_and_no_id_or_epoch_number() {
+    let fixture = Fixture::new("refusal-redaction");
+    let (device_id, _) = fixture.register(&signing_key(DEVICE_A_KEY)).await;
+    let (other_id, _) = fixture.register(&signing_key(DEVICE_B_KEY)).await;
+    let session = fixture.authenticate().await;
+    let aggregate = fixture
+        .create_aggregate_token(&session, std::slice::from_ref(&device_id))
+        .await;
+    // Removing B is a revocation: the workspace epoch moves and the token minted before it is stale.
+    let (status, body) = send(
+        fixture.app(),
+        delete_bearer(&format!("/fleet/{other_id}"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the bump: {body}");
+    let epoch = stored_workspace(&fixture)["grant_epoch"]
+        .as_u64()
+        .expect("the workspace carries an epoch number");
+    assert!(epoch > 1, "the bump is a new epoch: {epoch}");
+    let workspace = fixture.workspace_hex();
+
+    let (status, body) = send(fixture.app(), aggregate_call(&aggregate, 1, "mcp://files")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a stale token: {body}");
+    assert_eq!(
+        body["error"],
+        json!("unauthorized"),
+        "the wire names no reason: {body}"
+    );
+
+    let (status, denials) = send(fixture.app(), get_bearer("/denials?limit=50", &session)).await;
+    assert_eq!(status, StatusCode::OK, "the denial log reads: {denials}");
+    let rows: Vec<Value> = denials
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row["detail"] == json!("stale_epoch"))
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one row for the one refusal: {denials}"
+    );
+    let row = &rows[0];
+    assert_eq!(row["kind"], json!("denied"), "{row}");
+    assert_eq!(
+        row["detail"],
+        json!("stale_epoch"),
+        "the code is the whole detail: {row}"
+    );
+    // No id: the refusal named no device, token or principal, so the row cannot either.
+    for absent in [
+        "device_id",
+        "token_id",
+        "actor",
+        "caller",
+        "txn",
+        "trace",
+        "tool",
+        "machine_seq",
+    ] {
+        assert!(row.get(absent).is_none(), "the row carries {absent}: {row}");
+    }
+    // No epoch number, under any name or as any field's value.
+    for (key, value) in row.as_object().expect("a JSON object") {
+        assert!(
+            !key.contains("epoch"),
+            "the row names an epoch field {key}: {row}"
+        );
+        assert_ne!(
+            value,
+            &json!(epoch),
+            "field {key} carries the epoch number: {row}"
+        );
+    }
+    let text = row.to_string();
+    for secret in [
+        device_id.as_str(),
+        other_id.as_str(),
+        workspace.as_str(),
+        session.as_str(),
+    ] {
+        assert!(!text.contains(secret), "the row names {secret}: {row}");
+    }
 }
 
 /// G6b: G5's service ACL is on main, so a legacy token's flat tool allow-list maps to it - one
