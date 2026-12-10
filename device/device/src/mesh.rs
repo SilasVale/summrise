@@ -440,6 +440,72 @@ impl Dialer {
         grant: Option<summrise_core::grant::GrantEnvelope>,
         call: &str,
     ) -> Result<Dialed, DialError> {
+        let authority = grant.map(CallAuthority::Grant);
+        self.dial_with(route, key, mcp, authority, call, true).await
+    }
+
+    /// Dial with the portable principal credential a browser entry forwards.
+    ///
+    /// The route is the same routing fact and the checks are the same; only the authority member
+    /// of the frame differs. The credential is forwarded unchanged: the target runs its one
+    /// admission pass, its one `authorize` and its one audit pair, exactly as for a grant.
+    pub(crate) async fn dial_principal(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        mcp: Value,
+        principal: summrise_protocol::PrincipalCredential,
+        call: &str,
+    ) -> Result<Dialed, DialError> {
+        self.dial_with(
+            route,
+            key,
+            mcp,
+            Some(CallAuthority::Principal(Box::new(principal))),
+            call,
+            true,
+        )
+        .await
+    }
+
+    /// Dial with a principal credential from the entry door, which already wrote the one
+    /// caller-side ingress row with the browser's call id.
+    ///
+    /// Otherwise identical to [`Dialer::dial_principal`]: the target still runs its one admission
+    /// pass, one `authorize` and one audit pair. The row is written once, by the door that knows
+    /// the id the page will correlate with.
+    pub(crate) async fn dial_principal_for_entry(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        mcp: Value,
+        principal: summrise_protocol::PrincipalCredential,
+        call: &str,
+    ) -> Result<Dialed, DialError> {
+        self.dial_with(
+            route,
+            key,
+            mcp,
+            Some(CallAuthority::Principal(Box::new(principal))),
+            call,
+            false,
+        )
+        .await
+    }
+
+    /// The one dial: the checks and the frame, with the authority member the caller holds.
+    ///
+    /// `ingress` says who writes the caller-side routing row: the dial itself, or a door that
+    /// already did (the entry node). It never changes the frame or the checks.
+    async fn dial_with(
+        &mut self,
+        route: &RouteGrantEnvelope,
+        key: &VerifyingKey,
+        mcp: Value,
+        authority: Option<CallAuthority>,
+        call: &str,
+        ingress: bool,
+    ) -> Result<Dialed, DialError> {
         // One gate, first: with the flag off nothing is read, opened or written.
         if !self.link.dial {
             return Err(DialError::Disabled);
@@ -470,9 +536,12 @@ impl Dialer {
             return Err(DialError::Reused);
         }
 
-        // One ingress/routing row, and no authorization row: the target decides.
-        let audit = crate::mcp::Audit::new(&self.link.data);
-        crate::ops_console::ingress_row(&audit, &body.target, call).await;
+        // One ingress/routing row, and no authorization row: the target decides. A door that
+        // already wrote it (the entry node, with the browser's call id) passes `false`.
+        if ingress {
+            let audit = crate::mcp::Audit::new(&self.link.data);
+            crate::ops_console::ingress_row(&audit, &body.target, call).await;
+        }
 
         if self.session.is_none() {
             let joined = MeshSession::join(self.link.identity.clone(), self.link.mesh_config())
@@ -510,9 +579,9 @@ impl Dialer {
             mcp.get("id").cloned().unwrap_or(Value::Null),
         );
         payload.insert("mcp".to_owned(), mcp);
-        if let Some(grant) = grant {
-            let grant = serde_json::to_value(grant).map_err(|_| DialError::UnexpectedAnswer)?;
-            payload.insert("grant".to_owned(), grant);
+        if let Some(authority) = authority {
+            let (member, value) = authority.member()?;
+            payload.insert(member.to_owned(), value);
         }
         let route = serde_json::to_value(route).map_err(|_| DialError::UnexpectedAnswer)?;
         payload.insert("route".to_owned(), route);
@@ -537,6 +606,35 @@ impl Dialer {
             direct,
             answer: answer.payload,
         })
+    }
+}
+
+/// The one authority a dialed frame carries: today's console grant, or the portable principal
+/// credential a browser entry forwards. Exactly one is ever present.
+enum CallAuthority {
+    /// The console-signed capability grant (the shipped path).
+    Grant(summrise_core::grant::GrantEnvelope),
+    /// The portable principal credential (P5-5's entry node forwards it unchanged). Boxed: it is
+    /// several times the grant's size and travels once per call.
+    Principal(Box<summrise_protocol::PrincipalCredential>),
+}
+
+impl CallAuthority {
+    /// The frame member this authority travels as, with its wire value.
+    ///
+    /// A serialization failure is the dial's own `UnexpectedAnswer`: the caller never sent a
+    /// malformed authority, so nothing about the peer's answer is involved.
+    fn member(self) -> Result<(&'static str, Value), DialError> {
+        match self {
+            CallAuthority::Grant(grant) => Ok((
+                "grant",
+                serde_json::to_value(grant).map_err(|_| DialError::UnexpectedAnswer)?,
+            )),
+            CallAuthority::Principal(principal) => Ok((
+                "principal",
+                serde_json::to_value(*principal).map_err(|_| DialError::UnexpectedAnswer)?,
+            )),
+        }
     }
 }
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
@@ -592,6 +690,15 @@ async fn handle_channel(
                 peer: &peer,
                 pin: crate::node::current_pin(),
             });
+        // The principal door is built here, once, from the process facts a test cannot inject
+        // through the frame: the target this device serves, the boot's pin and the replay log.
+        let target = format!("mcp:{device_id}");
+        let principal = server.c1_verify().then(|| remote::PrincipalDoor {
+            target: &target,
+            pin: crate::node::current_pin(),
+            replay: server.principal_replay(),
+            root_key: Some(*key),
+        });
         let Some(reply) = answer(
             server,
             key,
@@ -599,6 +706,7 @@ async fn handle_channel(
             &peer,
             &frame.payload,
             route.as_ref(),
+            principal.as_ref(),
         )
         .await
         else {
@@ -626,6 +734,7 @@ async fn answer(
     peer: &str,
     payload: &Value,
     route: Option<&RouteDoor<'_>>,
+    principal: Option<&remote::PrincipalDoor<'_>>,
 ) -> Option<Value> {
     let frame: RemoteFrame = match serde_json::from_value(payload.clone()) {
         Ok(frame) => frame,
@@ -647,20 +756,13 @@ async fn answer(
         .and_then(remote::requested_tool)
         .map(str::to_owned);
 
-    let target = format!("mcp:{device_id}");
-    let principal = remote::PrincipalDoor {
-        target: &target,
-        pin: crate::node::current_pin(),
-        replay: server.principal_replay(),
-        root_key: Some(*key),
-    };
     let admitted = match remote::admit_mesh(
         &frame,
         device_id,
         Some(key),
         crate::http::now_ms(),
         server.nonces(),
-        server.c1_verify().then_some(&principal),
+        principal,
         route,
     ) {
         Ok(envelope) => envelope,
@@ -2261,6 +2363,7 @@ mod tests {
             caller,
             &payload,
             door.as_ref(),
+            None,
         )
         .await
     }
@@ -2417,5 +2520,263 @@ mod tests {
             .expect("the call runs");
         assert_eq!(reply["result"]["id"], 304, "{reply}");
         assert_eq!(audit_lines(&device.config).len(), 2);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // P5-5: the browser entry's principal dial.
+    // ---------------------------------------------------------------------------------------
+
+    const PRINCIPAL_HOLDER_SEED: [u8; 32] = [0x66; 32];
+
+    /// A root-signed principal credential bound to `request`, for `target`'s MCP door.
+    ///
+    /// The root is [`signing`], the key this fixture's mesh doors pin, so the callee's one
+    /// admission pass verifies it exactly as it verifies a console-minted one.
+    fn principal_for(target: &str, request: &Value) -> summrise_protocol::PrincipalCredential {
+        use summrise_protocol::{
+            AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion,
+            PrincipalCredential, ProofEnvelope, Role, ASSERTION_VERSION, PROOF_VERSION,
+        };
+        let root = signing();
+        let holder = SigningKey::from_bytes(&PRINCIPAL_HOLDER_SEED);
+        let now = now_ms();
+        let claims = PrincipalAssertion {
+            v: ASSERTION_VERSION,
+            workspace: "ab".repeat(16),
+            principal: "00".repeat(16),
+            role: Role::Operator,
+            services: None,
+            grant_epoch: 1,
+            issued_at_ms: now.saturating_sub(1_000),
+            expires_at_ms: now + 60_000,
+            audience: Audience::Device(target.to_owned()),
+            policy: Policy::Open,
+            holder: hex(holder.verifying_key().as_bytes()),
+            allow_destructive: false,
+            nonce: "aa".repeat(16),
+        };
+        let root_sig = hex(&root.sign(claims.canonical_message().as_bytes()).to_bytes());
+        let mut proof = HolderProof {
+            v: PROOF_VERSION,
+            assertion_hash: String::new(),
+            nonce: "bb".repeat(16),
+            issued_at_ms: now,
+            target: format!("mcp:{target}"),
+            request_hash: crate::principal::RequestBinding::Mcp(request).hash(),
+        };
+        proof.assertion_hash = crate::principal::assertion_hash(&claims, &root_sig);
+        let holder_sig = hex(&holder.sign(proof.canonical_message().as_bytes()).to_bytes());
+        PrincipalCredential {
+            assertion: AssertionEnvelope {
+                assertion: claims,
+                signature: root_sig,
+            },
+            proof: ProofEnvelope {
+                proof,
+                signature: holder_sig,
+            },
+        }
+    }
+
+    /// A target that records every request payload and answers a fixed success.
+    ///
+    /// It runs no admission: the dial's own checks and the frame it sends are what the test reads.
+    async fn recording_target(
+        device: &Device,
+    ) -> (JoinHandle<Result<(), MeshError>>, Arc<Mutex<Vec<Value>>>) {
+        let session = device.link.join().await.expect("the target joins the mesh");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let serving = tokio::spawn(async move {
+            session
+                .serve(HANDSHAKE_TIMEOUT, move |_peer, mut channel| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        while let Ok(frame) = channel.recv_frame().await {
+                            if frame.kind != Kind::Req {
+                                continue;
+                            }
+                            sink.lock()
+                                .expect("the frame record")
+                                .push(frame.payload.clone());
+                            let response = Frame {
+                                kind: Kind::Res,
+                                id: frame.id,
+                                payload: json!({ "id": frame.id, "result": { "ok": true } }),
+                            };
+                            if channel.send_frame(&response).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                })
+                .await
+                .map_err(MeshError::Session)
+        });
+        (serving, seen)
+    }
+
+    /// A dialer joined to `target` with the flags this fixture needs, plus its recorded frames.
+    async fn principal_dial_setup(
+        label: &str,
+    ) -> (
+        Device,
+        Device,
+        Dialer,
+        RouteGrantEnvelope,
+        JoinHandle<Result<(), MeshError>>,
+        Arc<Mutex<Vec<Value>>>,
+    ) {
+        let broker = start_broker().await;
+        let relay = start_relay().await;
+        let (dialer_device, target) = ordered(
+            device(&format!("{label}-a"), &broker, Some(relay)),
+            device(&format!("{label}-b"), &broker, Some(relay)),
+        );
+        let (serving, seen) = recording_target(&target).await;
+        let mut dialer = dialer(&dialer_device, true);
+        dialer.link.punch_timeout_ms = DIRECT_PUNCH_TIMEOUT_MS;
+        let route = route_for(&dialer_device.peer_id(), &target.peer_id(), Vec::new());
+        (dialer_device, target, dialer, route, serving, seen)
+    }
+
+    #[tokio::test]
+    async fn a_principal_dial_sends_the_principal_member_and_one_ingress_row() {
+        let (dialer_device, target, mut dialer, route, serving, seen) =
+            principal_dial_setup("mesh-principal").await;
+
+        let request = state_call(401);
+        let principal = principal_for(&target.peer_id(), &request);
+        let dialed = timeout(
+            PATIENCE,
+            dialer.dial_principal(
+                &route,
+                &signing().verifying_key(),
+                request,
+                principal,
+                "call-401",
+            ),
+        )
+        .await
+        .expect("the dial timed out")
+        .expect("a principal dial reaches the target");
+
+        assert_eq!(dialed.answer["result"]["ok"], true, "{}", dialed.answer);
+        let frames = seen.lock().expect("the frame record");
+        assert_eq!(frames.len(), 1, "one frame: {frames:?}");
+        assert!(
+            frames[0].get("grant").is_none(),
+            "a principal dial sends no grant"
+        );
+        assert!(
+            frames[0].get("principal").is_some(),
+            "the principal travels"
+        );
+        assert_eq!(frames[0]["mcp"]["id"], 401);
+
+        // One ingress/routing row at the caller, keyed by the shared call id; no authorization row.
+        let lines = audit_lines(&dialer_device.config);
+        assert_eq!(lines.len(), 1, "one caller row: {lines:?}");
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["tool"], "mesh.dial");
+        assert_eq!(lines[0]["decision"], "defer");
+        assert_eq!(lines[0]["transport"], "mesh");
+        assert_eq!(lines[0]["peer"], target.peer_id());
+        assert_eq!(lines[0]["call"], "call-401");
+        serving.abort();
+    }
+
+    #[tokio::test]
+    async fn a_reused_route_is_refused_before_a_second_principal_dial() {
+        let (dialer_device, target, mut dialer, route, serving, _seen) =
+            principal_dial_setup("mesh-principal-reuse").await;
+        let key = signing().verifying_key();
+
+        let first = state_call(402);
+        dialer
+            .dial_principal(
+                &route,
+                &key,
+                first.clone(),
+                principal_for(&target.peer_id(), &first),
+                "call-402",
+            )
+            .await
+            .expect("the first dial");
+        let second = state_call(403);
+        let reused = dialer
+            .dial_principal(
+                &route,
+                &key,
+                second.clone(),
+                principal_for(&target.peer_id(), &second),
+                "call-403",
+            )
+            .await;
+        assert!(
+            matches!(reused, Err(DialError::Reused)),
+            "a route is one-shot: {reused:?}"
+        );
+        assert_eq!(
+            audit_lines(&dialer_device.config).len(),
+            1,
+            "a refused dial writes no second row"
+        );
+        serving.abort();
+    }
+
+    #[tokio::test]
+    async fn a_route_and_a_principal_yield_exactly_one_authorize_and_one_audit_pair() {
+        let device = device("mesh-route-principal", "http://127.0.0.1:1", None);
+        let device_id = "ab".repeat(32);
+        let caller = "cd".repeat(32);
+        let pin = crate::node::WorkspacePin::from_credential(&"ab".repeat(16), 1);
+        let request = state_call(404);
+        let route = route_with_epoch(&caller, &device_id, 1);
+        let route_value = serde_json::to_value(&route).expect("the route serializes");
+        let route_door = crate::remote::RouteDoor {
+            route: &route_value,
+            peer: &caller,
+            pin: Some(pin.clone()),
+        };
+        let replay = crate::principal::ReplayLog::new();
+        let target = format!("mcp:{device_id}");
+        let principal_door = remote::PrincipalDoor {
+            target: &target,
+            pin: Some(pin),
+            replay: &replay,
+            root_key: Some(signing().verifying_key()),
+        };
+        let payload = json!({
+            "id": 7,
+            "mcp": request.clone(),
+            "principal": principal_for(&device_id, &request),
+            "route": route_value,
+        });
+
+        crate::mcp::reset_authorize_calls();
+        let reply = answer(
+            &device.server,
+            &signing().verifying_key(),
+            &device_id,
+            &caller,
+            &payload,
+            Some(&route_door),
+            Some(&principal_door),
+        )
+        .await
+        .expect("the call is answered");
+        assert_eq!(reply["result"]["id"], 404, "{reply}");
+        assert_eq!(
+            crate::mcp::authorize_calls(),
+            1,
+            "one authorize for one call"
+        );
+        let lines = audit_lines(&device.config);
+        assert_eq!(lines.len(), 2, "one begin and one end: {lines:?}");
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["decision"], "allow");
+        assert_eq!(lines[1]["event"], "end");
+        assert_eq!(lines[1]["ok"], true);
     }
 }
