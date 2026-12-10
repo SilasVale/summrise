@@ -1,0 +1,1 @@
+FAIL fixed_sig_wrong.bin: VS_FIXEDFILEINFO FileVersion is empty; VS_FIXEDFILEINFO ProductVersion is empty

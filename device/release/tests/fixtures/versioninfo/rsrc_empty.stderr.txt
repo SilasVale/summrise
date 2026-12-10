@@ -1,0 +1,1 @@
+FAIL resource data directory is empty

@@ -1,0 +1,1 @@
+FAIL RVA 0x9000 is outside every section

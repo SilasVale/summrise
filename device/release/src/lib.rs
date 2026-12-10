@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod document;
+pub mod pe_version;
 pub mod revocations;
 pub mod sign;
 pub mod url;
@@ -22,6 +23,7 @@ pub use document::{
     ReleaseDocument, ReleaseError, Selection, VersionField, MAX_ISSUED_AGE_MS,
     MAX_ISSUED_FUTURE_MS,
 };
+pub use pe_version::{check_pe_file, read_version_info, PeVersionError, VersionInfo};
 pub use revocations::{
     canonical_message as revocations_message, revoke_file, RevocationError, Revocations,
     RevokeError, RevokeRequest, RevokedRelease, MAX_REVOCATIONS_AGE_MS,

@@ -1,0 +1,1 @@
+["--expect=8.8.8.8", "valid_pe32.bin", "--expect", "2.0.48.0"]

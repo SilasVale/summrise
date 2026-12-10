@@ -1,0 +1,1 @@
+FAIL blob_past_eof.bin: StringFileInfo FileVersion is empty; StringFileInfo ProductVersion is empty
