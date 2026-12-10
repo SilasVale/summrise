@@ -1,28 +1,31 @@
 //! The public router and its TLS listener.
 //!
-//! The router is the static page plus `/entry/identity`, and nothing else: no loopback route is
-//! ever merged into it. The listener accepts TLS, then hands each connection to hyper with the
-//! router; a plaintext connection fails the handshake and is dropped without an HTTP answer.
+//! The router is the static page, `/entry/identity`, the two entry-local probes and the matrix
+//! demultiplexer, and nothing else: no loopback route is ever merged into it. The listener accepts
+//! TLS, then hands each connection to hyper with the router; a plaintext connection fails the
+//! handshake and is dropped without an HTTP answer.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Extension};
-use axum::http::{header, HeaderValue, Request};
+use axum::http::{header, HeaderValue, Request, StatusCode};
 use axum::middleware;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use rustls::ServerConfig;
+use serde_json::Value;
 use summrise_console_page::{static_router, StaticPage};
 use summrise_mesh::Identity;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
 use super::identity;
+use super::routes::{self, RouteClass, RouteError, RouteId};
 use super::EntryError;
 
 /// Everything the public router's handlers and layers read.
@@ -38,15 +41,26 @@ pub struct DoorState {
     pub allowed_hosts: Arc<Vec<String>>,
     /// The one peer whose forwarded identity headers are believed.
     pub trusted_proxy: Option<std::net::IpAddr>,
+    /// This build's version, as `/health` reports it.
+    pub version: Arc<str>,
+    /// When the door started, so `/health` can report an uptime.
+    pub started: std::time::Instant,
 }
 
-/// The public router: the page, the identity document, and the guards in front of both.
+/// The public router: the page, the identity document, the entry-local probes, the matrix
+/// demultiplexer, and the guards in front of all of them.
 pub(crate) fn public_router(state: DoorState) -> Router {
     let identity = Router::new()
         .route("/entry/identity", get(identity::identity_document))
         .with_state(state.clone());
+    // One demultiplexer for every answer no mounted handler produced, including a known path
+    // with the wrong method: axum's own 405 would be an answer outside the closed vocabulary.
+    let dispatch = |request: Request<axum::body::Body>| async move { dispatch(request).await };
     static_router(Arc::clone(&state.page))
         .merge(identity)
+        .merge(local_router(state.clone()))
+        .method_not_allowed_fallback(dispatch)
+        .fallback(dispatch)
         // Outermost first: every answer, including a refusal, carries the store policy; the host
         // gate runs before a handler; the hygiene layer runs before the handler too, so nothing
         // downstream can see a claimed identity.
@@ -59,6 +73,106 @@ pub(crate) fn public_router(state: DoorState) -> Router {
             state,
             super::headers::hygiene,
         ))
+}
+
+/// The matrix's local rows that the entry serves itself, mounted from the table.
+///
+/// C3-1's static page and identity document are separate routers merged beside this one; every
+/// other local row must have a handler here (`the_local_route_set_is_exactly_the_matrix_local_rows`
+/// is the test that keeps the two in step).
+fn local_router(state: DoorState) -> Router {
+    let mut router = Router::new();
+    for route in routes::MATRIX
+        .iter()
+        .filter(|route| route.class == RouteClass::Local)
+    {
+        router = if route.id == RouteId::HEALTH {
+            router.route(route.path, get(health))
+        } else if route.id == RouteId::SESSION {
+            router.route(route.path, get(session))
+        } else {
+            // Served by C3-1's routers.
+            router
+        };
+    }
+    router.with_state(state)
+}
+
+/// `GET /health`: the entry's own health, with the upstream facts joining in C3-4.
+async fn health(axum::extract::State(state): axum::extract::State<DoorState>) -> Response {
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "entry": true,
+        "version": state.version.as_ref(),
+        "uptime_s": state.started.elapsed().as_secs(),
+        "control_plane": { "configured": false },
+    }))
+    .into_response()
+}
+
+/// `GET /session`: unauthenticated at the entry until C3-3 (the shape the page already reads,
+/// `api.ts:4-12`).
+async fn session() -> Response {
+    axum::Json(serde_json::json!({
+        "authenticated": false,
+        "via": "entry",
+        "access": { "configured": false, "header": false },
+    }))
+    .into_response()
+}
+
+/// The matrix's one demultiplexer: classify, then answer the row's closed disposition.
+async fn dispatch(request: Request<axum::body::Body>) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    match routes::classify(&method, &path) {
+        Err(RouteError::PathInvalid) => {
+            entry_error(StatusCode::BAD_REQUEST, "entry_path_invalid", None)
+        }
+        Err(RouteError::Unknown) => entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None),
+        Ok(classified) => match classified.class {
+            RouteClass::Control | RouteClass::Target => entry_error(
+                StatusCode::NOT_IMPLEMENTED,
+                "entry_not_routed",
+                Some(classified.id),
+            ),
+            RouteClass::Refused => entry_error(
+                StatusCode::FORBIDDEN,
+                "entry_route_refused",
+                Some(classified.id),
+            ),
+            // A local row is mounted by `local_router` or by C3-1's routers; if one reaches the
+            // fallback, the mount and the matrix disagree, and the closed answer stays the
+            // matrix's: known, not served here.
+            RouteClass::Local => entry_error(
+                StatusCode::NOT_IMPLEMENTED,
+                "entry_not_routed",
+                Some(classified.id),
+            ),
+        },
+    }
+}
+
+/// The one error writer of the door: a closed code, the matrix id or nothing, and the status.
+///
+/// It never carries the request path, a header value or a secret - only what the matrix already
+/// knows.
+pub(crate) fn entry_error(
+    status: StatusCode,
+    code: &'static str,
+    route: Option<RouteId>,
+) -> Response {
+    let mut body = serde_json::Map::new();
+    body.insert("error".to_owned(), Value::String(code.to_owned()));
+    if let Some(route) = route {
+        body.insert("route".to_owned(), Value::String(route.as_str().to_owned()));
+    }
+    body.insert("status".to_owned(), Value::from(status.as_u16()));
+    let mut response = (status, axum::Json(Value::Object(body))).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// `cache-control: no-store` on every public answer: nothing here is cacheable.
@@ -387,12 +501,14 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// **NO DEVICE API IS PUBLIC.** Every loopback path the brief names is a 404 on the public
-    /// door, and the panel token's only carrier (its meta tag) is never rendered.
+    /// **NO DEVICE API IS PUBLIC.** The loopback API's names are not routes on the public door:
+    /// unknown ones are the closed 404, and the two that are matrix rows now (`/mcp`,
+    /// `/ops/frames`) answer their row's 501 - never a device API answer. The panel token's only
+    /// carrier (its meta tag) is never rendered.
     #[tokio::test]
     async fn the_public_router_serves_no_device_api_route() {
         let door = test_support::start().await;
-        for path in ["/api/state", "/api/health", "/panel", "/mcp", "/ops/frames"] {
+        for path in ["/api/state", "/api/health", "/panel"] {
             let answer =
                 test_support::https(door.address, &test_support::get("localhost", path)).await;
             assert_eq!(
@@ -400,6 +516,14 @@ mod tests {
                 "HTTP/1.1 404 Not Found",
                 "{path}"
             );
+        }
+        for (method, path, route) in [
+            ("POST", "/mcp", "mcp.proxy"),
+            ("GET", "/ops/frames", "ops.frames"),
+        ] {
+            let answer = ask(&door, method, path, "").await;
+            assert_eq!(status_code(&answer), 501, "{path}");
+            assert_eq!(json_body(&answer)["route"], route, "{path}");
         }
         let page = test_support::https(door.address, &test_support::get("localhost", "/")).await;
         assert!(
@@ -547,5 +671,254 @@ mod tests {
         // The same headers from a different peer are all dropped.
         let answer = hygiene_request(Some(proxy), IpAddr::from([100, 64, 0, 9])).await;
         assert!(answer.contains("x-forwarded-user=None"), "{answer}");
+    }
+
+    /// The status code of a raw HTTP answer.
+    fn status_code(answer: &str) -> u16 {
+        test_support::status(answer)
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status line")
+    }
+
+    /// The JSON body of a raw HTTP answer.
+    fn json_body(answer: &str) -> Value {
+        serde_json::from_str(test_support::body(answer)).expect("a JSON body")
+    }
+
+    /// One concrete path for a matrix pattern: every `:name` segment becomes `x`.
+    fn concrete(pattern: &str) -> String {
+        pattern
+            .split('/')
+            .map(|segment| {
+                if segment.starts_with(':') {
+                    "x"
+                } else {
+                    segment
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// One request over TLS against the running door.
+    async fn ask(door: &test_support::StartedDoor, method: &str, path: &str, body: &str) -> String {
+        test_support::https(
+            door.address,
+            &test_support::request("localhost", method, path, body),
+        )
+        .await
+    }
+
+    /// **AN UNKNOWN PATH IS A CLOSED 404.** Not a 501 (nothing is known), not a 403 (nothing is
+    /// refused), and never a device-local handler: `/panel` and `/api/state` are the loopback
+    /// surface's names and the public door does not have them.
+    #[tokio::test]
+    async fn unknown_paths_are_404_and_never_501_or_403() {
+        let door = test_support::start().await;
+        for path in [
+            "/nope",
+            "/fleet/x/y",
+            "/tokens/x/rotate/again",
+            "/panel",
+            "/api/state",
+        ] {
+            let answer = ask(&door, "GET", path, "").await;
+            assert_eq!(status_code(&answer), 404, "{path}");
+            let body = json_body(&answer);
+            assert_eq!(body["error"], "entry_route_unknown", "{path}");
+            assert_eq!(body["status"], 404, "{path}");
+            assert!(body.get("route").is_none(), "{path}: {body}");
+        }
+    }
+
+    /// **EVERY KNOWN NON-LOCAL ROW ANSWERS ONE CLOSED CODE.** Control and target rows are 501
+    /// (a later slice relays them), the refused row is 403, and each carries its matrix id.
+    #[tokio::test]
+    async fn known_unrouted_routes_answer_one_closed_code() {
+        use crate::entry::routes::{RouteClass, MATRIX};
+
+        let door = test_support::start().await;
+        for route in MATRIX
+            .iter()
+            .filter(|route| route.class != RouteClass::Local)
+        {
+            let path = concrete(route.path);
+            let answer = ask(&door, route.method.as_str(), &path, "").await;
+            let body = json_body(&answer);
+            assert_eq!(body["route"], route.id.as_str(), "{path}");
+            match route.class {
+                RouteClass::Refused => {
+                    assert_eq!(status_code(&answer), 403, "{path}");
+                    assert_eq!(body["error"], "entry_route_refused", "{path}");
+                }
+                RouteClass::Control | RouteClass::Target => {
+                    assert_eq!(status_code(&answer), 501, "{path}");
+                    assert_eq!(body["error"], "entry_not_routed", "{path}");
+                }
+                RouteClass::Local => unreachable!("filtered"),
+            }
+        }
+    }
+
+    /// **NO ERROR ANSWER REFLECTS THE REQUEST PATH.** A script-shaped path or suffix is never
+    /// echoed (the encoded forms are refused by the strict path rule before any handler), and a
+    /// known route's answer names only its matrix id.
+    #[tokio::test]
+    async fn no_error_answer_reflects_the_request_path() {
+        let door = test_support::start().await;
+        for path in [
+            "/x%3Csvg%2Fonload%3D1%3Ey",
+            "/tokens/%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+        ] {
+            let answer = ask(&door, "GET", path, "").await;
+            assert_eq!(status_code(&answer), 400, "{path}");
+            let body = test_support::body(&answer);
+            assert!(!body.contains('<') && !body.contains('>'), "{path}: {body}");
+            assert!(
+                !body.contains("svg") && !body.contains("script") && !body.contains(path),
+                "{path}: {body}"
+            );
+            assert_eq!(json_body(&answer)["error"], "entry_path_invalid", "{path}");
+        }
+        let answer = ask(&door, "POST", "/mcp", "{}").await;
+        assert_eq!(json_body(&answer)["route"], "mcp.proxy");
+        assert!(
+            !test_support::body(&answer).contains("/mcp"),
+            "{}",
+            test_support::body(&answer)
+        );
+    }
+
+    /// **THE DEVICE CHANNEL IS REFUSED WHATEVER THE CREDENTIAL.** A bearer token changes nothing:
+    /// the class belongs to the route, and the refusal never starts an upgrade or echoes the token.
+    #[tokio::test]
+    async fn the_device_channel_is_refused_at_entry_even_with_a_bearer() {
+        let door = test_support::start().await;
+        let request = "GET /devices/abc/channel HTTP/1.1\r\nHost: localhost\r\n\
+                       Authorization: Bearer summrise-secret\r\nConnection: close\r\n\r\n";
+        let answer = test_support::https(door.address, request).await;
+        assert_eq!(status_code(&answer), 403);
+        let body = json_body(&answer);
+        assert_eq!(body["error"], "entry_route_refused");
+        assert_eq!(body["route"], "devices.channel");
+        assert!(
+            !answer.contains("summrise-secret"),
+            "the credential is not echoed"
+        );
+        assert!(
+            !answer.to_ascii_lowercase().contains("upgrade"),
+            "no channel is opened"
+        );
+    }
+
+    /// **THE LOCAL SET IS EXACTLY THE MATRIX'S LOCAL ROWS.** Every local row is served, no
+    /// non-local row is (whatever its class), and the two entry-local probes answer their
+    /// documented shapes.
+    #[tokio::test]
+    async fn the_local_route_set_is_exactly_the_matrix_local_rows() {
+        use crate::entry::routes::{RouteClass, MATRIX};
+
+        let door = test_support::start().await;
+        let nonce = "ab".repeat(16);
+        let mut served = std::collections::BTreeSet::new();
+        for route in MATRIX {
+            let mut path = concrete(route.path);
+            if route.id.as_str() == "entry.identity" {
+                path = format!("{path}?nonce={nonce}");
+            }
+            if route.class == RouteClass::Local {
+                if matches!(route.path, "/favicon.ico" | "/assets/icon.png") {
+                    // Binary assets: the status line is text, the body is not.
+                    let answer = test_support::https_raw(
+                        door.address,
+                        &test_support::request("localhost", route.method.as_str(), &path, ""),
+                    )
+                    .await;
+                    assert!(
+                        answer.starts_with(b"HTTP/1.1 200 OK"),
+                        "{path}: {}",
+                        String::from_utf8_lossy(&answer[..answer.len().min(64)])
+                    );
+                } else {
+                    let answer = ask(&door, route.method.as_str(), &path, "").await;
+                    assert_eq!(status_code(&answer), 200, "{path}");
+                }
+                served.insert(route.path);
+            } else {
+                let answer = ask(&door, route.method.as_str(), &path, "").await;
+                assert_ne!(status_code(&answer), 200, "{path} is not local");
+            }
+        }
+        let expected: std::collections::BTreeSet<&str> = [
+            "/",
+            "/app",
+            "/favicon.ico",
+            "/assets/icon.png",
+            "/health",
+            "/session",
+            "/entry/identity",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(served, expected, "no extra local route");
+
+        let health = json_body(&ask(&door, "GET", "/health", "").await);
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["entry"], true);
+        assert!(health["version"].is_string(), "{health}");
+        assert!(health["uptime_s"].is_u64(), "{health}");
+        assert_eq!(health["control_plane"]["configured"], false);
+
+        let session = json_body(&ask(&door, "GET", "/session", "").await);
+        assert_eq!(session["authenticated"], false);
+        assert_eq!(session["via"], "entry");
+        assert_eq!(session["access"]["configured"], false);
+        assert_eq!(session["access"]["header"], false);
+    }
+
+    /// **THE MCP PATH AT THE ENTRY IS THE TARGET ROUTE, NOT THE LOOPBACK MCP SERVICE.** It answers
+    /// the closed 501 with its matrix id, no MCP session header and no JSON-RPC result.
+    #[tokio::test]
+    async fn the_mcp_path_is_the_entry_target_route_not_the_loopback_mcp_service() {
+        let door = test_support::start().await;
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let answer = ask(&door, "POST", "/mcp", body).await;
+        assert_eq!(status_code(&answer), 501);
+        let parsed = json_body(&answer);
+        assert_eq!(parsed["error"], "entry_not_routed");
+        assert_eq!(parsed["route"], "mcp.proxy");
+        assert!(test_support::header(&answer, "mcp-session-id").is_none());
+        assert!(parsed.get("result").is_none());
+        assert!(parsed.get("jsonrpc").is_none());
+    }
+
+    /// **A PREFLIGHT IS NEVER A CORS GRANT.** No answer carries `access-control-allow-*`, and an
+    /// OPTIONS that reaches no row is the ordinary closed 404.
+    #[tokio::test]
+    async fn an_options_preflight_gets_no_cors_grant() {
+        let door = test_support::start().await;
+        for path in ["/", "/health", "/fleet", "/mcp"] {
+            let request = format!(
+                "OPTIONS {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\
+                 Access-Control-Request-Method: POST\r\n\
+                 Access-Control-Request-Headers: authorization\r\nConnection: close\r\n\r\n"
+            );
+            let answer = test_support::https(door.address, &request).await;
+            for header in [
+                "access-control-allow-origin",
+                "access-control-allow-methods",
+                "access-control-allow-headers",
+                "access-control-allow-credentials",
+            ] {
+                assert!(
+                    test_support::header(&answer, header).is_none(),
+                    "{path}: {header}: {answer}"
+                );
+            }
+            assert_eq!(status_code(&answer), 404, "{path}");
+            assert_eq!(json_body(&answer)["error"], "entry_route_unknown", "{path}");
+        }
     }
 }

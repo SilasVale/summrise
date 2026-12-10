@@ -96,14 +96,14 @@ pub(crate) async fn identity_document(
     let nonce = match nonce(query.as_deref()) {
         Ok(nonce) => nonce,
         Err(NonceError::Missing) => {
-            return headers::refusal(StatusCode::BAD_REQUEST, "nonce_required")
+            return super::door::entry_error(StatusCode::BAD_REQUEST, "nonce_required", None)
         }
         Err(NonceError::Invalid) => {
-            return headers::refusal(StatusCode::BAD_REQUEST, "nonce_invalid")
+            return super::door::entry_error(StatusCode::BAD_REQUEST, "nonce_invalid", None)
         }
     };
     let Some(host) = headers::request_host(&headers) else {
-        return headers::refusal(StatusCode::MISDIRECTED_REQUEST, "host_not_allowed");
+        return super::door::entry_error(StatusCode::MISDIRECTED_REQUEST, "host_not_allowed", None);
     };
     // Direct when this connection is the browser's TLS leg; proxy when a configured terminator
     // forwarded it, which is the weaker guarantee the page must be told about.

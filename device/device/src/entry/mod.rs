@@ -12,6 +12,7 @@ use std::path::PathBuf;
 pub(crate) mod door;
 pub(crate) mod headers;
 pub(crate) mod identity;
+pub(crate) mod routes;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod tls;
@@ -164,8 +165,9 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
             .expect("validated: a key"),
     )?;
     let identity = crate::identity::load_or_mint(&config.data)?;
+    let release = config.release();
     let page = std::sync::Arc::new(
-        summrise_console_page::StaticPage::new(&config.release().version, "")
+        summrise_console_page::StaticPage::new(&release.version, "")
             .with_page_dir(config.entry.page_dir.clone()),
     );
     let state = door::DoorState {
@@ -174,6 +176,8 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         spki_sha256: tls.spki_sha256,
         allowed_hosts: std::sync::Arc::new(config.entry.allowed_hosts.clone()),
         trusted_proxy: config.entry.trusted_proxy,
+        version: std::sync::Arc::from(release.version.as_str()),
+        started: std::time::Instant::now(),
     };
     let router = door::public_router(state);
     door::serve(public_bind, tls.config, router).await.map(Some)
