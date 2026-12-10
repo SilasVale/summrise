@@ -714,6 +714,13 @@ function apiReply(request, url) {
       ...(state.c6HealthUptimeS === null ? {} : { uptime_s: state.c6HealthUptimeS })
     });
   }
+  // THE ENTRY IDENTITY READ (C3-7). The page fetches `/entry/identity` before it mounts; the
+  // loopback console has no such route, and a 404 is that origin's honest answer — the page
+  // reads it as `not-entry-origin` and pins nothing (entryIdentity.ts). Answering it here keeps
+  // the request handled instead of failing the gate's final unhandled-request check.
+  if (method === 'GET' && pathname === '/entry/identity') {
+    return json({ error: 'not_found' }, 404);
+  }
   if (method === 'POST' && pathname === '/enroll' && state.failEnroll) {
     return json({ error: 'enrollment_unavailable' }, 500);
   }
@@ -1321,6 +1328,10 @@ page.on('console', (message) => {
   // The last two legs answer `/fleet` and `/enroll` with 500 on purpose: the failure state is
   // what they measure, not a page fault.
   if ((state.failFleet || state.failEnroll) && message.text().includes('500')) return;
+  // The boot-time `/entry/identity` read (C3-7) is answered 404 by this fixture, which is the
+  // loopback console's honest no-identity-route answer; the browser logs it as a resource
+  // error on every page load. Excused by URL so no other 404 is let through.
+  if (message.text().includes('404') && (message.location()?.url ?? '').includes('/entry/identity')) return;
   errors.push(message.text());
 });
 page.on('pageerror', (error) => errors.push('pageerror: ' + error.message));
