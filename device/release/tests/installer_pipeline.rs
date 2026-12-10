@@ -699,11 +699,27 @@ cmp -- "$FIXTURE_ROOT/device/console/web/dist/index.html" "$FIXTURE_ROOT/committ
             &dir.join("tools/cargo"),
             r#"#!/usr/bin/env bash
 set -euo pipefail
-printf 'cargo:%s\n' "$1" >> "$FIXTURE_CALLS"
 case "$1" in
-  build) mkdir -p target/release; cp "$REAL_RELEASE_TOOL" target/release/summrise-release ;;
-  xwin) mkdir -p target/fixture/release
-    for name in launch device console shell helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done ;;
+  run)
+    # build-web.sh runs the console-logic gate via cargo xtask whenever cargo is on PATH
+    # (checks slice 1); emulate its success. Anything else is a contract change: fail loud.
+    seen_xtask=0; seen_logic=0
+    for arg; do
+      if [[ "$arg" == summrise-xtask ]]; then seen_xtask=1; fi
+      if [[ "$arg" == console-logic ]]; then seen_logic=1; fi
+    done
+    if [[ $seen_xtask != 1 || $seen_logic != 1 ]]; then exit 96; fi
+    printf 'web:logic\n' >> "$FIXTURE_CALLS"
+    ;;
+  build|xwin)
+    printf 'cargo:%s\n' "$1" >> "$FIXTURE_CALLS"
+    if [[ "$1" == build ]]; then
+      mkdir -p target/release; cp "$REAL_RELEASE_TOOL" target/release/summrise-release
+    else
+      mkdir -p target/fixture/release
+      for name in launch device console shell helper; do printf 'fixture %s app' "$name" > "target/fixture/release/summrise-$name.exe"; done
+    fi
+    ;;
   *) exit 92 ;;
 esac
 "#,
