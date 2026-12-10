@@ -101,9 +101,12 @@ the same change.
 - **Not a plugin marketplace.** v1 installs an MCP server from a directory the operator trusts. There
   is no registry, signature or sandbox, and installing is trusting; the product says so plainly.
 - **Not an orchestrator.** Tasks, plans, teams and conversation threads belong to the agent client.
-- **Not an Electron/npm runtime.** One launcher, one app, one console. The console page is React 19
-  built at build time into one HTML file and embedded in the Rust binary; there is no Node at
-  runtime, no Electron and no cloud IDE.
+- **Not an Electron/npm runtime for the console.** One launcher, one app, one console. The console
+  page is React 19 built at build time into one HTML file and embedded in the Rust binary; there
+  is no Node at runtime and no cloud IDE. The optional desktop shell in
+  `device/desktop-electron` is an Electron host that displays that same page; the console itself
+  does not depend on it (r48 audit m4 — the earlier blanket "no Electron" wording contradicted
+  the in-tree Electron shell).
 
 ## The design rules
 

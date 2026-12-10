@@ -91,9 +91,10 @@ does not authenticate clients, hide metadata from the broker host, or rate-limit
 
 The console process plays four roles - page host, directory, token minting and relay (the
 architecture design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
-§8 A2). They share one process, one `Console` value (`device/console/src/http.rs:136`), one
-router (`http.rs:409`) and one audit record; the boundary below is who owns which state, not yet
-a process boundary.
+§8 A2). They share one process, one `Console` value and one `router()` (both in
+`device/console/src/http.rs`) and one audit record; the boundary below is who owns which state,
+not yet a process boundary. Line numbers drift as the file grows, so this section cites symbols,
+not lines (r48 audit m2).
 
 | Role | What it answers | State it owns | Persisted |
 |---|---|---|---|
@@ -102,41 +103,36 @@ a process boundary.
 | Token minting | Permanent API tokens: create, rotate, revoke; the grant they exchange for | `tokens.json` (hashes only), the Ed25519 grant key, the workspace policy and grants | Yes |
 | Relay | MCP calls, terminal and frame streams to devices over their outbound channel | Device sockets and presence, in-flight calls, streams, transactions, frame feeds. The only stateful hop. | No |
 
-- **Page host.** The routes are the page crate: `device/console-page/src/lib.rs:318` `router`,
-  `:334` `root`, `:359` `react_page`, `:374` `favicon`, `:389` `icon`, `:415` `event_stream`;
-  `Page` is `:256`, and the runtime page directory is read at `:294`/`:305`. The console mounts it
-  at `device/console/src/http.rs:555`, and the glue it cannot own lives in
+- **Page host.** The routes are the page crate (`device/console-page/src/lib.rs`): `router`,
+  `root`, `react_page`, `favicon`, `icon` and `event_stream`, over the `Page` value whose runtime
+  directory is read when the page is built. The console mounts it from `Console::router` in
+  `device/console/src/http.rs`, and the glue it cannot own lives in
   `device/console/src/http/page_host.rs`: the `PageSource` reads, the version/ops stamp and the
-  operator gate over `/events` (installed at `http.rs:560`). The page is handed those reads and
+  `operator_gate` over `/events`. The page is handed those reads and
   nothing else - not the workspace registry, not the tokens, not the signing key.
-- **Directory.** `device/console/src/directory.rs:33` is the in-memory map keyed by
-  `(workspace, device)`; `register`/`replace`/`remove`/`resolve`/`list`/`holders` are
-  `:71`/`:113`/`:138`/`:149`/`:161`/`:172`. The relay's channel registry feeds it from the device
-  status frame (`device/console/src/channels.rs:584`), clears a device's row on close
-  (`channels.rs:544`), and reads it through `services` (`channels.rs:540`) and `route_service`
-  (`channels.rs:561`); the page's device views (`rename_device`
-  `http.rs:6843`; `device_views` `http.rs:7168`) and the aggregate MCP door (`http.rs:6545`) are
-  the consumers. A registration exists only while the channel is
-  online (`channels.rs:514`): presence is the evidence the name is still served. The device
-  registry (`devices.rs:143`, persisted `devices.json`) is identity and outlives a restart; the
-  directory is a claim that expires with the socket.
-- **Token minting.** `device/console/src/tokens.rs` owns the store: `Token` `:92`, the mint
-  `issue` `:226`, `hash_token` `:892`, and `Tokens` `:288` with `create` `:400`, `rotate` `:512`,
-  `revoke` `:563`, `find_by_hash` `:639` and `mark_used` `:663`. The routes are `http.rs:380-382`
-  (`list_tokens` `:3334`, `create_token` `:3507`, `rotate_token` `:3668`, `revoke_token` `:3705`);
-  a presented token is exchanged for a grant at `http.rs:5131` (`live_token`), `:5151`
-  (`token_scope`), and signed by `grants::sign` (`grants.rs:87`, called at `http.rs:3269`). The
-  grant key is the console's (`http.rs:132`), and the MCP door verifies it (`grants::verify`
-  `grants.rs:40`, called at `http.rs:3977`).
-- **Relay.** `device/console/src/channels.rs:224` (`ChannelRegistry`) holds the live sockets,
-  in-flight calls, streams and the directory; the device channel route is `http.rs:354`
-  (`device_channel` `:3734`), the MCP doors are `http.rs:389-391` (`proxy_mcp` `:5767`,
-  `standard_mcp` `:5840`, `aggregate_mcp` `:6354`), and the terminal stream is `http.rs:396`
-  (`terminal_stream` `:2713`). The pure transport half is `device/console/src/mcp.rs`; the
-  console's own transaction book is `TxnBook` (`http.rs:4079`), and the frame relay is
-  `device/console/src/ops/frames.rs:119` behind `/ops/frames` (`http.rs:453`).
+- **Directory.** `device/console/src/directory.rs` is the in-memory map keyed by
+  `(workspace, device)`, with `register`/`replace`/`remove`/`resolve`/`list`/`holders`. The
+  relay's channel registry (`device/console/src/channels.rs`) feeds it from the device
+  status frame, clears a device's row on close, and reads it through `services` and
+  `route_service`; the page's device views (`rename_device`, `device_views` in
+  `device/console/src/http.rs`) and the aggregate MCP door (`aggregate_mcp`) are the consumers. A
+  registration exists only while the channel is online: presence is the evidence the name is still
+  served. The device registry (`devices.rs`, persisted `devices.json`) is identity and outlives a
+  restart; the directory is a claim that expires with the socket.
+- **Token minting.** `device/console/src/tokens.rs` owns the store: `Token`, the mint `issue`,
+  `hash_token`, and `Tokens` with `create`, `rotate`, `revoke`, `find_by_hash` and `mark_used`.
+  The routes are in `device/console/src/http.rs` (`list_tokens`, `create_token`, `rotate_token`,
+  `revoke_token`); a presented token is exchanged for a grant there (`live_token`,
+  `token_scope`), and signed by `grants::sign` (`device/console/src/grants.rs`). The grant key is
+  the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify`).
+- **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
+  in-flight calls, streams and the directory; the device channel route is `device_channel` in
+  `device/console/src/http.rs`, the MCP doors are `proxy_mcp`, `standard_mcp` and `aggregate_mcp`,
+  and the terminal stream is `terminal_stream`. The pure transport half is
+  `device/console/src/mcp.rs`; the console's own transaction book is `TxnBook`, and the frame relay
+  is `device/console/src/ops/frames.rs` behind `/ops/frames`.
 
-**Coupling points.** One `Inner` (`http.rs:130`) holds every role's state, and one router table
+**Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs:303`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
@@ -232,7 +228,7 @@ navigation; the old names are bookmarks, not a second rail.
 
 The console serves one HTTP surface from two roles: the control role in
 `device/console/src/http.rs` and the page role in `device/console-page/src/lib.rs`. The complete
-table — 61 method+path pairs, each with its auth class, purpose and response shape, grouped by
+table — 70 method+path pairs, each with its auth class, purpose and response shape, grouped by
 area, plus every public route and its justification (including the intentional unauthenticated
 diagnostic exemption `/ops/health`) — is [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the
 contract; that page is the map, kept in step with it.
