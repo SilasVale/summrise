@@ -1000,6 +1000,7 @@ async fn an_adopted_token_is_listed_without_any_workspace_id() {
         bind: std::net::Ipv4Addr::LOCALHOST.into(),
         port: 0,
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        entry_listener: false,
         access: None,
         trusted_proxy: None,
         ops_policy: OpsPolicy::default(),

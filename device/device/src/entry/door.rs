@@ -8,6 +8,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Extension};
 use axum::http::{header, HeaderValue, Request, StatusCode};
@@ -16,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use rustls::ServerConfig;
 use serde_json::Value;
@@ -25,9 +26,17 @@ use summrise_mesh::Identity;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
+use super::auth::{self, EntryAuth};
 use super::identity;
 use super::routes::{self, RouteClass, RouteError, RouteId};
 use super::EntryError;
+
+/// How long a client may take to finish the TLS handshake.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a client may take to send its request head: a peer that opens a connection and
+/// says nothing must not hold a task for ever.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Everything the public router's handlers and layers read.
 #[derive(Clone)]
@@ -48,6 +57,11 @@ pub struct DoorState {
     pub started: std::time::Instant,
     /// The browser call door, when `SUMMRISE_P5_ENTRY=1` and its facts exist.
     pub browser: Option<Arc<super::browser::BrowserEntry>>,
+    /// The C3-3 browser authentication, when this entry has a control plane to ask.
+    ///
+    /// `None` is C3-2's door: the page is served, the sign-in routes are not mounted, and
+    /// `/session` answers the signed-out shape without reading a cookie.
+    pub auth: Option<Arc<EntryAuth>>,
 }
 
 /// The public router: the page, the identity document, the entry-local probes, the matrix
@@ -67,6 +81,9 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     if let Some(browser) = state.browser.clone() {
         router = router.merge(super::browser::router(browser));
     }
+    if let Some(auth) = &state.auth {
+        router = router.merge(auth::auth_router(Arc::clone(auth)));
+    }
     router
         .method_not_allowed_fallback(dispatch)
         .fallback(dispatch)
@@ -74,6 +91,7 @@ pub(crate) fn public_router(state: DoorState) -> Router {
         // gate runs before a handler; the hygiene layer runs before the handler too, so nothing
         // downstream can see a claimed identity.
         .layer(middleware::from_fn(no_store))
+        .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             super::headers::host_gate,
@@ -97,7 +115,7 @@ fn local_router(state: DoorState) -> Router {
     {
         router = if route.id == RouteId::HEALTH {
             router.route(route.path, get(health))
-        } else if route.id == RouteId::SESSION {
+        } else if route.id == RouteId::SESSION && state.auth.is_none() {
             router.route(route.path, get(session))
         } else {
             // Served by C3-1's routers.
@@ -184,6 +202,36 @@ pub(crate) fn entry_error(
     response
 }
 
+/// The browser hardening every public answer carries.
+///
+/// The page is the entry's own origin and nothing else: it is never framed, never sniffed as
+/// another type, never sends its origin to a third party, and its CSP forbids framing, a foreign
+/// base, a plugin and a form post to another origin while leaving the page's own scripts and
+/// styles alone (a full script policy would be a page change, which S5 owns).
+async fn security_headers(request: Request<axum::body::Body>, next: middleware::Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        ),
+    );
+    response
+}
+
 /// `cache-control: no-store` on every public answer: nothing here is cacheable.
 async fn no_store(request: Request<axum::body::Body>, next: middleware::Next) -> Response {
     let mut response = next.run(request).await;
@@ -250,12 +298,17 @@ pub(crate) async fn serve(
                 .layer(Extension(ConnectInfo(peer)))
                 .map_request(|request: Request<Incoming>| request.map(axum::body::Body::new));
             tokio::spawn(async move {
-                let Ok(tls) = acceptor.accept(tcp).await else {
-                    // Plaintext, a wrong protocol, or a client that gave up: there is no HTTP
-                    // answer to give on a connection that never became TLS.
+                let Ok(Ok(tls)) =
+                    tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await
+                else {
+                    // Plaintext, a wrong protocol, a client that gave up or one that never
+                    // finished the handshake: there is no HTTP answer to give on a connection
+                    // that never became TLS.
                     return;
                 };
                 let connection = hyper::server::conn::http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(HEADER_READ_TIMEOUT)
                     .serve_connection(TokioIo::new(tls), TowerToHyperService::new(service))
                     .with_upgrades();
                 if let Err(error) = connection.await {
@@ -342,6 +395,46 @@ mod tests {
 
     /// The whole configuration path: a `Config` with entry facts starts the real door, and it
     /// answers over TLS.
+    /// The key file is a credential: a mode others can read is a startup refusal.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_insecure_key_file_is_refused_at_startup() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_support::temp_dir("key-mode");
+        let (cert, key) = test_support::write_fixtures(&dir);
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644))
+            .expect("the widened mode");
+        assert!(matches!(
+            tls::load(&cert, &key),
+            Err(tls::TlsError::InsecureKey { .. })
+        ));
+    }
+
+    /// Browser hardening rides every answer, refusals included.
+    #[tokio::test]
+    async fn every_entry_answer_carries_the_security_headers() {
+        let door = test_support::start().await;
+        for path in ["/", "/nope"] {
+            let answer =
+                test_support::https(door.address, &test_support::get("localhost", path)).await;
+            assert_eq!(
+                test_support::header(&answer, "x-frame-options"),
+                Some("DENY")
+            );
+            assert_eq!(
+                test_support::header(&answer, "x-content-type-options"),
+                Some("nosniff")
+            );
+            assert_eq!(
+                test_support::header(&answer, "referrer-policy"),
+                Some("no-referrer")
+            );
+            assert!(test_support::header(&answer, "content-security-policy")
+                .expect("a CSP")
+                .contains("frame-ancestors 'none'"));
+        }
+    }
+
     #[tokio::test]
     async fn a_configured_door_starts_and_serves() {
         let dir = test_support::temp_dir("served");

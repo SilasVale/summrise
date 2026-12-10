@@ -455,6 +455,9 @@ pub(crate) struct ChannelRegistry {
     /// `workspace.json` identity. The legacy wrapper uses it on open and subscribe so its path is
     /// unchanged until Task 8 threads the verified principal through `subscribe_for`.
     local: WorkspaceId,
+    /// The entry door's dispatch, installed by the router that serves it. `None` means this
+    /// console has no entry: an entry frame is refused like any unknown frame.
+    entry: Mutex<Option<crate::entry::EntryHandler>>,
 }
 
 /// How many of this process's traces the relay remembers.
@@ -505,7 +508,33 @@ impl ChannelRegistry {
             owners: Mutex::new(HashMap::new()),
             directory: Mutex::new(ServiceDirectory::new()),
             local: WorkspaceId::mint(),
+            entry: Mutex::new(None),
         }
+    }
+
+    /// Install the entry dispatch (the router owns it; a later install replaces an earlier one).
+    pub(crate) fn set_entry(&self, handler: crate::entry::EntryHandler) {
+        *lock(&self.entry) = Some(handler);
+    }
+
+    /// Answer one inbound entry call, or `None` when the text is not one.
+    ///
+    /// The handler is cloned out of the lock before it is awaited: a slow exchange must not hold
+    /// the registry's lock, and a later install must still be visible to the next frame.
+    async fn entry_answer(&self, text: &str) -> Option<String> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let id = value.get("id").and_then(Value::as_u64)?;
+        let call = value.get("entry")?.clone();
+        let handler = lock(&self.entry).clone();
+        let reply = match (
+            handler,
+            serde_json::from_value::<summrise_protocol::EntryCall>(call),
+        ) {
+            (Some(handler), Ok(call)) => handler(call).await,
+            (Some(_), Err(_)) => summrise_protocol::EntryReply::refused("malformed"),
+            (None, _) => summrise_protocol::EntryReply::refused("entry_not_enabled"),
+        };
+        Some(json!({ "id": id, "entry_reply": reply }).to_string())
     }
 
     /// The `trace.call` for one proxied exchange: this process's prefix, a counter, and nothing that
@@ -1146,6 +1175,15 @@ impl ChannelRegistry {
                         // frame still proves the socket is alive.
                         self.record_frame(&device_id, open.generation);
                         if let Message::Text(text) = message {
+                            // An entry call is the device asking this console a question, not an
+                            // answer to one: reply on the same socket, correlated by the frame id,
+                            // and never hand it to the answer parser.
+                            if let Some(reply) = self.entry_answer(&text).await {
+                                if socket.send(Message::Text(reply)).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
                             if let Some(frame) = deliver(&open.pending, &self.streams, &text) {
                                 if let Some(gap_ms) = frame.gap_ms {
                                     self.record_channel_gap(&device_id, open.generation, gap_ms);
