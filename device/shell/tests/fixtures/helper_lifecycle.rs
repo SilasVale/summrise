@@ -1,5 +1,14 @@
 //! Non-shipped executable fixture. Build only this final target with `--cfg test`.
 //! All alternate token/registrar/lease inputs are constructed by cfg(test) shared factories.
+//!
+//! SAFETY (file-level, per r48 audit I3): the unsafe blocks here follow two
+//! patterns. (1) `slice::from_raw_parts(sessions, count)` over the buffer
+//! `WTSEnumerateSessions` returned, null-checked first and borrowed only
+//! until the matching `WTSFreeMemory`. (2) The `EnumWindows` callback casts
+//! its `lParam` back to `&mut (u32, usize)` naming a stack tuple in the
+//! synchronous caller, which outlives the enumeration. This fixture is
+//! test-only and never shipped; do not copy these patterns into shipped
+//! code without the per-block SAFETY the shipped crates carry.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(all(windows, test))]
 #[path = "../../src/helper.rs"]

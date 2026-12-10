@@ -637,7 +637,8 @@ fn send_group_signal(pid: u32, signal: i32) {
     // that child's process group (OS-assigned pids fit a positive i32, so the
     // negation cannot overflow for such pids). `kill` takes plain integers
     // and dereferences no pointers, so no Rust memory invariant depends on
-    // the values passed.
+    // the values passed. A reused pid can at worst signal a group that is no
+    // longer the job's — the same exposure any kill by a recorded pid carries.
     unsafe {
         libc_kill(-(pid as i32), signal);
     }
