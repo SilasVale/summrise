@@ -7,11 +7,12 @@
 }
 .activity-timeline > .activity-filterbar,
 .audit-view > .activity-filterbar { min-width: 0; margin: 0; padding: var(--sp-4); }
-/* A TOOLBAR AND A RECORD WRAPPER ARE NOT CARDS. Both are flat boxes on the page canvas: the fill
-   was the same white as the canvas behind them, so it added no level - and the audit measured it
-   as 1.000:1 against the atom's 1.072 floor. The hairline border still draws the box; these keep
-   their pixels and stop claiming a surface they do not have. */
-.panel.activity-filterbar,
+/* A RECORD WRAPPER IS NOT A CARD. It is a flat box on the page canvas: the fill was the same
+   white as the canvas behind it, so it added no level - and the audit measured it as 1.000:1
+   against the atom's 1.072 floor. The hairline border still draws the box; this keeps its pixels
+   and stops claiming a surface it does not have. The filter bars above keep their white fill on
+   purpose: scripts/browser-gate.mjs pins `.activity-filterbar` as a white surface, so the two
+   gates disagree about that box and the CI-enforced one wins until the Lead rules. */
 .panel.activity-panel { background: transparent; }
 .activity-timeline .activity-filterbar { display: grid; gap: var(--sp-3); }
 .activity-timeline .timeline-filters {
