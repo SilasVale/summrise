@@ -150,7 +150,12 @@ async fn exchange(router: &Router, app: &AppState, body: &Value) -> EntryReply {
         .get("expires_at_ms")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    mint(app, &holder, refresh, expires_at_ms)
+    // The session `/auth` just created names the identity to mint for; an exchange whose
+    // session cannot be found signs nothing rather than falling back to any other identity.
+    let Some((role, principal)) = identity_for_refresh(app, refresh) else {
+        return EntryReply::refused("bad_credential");
+    };
+    mint(app, &holder, refresh, expires_at_ms, role, principal)
 }
 
 /// `auth.refresh`: rotate the console session and sign a fresh assertion, or revoke it.
@@ -202,14 +207,41 @@ async fn refresh(router: &Router, app: &AppState, body: &Value) -> EntryReply {
     if let Err(error) = end_session(app, &session.token_hash) {
         eprintln!("summrise-console: the rotated entry session could not be ended: {error}");
     }
-    let reply = mint(app, &holder, &hex::encode(&next_token), next.expires_at_ms);
+    let reply = mint(
+        app,
+        &holder,
+        &hex::encode(&next_token),
+        next.expires_at_ms,
+        session.role,
+        session.principal,
+    );
     // The router's `/logout` half is unused on a rotation; keep the parameter honest.
     let _ = router;
     reply
 }
 
+/// The role and principal of the live session a refresh token names, if any.
+fn identity_for_refresh(app: &AppState, refresh: &str) -> Option<(ConsoleRole, PrincipalId)> {
+    let token = hex::decode_32(refresh)?;
+    let hash = crate::http::hash_of(&token);
+    let now = (app.now)();
+    app.sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|session| constant_time_eq(&hash, &session.token_hash) && now < session.expires_at_ms)
+        .map(|session| (session.role, session.principal))
+}
+
 /// Mint one assertion for `holder` from the session's facts.
-fn mint(app: &AppState, holder: &str, refresh: &str, credential_expires_at_ms: u64) -> EntryReply {
+fn mint(
+    app: &AppState,
+    holder: &str,
+    refresh: &str,
+    credential_expires_at_ms: u64,
+    role: ConsoleRole,
+    principal: PrincipalId,
+) -> EntryReply {
     let workspace = app
         .workspace
         .lock()
@@ -219,8 +251,8 @@ fn mint(app: &AppState, holder: &str, refresh: &str, credential_expires_at_ms: u
     let caller = Caller {
         principal: Principal {
             workspace: workspace.id,
-            role: ConsoleRole::Admin,
-            principal: PrincipalId::OWNER,
+            role,
+            principal,
         },
         services: None,
         allow_destructive: false,
@@ -452,7 +484,7 @@ mod tests {
         // The assertion really verifies against this console's own root key.
         let principal = verify_assertion(
             &console.app(),
-            &reply.body["assertion"].as_str().unwrap().to_string(),
+            reply.body["assertion"].as_str().unwrap(),
             NOW,
         )
         .expect("the console verifies what it signed");
@@ -520,6 +552,50 @@ mod tests {
                 .via,
             "entry"
         );
+    }
+
+    /// A member's verified session mints a member assertion for that member - never an
+    /// owner's. The role and principal in the assertion come from the session the refresh
+    /// token named, so no session can be widened by passing through the entry.
+    #[tokio::test]
+    async fn a_member_session_mints_a_member_assertion_never_an_owner_one() {
+        let (console, _dir) = console();
+        let app = console.app();
+        let handler = handler(console.router(), Arc::clone(&app), true);
+        let member = PrincipalId::from_hex(&"cd".repeat(16)).expect("a principal id");
+        let (_session, token) = crate::http::new_session(
+            &app,
+            "token",
+            &app.workspace_id(),
+            ConsoleRole::Member,
+            member,
+        )
+        .await;
+        let reply = handler(EntryCall::new(
+            ENTRY_OP_REFRESH,
+            json!({
+                "holder": holder(),
+                "refresh": crate::hex::encode(&token),
+                "revoke": false,
+            }),
+        ))
+        .await;
+        assert!(reply.ok, "a live member refresh answers: {reply:?}");
+        assert_eq!(reply.body["role"], "member");
+        assert_eq!(reply.body["principal_id"], member.as_hex());
+        assert_ne!(
+            reply.body["principal_id"],
+            PrincipalId::OWNER.as_hex(),
+            "a member session must never mint an owner assertion"
+        );
+        let principal = verify_assertion(
+            &app,
+            reply.body["assertion"].as_str().expect("assertion"),
+            NOW,
+        )
+        .expect("the console verifies what it signed");
+        assert_eq!(principal.role, ConsoleRole::Member);
+        assert_eq!(principal.principal, member);
     }
 
     /// The exchange is the only bootstrap: a session it created can be revoked by refresh.

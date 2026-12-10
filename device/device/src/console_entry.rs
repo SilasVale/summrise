@@ -60,17 +60,25 @@ impl EntryLink {
         }
     }
 
+    /// Register one waiter if the in-flight cap still has room, checking the bound and
+    /// inserting under the same lock so a concurrent burst can never admit more than
+    /// [`MAX_IN_FLIGHT`] waiters however threads interleave.
+    fn try_insert(&self, id: u64, sender: tokio::sync::oneshot::Sender<EntryReply>) -> bool {
+        let mut pending = self.pending.lock().expect("the entry pending map");
+        if pending.len() >= MAX_IN_FLIGHT {
+            return false;
+        }
+        pending.insert(id, sender);
+        true
+    }
+
     /// Ask the control plane one question and wait for its correlated answer.
     async fn call(&self, call: EntryCall) -> Result<EntryReply, UpstreamError> {
-        if self.pending.lock().expect("the entry pending map").len() >= MAX_IN_FLIGHT {
-            return Err(UpstreamError::Unavailable);
-        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (sender, answer) = tokio::sync::oneshot::channel();
-        self.pending
-            .lock()
-            .expect("the entry pending map")
-            .insert(id, sender);
+        if !self.try_insert(id, sender) {
+            return Err(UpstreamError::Unavailable);
+        }
         let frame = summrise_protocol::Frame::entry(id, call);
         let value = serde_json::to_value(frame).map_err(|_| UpstreamError::Malformed)?;
         if self.outbound.send(Outbound::Answer(value)).await.is_err() {
@@ -157,6 +165,37 @@ impl ControlPlane for LinkedControlPlane {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
+
+    /// The in-flight cap is atomic: registration checks the bound and inserts in one lock, so
+    /// a concurrent burst admits at most MAX_IN_FLIGHT waiters however threads interleave.
+    #[test]
+    fn the_in_flight_cap_holds_under_concurrent_registration() {
+        let (outbound, _dropped) = tokio::sync::mpsc::channel(1);
+        let link = EntryLink::new(outbound);
+        let admitted = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for index in 0..(MAX_IN_FLIGHT * 4) as u64 {
+                let link = link.clone();
+                let admitted = Arc::clone(&admitted);
+                scope.spawn(move || {
+                    let (sender, _answer) = tokio::sync::oneshot::channel();
+                    if link.try_insert(index + 1, sender) {
+                        admitted.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            admitted.load(Ordering::SeqCst),
+            MAX_IN_FLIGHT,
+            "concurrent registration must admit exactly the cap, never more"
+        );
+        assert_eq!(
+            link.pending.lock().expect("the entry pending map").len(),
+            MAX_IN_FLIGHT
+        );
+    }
 
     /// One exchange round trip over an in-memory console socket: the frame the entry wrote, the
     /// correlated reply, and the refusals the channel itself enforces.
