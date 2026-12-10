@@ -632,6 +632,11 @@ pub fn cancel_job(store: &JobStore, job_id: &str) -> CliResult<JobRecord> {
 
 #[cfg(unix)]
 fn send_group_signal(pid: u32, signal: i32) {
+    // SAFETY: `pid` is the supervisor this module spawned for the job being
+    // cancelled, and its negation addresses that process group per kill(2).
+    // No memory is touched; the worst a reused pid can do is signal a group
+    // that is no longer the job's, which is the same exposure any kill by a
+    // recorded pid carries.
     unsafe {
         libc_kill(-(pid as i32), signal);
     }
@@ -646,6 +651,8 @@ fn group_is_live(pid: u32) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         // Fall back to the signal probe when /proc is unavailable: fail safe
         // by treating a possibly-live group as live.
+        // SAFETY: signal 0 is an existence probe only — kill(2) delivers
+        // nothing. `-target` addresses the process group `target` leads.
         return unsafe { libc_kill(-target, 0) } == 0;
     };
     for entry in entries.flatten() {
@@ -681,6 +688,9 @@ extern "C" {
 }
 
 #[cfg(unix)]
+/// SAFETY: a thin FFI shim over kill(2). Both arguments are plain integers
+/// (a negative pid addresses a process group); no pointer or memory-safety
+/// obligation arises here — callers own the pid-lifetime question.
 unsafe fn libc_kill(pid: i32, signal: i32) -> i32 {
     kill(pid, signal)
 }

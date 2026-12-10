@@ -1,4 +1,5 @@
 //! Summrise-owned remote compile orchestration.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod artifacts;
 pub mod build;
