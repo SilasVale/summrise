@@ -330,7 +330,7 @@ mod tests {
 
     use super::*;
     use crate::entry::{
-        headers as header_rules, identity, serve_entry, test_support, EntryConfig, EntryError,
+        headers as header_rules, identity, serve_entry, test_support, tls, EntryConfig, EntryError,
     };
 
     /// A loopback port nothing is listening on right now.
