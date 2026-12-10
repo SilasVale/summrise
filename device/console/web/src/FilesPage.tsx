@@ -565,8 +565,10 @@ export function FilesPage({
           {actionNote && <p className="hint" role="status">{actionNote}</p>}
           {actionError && <p className="error" role="alert">{actionError}</p>}
 
+          {/* The list has no tab stop of its own: every row below is a focusable button, and
+              focusing one scrolls it into view. A list is not a control. */}
           {(entries.length > 0 || up !== null) && (
-            <ul className="files-list" aria-label="Folder entries" tabIndex={0}>
+            <ul className="files-list" aria-label="Folder entries">
               {up !== null && (
                 <li className="files-row files-up">
                   <button
