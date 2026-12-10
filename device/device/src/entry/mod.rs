@@ -15,9 +15,11 @@ pub(crate) mod door;
 pub(crate) mod headers;
 pub(crate) mod identity;
 pub(crate) mod routes;
+pub(crate) mod stream;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod tls;
+pub(crate) mod ws;
 
 use crate::config::Config;
 
