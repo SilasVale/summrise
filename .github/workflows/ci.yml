@@ -288,7 +288,7 @@ jobs:
         working-directory: device/console/web
         run: npm test
       # The suite's exit code is not self-explanatory: vitest can print pass counts and still exit 1
-      # because a forked worker missed its hard-coded 60 s startup budget, and a killed run prints no
+      # because a forked worker missed its hard-coded 300 s startup budget, and a killed run prints no
       # summary at all. `npm test` is scripts/test-guard.mjs, which names those cases instead of
       # letting them read as green. Its classification is tested on its own here.
       - name: the suite's exit code means what it says
