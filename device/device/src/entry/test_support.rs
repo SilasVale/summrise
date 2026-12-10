@@ -103,6 +103,8 @@ pub(crate) async fn start() -> StartedDoor {
         spki_sha256: tls.spki_sha256,
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
         trusted_proxy: None,
+        version: Arc::from("test"),
+        started: std::time::Instant::now(),
     };
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
@@ -128,6 +130,8 @@ pub(crate) fn state() -> DoorState {
         spki_sha256: [0; 32],
         allowed_hosts: Arc::new(vec!["localhost".to_owned()]),
         trusted_proxy: None,
+        version: Arc::from("test"),
+        started: std::time::Instant::now(),
     }
 }
 
@@ -144,10 +148,10 @@ fn client_config() -> rustls::ClientConfig {
         .with_no_client_auth()
 }
 
-/// One raw HTTPS exchange: send `request`, read until the server closes.
+/// One raw HTTPS exchange: send `request`, read until the server closes, as bytes.
 ///
 /// Every request the tests send carries `connection: close`, so the read ends with the response.
-pub(crate) async fn https(address: SocketAddr, request: &str) -> String {
+pub(crate) async fn https_raw(address: SocketAddr, request: &str) -> Vec<u8> {
     let connector = TlsConnector::from(Arc::new(client_config()));
     let tcp = tokio::net::TcpStream::connect(address)
         .await
@@ -164,12 +168,33 @@ pub(crate) async fn https(address: SocketAddr, request: &str) -> String {
     tls.read_to_end(&mut answer)
         .await
         .expect("the answer is read");
-    String::from_utf8(answer).expect("HTTP is ASCII")
+    answer
+}
+
+/// One raw HTTPS exchange, as text. The binary asset routes need [`https_raw`].
+pub(crate) async fn https(address: SocketAddr, request: &str) -> String {
+    String::from_utf8(https_raw(address, request).await).expect("HTTP is ASCII")
 }
 
 /// A GET request with an explicit `Host`, closing the connection after one answer.
 pub(crate) fn get(host: &str, path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+}
+
+/// One request of any method with an optional body, closing the connection after one answer.
+pub(crate) fn request(host: &str, method: &str, path: &str, body: &str) -> String {
+    format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// One header's value in a raw HTTP answer (the name matched case-insensitively).
+pub(crate) fn header<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
+    answer.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then(|| value.trim())
+    })
 }
 
 /// The status line of a raw HTTP answer.

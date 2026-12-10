@@ -11,8 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use axum::response::Response;
 
 use super::door::DoorState;
 
@@ -119,7 +118,7 @@ pub(crate) async fn host_gate(
         Some(host) if state.allowed_hosts.iter().any(|allowed| allowed == &host) => {
             next.run(request).await
         }
-        _ => refusal(StatusCode::MISDIRECTED_REQUEST, "host_not_allowed"),
+        _ => super::door::entry_error(StatusCode::MISDIRECTED_REQUEST, "host_not_allowed", None),
     }
 }
 
@@ -132,11 +131,6 @@ pub(crate) async fn hygiene(
 ) -> Response {
     sanitize(request.headers_mut(), state.trusted_proxy, peer.ip());
     next.run(request).await
-}
-
-/// A closed refusal: a code, never the request path or a header value.
-pub(crate) fn refusal(status: StatusCode, code: &'static str) -> Response {
-    (status, axum::Json(json!({ "error": code }))).into_response()
 }
 
 #[cfg(test)]
