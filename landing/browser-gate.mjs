@@ -302,7 +302,7 @@ async function unitGate() {
   });
   test("a failed release lookup explains the error without claiming a version", async () => {
     const p = open();
-    try { await p.fail(); status(p, "error"); assert.equal(p.document.getElementById("release-tag").textContent, "see the releases page"); assert.equal(p.document.getElementById("dl-installer").href, releasePage); } finally { p.close(); }
+    try { await p.fail(); status(p, "error"); assert.equal(p.document.getElementById("release-tag").textContent, "see releases"); assert.equal(p.document.getElementById("dl-installer").href, releasePage); } finally { p.close(); }
   });
   test("an empty or draft-only release list is distinct from a lookup error", async () => {
     for (const releases of [[], [{ draft: true }]]) {
@@ -349,9 +349,9 @@ async function unitGate() {
     try {
       await p.reply(releaseFixture([fixtureAsset("SummriseSetup-2.0.20-canary.exe")]));
       status(p, "partial"); assert.equal(p.document.getElementById("art-doc").href, fixturePage);
-      assert.equal(p.document.getElementById("art-doc").textContent.trim(), "View release");
+      assert.equal(p.document.getElementById("art-doc-action").textContent.trim(), "View release");
       p.document.getElementById("lang-toggle").click();
-      status(p, "partial"); assert.equal(p.document.getElementById("art-doc").textContent.trim(), "查看发布页");
+      status(p, "partial"); assert.equal(p.document.getElementById("art-doc-action").textContent.trim(), "查看发布页");
       assert.equal(p.document.getElementById("release-tag").textContent, "v2.0.20");
     } finally { p.close(); }
   });
@@ -361,8 +361,8 @@ async function unitGate() {
       await p.reply(releaseFixture([fixtureAsset("release-2.0.20-canary.json"), fixtureAsset("SHA256SUMS")]));
       status(p, "partial");
       assert.equal(p.document.getElementById("dl-installer").href, fixturePage);
-      assert.equal(p.document.getElementById("dl-installer-label").textContent, "View Windows releases");
-      assert.equal(p.document.getElementById("art-installer").textContent, "View release");
+      assert.equal(p.document.getElementById("dl-installer-label").textContent, "Install on Windows");
+      assert.equal(p.document.getElementById("art-installer-action").textContent, "View release");
       assert.equal(p.document.getElementById("art-doc").href, releaseFixture()[0].assets[1].browser_download_url);
     } finally { p.close(); }
   });
@@ -394,7 +394,7 @@ async function unitGate() {
         if (translated) p.document.getElementById("lang-toggle").click();
         status(p, "partial");
         for (const id of ["dl-installer", "art-installer", "art-doc"]) assert.equal(p.document.getElementById(id).href, fixturePage);
-        assert.equal(p.document.getElementById("art-doc").textContent.trim(), translated ? "查看发布页" : "View release");
+        assert.equal(p.document.getElementById("art-doc-action").textContent.trim(), translated ? "查看发布页" : "View release");
         assert.equal(p.document.getElementById("art-sums").href, `${releasePage}/download/v2.0.20/SHA256SUMS`);
       }
     } finally { p.close(); }
@@ -477,7 +477,7 @@ async function unitGate() {
     try {
       assert.equal(p.document.documentElement.lang, "en");
       assert.equal(p.document.getElementById("lang-toggle").hidden, true, "hide a control that requires JavaScript");
-      for (const anchor of ["capabilities", "surfaces", "download"]) assert.ok(p.document.getElementById(anchor));
+      for (const anchor of ["capabilities", "product", "download"]) assert.ok(p.document.getElementById(anchor));
       assert.equal(p.document.getElementById("dl-installer").href, releasePage);
       assert.ok(p.document.querySelector('a[href="https://github.com/SilasVale/summrise/tree/main/docs"]'));
     } finally { p.close(); }
