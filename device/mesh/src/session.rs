@@ -1089,6 +1089,20 @@ impl MeshSession {
         self.path.state()
     }
 
+    /// The serve half of this session, detached so the session stays free to dial.
+    ///
+    /// Take it before serving: [`ServeHalf::serve`] borrows only the half, while
+    /// [`MeshSession::connect`] needs the session itself.
+    pub fn serve_half(&self) -> ServeHalf {
+        ServeHalf {
+            endpoint: self.endpoint.clone(),
+            registration: self.registration.clone(),
+            brokers: Arc::clone(&self.brokers),
+            relays: self.relays.clone(),
+            identity: self.identity.clone(),
+        }
+    }
+
     /// Serve incoming connections until the endpoint closes.
     ///
     /// This is the passive half of the session. [`MeshSession::connect`] needs
@@ -1149,6 +1163,60 @@ impl MeshSession {
         H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
+        self.serve_half()
+            .serve_with_cap(handshake_timeout, handler, max_served)
+            .await
+    }
+}
+
+/// The serve half of a session, detached from it.
+///
+/// [`MeshSession::serve`] borrows the whole session for as long as it runs, and
+/// [`MeshSession::connect`] needs the session mutably. A device that must accept peers and dial
+/// a target from one identity therefore cannot do both with one session - and a second session
+/// with the same key is not a workaround: broker registration and the one-shot request inbox
+/// are per peer id, so the two sessions would steal each other's connect notes. This half owns
+/// what serving needs, so the session itself stays free for `connect`.
+#[derive(Clone)]
+pub struct ServeHalf {
+    endpoint: MeshEndpoint,
+    registration: Rendezvous,
+    brokers: Arc<BrokerSet>,
+    relays: Vec<SocketAddr>,
+    identity: Identity,
+}
+
+impl ServeHalf {
+    /// The relay the single-relay paths meet at, when one is configured.
+    fn relay_addr(&self) -> Option<SocketAddr> {
+        self.relays.first().copied()
+    }
+
+    /// Serve incoming connections until the endpoint closes.
+    pub async fn serve<H, Fut>(
+        &self,
+        handshake_timeout: Duration,
+        handler: H,
+    ) -> Result<(), SessionError>
+    where
+        H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.serve_with_cap(handshake_timeout, handler, MAX_SERVED_SESSIONS)
+            .await
+    }
+
+    /// The same accept loop with an explicit concurrent-session cap.
+    pub async fn serve_with_cap<H, Fut>(
+        &self,
+        handshake_timeout: Duration,
+        handler: H,
+        max_served: usize,
+    ) -> Result<(), SessionError>
+    where
+        H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         let handler = Arc::new(handler);
         // ONE PERMIT PER SERVED SESSION. The permit is taken BEFORE the handshake (a dialer that has
         // completed a handshake but says nothing still costs a connection and a task) and is carried
@@ -1197,6 +1265,108 @@ impl MeshSession {
                 drop(permit);
             });
         }
+    }
+
+    /// Start the relay inbox poller for [`ServeHalf::serve`].
+    ///
+    /// The task owns a copy of the rendezvous client, the identity and the
+    /// handler, so it does not borrow the session. `None` when the session has
+    /// no relay: a request would have nowhere to meet. The returned guard
+    /// aborts the task when it is dropped.
+    fn spawn_relay_poller<H, Fut>(
+        &self,
+        handler: Arc<H>,
+        slots: Arc<Semaphore>,
+    ) -> Option<AbortOnDrop>
+    where
+        H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        // A relay gates the poller; the exact relay for each request comes from
+        // its signed session id, because a target refuses one it does not
+        // configure.
+        self.relay_addr()?;
+        let relays = self.relays.clone();
+        let registration = self.registration.clone();
+        let brokers = Arc::clone(&self.brokers);
+        let identity = self.identity.clone();
+        let my_id = identity.public_hex();
+        let my_key = identity.public_bytes();
+        let task = tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(REQUEST_POLL_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut dedupe = NoteDedupe::new();
+            loop {
+                ticks.tick().await;
+                // A broker that is unreachable, or that has forgotten this
+                // session, is retried on the next tick: an idle device must
+                // keep accepting direct connections even when the inbox
+                // cannot be read.
+                for request in poll_requests(&registration, &brokers, &my_id).await {
+                    // The same note waits at every broker the dialer reached;
+                    // meeting it twice would open two relays for one pair.
+                    if !dedupe.admit(&request, rendezvous::now_ms()) {
+                        continue;
+                    }
+                    let Some(requester) = servable_requester(&request, &my_id, &my_key) else {
+                        // A request for another target, one that no longer
+                        // verifies, or our own key: refuse it, keep polling.
+                        continue;
+                    };
+                    let Some(relay) = target_relay(&relays, &request.session_id) else {
+                        if let (_, Some(named)) = split_relay_session(&request.session_id) {
+                            eprintln!(
+                                "[summrise-mesh] dropping a relay request naming {named}: not in this session's relay set"
+                            );
+                        }
+                        continue;
+                    };
+                    // THE INBOX IS NOT A WAY AROUND THE CAP: a relayed session takes the same permit
+                    // as a direct one. With no slot the request is dropped; it is one-shot at the
+                    // broker, and the dialer's relay patience produces its own typed timeout.
+                    let Some(permit) = take_session_slot(&slots) else {
+                        continue;
+                    };
+                    let handler = Arc::clone(&handler);
+                    let identity = identity.clone();
+                    tokio::spawn(async move {
+                        if let Some(channel) =
+                            meet_at_relay(&identity, relay, requester, request).await
+                        {
+                            let peer_id = channel.peer_id().to_owned();
+                            handler(peer_id, channel).await;
+                        }
+                        drop(permit);
+                    });
+                }
+            }
+        });
+        Some(AbortOnDrop(task))
+    }
+}
+
+/// A cloneable handle that dials over a session whose serve half runs elsewhere.
+///
+/// [`MeshSession::connect`] takes `&mut MeshSession`, so a shared session cannot be dialed
+/// through `&self` directly. The handle holds the session behind a mutex: callers clone the
+/// handle, and one dial runs at a time - the session's own rule that one path belongs to one
+/// peer at a time.
+#[derive(Clone)]
+pub struct DialHandle {
+    session: Arc<tokio::sync::Mutex<MeshSession>>,
+}
+
+impl DialHandle {
+    /// Wrap a session for shared dialing. Take its [`ServeHalf`] first if it must also serve.
+    pub fn new(session: MeshSession) -> Self {
+        Self {
+            session: Arc::new(tokio::sync::Mutex::new(session)),
+        }
+    }
+
+    /// Reach `peer` and return a channel, exactly as [`MeshSession::connect`] does.
+    pub async fn dial(&self, peer: &PeerId, now_ms: u64) -> Result<Channel, SessionError> {
+        self.session.lock().await.connect(peer, now_ms).await
     }
 }
 
@@ -1703,83 +1873,6 @@ impl MeshSession {
             Some(error) => Err(SessionError::Rendezvous(error)),
             None => Err(SessionError::UnknownPeer(note.target_id.clone())),
         }
-    }
-
-    /// Start the relay inbox poller for [`MeshSession::serve`].
-    ///
-    /// The task owns a copy of the rendezvous client, the identity and the
-    /// handler, so it does not borrow the session. `None` when the session has
-    /// no relay: a request would have nowhere to meet. The returned guard
-    /// aborts the task when it is dropped.
-    fn spawn_relay_poller<H, Fut>(
-        &self,
-        handler: Arc<H>,
-        slots: Arc<Semaphore>,
-    ) -> Option<AbortOnDrop>
-    where
-        H: Fn(String, Channel) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        // A relay gates the poller; the exact relay for each request comes from
-        // its signed session id, because a target refuses one it does not
-        // configure.
-        self.relay_addr()?;
-        let relays = self.relays.clone();
-        let registration = self.registration.clone();
-        let brokers = Arc::clone(&self.brokers);
-        let identity = self.identity.clone();
-        let my_id = identity.public_hex();
-        let my_key = identity.public_bytes();
-        let task = tokio::spawn(async move {
-            let mut ticks = tokio::time::interval(REQUEST_POLL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut dedupe = NoteDedupe::new();
-            loop {
-                ticks.tick().await;
-                // A broker that is unreachable, or that has forgotten this
-                // session, is retried on the next tick: an idle device must
-                // keep accepting direct connections even when the inbox
-                // cannot be read.
-                for request in poll_requests(&registration, &brokers, &my_id).await {
-                    // The same note waits at every broker the dialer reached;
-                    // meeting it twice would open two relays for one pair.
-                    if !dedupe.admit(&request, rendezvous::now_ms()) {
-                        continue;
-                    }
-                    let Some(requester) = servable_requester(&request, &my_id, &my_key) else {
-                        // A request for another target, one that no longer
-                        // verifies, or our own key: refuse it, keep polling.
-                        continue;
-                    };
-                    let Some(relay) = target_relay(&relays, &request.session_id) else {
-                        if let (_, Some(named)) = split_relay_session(&request.session_id) {
-                            eprintln!(
-                                "[summrise-mesh] dropping a relay request naming {named}: not in this session's relay set"
-                            );
-                        }
-                        continue;
-                    };
-                    // THE INBOX IS NOT A WAY AROUND THE CAP: a relayed session takes the same permit
-                    // as a direct one. With no slot the request is dropped; it is one-shot at the
-                    // broker, and the dialer's relay patience produces its own typed timeout.
-                    let Some(permit) = take_session_slot(&slots) else {
-                        continue;
-                    };
-                    let handler = Arc::clone(&handler);
-                    let identity = identity.clone();
-                    tokio::spawn(async move {
-                        if let Some(channel) =
-                            meet_at_relay(&identity, relay, requester, request).await
-                        {
-                            let peer_id = channel.peer_id().to_owned();
-                            handler(peer_id, channel).await;
-                        }
-                        drop(permit);
-                    });
-                }
-            }
-        });
-        Some(AbortOnDrop(task))
     }
 }
 
@@ -2552,6 +2645,102 @@ mod tests {
 
         echo_once(&mut channel, 7).await;
         serve.abort();
+    }
+
+    /// The entry device must serve mesh and dial a target from one identity. A second session
+    /// with the same key is not a workaround: broker registration and the one-shot request inbox
+    /// are per peer id, so the two sessions would steal each other's connect notes. The serve
+    /// half is detached instead, and the session itself stays free to dial.
+    #[tokio::test]
+    async fn a_serving_session_can_dial_on_the_same_identity() {
+        let broker = start_broker().await;
+        let (dialer_identity, listener_identity) = dialer_and_listener();
+        let listener_peer = listener_identity.public_hex();
+
+        let mut dialer =
+            MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+                .await
+                .expect("the dialer joins");
+        // Detaching the serve half is what leaves the session free for `connect`.
+        let dialer_half = dialer.serve_half();
+        let dialer_serving = tokio::spawn(async move {
+            dialer_half
+                .serve(HANDSHAKE_TIMEOUT, |_peer, channel| async move {
+                    echo_frames(channel).await;
+                })
+                .await
+        });
+
+        let listener = Arc::new(
+            MeshSession::join(listener_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+                .await
+                .expect("the listener joins"),
+        );
+        let listener_serving = spawn_serve(&listener, |_peer, channel| async move {
+            echo_frames(channel).await;
+        });
+
+        let mut channel = timeout(PATIENCE, dialer.connect(&listener_peer, now_ms()))
+            .await
+            .expect("the connect timed out")
+            .expect("a session whose serve half runs elsewhere still dials");
+        assert!(channel.is_direct());
+        echo_once(&mut channel, 7).await;
+
+        dialer_serving.abort();
+        listener_serving.abort();
+    }
+
+    /// The shared half of that split: many request handlers dial through one handle while the
+    /// serve half runs, and the handle serializes them over the session's one path.
+    #[tokio::test]
+    async fn a_dial_handle_dials_while_the_serve_half_runs() {
+        let broker = start_broker().await;
+        let (dialer_identity, listener_identity) = dialer_and_listener();
+        let listener_peer = listener_identity.public_hex();
+
+        let dialer = MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+            .await
+            .expect("the dialer joins");
+        let dialer_half = dialer.serve_half();
+        let dialer_serving = tokio::spawn(async move {
+            dialer_half
+                .serve(HANDSHAKE_TIMEOUT, |_peer, channel| async move {
+                    echo_frames(channel).await;
+                })
+                .await
+        });
+        let handle = DialHandle::new(dialer);
+
+        let listener = Arc::new(
+            MeshSession::join(listener_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+                .await
+                .expect("the listener joins"),
+        );
+        let listener_serving = spawn_serve(&listener, |_peer, channel| async move {
+            echo_frames(channel).await;
+        });
+
+        // Two handlers, one handle: the second dial waits for the first path, and both work.
+        let first = {
+            let handle = handle.clone();
+            let peer = listener_peer.clone();
+            tokio::spawn(async move { handle.dial(&peer, now_ms()).await })
+        };
+        let first = timeout(PATIENCE, first)
+            .await
+            .expect("the first dial task timed out")
+            .expect("the first dial task joins")
+            .expect("the first dial opens");
+        let second = timeout(PATIENCE, handle.dial(&listener_peer, now_ms()))
+            .await
+            .expect("the second dial timed out")
+            .expect("the second dial opens after the first");
+        drop(first);
+        drop(second);
+
+        dialer_serving.abort();
+        listener_serving.abort();
     }
 
     /// A ttl longer than the broker's maximum is clamped, not refused: the join succeeds and the

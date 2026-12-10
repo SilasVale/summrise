@@ -791,19 +791,19 @@ async fn answer(
             grant: &envelope.grant,
             arrival: Arrival::Mesh,
             peer: Some(peer),
-            trace: None,
+            trace: frame.trace.as_deref(),
         },
         remote::Admitted::Token(scope) => Caller::Console {
             token_id: &scope.token_id,
             scopes: &scope.scopes,
             allow_destructive: scope.allow_destructive,
             arrival: Arrival::Mesh,
-            trace: None,
+            trace: frame.trace.as_deref(),
         },
         remote::Admitted::Principal(principal) => Caller::Principal {
             principal,
             arrival: Arrival::Mesh,
-            trace: None,
+            trace: frame.trace.as_deref(),
         },
     };
     let Some(mcp) = frame.mcp.as_ref() else {
@@ -2043,6 +2043,34 @@ mod tests {
         assert_eq!(
             lines[1]["peer"], caller,
             "the end line names the same caller as its begin: {lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mesh_frame_trace_reaches_the_callee_audit_row() {
+        let mut pair = pair("mesh-trace").await;
+        let grant = grant_for(&pair.target.peer_id(), &["state.get"], now_ms() + 60_000);
+        // The entry's request id: the join key between its ingress row and this device's pair.
+        let trace = "0123456789abcdef0123456789abcdef";
+
+        let reply = pair
+            .exchange(json!({
+                "id": 7,
+                "mcp": state_call(201),
+                "grant": grant,
+                "trace": trace,
+            }))
+            .await;
+
+        assert!(
+            reply["result"]["result"]["isError"] != true,
+            "the granted read runs: {reply}"
+        );
+        let lines = audit_lines(&pair.target.config);
+        assert_eq!(lines.len(), 2, "one call is a begin and an end: {lines:?}");
+        assert_eq!(
+            lines[0]["call"], trace,
+            "the begin row carries the frame's trace, not one this device minted: {lines:?}"
         );
     }
 
