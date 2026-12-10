@@ -16,7 +16,8 @@
 //   * every `aria-expanded`, and whether the element is a `<button>`;
 //   * every interactive element whose accessible name is empty;
 //   * the tab order (positive tabindex first, then DOM order) against the visual reading order
-//     (top-to-bottom, left-to-right) for `main` and any open dialog;
+//     for `main` and any open dialog: left-to-right on one line, top-to-bottom in one column,
+//     and no order between columns (a page reads a column to its end, then the next);
 //   * every icon-only button whose `aria-label`/`title` is missing.
 //
 // One line per finding: page, kind, selector, detail. Exit 1 when there is one.
@@ -29,6 +30,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { focusOrderInversions } from './reading-order.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
@@ -997,7 +999,7 @@ function collectInPage(regionSelector) {
     return false;
   };
 
-  let debugOrder = [];
+  const order = [];
   const regions = [...document.querySelectorAll(regionSelector)].filter(isVisible);
   if (regions.length > 0) {
     const region = regions[regions.length - 1];
@@ -1014,15 +1016,13 @@ function collectInPage(regionSelector) {
       return {
         top: box.top + window.scrollY,
         left: box.left + window.scrollX,
-        height: box.height,
-        element
+        width: box.width,
+        height: box.height
       };
     };
-    const positioned = items.map(rect);
-    // Reading order is line by line. A line starts at the topmost unread control and takes every
-    // control that shares its band: cells of one table row, controls of one single-line flex or
-    // grid row, or boxes that overlap vertically. Within the line, reading is left-to-right; a
-    // control aligned to the bottom of a form row still belongs beside the submit button.
+    // The model that decides whether the tab order contradicts the reading order runs in Node
+    // (scripts/reading-order.mjs, unit-tested there). The page's job is only to measure: each
+    // stop's box, the layout line it belongs to, and the table row/cell it sits in.
     const tableRow = (element) => element.closest('tr');
     const tableCell = (element) => element.closest('td, th');
     const layoutParent = (element) => {
@@ -1057,60 +1057,13 @@ function collectInPage(regionSelector) {
       parentLayout.set(container, oneLine);
       return oneLine;
     };
-    const sameBand = (existing, candidate) => {
-      const existingRow = tableRow(existing.element);
-      const candidateRow = tableRow(candidate.element);
-      if (existingRow !== null && candidateRow !== null) {
-        if (existingRow !== candidateRow) return false;
-        if (tableCell(existing.element) !== tableCell(candidate.element)) {
-          // A table row usually draws its cells on one line, but the token list reflows a row into
-          // a grid card at a narrow sheet (name, scope/tools, actions, dates). Two cells of the
-          // same row can therefore sit on different visual lines; measure before calling them one.
-          return (
-            Math.abs(
-              candidate.top + candidate.height / 2 - (existing.top + existing.height / 2)
-            ) <= 16 ||
-            (candidate.top < existing.top + existing.height - 2 &&
-              candidate.top + candidate.height > existing.top + 2)
-          );
-        }
-      }
-      const existingLayout = layoutParent(existing.element);
-      const candidateLayout = layoutParent(candidate.element);
-      if (
-        existingLayout !== null &&
-        existingLayout === candidateLayout &&
-        singleLine(existingLayout)
-      ) {
-        return true;
-      }
-      return (
-        Math.abs(
-          candidate.top + candidate.height / 2 - (existing.top + existing.height / 2)
-        ) <= 16 ||
-        (candidate.top < existing.top + existing.height - 2 &&
-          candidate.top + candidate.height > existing.top + 2)
-      );
+    // Stable ids for what the model compares by identity: a line is the SAME layout element, a
+    // table row is the SAME <tr>. The model runs in Node, so the ids travel, not the elements.
+    const ids = new Map();
+    const idOf = (node) => {
+      if (!ids.has(node)) ids.set(node, ids.size);
+      return ids.get(node);
     };
-    const visual = [];
-    const remaining = [...positioned].sort(
-      (a, b) => a.top - b.top || a.left - b.left || items.indexOf(a.element) - items.indexOf(b.element)
-    );
-    while (remaining.length > 0) {
-      const line = [remaining.shift()];
-      for (let index = 0; index < remaining.length; ) {
-        const item = remaining[index];
-        if (line.some((member) => sameBand(member, item))) {
-          line.push(item);
-          remaining.splice(index, 1);
-        } else {
-          index += 1;
-        }
-      }
-      line.sort((a, b) => a.left - b.left || a.top - b.top);
-      visual.push(...line);
-    }
-    const rank = new Map(visual.map((entry, index) => [entry.element, index]));
     const positive = items
       .filter((element) => Number(element.getAttribute('tabindex')) > 0)
       .sort(
@@ -1119,47 +1072,35 @@ function collectInPage(regionSelector) {
           items.indexOf(a) - items.indexOf(b)
       );
     const effective = [...positive, ...items.filter((element) => !positive.includes(element))];
-    let high = -1;
-    let highElement = null;
     for (const element of effective) {
-      const visualRank = rank.get(element);
-      if (visualRank === undefined) continue;
-      if (visualRank < high) {
-        add(
-          'focus-order',
-          element,
-          `tab order reaches "${nameOf(element) || element.tagName}" after "${
-            nameOf(highElement) || highElement.tagName
-          }" but it reads earlier on screen`
-        );
-      }
-      if (visualRank > high) {
-        high = visualRank;
-        highElement = element;
-      }
-    }
-    debugOrder = effective.map((element) => {
-      const entry = positioned.find((candidate) => candidate.element === element);
-      const box = element.getBoundingClientRect();
-      return {
-        name: nameOf(element).slice(0, 40) || element.tagName,
-        top: Math.round(entry?.top ?? box.top + window.scrollY),
-        left: Math.round(entry?.left ?? box.left + window.scrollX),
-        height: Math.round(box.height),
+      const box = rect(element);
+      const layout = layoutParent(element);
+      const row = tableRow(element);
+      const cell = row === null ? null : tableCell(element);
+      order.push({
+        selector: selectorFor(element),
+        name: nameOf(element) || element.tagName,
+        top: box.top,
+        left: box.left,
+        width: box.width,
+        height: box.height,
         layout:
-          layoutParent(element) === null
-            ? ''
-            : `${layoutParent(element).tagName.toLowerCase()}.${
-                typeof layoutParent(element).className === 'string'
-                  ? layoutParent(element).className
-                  : ''
-              }${singleLine(layoutParent(element)) ? ' [one line]' : ''}`,
-        visual: (rank.get(element) ?? -1) + 1
-      };
-    });
+          layout === null
+            ? null
+            : {
+                id: idOf(layout),
+                oneLine: singleLine(layout),
+                label: `${layout.tagName.toLowerCase()}.${
+                  typeof layout.className === 'string' ? layout.className : ''
+                }`
+              },
+        table:
+          row === null ? null : { row: idOf(row), cell: cell === null ? null : idOf(cell) }
+      });
+    }
   }
 
-  return { findings, allowed, region: regionSelector, debugOrder };
+  return { findings, allowed, region: regionSelector, order };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1279,16 +1220,29 @@ async function measure(page, label, region = 'main') {
   for (const finding of result.findings) {
     results.push({ page: label, ...finding });
   }
+  for (const inversion of focusOrderInversions(result.order)) {
+    results.push({
+      page: label,
+      region,
+      kind: 'focus-order',
+      selector: inversion.selector,
+      detail: inversion.detail
+    });
+  }
   for (const stop of result.allowed) {
     allowedStops.push({ page: label, ...stop });
   }
   if (process.env.A11Y_DEBUG) {
     console.log(`a11y-audit: tab order for ${label} (${region})`);
-    for (const entry of result.debugOrder) {
+    for (const [index, entry] of result.order.entries()) {
       console.log(
-        `  #${String(entry.visual).padStart(2)}  ${String(entry.top).padStart(4)}px  ` +
-          `${String(entry.left).padStart(4)}px  h${String(entry.height).padStart(3)}  ` +
-          `${entry.layout ?? ''}  ${entry.name}`
+        `  #${String(index).padStart(2)}  ${String(Math.round(entry.top)).padStart(4)}px  ` +
+          `${String(Math.round(entry.left)).padStart(4)}px  w${String(
+            Math.round(entry.width)
+          ).padStart(4)}  h${String(Math.round(entry.height)).padStart(3)}  ` +
+          `${entry.layout?.label ?? ''}${
+            entry.layout?.oneLine ? ' [one line]' : ''
+          }  ${entry.name}`
       );
     }
   }
