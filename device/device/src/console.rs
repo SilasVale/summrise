@@ -897,7 +897,7 @@ const FOLLOW_CHUNK: usize = 32 * 1024;
 /// waits for that before producing its next chunk. That one-frame window is what bounds a lagging
 /// follow's outbound queue: a console that stops reading can make the writer wait, but it cannot
 /// make the follow stack megabytes of pushed frames in front of an answer.
-enum Outbound {
+pub(crate) enum Outbound {
     /// A tool answer, a subscribe ack, a refusal, or the sentence that stops a subscription.
     Answer(Value),
     /// One followed terminal frame, and the release the follow waits on.
@@ -975,6 +975,9 @@ where
     // A frame is answered by its own task, and the answer comes back here: the socket has one owner,
     // so a ping is still answered while a tool is running, and one slow tool cannot stop the channel.
     let (outgoing, mut answers) = tokio::sync::mpsc::channel::<Outbound>(OUTGOING_FRAMES);
+    // The entry door's two bootstrap calls ride this same socket: install the request half so a
+    // browser sign-in can reach the control plane while this channel is live.
+    crate::console_entry::install(crate::console_entry::EntryLink::new(outgoing.clone()));
     // The stop signal of every live subscription on this socket. Dropping a sender stops its task;
     // dropping the whole map (the socket closed) stops them all.
     let streams: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>> =
@@ -1045,6 +1048,11 @@ where
                                 handle_control(frame, key);
                                 continue;
                             }
+                        }
+                        // An entry reply is the answer to a call this device made, not a frame to
+                        // serve: route it to its waiter by id and nothing else.
+                        if crate::console_entry::deliver_reply(&text) {
+                            continue;
                         }
                         match parsed {
                             Some(frame) if frame.subscribe.is_some() => {
@@ -4631,6 +4639,7 @@ mod tests {
             principal: None,
             trace: None,
             control: Some(body),
+            entry: None,
         }
     }
 
@@ -4754,6 +4763,7 @@ mod tests {
             principal: Some(credential),
             trace: None,
             control: None,
+            entry: None,
         }
     }
 

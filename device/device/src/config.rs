@@ -101,6 +101,9 @@ pub const ENTRY_TRUSTED_PROXY_FLAG: &str = "--entry-trusted-proxy";
 /// The flag naming an operator-supplied page directory for the entry door.
 pub const ENTRY_PAGE_DIR_FLAG: &str = "--entry-page-dir";
 
+/// The flag naming the control-plane peer the entry asks for its bootstrap calls (C3-3).
+pub const ENTRY_CONTROL_PLANE_FLAG: &str = "--entry-control-plane";
+
 /// The file the entry door's facts are persisted in, under `<data>`.
 ///
 /// The launcher and the operator write it; the app refuses a file that is not private to its
@@ -420,6 +423,9 @@ impl Config {
                     entry.trusted_proxy = Some(parse_ip_addr(&value, ENTRY_TRUSTED_PROXY_FLAG)?)
                 }
                 Flag::EntryPageDir => entry.page_dir = Some(PathBuf::from(value)),
+                Flag::EntryControlPlane => {
+                    entry.control_plane = Some(text_value(&value, flag.name())?)
+                }
                 Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
             }
         }
@@ -505,6 +511,16 @@ impl Config {
         }
 
         let console_allow_plaintext = console_url.is_some();
+        // A Host header is case-insensitive and every browser lowercases it: normalize the
+        // allowlist here, whether a value came from `--entry-host` or the file, so a mixed-case
+        // flag still matches the header it is compared with.
+        let mut entry = entry;
+        entry.allowed_hosts = entry
+            .allowed_hosts
+            .iter()
+            .map(|host| host.trim().to_ascii_lowercase())
+            .filter(|host| !host.is_empty())
+            .collect();
         Ok(Config {
             install,
             data,
@@ -837,6 +853,9 @@ impl Config {
                     })?);
             }
         }
+        if self.entry.control_plane.is_none() {
+            self.entry.control_plane = file.control_plane;
+        }
         for host in &self.entry.allowed_hosts {
             if host.trim().is_empty() {
                 return Err(ConfigError::EntryFile {
@@ -914,6 +933,9 @@ struct EntryDoorFile {
     allowed_hosts: Vec<String>,
     #[serde(default)]
     trusted_proxy: Option<String>,
+    /// The control-plane peer the entry asks for its two bootstrap calls (C3-3).
+    #[serde(default)]
+    control_plane: Option<String>,
 }
 
 /// The mesh broker record a registration answer may deliver.
@@ -1005,6 +1027,7 @@ enum Flag {
     EntryHost,
     EntryTrustedProxy,
     EntryPageDir,
+    EntryControlPlane,
 }
 
 impl Flag {
@@ -1035,6 +1058,7 @@ impl Flag {
             ENTRY_HOST_FLAG => Some(Flag::EntryHost),
             ENTRY_TRUSTED_PROXY_FLAG => Some(Flag::EntryTrustedProxy),
             ENTRY_PAGE_DIR_FLAG => Some(Flag::EntryPageDir),
+            ENTRY_CONTROL_PLANE_FLAG => Some(Flag::EntryControlPlane),
             _ => None,
         }
     }
@@ -1066,6 +1090,7 @@ impl Flag {
             Flag::EntryHost => ENTRY_HOST_FLAG,
             Flag::EntryTrustedProxy => ENTRY_TRUSTED_PROXY_FLAG,
             Flag::EntryPageDir => ENTRY_PAGE_DIR_FLAG,
+            Flag::EntryControlPlane => ENTRY_CONTROL_PLANE_FLAG,
         }
     }
 }
@@ -1262,6 +1287,29 @@ mod tests {
                 sha256: "b1946ac92492d2347c6235b4d2611184".to_owned(),
                 channel: "canary".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn an_entry_host_is_normalized_to_lowercase() {
+        let config = parse(
+            &[
+                "--install",
+                "/opt/summrise",
+                "--data",
+                "/var/lib/summrise",
+                "--entry-host",
+                " Entry.Test ",
+                "--entry-host",
+                "second.test",
+            ],
+            &[],
+        )
+        .expect("the entry hosts parse");
+        assert_eq!(
+            config.entry.allowed_hosts,
+            vec!["entry.test".to_owned(), "second.test".to_owned()],
+            "a Host header is lowercase, so the allowlist is too"
         );
     }
 

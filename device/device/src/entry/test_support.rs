@@ -54,6 +54,13 @@ pub(crate) fn write_fixtures(dir: &Path) -> (PathBuf, PathBuf) {
     let key = dir.join("leaf-key.pem");
     std::fs::write(&cert, FIXTURE_LEAF).expect("the fixture certificate");
     std::fs::write(&key, FIXTURE_KEY).expect("the fixture key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The key is a credential: the door refuses a file others can read.
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+            .expect("the fixture key's mode");
+    }
     (cert, key)
 }
 
@@ -106,6 +113,7 @@ pub(crate) async fn start() -> StartedDoor {
         version: Arc::from("test"),
         started: std::time::Instant::now(),
         browser: None,
+        auth: None,
     };
     let door = door::serve(
         "127.0.0.1:0".parse().expect("an address"),
@@ -134,6 +142,7 @@ pub(crate) fn state() -> DoorState {
         version: Arc::from("test"),
         started: std::time::Instant::now(),
         browser: None,
+        auth: None,
     }
 }
 

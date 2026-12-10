@@ -670,6 +670,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 
@@ -712,6 +713,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert!(
             matches!(
@@ -748,6 +750,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert!(admit(
             &covered,
@@ -769,6 +772,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert_eq!(
             admit(
@@ -804,6 +808,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert!(
             matches!(
@@ -918,6 +923,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert_eq!(
             admit(
@@ -1343,6 +1349,7 @@ pub(crate) mod tests {
             principal: credential,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 

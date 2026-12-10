@@ -23,6 +23,7 @@ mod browse;
 mod capabilities;
 mod config;
 mod console;
+mod console_entry;
 mod enroll;
 mod entry;
 mod event_log;

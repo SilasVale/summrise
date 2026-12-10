@@ -88,6 +88,13 @@ pub struct Frame {
     /// A signed current-epoch fact. A control-only frame carries no call and writes no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<ControlStateV1>,
+    /// One call the entry door makes to the control plane over this same channel.
+    ///
+    /// Additive and optional: an old console ignores the member (and an old device never sends
+    /// one), and the entry door is off by default. The answer comes back as
+    /// `{"id": <same id>, "entry_reply": {...}}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<EntryCall>,
 }
 
 impl Frame {
@@ -104,6 +111,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 
@@ -120,6 +128,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 
@@ -136,6 +145,7 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 
@@ -152,6 +162,129 @@ impl Frame {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
+        }
+    }
+
+    /// One call the entry door makes to the control plane over this channel.
+    pub fn entry(id: u64, call: EntryCall) -> Self {
+        Self {
+            id,
+            mcp: None,
+            subscribe: None,
+            events: None,
+            unsubscribe: None,
+            grant: None,
+            token: None,
+            principal: None,
+            trace: None,
+            control: None,
+            entry: Some(call),
+        }
+    }
+}
+
+/// The version of the entry call this build writes and reads.
+pub const ENTRY_CALL_VERSION: u8 = 1;
+
+/// The exchange operation: redeem an operator token or login code for an assertion.
+pub const ENTRY_OP_EXCHANGE: &str = "auth.exchange";
+
+/// The refresh operation: rotate a refresh credential into a fresh assertion.
+pub const ENTRY_OP_REFRESH: &str = "auth.refresh";
+
+/// The largest entry body one call may carry, before any allocation of its text.
+pub const MAX_ENTRY_BODY_BYTES: usize = 64 * 1024;
+
+/// One call the entry door makes to the control plane, carried on a [`Frame`].
+///
+/// This is the transport-neutral envelope: the entry never speaks the control plane's HTTP
+/// itself, it asks over the device channel it already holds. Both operations are bootstrap
+/// operations (see `c3-briefs.md` C3-3): a signed-in browser does not need the control plane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryCall {
+    /// The schema version; only [`ENTRY_CALL_VERSION`] is understood.
+    pub v: u8,
+    /// [`ENTRY_OP_EXCHANGE`] or [`ENTRY_OP_REFRESH`].
+    pub op: String,
+    /// The operation's body, bounded by [`MAX_ENTRY_BODY_BYTES`].
+    pub body: Value,
+}
+
+/// Why an entry call was refused before it reached an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryCallError {
+    /// The version is not one this build knows.
+    UnsupportedVersion,
+    /// The operation is not one this build serves.
+    UnknownOp,
+    /// The body is not an object, or its text exceeds [`MAX_ENTRY_BODY_BYTES`].
+    Malformed,
+}
+
+impl EntryCall {
+    /// The two operations this slice serves.
+    pub const OPS: [&'static str; 2] = [ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH];
+
+    /// One call of a known operation.
+    pub fn new(op: &str, body: Value) -> Self {
+        Self {
+            v: ENTRY_CALL_VERSION,
+            op: op.to_owned(),
+            body,
+        }
+    }
+
+    /// Check the version, the operation and the bound before an operation reads the body.
+    pub fn validate(&self) -> Result<(), EntryCallError> {
+        if self.v != ENTRY_CALL_VERSION {
+            return Err(EntryCallError::UnsupportedVersion);
+        }
+        if !Self::OPS.contains(&self.op.as_str()) {
+            return Err(EntryCallError::UnknownOp);
+        }
+        let Some(object) = self.body.as_object() else {
+            return Err(EntryCallError::Malformed);
+        };
+        if serde_json::to_vec(object).map_or(true, |text| text.len() > MAX_ENTRY_BODY_BYTES) {
+            return Err(EntryCallError::Malformed);
+        }
+        Ok(())
+    }
+}
+
+/// The control plane's answer to one [`EntryCall`], correlated by the frame id.
+///
+/// On the wire it rides a frame of its own: `{"id": N, "entry_reply": {"v": 1, "ok": true, ...}}`.
+/// A refusal carries a closed code in `body.error` and never the assertion, a credential or a path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryReply {
+    /// The schema version; the same one the call carried.
+    pub v: u8,
+    /// Whether the operation succeeded.
+    pub ok: bool,
+    /// The operation's answer, or `{"error": <closed code>}`.
+    pub body: Value,
+}
+
+impl EntryReply {
+    /// A successful answer.
+    pub fn ok(body: Value) -> Self {
+        Self {
+            v: ENTRY_CALL_VERSION,
+            ok: true,
+            body,
+        }
+    }
+
+    /// A refusal that names one closed code.
+    pub fn refused(code: &str) -> Self {
+        Self {
+            v: ENTRY_CALL_VERSION,
+            ok: false,
+            body: serde_json::json!({ "error": code }),
         }
     }
 }
@@ -615,4 +748,73 @@ pub enum Body {
     Result { result: Value },
     /// A failed call's body.
     Error { error: Value },
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_entry_call_is_an_optional_additive_frame_member() {
+        let plain = Frame::call(
+            7,
+            json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1}),
+        );
+        let text = serde_json::to_value(&plain).expect("the frame serializes");
+        assert!(
+            text.get("entry").is_none(),
+            "a frame without an entry call writes no member"
+        );
+
+        let mut calling = plain.clone();
+        calling.entry = Some(EntryCall::new(
+            ENTRY_OP_EXCHANGE,
+            json!({"token": "00".repeat(32)}),
+        ));
+        let text = serde_json::to_value(&calling).expect("the frame serializes");
+        assert_eq!(text["entry"]["v"], 1);
+        assert_eq!(text["entry"]["op"], "auth.exchange");
+        let read: Frame = serde_json::from_value(text).expect("the frame reads");
+        assert_eq!(read.entry, calling.entry);
+    }
+
+    #[test]
+    fn an_entry_call_refuses_an_unknown_version_op_or_oversized_body() {
+        let good = EntryCall::new(ENTRY_OP_REFRESH, json!({"refresh": "00".repeat(32)}));
+        assert_eq!(good.validate(), Ok(()));
+
+        let mut wrong_version = good.clone();
+        wrong_version.v = 2;
+        assert_eq!(
+            wrong_version.validate(),
+            Err(EntryCallError::UnsupportedVersion)
+        );
+
+        let mut unknown = good.clone();
+        unknown.op = "auth.logout".to_owned();
+        assert_eq!(unknown.validate(), Err(EntryCallError::UnknownOp));
+
+        let oversized = EntryCall::new(
+            ENTRY_OP_REFRESH,
+            json!({"x": "a".repeat(MAX_ENTRY_BODY_BYTES)}),
+        );
+        assert_eq!(oversized.validate(), Err(EntryCallError::Malformed));
+
+        let not_an_object = EntryCall::new(ENTRY_OP_REFRESH, json!(["x"]));
+        assert_eq!(not_an_object.validate(), Err(EntryCallError::Malformed));
+    }
+
+    #[test]
+    fn an_entry_reply_names_one_code_and_never_echoes_a_credential() {
+        let refused = EntryReply::refused("bad_credential");
+        let text = serde_json::to_value(&refused).expect("the reply serializes");
+        assert_eq!(text["ok"], false);
+        assert_eq!(text["body"]["error"], "bad_credential");
+        let read: EntryReply = serde_json::from_value(text).expect("the reply reads");
+        assert_eq!(read, refused);
+
+        let ok = EntryReply::ok(json!({"assertion": "x"}));
+        assert!(ok.ok);
+    }
 }

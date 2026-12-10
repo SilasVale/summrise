@@ -46,6 +46,10 @@ pub const ACCESS_ISSUER_FLAG: &str = "--access-issuer";
 /// The flag naming the listening port.
 pub const PORT_FLAG: &str = "--port";
 
+/// Whether the console serves entry-door frames on its device channels (C3-3). Off by default:
+/// a console that was never told an entry exists refuses those frames like any unknown frame.
+pub const ENTRY_LISTENER_FLAG: &str = "--entry-listener";
+
 /// The flag naming the mesh broker this console asks about a device.
 ///
 /// Optional: without it the console has no mesh view and every readiness question answers "not
@@ -153,6 +157,8 @@ pub struct Config {
     /// unanswerable without a file's timestamp. The deploy passes the label; a bare start reports the
     /// crate version, which is honest about being a development build.
     pub version: String,
+    /// Whether the entry-door dispatch is served on device channels. Off by default.
+    pub entry_listener: bool,
 }
 
 /// The three facts that make an Access JWT trustworthy.
@@ -258,6 +264,7 @@ impl Config {
         let mut ops_frame_upstream = None;
         let mut ops_device_token_file = None;
         let mut ops_frame_device = None;
+        let mut entry_listener = None;
 
         let mut arguments = args.into_iter();
         while let Some(argument) = arguments.next() {
@@ -298,6 +305,9 @@ impl Config {
                 Flag::MeshBrokerAllowInsecure => unreachable!("handled before the value is read"),
                 Flag::OpsView => ops_view = Some(parse_switch(OPS_VIEW_FLAG, &value)?),
                 Flag::OpsTakeover => ops_takeover = Some(parse_switch(OPS_TAKEOVER_FLAG, &value)?),
+                Flag::EntryListener => {
+                    entry_listener = Some(parse_switch(ENTRY_LISTENER_FLAG, &value)?)
+                }
                 Flag::OpsFrameUpstream => {
                     let text = value.to_string_lossy().into_owned();
                     ops_frame_upstream =
@@ -396,6 +406,7 @@ impl Config {
             bind: bind.unwrap_or(DEFAULT_BIND),
             port: port.unwrap_or(DEFAULT_PORT),
             version: version.unwrap_or_else(default_version),
+            entry_listener: entry_listener.unwrap_or(false),
             trusted_proxy,
             ops_policy: OpsPolicy {
                 view: ops_view.unwrap_or(true),
@@ -468,6 +479,7 @@ enum Flag {
     OpsFrameUpstream,
     OpsDeviceToken,
     OpsFrameDevice,
+    EntryListener,
 }
 
 impl Flag {
@@ -489,6 +501,7 @@ impl Flag {
             TRUSTED_PROXY_FLAG => Some(Flag::TrustedProxy),
             OPS_VIEW_FLAG => Some(Flag::OpsView),
             OPS_TAKEOVER_FLAG => Some(Flag::OpsTakeover),
+            ENTRY_LISTENER_FLAG => Some(Flag::EntryListener),
             OPS_FRAME_UPSTREAM_FLAG => Some(Flag::OpsFrameUpstream),
             OPS_DEVICE_TOKEN_FLAG => Some(Flag::OpsDeviceToken),
             OPS_FRAME_DEVICE_FLAG => Some(Flag::OpsFrameDevice),
@@ -514,6 +527,7 @@ impl Flag {
             Flag::TrustedProxy => TRUSTED_PROXY_FLAG,
             Flag::OpsView => OPS_VIEW_FLAG,
             Flag::OpsTakeover => OPS_TAKEOVER_FLAG,
+            Flag::EntryListener => ENTRY_LISTENER_FLAG,
             Flag::OpsFrameUpstream => OPS_FRAME_UPSTREAM_FLAG,
             Flag::OpsDeviceToken => OPS_DEVICE_TOKEN_FLAG,
             Flag::OpsFrameDevice => OPS_FRAME_DEVICE_FLAG,

@@ -49,6 +49,13 @@ pub enum TlsError {
     KeyMismatch,
     /// The leaf certificate is not a DER structure this build can read.
     MalformedCertificate,
+    /// The key file is readable by someone other than its owner.
+    InsecureKey {
+        /// The path as configured.
+        path: PathBuf,
+        /// What the mode check saw.
+        detail: String,
+    },
 }
 
 impl std::fmt::Display for TlsError {
@@ -80,6 +87,11 @@ impl std::fmt::Display for TlsError {
             TlsError::MalformedCertificate => {
                 write!(f, "the leaf certificate is not a readable DER structure")
             }
+            TlsError::InsecureKey { path, detail } => write!(
+                f,
+                "the TLS key {} is not private to its owner: {detail}",
+                path.display()
+            ),
         }
     }
 }
@@ -127,6 +139,7 @@ fn private_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsError> {
 /// The key is checked against the leaf certificate here, at startup: a door that accepted a
 /// mismatched pair would fail every handshake later, in the field, instead of refusing to start.
 pub(crate) fn load(cert_path: &Path, key_path: &Path) -> Result<LoadedTls, TlsError> {
+    verify_private_key(key_path)?;
     let chain = certificates(cert_path)?;
     let key = private_key(key_path)?;
     let spki_sha256 = spki_sha256(chain[0].as_ref())?;
@@ -147,6 +160,40 @@ pub(crate) fn load(cert_path: &Path, key_path: &Path) -> Result<LoadedTls, TlsEr
         config: Arc::new(config),
         spki_sha256,
     })
+}
+
+/// Refuse a key file another user could read: it is the door's whole identity.
+///
+/// The same rule `entry.json` already follows, applied to the file it names: `0600` on Unix, a
+/// protected DACL on Windows. A key the operator made world-readable is a startup refusal, not a
+/// warning, because a public listener with a stolen key is every request forged.
+fn verify_private_key(path: &Path) -> Result<(), TlsError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .map_err(|error| TlsError::Key {
+                path: path.to_path_buf(),
+                detail: error.to_string(),
+            })?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(TlsError::InsecureKey {
+                path: path.to_path_buf(),
+                detail: format!("mode {mode:04o}; it must be 0600"),
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        summrise_winsec::verify(path).map_err(|detail| TlsError::InsecureKey {
+            path: path.to_path_buf(),
+            detail,
+        })?;
+    }
+    Ok(())
 }
 
 /// SHA-256 of the leaf certificate's SubjectPublicKeyInfo.

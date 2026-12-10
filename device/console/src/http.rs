@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, MatchedPath, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -144,21 +144,29 @@ pub struct Console {
     inner: Arc<Inner>,
 }
 
-struct Inner {
+impl Console {
+    /// The state behind this console, for the sibling modules (the entry dispatch) that run
+    /// handlers through the same router.
+    pub(crate) fn app(&self) -> AppState {
+        Arc::clone(&self.inner)
+    }
+}
+
+pub(crate) struct Inner {
     operator_token: [u8; 32],
-    grant_key: SigningKey,
+    pub(crate) grant_key: SigningKey,
     /// The one local workspace every verified credential is minted into. Loaded once at startup
     /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
     /// never selects it. This is the principal source for every server edge.
     ///
     /// Behind a lock because the profile and its grants are the one part of the workspace an
     /// admin can change while the console runs; the id is never rewritten.
-    workspace: Mutex<Workspace>,
+    pub(crate) workspace: Mutex<Workspace>,
     /// Serialises the two admin writes (`/workspace/policy`, `/workspace/grants`). The read state
     /// above is a std lock taken briefly; this one is held across the persist + audit await, so two
     /// changes cannot interleave their read-modify-write.
     workspace_write: tokio::sync::Mutex<()>,
-    sessions: Mutex<Vec<Session>>,
+    pub(crate) sessions: Mutex<Vec<Session>>,
     devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
     tokens: Mutex<Tokens>,
@@ -188,12 +196,12 @@ struct Inner {
     /// version is stamped before the first request; the router only mounts it.
     page: Arc<Page>,
     mcp_timeout: Duration,
-    now: Now,
+    pub(crate) now: Now,
     started: Instant,
     /// What `/health` reports as this build.
     version: String,
     /// The data directory: the login-code file lives here.
-    data: std::path::PathBuf,
+    pub(crate) data: std::path::PathBuf,
     /// When set, a verified Cloudflare Access JWT is an operator session.
     access: Option<crate::access::Access>,
     /// When set, a request from exactly this peer is the operator named by [`PROXY_IDENTITY_HEADER`].
@@ -223,6 +231,9 @@ struct Inner {
     /// it owns. All of it comes from startup configuration only; a request can neither read nor
     /// replace it.
     ops_frames: Arc<ops::frames::FeedRegistry>,
+    /// `--entry-listener on`: the device-channel entry dispatch is served. Off by default, so a
+    /// console that was never told about an entry refuses its frames like any unknown frame.
+    pub(crate) entry_listener: bool,
 }
 
 /// Compress only a JSON answer.
@@ -386,6 +397,7 @@ impl Console {
                     },
                     config.ops_frame_device.clone(),
                 )),
+                entry_listener: config.entry_listener,
                 access: match &config.access {
                     Some(access) => Some(
                         crate::access::Access::from_jwks_file(
@@ -646,7 +658,16 @@ impl Console {
             ));
         // Outermost layer: every answer, from the page's to the MCP door's, meets the client's
         // offered codings - and only a JSON one is taken up on the offer.
-        router.layer(CompressionLayer::new().compress_when(compressible()))
+        let router = router.layer(CompressionLayer::new().compress_when(compressible()));
+        // The one place both roles meet: the entry dispatch runs the same router through
+        // `oneshot`, so an entry call meets exactly the handlers, extractors and layers a direct
+        // request would - never a parallel copy of them.
+        self.inner.channels.set_entry(crate::entry::handler(
+            router.clone(),
+            Arc::clone(&self.inner),
+            self.inner.entry_listener,
+        ));
+        router
     }
 }
 
@@ -836,7 +857,7 @@ fn consent_detail(allow_destructive: bool) -> &'static str {
 }
 
 /// The state axum hands to every handler and extractor.
-type AppState = Arc<Inner>;
+pub(crate) type AppState = Arc<Inner>;
 
 impl Inner {
     /// The local workspace as it stands now: the id is fixed, the profile and grants are not.
@@ -848,7 +869,7 @@ impl Inner {
     }
 
     /// The one workspace id, copied out of the lock.
-    fn workspace_id(&self) -> WorkspaceId {
+    pub(crate) fn workspace_id(&self) -> WorkspaceId {
         lock(&self.workspace).id
     }
 
@@ -921,8 +942,13 @@ impl Inner {
     ///
     /// Access is checked only when the operator configured it, and a token that does not verify falls
     /// through to the session check — the feature can let a request in, never let one skip a check.
-    fn operator_from(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<Operator> {
-        self.identity_from(headers, peer).0
+    fn operator_from(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<IpAddr>,
+        entry: Option<&crate::entry::EntryPrincipal>,
+    ) -> Option<Operator> {
+        self.identity_from(headers, peer, entry).0
     }
 
     /// The operator, and the reason there is none when Access was the intended identity.
@@ -930,60 +956,55 @@ impl Inner {
     /// One verification serves both callers: the routes only need `operator`, and `/session` needs
     /// the report so the sign-in page can say *why* it is asking for a token.
     fn identity(&self, headers: &HeaderMap) -> (Option<Operator>, AccessReport) {
-        self.identity_from(headers, None)
+        self.identity_from(headers, None, None)
     }
 
     /// [`Inner::identity`] with the connection's peer address: the only shape that can honor
     /// `--trusted-proxy`, because a header is only as good as the address that sent it.
-    fn identity_from(
+    pub(crate) fn identity_from(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
+        entry: Option<&crate::entry::EntryPrincipal>,
     ) -> (Option<Operator>, AccessReport) {
         let header = crate::access::token_from_headers(headers).is_some();
-        let Some(access) = &self.access else {
-            return (
-                self.session_operator_from(headers, peer),
-                AccessReport {
-                    configured: false,
-                    header,
-                    error: None,
-                },
-            );
+        let mut report = AccessReport {
+            configured: self.access.is_some(),
+            header,
+            error: None,
         };
-        let Some(token) = crate::access::token_from_headers(headers) else {
-            return (
-                self.session_operator_from(headers, peer),
-                AccessReport {
-                    configured: true,
-                    header: false,
-                    error: None,
-                },
-            );
-        };
-        match access.verify(token) {
-            Ok(claims) => (
-                Some(Operator {
-                    email: claims.email,
-                    via: "access",
-                    role: Role::Admin,
-                    principal: PrincipalId::OWNER,
-                }),
-                AccessReport {
-                    configured: true,
-                    header: true,
-                    error: None,
-                },
-            ),
-            Err(error) => (
-                self.session_operator_from(headers, peer),
-                AccessReport {
-                    configured: true,
-                    header: true,
-                    error: Some(error.to_string()),
-                },
-            ),
+        if let Some(access) = &self.access {
+            if let Some(token) = crate::access::token_from_headers(headers) {
+                match access.verify(token) {
+                    Ok(claims) => {
+                        return (
+                            Some(Operator {
+                                email: claims.email,
+                                via: "access",
+                                role: Role::Admin,
+                                principal: PrincipalId::OWNER,
+                            }),
+                            report,
+                        )
+                    }
+                    Err(error) => report.error = Some(error.to_string()),
+                }
+            }
         }
+        // The entry's extension comes next: it is an identity this console's own entry handler
+        // verified, never a header, and it never outranks Access.
+        if let Some(entry) = entry {
+            return (
+                Some(Operator {
+                    email: entry.email.clone(),
+                    via: "entry",
+                    role: entry.role,
+                    principal: entry.principal,
+                }),
+                report,
+            );
+        }
+        (self.session_operator_from(headers, peer), report)
     }
 
     /// The operator this request names: the reverse proxy's header first, then a live session.
@@ -1606,8 +1627,8 @@ fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)> {
 pub(crate) struct Operator {
     /// The verified email, when Access answered.
     email: Option<String>,
-    /// `"access"` or `"session"`, for the probe and the audit.
-    via: &'static str,
+    /// `"access"`, `"entry"`, `"proxy"` or `"session"`, for the probe and the audit.
+    pub(crate) via: &'static str,
     /// The role the verified identity acts with: the session's stored role, or admin for the
     /// edge/proxy identities that are the operator itself.
     pub(crate) role: Role,
@@ -1629,6 +1650,7 @@ impl Operator {
             ("proxy", Some(login)) => format!("proxy:{login}"),
             ("access", None) => "access".to_owned(),
             ("proxy", None) => "proxy".to_owned(),
+            ("entry", _) => "entry".to_owned(),
             _ => "session".to_owned(),
         };
         label.chars().take(MAX_CHARS).collect()
@@ -1657,7 +1679,11 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(address)| address.ip());
-        match state.operator_from(&parts.headers, peer) {
+        match state.operator_from(
+            &parts.headers,
+            peer,
+            parts.extensions.get::<crate::entry::EntryPrincipal>(),
+        ) {
             Some(operator) => Ok(OperatorSession {
                 principal: Principal {
                     workspace: state.workspace_id(),
@@ -2304,7 +2330,7 @@ async fn ops_capability_gate(
         .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7);
     // One authentication read serves both the 401 below and the viewer: the capability set is
     // derived from this principal, never from a header it sent.
-    let operator = app.operator_from(&parts.headers, peer);
+    let operator = app.operator_from(&parts.headers, peer, None);
     // The audit's actor is the authenticated principal alone, in the bounded `Operator::label`
     // vocabulary (`session` / `access:<email>` / `proxy:<login>`). It is computed here, from the
     // verified identity, so no request header or body can choose it.
@@ -2811,7 +2837,7 @@ struct SessionProbe {
 /// The three facts that explain a login box that appeared while Access was supposed to be the
 /// identity: whether the trust is configured, whether the header arrived, and why it was refused.
 #[derive(Serialize)]
-struct AccessReport {
+pub(crate) struct AccessReport {
     configured: bool,
     header: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2822,9 +2848,13 @@ async fn session_probe(
     State(app): State<AppState>,
     headers: HeaderMap,
     peer: Option<ConnectInfo<SocketAddr>>,
+    entry: Option<Extension<crate::entry::EntryPrincipal>>,
 ) -> Json<SessionProbe> {
-    let (operator, access) =
-        app.identity_from(&headers, peer.map(|ConnectInfo(address)| address.ip()));
+    let (operator, access) = app.identity_from(
+        &headers,
+        peer.map(|ConnectInfo(address)| address.ip()),
+        entry.as_ref().map(|Extension(entry)| entry),
+    );
     // A page session travels in the cookie, and the probe can be asked with one: `identity` reads
     // the bearer, so the cookie is the fallback that makes `via: "session"` mean what it says.
     let operator = operator.or_else(|| {
@@ -2856,7 +2886,7 @@ async fn session_probe(
 /// A session that cannot be written out must stay live: adopting the removal in memory and only
 /// logging a failed save leaves the signed-out token in `sessions.json`, where the next start
 /// re-admits it — a cookie accepted after logout.
-fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), String> {
+pub(crate) fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), String> {
     let next: Vec<crate::auth::Session> = {
         let sessions = lock(&app.sessions);
         sessions
@@ -2975,7 +3005,7 @@ fn local_workspace(app: &AppState) -> Result<Workspace, StartupError> {
 /// `via` is one of `access`, `token`, `login-link`. The line is written here rather than at each
 /// caller so no future way in can forget it: the audit is where "did the edge deliver the header?"
 /// gets answered, and an answer with holes is not an answer.
-async fn new_session(
+pub(crate) async fn new_session(
     app: &AppState,
     via: &'static str,
     workspace: &WorkspaceId,
@@ -3012,7 +3042,7 @@ async fn new_session(
 }
 
 /// The stored form of a session token: its SHA-256 bytes, never the token.
-fn hash_of(token: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn hash_of(token: &[u8; 32]) -> [u8; 32] {
     let mut hash = [0u8; 32];
     hash.copy_from_slice(&sha2::Sha256::digest(token));
     hash
@@ -5507,6 +5537,7 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         principal: None,
         trace: None,
         control: Some(control),
+        entry: None,
     })
     .ok()
 }
@@ -11498,7 +11529,9 @@ mod tests {
                 });
             }
             assert_eq!(
-                app.operator_from(&headers, None).expect("a session").role,
+                app.operator_from(&headers, None, None)
+                    .expect("a session")
+                    .role,
                 role,
                 "the session's role is the principal's role"
             );
@@ -13156,6 +13189,7 @@ mod ops_http_tests {
             ops_device_token_file: None,
             ops_frame_device: Some(device.to_owned()),
             version: "n4-test".to_owned(),
+            entry_listener: false,
         };
         let mut console = Console::load_with_clock(&config, || 1_000).unwrap();
         Arc::get_mut(&mut console.inner)
@@ -13330,6 +13364,7 @@ mod ops_http_tests {
             ops_device_token_file: None,
             ops_frame_device: upstream.map(|_| "ab".repeat(32)),
             version: "m0-t4-test".to_owned(),
+            entry_listener: false,
         };
         Console::load_with_clock(&config, || 1_000).unwrap()
     }
