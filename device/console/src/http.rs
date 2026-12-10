@@ -9422,17 +9422,43 @@ const MESH_READINESS_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// The stored value is one origin today; it is read through the set grammar the mesh already
 /// defines, so the view and its fan-out do not change when the configuration carries a list.
+///
+/// An unparseable stored value is a configuration error, not an empty set: the parse error is
+/// propagated untouched so both mesh routes can name it instead of silently reporting no endpoints.
 fn mesh_endpoints(
     broker: &str,
     trust: &summrise_mesh::BrokerTrust,
-) -> Vec<summrise_mesh::BrokerEndpoint> {
-    summrise_mesh::parse_broker_list_trusted(broker, trust).unwrap_or_default()
+) -> Result<Vec<summrise_mesh::BrokerEndpoint>, summrise_mesh::RendezvousError> {
+    summrise_mesh::parse_broker_list_trusted(broker, trust)
 }
 
 /// One endpoint as the view spells it: the origin without a trailing slash, exactly as the
 /// configuration stores a single broker.
 fn endpoint_url(endpoint: &summrise_mesh::BrokerEndpoint) -> String {
     endpoint.origin.to_string().trim_end_matches('/').to_owned()
+}
+
+/// Join indexed probe tasks back into configured order, one slot per url.
+///
+/// A lost task (panicked or aborted) leaves its slot empty and is filled by `missing` at its
+/// own index: the result always has `urls.len()` members, in order, so a lost probe is named
+/// in place rather than silently shortening the list.
+async fn join_in_order<V: 'static>(
+    urls: &[String],
+    mut probes: tokio::task::JoinSet<(usize, V)>,
+    missing: impl Fn(&str) -> V,
+) -> Vec<V> {
+    let mut slots: Vec<Option<V>> = urls.iter().map(|_| None).collect();
+    while let Some(joined) = probes.join_next().await {
+        if let Ok((index, value)) = joined {
+            slots[index] = Some(value);
+        }
+    }
+    slots
+        .into_iter()
+        .zip(urls)
+        .map(|(slot, url)| slot.unwrap_or_else(|| missing(url)))
+        .collect()
 }
 
 /// One health probe per endpoint, concurrently, answered in configured order.
@@ -9455,16 +9481,12 @@ async fn broker_health_view(
             (index, json!({ "url": url, "reachable": reachable }))
         });
     }
-    let mut answers: Vec<Option<serde_json::Value>> = urls.iter().map(|_| None).collect();
-    while let Some(joined) = probes.join_next().await {
-        if let Ok((index, answer)) = joined {
-            answers[index] = Some(answer);
-        }
-    }
-    urls.iter()
-        .zip(answers)
-        .map(|(url, answer)| answer.unwrap_or_else(|| json!({ "url": url, "reachable": false })))
-        .collect()
+    join_in_order(
+        &urls,
+        probes,
+        |url| json!({ "url": url, "reachable": false }),
+    )
+    .await
 }
 
 /// `GET /mesh`: whether this console has a mesh view at all, and which endpoints it would ask.
@@ -9472,7 +9494,10 @@ async fn broker_health_view(
 /// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not
 /// a failure of the request. `broker` is the legacy primary origin; `brokers` is one
 /// `{url, reachable}` per configured endpoint, in order, and carries nothing else.
-async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<serde_json::Value> {
+/// A stored value that does not parse is refused whole (502 `invalid_broker_configuration`):
+/// the trust half of the view still answers truthfully, but no endpoint is probed from a list
+/// the parser rejected.
+async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Response {
     let Some((broker, trust)) = app.effective_mesh() else {
         return Json(json!({
             "configured": false,
@@ -9480,14 +9505,32 @@ async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<se
             "brokers": [],
             "pinned": false,
             "pins": [],
-        }));
+        }))
+        .into_response();
     };
-    let endpoints = mesh_endpoints(&broker, &trust);
     let pins: Vec<String> = trust
         .pins()
         .iter()
         .map(|pin| crate::hex::encode(pin))
         .collect();
+    let endpoints = match mesh_endpoints(&broker, &trust) {
+        Ok(endpoints) => endpoints,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "configured": true,
+                    "broker": null,
+                    "brokers": [],
+                    "pinned": !pins.is_empty(),
+                    "pins": pins,
+                    "error": "invalid_broker_configuration",
+                    "detail": error.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
     let brokers = broker_health_view(&endpoints, &trust).await;
     Json(json!({
         "configured": true,
@@ -9496,6 +9539,7 @@ async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<se
         "pinned": !pins.is_empty(),
         "pins": pins,
     }))
+    .into_response()
 }
 
 /// One broker's answer to the readiness lookup.
@@ -9517,6 +9561,7 @@ async fn readiness_answers(
     device_id: &str,
     now_ms: u64,
 ) -> Vec<(String, Readiness)> {
+    let urls: Vec<String> = endpoints.iter().map(endpoint_url).collect();
     let mut probes = tokio::task::JoinSet::new();
     for (index, endpoint) in endpoints.iter().enumerate() {
         let url = endpoint_url(endpoint);
@@ -9543,20 +9588,19 @@ async fn readiness_answers(
                     detail: error.to_string(),
                 },
             };
-            (index, url, readiness)
+            (index, (url, readiness))
         });
     }
-    let mut answers = Vec::with_capacity(endpoints.len());
-    while let Some(joined) = probes.join_next().await {
-        if let Ok(answer) = joined {
-            answers.push(answer);
-        }
-    }
-    answers.sort_by_key(|(index, _, _)| *index);
-    answers
-        .into_iter()
-        .map(|(_, url, readiness)| (url, readiness))
-        .collect()
+    join_in_order(&urls, probes, |url| {
+        (
+            url.to_owned(),
+            Readiness::Failed {
+                kind: "broker_unreachable",
+                detail: "the mesh broker probe did not complete".to_owned(),
+            },
+        )
+    })
+    .await
 }
 
 /// The readiness route's answer: one member per endpoint, and yes if any broker knows the peer.
@@ -9572,17 +9616,9 @@ fn readiness_body(answers: &[(String, Readiness)]) -> (StatusCode, serde_json::V
     let mut answered = false;
     let mut all_timeout = true;
     let mut first_failure: Option<String> = None;
-    if answers.is_empty() {
-        return (
-            StatusCode::BAD_GATEWAY,
-            json!({
-                "configured": true,
-                "error": "broker_unreachable",
-                "detail": "no broker endpoint could be read from the configuration",
-                "brokers": [],
-            }),
-        );
-    }
+    // Invariant: `answers` is never empty here. The parser guarantees `Ok` yields at least one
+    // endpoint (an unparseable stored value is refused by the handler before any fan-out), and
+    // `join_in_order` guarantees one answer per endpoint, including for a lost probe task.
     for (url, readiness) in answers {
         match readiness {
             Readiness::Registered(list) => {
@@ -9675,7 +9711,21 @@ async fn device_mesh_readiness(
     if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
         return error.into_response();
     }
-    let endpoints = mesh_endpoints(&broker, &trust);
+    let endpoints = match mesh_endpoints(&broker, &trust) {
+        Ok(endpoints) => endpoints,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "configured": true,
+                    "error": "invalid_broker_configuration",
+                    "detail": error.to_string(),
+                    "brokers": [],
+                })),
+            )
+                .into_response();
+        }
+    };
     let answers = readiness_answers(&endpoints, &trust, &device_id, (app.now)()).await;
     let (status, body) = readiness_body(&answers);
     (status, Json(body)).into_response()
@@ -14115,6 +14165,175 @@ mod ops_http_tests {
             !answer.to_string().contains("peer"),
             "the view names no peer: {answer}"
         );
+    }
+
+    /// **A LIVE BROKER IS REACHABLE ON THE `/mesh` HEALTH PROBE.** `/health` is liveness
+    /// independent of the registration table: no peer is registered at this broker, and the
+    /// live endpoint still answers `reachable:true` while the dead one before it does not.
+    #[tokio::test]
+    async fn the_console_mesh_status_reports_a_live_broker_as_reachable() {
+        let broker = start_test_broker().await;
+        let mut console = real_console();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some(format!("http://127.0.0.1:1,{broker}"));
+        }
+
+        let (status, answer) = operator_get(&console, "/mesh").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["broker"], json!("http://127.0.0.1:1"));
+        let brokers = answer["brokers"]
+            .as_array()
+            .expect("the endpoints are one array");
+        assert_eq!(
+            brokers.len(),
+            2,
+            "one member per configured endpoint: {answer}"
+        );
+        assert_eq!(brokers[0]["url"], json!("http://127.0.0.1:1"));
+        assert_eq!(brokers[0]["reachable"], json!(false));
+        assert_eq!(brokers[1]["url"], json!(broker));
+        assert_eq!(brokers[1]["reachable"], json!(true));
+        for broker in brokers {
+            let object = broker.as_object().expect("an endpoint is an object");
+            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["reachable", "url"],
+                "an address and a boolean: {broker}"
+            );
+        }
+        assert!(
+            !answer.to_string().contains("peer"),
+            "the view names no peer: {answer}"
+        );
+    }
+
+    /// **AN UNPARSEABLE CONFIGURATION IS NAMED, NOT EMPTIED.** A stored broker value the parser
+    /// refuses (here an empty entry, set past startup validation on purpose) is refused whole
+    /// on the mesh view: 502 naming the reason, never a silent `brokers:[]` under
+    /// `configured:true`.
+    #[tokio::test]
+    async fn an_unparseable_mesh_broker_configuration_is_named_on_the_mesh_view() {
+        let mut console = real_console();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("http://127.0.0.1:1,,http://127.0.0.1:2".to_owned());
+        }
+
+        let (status, answer) = operator_get(&console, "/mesh").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["error"], json!("invalid_broker_configuration"));
+        let detail = answer["detail"]
+            .as_str()
+            .expect("the refusal names its reason");
+        assert!(
+            detail.contains("empty entry"),
+            "the parse reason is kept: {answer}"
+        );
+        assert!(
+            answer["broker"].is_null(),
+            "no unvalidated broker: {answer}"
+        );
+        assert_eq!(answer["brokers"], json!([]));
+    }
+
+    /// **AN UNPARSEABLE CONFIGURATION IS NAMED ON READINESS TOO.** The same bad stored value
+    /// refuses the readiness route with the same error and detail before any fan-out, and the
+    /// device's presence answer does not move: a configuration error is not an offline device.
+    #[tokio::test]
+    async fn an_unparseable_mesh_broker_configuration_is_named_on_the_readiness_route() {
+        let mut console = real_console();
+        let workspace = console.inner.workspace_id();
+        let key = SigningKey::from_bytes(&[0x63; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("http://127.0.0.1:1,,http://127.0.0.1:2".to_owned());
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+            inner
+                .channels
+                .test_bring_online(&workspace, &device_id, &[])
+                .await;
+        }
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a frame just arrived: the device is present"
+        );
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["error"], json!("invalid_broker_configuration"));
+        let detail = answer["detail"]
+            .as_str()
+            .expect("the refusal names its reason");
+        assert!(
+            detail.contains("empty entry"),
+            "the parse reason is kept: {answer}"
+        );
+        assert_eq!(answer["brokers"], json!([]));
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a configuration failure changes no presence answer: {answer}"
+        );
+    }
+
+    /// **A PANICKED PROBE STILL ANSWERS ITS ENDPOINT, IN PLACE.** `join_in_order` fills a lost
+    /// task's slot at its own index: the surviving answer keeps its position and the list is
+    /// never shortened or renumbered.
+    #[tokio::test]
+    async fn a_panicked_mesh_probe_still_answers_its_endpoint_in_place() {
+        let urls = vec!["a".to_owned(), "b".to_owned()];
+        let mut probes: tokio::task::JoinSet<(usize, String)> = tokio::task::JoinSet::new();
+        probes.spawn(async move { (1, "b".to_owned()) });
+        probes.spawn(async move { panic!("the probe task is lost") });
+        let answers = join_in_order(&urls, probes, |url| format!("{url}-missing")).await;
+        assert_eq!(
+            answers,
+            vec!["a-missing".to_owned(), "b".to_owned()],
+            "len 2, order kept, the panic filled at its own index"
+        );
+    }
+
+    /// **A FAILED PROBE DOES NOT SHORTEN THE READINESS BROKERS.** The fill for a probe that did
+    /// not complete is a named `broker_unreachable` member in place: beside a live registration
+    /// the route still answers 200, and alone it is the 502 with one member per endpoint.
+    #[tokio::test]
+    async fn a_failed_mesh_probe_does_not_shorten_the_readiness_brokers() {
+        let lost = || Readiness::Failed {
+            kind: "broker_unreachable",
+            detail: "the mesh broker probe did not complete".to_owned(),
+        };
+        let answers = vec![
+            ("http://a".to_owned(), lost()),
+            ("http://b".to_owned(), Readiness::Registered(Vec::new())),
+        ];
+        let (status, answer) = readiness_body(&answers);
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["reachable"], json!(true), "{answer}");
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers.len(), 2, "one member per endpoint: {answer}");
+        assert_eq!(brokers[0]["error"], json!("broker_unreachable"));
+        assert!(
+            brokers[1].get("error").is_none(),
+            "an answer is not an error: {answer}"
+        );
+
+        let answers = vec![
+            ("http://a".to_owned(), lost()),
+            ("http://b".to_owned(), lost()),
+        ];
+        let (status, answer) = readiness_body(&answers);
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["error"], json!("broker_unreachable"));
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers.len(), 2, "one member per endpoint: {answer}");
     }
 
     /// **A BROKER OUTAGE IS NOT A DEVICE OUTAGE.** The readiness route failing is a fact about the
