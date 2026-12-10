@@ -1,0 +1,792 @@
+//! The browser entry: the page this device serves posts its portable principal assertion, and the
+//! entry node forwards the call over the mesh to the node the router names.
+//!
+//! The entry is a **forwarder**, never an authorization point. It verifies the assertion as a
+//! fact (signature, holder proof, epoch, expiry, the request binding), writes one ingress/routing
+//! row, dials the target and relays the answer. The target's one admission pass still runs the one
+//! `authorize` and writes the one audit begin/end pair.
+//!
+//! The door is flag-gated (`SUMMRISE_P5_ENTRY=1`) and the entry's router answer is injected: the
+//! console issues the signed `RouteGrant` (P5-2's `issue_route`), and this module only reads it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde_json::{json, Value};
+
+use summrise_protocol::route::RouteGrantEnvelope;
+use summrise_protocol::{PrincipalCredential, ServiceName};
+
+use crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER;
+
+/// The documented flag. `1` mounts the browser call door; anything else leaves the public entry
+/// exactly as it was (the page and the identity document only).
+pub(crate) const BROWSER_ENTRY_FLAG: &str = "SUMMRISE_P5_ENTRY";
+
+/// The largest call body the door reads: the mesh's own frame ceiling, so a body the target could
+/// never receive is refused before it is buffered.
+const MAX_CALL_BYTES: usize = 1024 * 1024;
+
+/// The flag's value as one pure decision, so a test never mutates the process environment.
+pub(crate) fn p5_entry_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Whether the browser entry is on in this process.
+pub(crate) fn enabled() -> bool {
+    p5_entry_from(std::env::var(BROWSER_ENTRY_FLAG).ok().as_deref())
+}
+
+/// What the entry asks the router: the service, the workspace the assertion claims, and the
+/// credential the router verifies for itself before it issues a route.
+pub(crate) struct RouteRequest<'a> {
+    /// The page's portable credential, forwarded as it arrived.
+    // The router leg of this release is not configured yet; the field is the injected client's.
+    #[allow(dead_code)]
+    pub credential: &'a PrincipalCredential,
+    /// The service the call names (the one `ServiceName` rule, no second schema).
+    // The router leg of this release is not configured yet; the fields are the injected client's.
+    #[allow(dead_code)]
+    pub service: &'a ServiceName,
+    /// The assertion's signed workspace claim; the router decides whether it admits it.
+    #[allow(dead_code)]
+    pub workspace: &'a str,
+}
+
+/// Why no route was issued. Closed, fieldless, and no variant carries a device id or a label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// `Unknown` is the real router's answer; this release's route leg only answers `Unavailable`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum RouteRefusal {
+    /// The router resolved no admitted device for this service.
+    Unknown,
+    /// The router could not be asked (not configured, offline, or not answering).
+    Unavailable,
+}
+
+impl RouteRefusal {
+    /// The bare wire code a page sees. It names nothing the page did not send.
+    fn code(self) -> &'static str {
+        match self {
+            RouteRefusal::Unknown => "unknown",
+            RouteRefusal::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// The router leg: ask the console for a signed route to the service.
+///
+/// The production answer comes from the console's router (`issue_route`); tests inject one so the
+/// entry's own behavior is provable without a live control plane.
+#[axum::async_trait]
+pub(crate) trait RouteSource: Send + Sync {
+    /// Ask for one route. The credential is the page's, unmodified.
+    async fn route(&self, request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal>;
+}
+
+/// The dial leg: open one mesh channel to the route's target and carry one call frame.
+#[axum::async_trait]
+pub(crate) trait CallForwarder: Send + Sync {
+    /// Forward one call. The implementation owns no caller-side audit row: the entry wrote it.
+    async fn forward(
+        &self,
+        route: &RouteGrantEnvelope,
+        credential: PrincipalCredential,
+        mcp: Value,
+        call: &str,
+    ) -> Result<Value, ForwardRefusal>;
+}
+
+/// Why the call did not reach the target. Closed and fieldless.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForwardRefusal {
+    /// The mesh, the route or the target refused; the page gets one bare code.
+    Unreachable,
+}
+
+impl ForwardRefusal {
+    fn code(self) -> &'static str {
+        match self {
+            ForwardRefusal::Unreachable => "unreachable",
+        }
+    }
+}
+
+/// Everything one browser call reads. Built by `serve_entry` from the process facts, or by a test.
+pub(crate) struct BrowserEntry {
+    /// The key every assertion and route is verified against (the console grant key).
+    pub root_key: VerifyingKey,
+    /// The pin this call checks against, or `None` to read the boot's pin at request time.
+    ///
+    /// Production passes `None`: the entry door starts before the console channel seeds the pin,
+    /// and a door that captured an absent pin at startup would refuse every call forever. A test
+    /// passes one so the fixture is explicit.
+    pub pin: Option<crate::node::WorkspacePin>,
+    /// This entry node's mesh peer id: the `caller` a route must name.
+    pub peer_id: String,
+    /// The router leg.
+    pub routes: Arc<dyn RouteSource>,
+    /// The dial leg.
+    pub calls: Arc<dyn CallForwarder>,
+    /// The data directory the one ingress row is written to.
+    pub data: PathBuf,
+    /// One-shot holder proofs, so a replayed assertion is refused here too.
+    pub replay: crate::principal::ReplayLog,
+}
+
+/// The browser call door: one bounded POST, and nothing else.
+pub(crate) fn router(entry: Arc<BrowserEntry>) -> Router {
+    Router::new()
+        .route("/entry/mcp", post(call))
+        .layer(DefaultBodyLimit::max(MAX_CALL_BYTES))
+        .with_state(entry)
+}
+
+/// Build the door's state from the process facts, or `None` when the flag is off or a fact is
+/// missing.
+///
+/// Every missing fact is one log line and no door: a half-armed public call door is worse than
+/// none, and the flag-off process stays byte-for-byte what it was.
+pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<BrowserEntry>> {
+    if !enabled() {
+        return None;
+    }
+    let root_key = match crate::console::pinned_console_key() {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("summrise-device: the browser entry is off: {error}");
+            return None;
+        }
+    };
+    let link = match crate::mesh::MeshLink::from_config(config) {
+        Ok(Some(link)) => link,
+        Ok(None) => {
+            eprintln!("summrise-device: the browser entry is off: no mesh broker is configured");
+            return None;
+        }
+        Err(error) => {
+            eprintln!("summrise-device: the browser entry is off: {error}");
+            return None;
+        }
+    };
+    let peer_id = link.peer_id();
+    Some(Arc::new(BrowserEntry {
+        root_key,
+        pin: None,
+        peer_id,
+        routes: Arc::new(UnavailableRoute),
+        calls: Arc::new(MeshCall {
+            dialer: tokio::sync::Mutex::new(crate::mesh::Dialer::new(link)),
+            key: root_key,
+        }),
+        data: config.data.clone(),
+        replay: crate::principal::ReplayLog::new(),
+    }))
+}
+
+/// The router leg until the console answers a signed route on its peer-resolve door.
+///
+/// A typed `Unavailable` is the only honest answer: the entry cannot mint a route (the signing
+/// key is the console's and never travels), and a plaintext broker lookup is not a routing fact.
+struct UnavailableRoute;
+
+#[axum::async_trait]
+impl RouteSource for UnavailableRoute {
+    async fn route(&self, _request: RouteRequest<'_>) -> Result<RouteGrantEnvelope, RouteRefusal> {
+        Err(RouteRefusal::Unavailable)
+    }
+}
+
+/// The dial leg: one `Dialer` over this device's mesh link, one call at a time.
+struct MeshCall {
+    dialer: tokio::sync::Mutex<crate::mesh::Dialer>,
+    key: VerifyingKey,
+}
+
+#[axum::async_trait]
+impl CallForwarder for MeshCall {
+    async fn forward(
+        &self,
+        route: &RouteGrantEnvelope,
+        credential: PrincipalCredential,
+        mcp: Value,
+        call: &str,
+    ) -> Result<Value, ForwardRefusal> {
+        let mut dialer = self.dialer.lock().await;
+        let dialed = dialer
+            .dial_principal_for_entry(route, &self.key, mcp, credential, call)
+            .await
+            .map_err(|_| ForwardRefusal::Unreachable)?;
+        Ok(dialed.answer)
+    }
+}
+
+/// One refusal answer: a status and a bare code, never a name or a path.
+fn refuse(status: StatusCode, code: &'static str) -> Response {
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+/// Read the one portable credential a request carries.
+///
+/// Only the principal header is an authority here. A cookie or an edge JWT is *not* read at all:
+/// the entry has no console session to check one against, so presenting one is the same refusal
+/// as presenting nothing.
+fn principal(headers: &HeaderMap) -> Result<PrincipalCredential, (&'static str, StatusCode)> {
+    let mut values = headers.get_all(PRINCIPAL_CREDENTIAL_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Err(("unauthorized", StatusCode::UNAUTHORIZED));
+    };
+    if values.next().is_some() {
+        return Err(("malformed", StatusCode::BAD_REQUEST));
+    }
+    let text = value
+        .to_str()
+        .map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
+    if text.len() > summrise_protocol::MAX_CREDENTIAL_BYTES {
+        return Err(("malformed", StatusCode::BAD_REQUEST));
+    }
+    let body: Value =
+        serde_json::from_str(text).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))?;
+    PrincipalCredential::from_value(&body).map_err(|_| ("malformed", StatusCode::BAD_REQUEST))
+}
+
+/// The call id shared by the entry's ingress row and the target's answer: the JSON-RPC id.
+///
+/// A request without one is refused: the entry cannot write a row a reader could join to the
+/// target's record.
+fn call_id(mcp: &Value) -> Option<String> {
+    match mcp.get("id")? {
+        Value::Number(number) => Some(number.to_string()),
+        Value::String(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// The service a call names: the tool name, under the one `ServiceName` rule.
+fn requested_service(mcp: &Value) -> Option<ServiceName> {
+    let name = mcp
+        .get("params")
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())?;
+    ServiceName::parse(name).ok()
+}
+
+/// Check the route as a fact before anything in it is used.
+///
+/// The entry must know the target before it can verify a proof bound to it, so it reads the same
+/// signed value the dialer will read again. These are two readings of one fact, never two
+/// decisions: no authorization is made here, and the target still runs the one pass.
+fn check_route(
+    route: &RouteGrantEnvelope,
+    root_key: &VerifyingKey,
+    own_peer: &str,
+    now_ms: u64,
+) -> Result<(), &'static str> {
+    if !route.understood() {
+        return Err("bad_route");
+    }
+    let signature = hex_decode(&route.signature).ok_or("bad_route")?;
+    let signature = Signature::from_slice(&signature).map_err(|_| "bad_route")?;
+    root_key
+        .verify_strict(route.canonical_message().as_bytes(), &signature)
+        .map_err(|_| "bad_route")?;
+    let body = &route.route_grant;
+    if body.caller != own_peer || body.target == own_peer {
+        return Err("bad_route");
+    }
+    if now_ms >= body.expires_at_ms {
+        return Err("expired");
+    }
+    Ok(())
+}
+
+/// Decode one lowercase hex string into exactly the bytes its length names.
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).ok())
+        .collect()
+}
+
+/// One browser call: verify the assertion offline, ask the router, dial, relay.
+///
+/// The order is forced: the assertion's holder proof is bound to the target door, so the entry
+/// learns the target from the signed route first, checks the route's signature before believing
+/// it, and only then verifies the credential against `mcp:<target>`. The workspace claim is
+/// compared with this device's pin *before* the router is asked, so a foreign workspace is the
+/// same plain `unknown` as an unresolved name and no route is minted for it.
+async fn call(State(entry): State<Arc<BrowserEntry>>, headers: HeaderMap, body: Bytes) -> Response {
+    let credential = match principal(&headers) {
+        Ok(credential) => credential,
+        Err((code, status)) => return refuse(status, code),
+    };
+    let Some(pin) = entry.pin.clone().or_else(crate::node::current_pin) else {
+        // Not enrolled yet: the same typed answer as a router that cannot be asked.
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    };
+    let mcp: Value = match serde_json::from_slice(&body) {
+        Ok(mcp) => mcp,
+        Err(_) => return refuse(StatusCode::BAD_REQUEST, "malformed"),
+    };
+    let Some(call) = call_id(&mcp) else {
+        return refuse(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let Some(service) = requested_service(&mcp) else {
+        return refuse(StatusCode::BAD_REQUEST, "malformed");
+    };
+    let claims = &credential.assertion.assertion;
+    if claims.workspace != pin.workspace() {
+        // Another workspace's principal is not this device's business: same answer as unknown,
+        // and no route is asked for, so no name or id can travel back.
+        return refuse(StatusCode::FORBIDDEN, "unknown");
+    }
+
+    let route = match entry
+        .routes
+        .route(RouteRequest {
+            credential: &credential,
+            service: &service,
+            workspace: &claims.workspace,
+        })
+        .await
+    {
+        Ok(route) => route,
+        Err(refusal) => {
+            let status = match refusal {
+                RouteRefusal::Unknown => StatusCode::FORBIDDEN,
+                RouteRefusal::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            return refuse(status, refusal.code());
+        }
+    };
+    let now = u64::try_from(crate::http::now_ms()).unwrap_or(0);
+    if let Err(code) = check_route(&route, &entry.root_key, &entry.peer_id, now) {
+        return refuse(StatusCode::BAD_GATEWAY, code);
+    }
+    let target = route.route_grant.target.clone();
+    let door = format!("mcp:{target}");
+    let request = crate::principal::RequestBinding::Mcp(&mcp);
+    let verified = crate::principal::verify_with_key_for_request(
+        &credential,
+        crate::principal::AssertionContext {
+            workspace_pin: Some((pin.workspace(), pin.grant_epoch())),
+            target: &door,
+            now_ms: now,
+            enforce_max_age: crate::remote::c4_max_age_enabled(),
+            enforce_confirm: crate::remote::c4_epoch_confirm_enabled(),
+            pin_confirmed: pin.is_confirmed(),
+        },
+        &request,
+        &entry.replay,
+        Some(&entry.root_key),
+    );
+    if verified.is_err() {
+        // The closed code only: a refusal sentence could name an audience or a workspace.
+        return refuse(StatusCode::FORBIDDEN, "unauthorized");
+    }
+
+    // One ingress/routing row, before the call: the entry is not the decision point, so the row
+    // defers and the target's own admission writes the one begin/end pair. The answer body is
+    // never written anywhere here.
+    let audit = crate::mcp::Audit::new(&entry.data);
+    crate::ops_console::ingress_row(&audit, &target, &call).await;
+
+    match entry.calls.forward(&route, credential, mcp, &call).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(refusal) => refuse(StatusCode::BAD_GATEWAY, refusal.code()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use ed25519_dalek::{Signer, SigningKey};
+
+    use super::*;
+
+    const ROOT_SEED: [u8; 32] = [0x51; 32];
+    const HOLDER_SEED: [u8; 32] = [0x66; 32];
+
+    /// The door reads the process clock, so the fixture is minted at the same instant.
+    fn now() -> u64 {
+        u64::try_from(crate::http::now_ms()).unwrap_or(0)
+    }
+
+    fn root() -> SigningKey {
+        SigningKey::from_bytes(&ROOT_SEED)
+    }
+
+    fn workspace() -> String {
+        "ab".repeat(16)
+    }
+
+    fn entry_peer() -> String {
+        "ef".repeat(32)
+    }
+
+    fn target_peer() -> String {
+        "cd".repeat(32)
+    }
+
+    fn pin() -> crate::node::WorkspacePin {
+        crate::node::WorkspacePin::from_credential(&workspace(), 1)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn call_request(id: u64) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": "state.get", "arguments": {} },
+        })
+    }
+
+    /// A root-signed credential for `target`'s MCP door, bound to `request`.
+    fn credential_for(target: &str, request: &Value) -> PrincipalCredential {
+        use summrise_protocol::{
+            AssertionEnvelope, Audience, HolderProof, Policy, PrincipalAssertion, ProofEnvelope,
+            Role, ASSERTION_VERSION, PROOF_VERSION,
+        };
+        let holder = SigningKey::from_bytes(&HOLDER_SEED);
+        let claims = PrincipalAssertion {
+            v: ASSERTION_VERSION,
+            workspace: workspace(),
+            principal: "00".repeat(16),
+            role: Role::Operator,
+            services: None,
+            grant_epoch: 1,
+            issued_at_ms: now().saturating_sub(1_000),
+            expires_at_ms: now() + 60_000,
+            audience: Audience::Device(target.to_owned()),
+            policy: Policy::Open,
+            holder: hex(holder.verifying_key().as_bytes()),
+            allow_destructive: false,
+            nonce: "aa".repeat(16),
+        };
+        let root_sig = hex(&root()
+            .sign(claims.canonical_message().as_bytes())
+            .to_bytes());
+        let mut proof = HolderProof {
+            v: PROOF_VERSION,
+            assertion_hash: String::new(),
+            nonce: "bb".repeat(16),
+            issued_at_ms: now(),
+            target: format!("mcp:{target}"),
+            request_hash: crate::principal::RequestBinding::Mcp(request).hash(),
+        };
+        proof.assertion_hash = crate::principal::assertion_hash(&claims, &root_sig);
+        let holder_sig = hex(&holder.sign(proof.canonical_message().as_bytes()).to_bytes());
+        PrincipalCredential {
+            assertion: AssertionEnvelope {
+                assertion: claims,
+                signature: root_sig,
+            },
+            proof: ProofEnvelope {
+                proof,
+                signature: holder_sig,
+            },
+        }
+    }
+
+    /// A route the router would have signed, for this entry calling `target`.
+    fn route_to(target: &str) -> RouteGrantEnvelope {
+        use summrise_protocol::route::{CandidateKind, RouteCandidate, RouteGrantV1};
+        use summrise_protocol::{ServiceRef, UriScheme};
+
+        let grant = RouteGrantV1 {
+            v: 1,
+            id: "0123456789abcdef".to_owned(),
+            workspace: workspace(),
+            caller: entry_peer(),
+            target: target.to_owned(),
+            service: ServiceRef::new(
+                UriScheme::Mcp,
+                ServiceName::parse("state.get").expect("a service name"),
+            ),
+            grant_epoch: 1,
+            issued_at_ms: now(),
+            expires_at_ms: now() + 30_000,
+            candidates: vec![RouteCandidate::new(CandidateKind::Tcp, "127.0.0.1:9")
+                .expect("a loopback candidate")],
+        };
+        let signature = root().sign(grant.canonical_message().as_bytes());
+        RouteGrantEnvelope {
+            route_grant: grant,
+            signature: hex(&signature.to_bytes()),
+        }
+    }
+
+    /// The router leg a test decides: one fixed answer, and the requests it saw.
+    struct FixedRoute {
+        answer: Result<RouteGrantEnvelope, RouteRefusal>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl FixedRoute {
+        fn new(answer: Result<RouteGrantEnvelope, RouteRefusal>) -> Arc<FixedRoute> {
+            Arc::new(FixedRoute {
+                answer,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    #[axum::async_trait]
+    impl RouteSource for FixedRoute {
+        async fn route(
+            &self,
+            request: RouteRequest<'_>,
+        ) -> Result<RouteGrantEnvelope, RouteRefusal> {
+            self.seen.lock().expect("the route record").push(format!(
+                "{}:{}",
+                request.workspace,
+                request.service.as_str()
+            ));
+            self.answer.clone()
+        }
+    }
+
+    /// The dial leg a test decides: it records what it was handed and answers a fixed body.
+    #[derive(Default)]
+    struct RecordingCall {
+        seen: Mutex<Vec<(String, String, Value, String)>>,
+    }
+
+    #[axum::async_trait]
+    impl CallForwarder for RecordingCall {
+        async fn forward(
+            &self,
+            route: &RouteGrantEnvelope,
+            credential: PrincipalCredential,
+            mcp: Value,
+            call: &str,
+        ) -> Result<Value, ForwardRefusal> {
+            self.seen.lock().expect("the call record").push((
+                route.route_grant.target.clone(),
+                credential.proof.proof.target.clone(),
+                mcp.clone(),
+                call.to_owned(),
+            ));
+            Ok(json!({ "id": mcp["id"].clone(), "result": { "content": "TARGET-BODY" } }))
+        }
+    }
+
+    /// A browser entry over a temporary data directory and the two test legs.
+    fn entry(
+        route: Result<RouteGrantEnvelope, RouteRefusal>,
+    ) -> (
+        Arc<BrowserEntry>,
+        Arc<FixedRoute>,
+        Arc<RecordingCall>,
+        crate::test_support::TempDir,
+    ) {
+        let dir = crate::test_support::TempDir::new("entry-browser");
+        let routes = FixedRoute::new(route);
+        let calls = Arc::new(RecordingCall::default());
+        let entry = Arc::new(BrowserEntry {
+            root_key: root().verifying_key(),
+            pin: Some(pin()),
+            peer_id: entry_peer(),
+            routes: routes.clone(),
+            calls: calls.clone(),
+            data: dir.join("data"),
+            replay: crate::principal::ReplayLog::new(),
+        });
+        (entry, routes, calls, dir)
+    }
+
+    /// One request through the browser router, with the headers a page would send.
+    async fn request(
+        entry: Arc<BrowserEntry>,
+        headers: &[(&str, String)],
+        body: Value,
+    ) -> (StatusCode, Value) {
+        use tower::ServiceExt as _;
+
+        let mut builder = axum::http::Request::builder()
+            .method("POST")
+            .uri("/entry/mcp")
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            builder = builder.header(*name, value);
+        }
+        let response = router(entry)
+            .oneshot(
+                builder
+                    .body(axum::body::Body::from(body.to_string()))
+                    .expect("a request"),
+            )
+            .await
+            .expect("the browser router answers");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("the answer body");
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    /// The one credential header a page sends.
+    fn credential_header(credential: &PrincipalCredential) -> (&'static str, String) {
+        (
+            PRINCIPAL_CREDENTIAL_HEADER,
+            serde_json::to_string(credential).expect("the credential serializes"),
+        )
+    }
+
+    #[test]
+    fn the_browser_entry_flag_is_off_unless_it_is_exactly_one() {
+        assert!(p5_entry_from(Some("1")));
+        for off in [None, Some("0"), Some("true"), Some("on"), Some("")] {
+            assert!(!p5_entry_from(off), "{off:?} is not 1");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signed_principal_assertion_verifies_offline_at_the_entry() {
+        let (entry, _, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(7);
+        let credential = credential_for(&target_peer(), &mcp);
+
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["result"]["content"], "TARGET-BODY");
+        let seen = calls.seen.lock().expect("the call record");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, target_peer());
+        assert_eq!(seen[0].1, format!("mcp:{}", target_peer()));
+        assert_eq!(seen[0].2, mcp);
+        assert_eq!(seen[0].3, "7");
+    }
+
+    #[tokio::test]
+    async fn a_cookie_or_edge_jwt_is_refused_by_the_entry() {
+        let (entry, routes, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        for headers in [
+            vec![("cookie", "session=abc".to_owned())],
+            vec![("authorization", "Bearer edge-jwt".to_owned())],
+            vec![
+                ("cookie", "session=abc".to_owned()),
+                ("authorization", "Bearer edge-jwt".to_owned()),
+            ],
+        ] {
+            let (status, answer) = request(entry.clone(), &headers, call_request(7)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{headers:?}: {answer}");
+            assert_eq!(answer, json!({ "error": "unauthorized" }));
+        }
+        assert!(routes.seen.lock().expect("the route record").is_empty());
+        assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_entry_never_sees_a_target_tool_result_body() {
+        let (entry, _, _, dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(8);
+        let credential = credential_for(&target_peer(), &mcp);
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer["result"]["content"], "TARGET-BODY");
+
+        // The one row the entry wrote carries the routing facts only: no result body, no mcp.
+        let contents = std::fs::read_to_string(dir.join("data").join("events.jsonl"))
+            .expect("the ingress row is written");
+        assert!(!contents.contains("TARGET-BODY"), "{contents}");
+        assert!(!contents.contains("params"), "{contents}");
+    }
+
+    #[tokio::test]
+    async fn the_entry_writes_an_ingress_row_with_the_target_call_id() {
+        let (entry, _, _, dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(9);
+        let credential = credential_for(&target_peer(), &mcp);
+        let (status, _) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let contents = std::fs::read_to_string(dir.join("data").join("events.jsonl"))
+            .expect("the ingress row is written");
+        let lines: Vec<Value> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+            .collect();
+        assert_eq!(lines.len(), 1, "one row, no end line: {lines:?}");
+        assert_eq!(lines[0]["event"], "begin");
+        assert_eq!(lines[0]["tool"], "mesh.dial");
+        assert_eq!(lines[0]["decision"], "defer");
+        assert_eq!(lines[0]["transport"], "mesh");
+        assert_eq!(lines[0]["peer"], target_peer());
+        assert_eq!(lines[0]["call"], "9", "the target call id");
+    }
+
+    #[tokio::test]
+    async fn a_cross_workspace_assertion_is_unknown_without_a_name_disclosure() {
+        let (entry, routes, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(10);
+        let mut credential = credential_for(&target_peer(), &mcp);
+        let foreign = "cd".repeat(16);
+        credential.assertion.assertion.workspace = foreign.clone();
+
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer, json!({ "error": "unknown" }));
+        let text = answer.to_string();
+        assert!(!text.contains(&foreign), "no foreign workspace: {text}");
+        assert!(!text.contains(&target_peer()), "no target id: {text}");
+        assert!(routes.seen.lock().expect("the route record").is_empty());
+        assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_route_for_another_caller_is_not_believed() {
+        let mut route = route_to(&target_peer());
+        route.route_grant.caller = "aa".repeat(32);
+        let (entry, _, calls, _dir) = entry(Ok(route));
+        let mcp = call_request(11);
+        let credential = credential_for(&target_peer(), &mcp);
+
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer, json!({ "error": "bad_route" }));
+        assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unresolved_service_is_a_bare_unknown() {
+        let (entry, _, calls, _dir) = entry(Err(RouteRefusal::Unknown));
+        let mcp = call_request(12);
+        let credential = credential_for(&target_peer(), &mcp);
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(answer, json!({ "error": "unknown" }));
+        assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_proof_for_another_request_does_not_forward() {
+        let (entry, _, calls, _dir) = entry(Ok(route_to(&target_peer())));
+        let mcp = call_request(13);
+        // A different call, not just a different correlation id: the binding hashes method and
+        // params, and `id` is deliberately not part of it.
+        let other = json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/list", "params": {} });
+        let credential = credential_for(&target_peer(), &other);
+        let (status, answer) = request(entry, &[credential_header(&credential)], mcp).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer, json!({ "error": "unauthorized" }));
+        assert!(calls.seen.lock().expect("the call record").is_empty());
+    }
+}

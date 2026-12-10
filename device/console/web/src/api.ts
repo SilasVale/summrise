@@ -261,6 +261,72 @@ export type Device = {
    * one (an older build); the page draws no line for it rather than inventing a start.
    */
   update?: DeviceUpdate | null;
+  /**
+   * The epoch this machine reported applying, once it reports one (C4-4/C4-6). Omitted when it
+   * never said: a device that sent nothing has no epoch, and zero would be an invented one. An
+   * older console sends neither this nor the two members below, so each is read by its presence.
+   */
+  epoch?: number;
+  /** When that epoch was confirmed, when the console knows it. Omitted for the same reason. */
+  epoch_confirmed_at_ms?: number;
+  /**
+   * Whether the console still owes this machine an epoch fact: the device advertised control
+   * state and has not reported applying the workspace's current epoch. `/health` carries the
+   * aggregate counts; this is the per-device answer, and it is always a boolean, never a name.
+   */
+  control_pending?: boolean;
+};
+/**
+ * The console's own answer at `/health`, as much as this page reads of it.
+ *
+ * The counts and bounds are aggregate facts about the console, not about one machine: the two
+ * windows are the numbers every `online` word and every epoch credential is judged by, and the
+ * control counts say how much epoch delivery is outstanding. Each member is optional because an
+ * older console answers with fewer (only `version` and `devices` are certain), and a page draws
+ * nothing for a member it did not receive rather than reading its absence as a zero.
+ */
+export type ConsoleHealth = {
+  version: string;
+  devices: number;
+  /** The devices whose channel is open right now. */
+  online?: number;
+  /** The window every `online` was judged by, in milliseconds. */
+  presence_window_ms?: number;
+  /** The longest life an epoch-bearing credential may have, in milliseconds. */
+  max_epoch_credential_age_ms?: number;
+  /** Epoch facts still owed to devices, and those owed past the console's delivery gate. */
+  control_pending?: number;
+  control_stuck?: number;
+  uptime_s?: number;
+  access_configured?: boolean;
+  max_queued_frames?: number;
+  features?: HealthFeatures;
+};
+
+/**
+ * What the console says the page may rely on, as versioned capability numbers.
+ *
+ * A page reads the capability it knows and ignores the rest; absence means the console predates
+ * it, so the page takes its older path. `presence_view` is the C4-6 pair: a device may be asked
+ * for its applied epoch and the console keeps a retried delivery ledger for it, and `control_ack`
+ * says that ledger acknowledges applied epochs. Each is a number, not a flag, so a page that knows
+ * version 1 still talks to a console that answers 2.
+ */
+export type HealthFeatures = {
+  /** `1` = the aggregate `device` argument accepts `mcp://<service>`. */
+  service_uri?: number;
+  /** `1` = the aggregate door resolves a service URI through the P4 router. */
+  resolve?: number;
+  /** The staged data-plane cutover: `0` legacy, `1` shadow, `2` cutover. */
+  cutover?: number;
+  /** The plane a routable node-to-node call takes now: `0` the console relay, `1` the mesh route. */
+  data_plane?: number;
+  /** `1` = a device may be asked for its applied epoch and the console keeps a delivery ledger. */
+  presence_view?: number;
+  /** `1` = the delivery ledger acknowledges applied epochs and retries owed facts. */
+  control_ack?: number;
+  /** `1` = the console mints principal assertions, so the page may start its holder key. */
+  assertion?: number;
 };
 /**
  * One local calendar day as `/audit/day` serves it: the page's four buckets and their failures.
@@ -885,13 +951,7 @@ export const api = {
   // page takes its older path. `service_uri: 1` = the aggregate `device` argument accepts
   // `mcp://<service>` (ADR `arch-a3-namespace-design.md` N3). `assertion: 1` = the console mints
   // principal assertions (`SUMMRISE_C1_ASSERTIONS=1`), so the page may start its holder key.
-  health: () =>
-    call<{
-      version: string;
-      devices: number;
-      uptime_s?: number;
-      features?: { service_uri?: number; assertion?: number };
-    }>("/health"),
+  health: () => call<ConsoleHealth>("/health"),
   // The static registry, with each tool's destructive flag. The console reads it for the grant
   // form: the fleet scope has no selected machine, so this is the only catalogue it can count.
   tools: () => call<ToolInfo[]>("/tools"),

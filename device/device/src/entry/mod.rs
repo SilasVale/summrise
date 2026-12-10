@@ -1,5 +1,5 @@
 //! The public entry door: a TLS listener that serves the secret-free operator page and the
-//! device's signed identity document.
+//! device's signed identity document, plus the opt-in browser call door (`SUMMRISE_P5_ENTRY=1`).
 //!
 //! The loopback API in [`crate::http`] is unchanged by this module: the door owns its own
 //! listener, its own router and its own address. `entry.json` (or the `--entry-*` flags) turns it
@@ -9,6 +9,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
+pub(crate) mod browser;
 pub(crate) mod door;
 pub(crate) mod headers;
 pub(crate) mod identity;
@@ -178,6 +179,9 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         trusted_proxy: config.entry.trusted_proxy,
         version: std::sync::Arc::from(release.version.as_str()),
         started: std::time::Instant::now(),
+        // The browser call door is a separate opt-in: without it the public entry is the page
+        // and the identity document only, exactly as before.
+        browser: browser::from_config(config),
     };
     let router = door::public_router(state);
     door::serve(public_bind, tls.config, router).await.map(Some)

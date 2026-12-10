@@ -41,8 +41,12 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     why: "R48 B3 service namespace: the page parses mcp:// selections and refuses a scheme at the wrong door (one alert strip for a refused selection) - 444f139d",
   },
   {
-    sha: "971e70062430719fc160030a11d3d1648627c4c535281e8295e6887cd623d186",
-    why: "R48 a11y: the activity tab panel is not a tab stop of its own, its contents are - b8200966",
+    sha: "73df66440ec24df7cd053e6d8ae548fb82812566767cfaffb86721d759e1bac8",
+    why: "R48 C4-6 console web: the machine's page draws the workspace epoch, control delivery and the bounded windows from /health and /fleet - bfd745eb",
+  },
+  {
+    sha: "87b472dcce268c653a9b4fb1e452637bd5d11abf909993bdd8ac0a9cee278016",
+    why: "R48 a11y (b8200966) merged over R48 C4-6 console web (bfd745eb): the activity tab panel is not a tab stop of its own, and the machine page draws the epoch",
   },
 ];
 
