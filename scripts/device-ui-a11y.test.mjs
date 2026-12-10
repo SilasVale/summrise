@@ -78,6 +78,32 @@ async function readDebuggingPort(portFile, {
   throw new Error(`DevToolsActivePort did not name a usable debugging port within ${deadlineMs} ms (last ${JSON.stringify(last.slice(0, 120))})`);
 }
 
+// A DEADLOCK GUARD, NOT A LATENCY ASSERTION. The port file is Chrome's own readiness witness, but
+// publishing it pages in a few hundred megabytes of browser and builds the profile: on a cold,
+// IO-starved runner that has exceeded a minute here (the 2026-12-10 gate run failed at exactly the
+// old 60 s bound, while a warm launch publishes in 164 ms). F01's fixed 10 s shutdown deadline had
+// the same shape and became an adaptive 60-120 s bound. Keep one generous bound, abort as soon as
+// the browser is gone, and never let the wait itself be the thing that fails a healthy browser.
+const PORT_WAIT_MS = 180_000;
+
+async function waitForDebuggingPortFile({
+  portFile, deadlineMs = PORT_WAIT_MS, exists = existsSync, now = Date.now, sleep = delay,
+  abort = () => null,
+}) {
+  const started = now();
+  let polls = 0;
+  while (now() - started < deadlineMs) {
+    if (exists(portFile)) return { elapsedMs: now() - started, polls: polls + 1 };
+    const stopped = abort();
+    if (stopped) {
+      throw new Error(`Chromium stopped before publishing its debugging port: ${stopped} after ${now() - started} ms`);
+    }
+    polls += 1;
+    await sleep(Math.min(50 * (1 + Math.floor(polls / 20)), 500));
+  }
+  throw new Error(`Chromium did not publish its debugging port within ${deadlineMs} ms (waited ${now() - started} ms, ${polls} polls)`);
+}
+
 // Actual Chromium and a data URL exercise serialized capture, without a server or product fixture.
 // The owned output root is supplied by the caller; temporary profiles are retained for inspection.
 // CHROME selects the binary (an explicit existing path is taken at its word); DEVICE_UI_A11Y_TEST_OUT
@@ -111,15 +137,16 @@ async function captureInChrome(markup, { loopback = false, expression = `(${audi
     const portFile = join(profile, 'DevToolsActivePort');
     // CHROME'S FIRST LAUNCH IS SLOW ON A SHARED RUNNER. The port file appears once the browser
     // has built its caches, and on an IO-starved machine that can take far longer than the
-    // original half-second budget. Wait up to sixty seconds, back off as the wait grows, and end
-    // at once if the browser is gone; the final error says which of those two things happened.
-    const portDeadline = Date.now() + 60000;
-    for (let attempt = 0; Date.now() < portDeadline && !existsSync(portFile) && browser.exitCode === null; attempt++) {
-      await delay(Math.min(50 * (1 + Math.floor(attempt / 20)), 500));
+    // original half-second budget. WaitForDebuggingPortFile owns the generous bound, the backoff,
+    // the early exit when the browser is gone, and the failure text that says which happened.
+    try {
+      await waitForDebuggingPortFile({
+        portFile,
+        abort: () => browser.exitCode === null ? null : `exit code ${browser.exitCode}`,
+      });
+    } catch (error) {
+      assert.fail(`${error.message} chrome_exit=${browser.exitCode ?? 'running'} stderr_tail=${JSON.stringify(stderrTail.slice(-1000))}`);
     }
-    assert.ok(existsSync(portFile), browser.exitCode === null
-      ? 'Chromium did not publish its owned debugging port within 60s'
-      : `Chromium exited before publishing its debugging port (code ${browser.exitCode})`);
     let port;
     try {
       port = await readDebuggingPort(portFile, {
@@ -234,6 +261,33 @@ test('a debugging port that never appears fails closed with the last content', a
     readDebuggingPort(portFile, { deadlineMs: 30, sleep: async () => {} }),
     /DevToolsActivePort did not name a usable debugging port within 30 ms \(last ""\)/,
   );
+});
+
+test('a cold browser may take longer than the old minute to publish its port', async () => {
+  // The virtual clock reaches 90 s before the file appears: the previous 60 s bound failed here.
+  let nowMs = 0;
+  const result = await waitForDebuggingPortFile({
+    portFile: 'unused',
+    exists: () => nowMs >= 90_000,
+    now: () => nowMs,
+    sleep: async ms => { nowMs += ms; },
+  });
+  assert.ok(result.elapsedMs >= 90_000, `the wait survived ${result.elapsedMs} ms`);
+});
+
+test('a browser that exits stops the port wait at once, naming the exit', async () => {
+  await assert.rejects(waitForDebuggingPortFile({
+    portFile: 'unused', exists: () => false, now: () => 0, sleep: async () => {},
+    abort: () => 'exit code 9',
+  }), /Chromium stopped before publishing its debugging port: exit code 9 after 0 ms/);
+});
+
+test('a port that never appears fails closed naming the bound and the wait', async () => {
+  let nowMs = 0;
+  await assert.rejects(waitForDebuggingPortFile({
+    portFile: 'unused', exists: () => false, deadlineMs: 1_000,
+    now: () => nowMs, sleep: async ms => { nowMs += ms; },
+  }), /Chromium did not publish its debugging port within 1000 ms \(waited \d+ ms, \d+ polls\)/);
 });
 
 
