@@ -33,9 +33,9 @@ page is the story.
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_INSTALL` | `device/device/src/config.rs:428`; `device/device/src/main.rs:437`; `device/device/src/enroll.rs:761` | none: `--install` or this variable is required | path | The install root the launcher owns; an alternative to `--install` for the serving app and for the update-stage invocation. | operator | unset |
-| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:758`; `device/shell/src/port.rs:35`; `device/desktop-electron/src/device-port.js:24` | device: none, required; shell: `C:\ProgramData\Summrise`; desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the shell and desktop find the device. | operator | unset |
-| `SUMMRISE_PORT` | `device/device/src/config.rs:441`; `device/shell/src/port.rs:44`; `device/launch/src/win.rs:342` | `7737` | TCP port `1..=65535` | The loopback HTTP port the device serves on (and the port the shell and launcher look for). | operator | unset |
+| `SUMMRISE_INSTALL` | `device/device/src/config.rs:428`; `device/device/src/main.rs:437`; `device/device/src/enroll.rs:771` | none: `--install` or this variable is required | path | The install root the launcher owns; an alternative to `--install` for the serving app and for the update-stage invocation. | operator | unset |
+| `SUMMRISE_DATA` | `device/device/src/config.rs:434`; `device/device/src/main.rs:709,797,836`; `device/device/src/enroll.rs:768`; `device/shell/src/port.rs:35`; `device/desktop-electron/src/device-port.js:24` | device: none, required; shell: `C:\ProgramData\Summrise`; desktop: `%ProgramData%\Summrise` | path | The data directory `state.json`, the token, the workspace, `console.json` and `device.port` live under; also the fallback for `--data` in the maintenance subcommands, and how the shell and desktop find the device. | operator | unset |
+| `SUMMRISE_PORT` | `device/device/src/config.rs:441`; `device/shell/src/port.rs:44`; `device/launch/src/win.rs:342` | `7737` | TCP port `0..=65535` for the device parser (0 = ephemeral bind); shell/desktop readers refuse 0 | The loopback HTTP port the device serves on (and the port the shell and launcher look for). | operator | unset |
 | `SUMMRISE_TOKEN_FILE` | `device/device/src/config.rs:447` | `<data>/token` | path | The file holding the device's bearer token. | operator | unset |
 | `SUMMRISE_FILES_ROOT` | `device/device/src/config.rs:452` | `<data>/workspace` | path | The sandbox root the files tools may read and write. | operator | unset |
 | `SUMMRISE_FILES_SHARED_ROOT` | `device/device/src/config.rs:455` | unset: no `shared` root | path | A second, named `shared` files root (for example a mounted volume). | operator | unset |
@@ -61,8 +61,8 @@ round that added the last group of them also added `SUMMRISE_CONSOLE_PAGE_DIR`, 
 | `SUMMRISE_NODE` | `device/device/src/console.rs:55,62` | off | `1` | The console-channel identity check: the channel's device id must name this node's identity. | operator-gate | unset |
 | `SUMMRISE_OPS_STREAM` | `device/device/src/http.rs:1052,1059`; `device/console/src/ops/mod.rs:48,148` | off | device: `on`, `local`, `relay`; console: `local`, `relay` (an `on` is off for the console) | The Ops stream rollout: `on` opens the legacy wire keys, `local`/`relay` open the frames and the Ops route table (`/ops/health` always answers). | operator-gate | unset |
 | `SUMMRISE_P3_CLAIMS` | `device/console/src/control_plane.rs:20,24` | off | `1` | The console emits the signed enrolment credential in the registration answer and the token file. | operator-gate | unset |
-| `SUMMRISE_P3_PRINCIPALS` | `device/console/src/http.rs:331` | off | `1` | The principal control plane: members, join codes, role revocation. | operator-gate | unset |
-| `SUMMRISE_C1_ASSERTIONS` | `device/console/src/http.rs:333` | off | `1` | Mounts the principal-assertion mint (`POST /principal/assertion`). | operator-gate | unset |
+| `SUMMRISE_P3_PRINCIPALS` | `device/console/src/http.rs:332` | off | `1` | The principal control plane: members, join codes, role revocation. | operator-gate | unset |
+| `SUMMRISE_C1_ASSERTIONS` | `device/console/src/http.rs:334` | off | `1` | Mounts the principal-assertion mint (`POST /principal/assertion`). | operator-gate | unset |
 | `SUMMRISE_C1_VERIFY` | `device/device/src/remote.rs:34` | off | `1` | The device reads and verifies the principal credential carried in a frame. | operator-gate | unset |
 | `SUMMRISE_C4_MAX_AGE` | `device/device/src/remote.rs:52` | off | `1` | Bounds the remaining life of every epoch-bearing credential this device admits to the console's maximum age plus the clock skew. | operator-gate | unset |
 | `SUMMRISE_C4_EPOCH_CONFIRM` | `device/device/src/remote.rs:90` | off | `1` | Refuses an equal-epoch credential while the device's epoch pin has not been confirmed by a signed fact. | operator-gate | unset |
@@ -75,7 +75,7 @@ round that added the last group of them also added `SUMMRISE_CONSOLE_PAGE_DIR`, 
 
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
-| `SUMMRISE_C2_RELAY_SET` | `device/mesh/src/session.rs:1590` (read; the name is the const at `:1870`) | on | `0` = off; anything else (including unset) = on | The relay-set path: a pair meets on a relay chosen from the configured set and the session id carries it (`<32 hex>@<relay>`), so a target refuses a relay it does not configure. `0` restores the legacy random session id and the primary relay. | operator-gate | set `0` |
+| `SUMMRISE_C2_RELAY_SET` | `device/mesh/src/session.rs:1760` (read in `relay_channel`; the name is the const at `:1963`, predicate `:1969-1971`) | on | `0` = off; anything else (including unset) = on | The relay-set path: a pair meets on a relay chosen from the configured set and the session id carries it (`<32 hex>@<relay>`), so a target refuses a relay it does not configure. `0` restores the legacy random session id and the primary relay. | operator-gate | set `0` |
 
 ## Console delivery and data-plane stage
 
@@ -101,7 +101,7 @@ authorizes anything: the device still makes the one admission decision and write
 | `SUMMRISE_CHROME` | `device/device/src/capabilities/browser.rs:428`; `device/device/src/browse/broker.rs:1238`; `device/shell/src/helper.rs:281` | unset: the managed pack, then the conventional Chrome/Chromium/Edge paths | path to an existing file | Overrides the browser executable. A stale value falls through, it does not hide an installed browser. | dev | unset |
 | `SUMMRISE_BROWSER_VISIBLE` | `device/device/src/capabilities/browser.rs:889` | headless | any value except `0` = visible | Opens the browser in the user's visible session instead of headless. | dev | unset |
 | `SUMMRISE_CHROME_NO_SANDBOX` | `device/device/src/capabilities/browser.rs:900` (helper `:899-901`, used at `:1444`) | off: Chrome runs with its OS sandbox | any value except `0` = on | Adds `--no-sandbox` to the Chrome launch. Needed only on a host that cannot give Chrome a sandbox (no unprivileged user namespace and no setuid helper); it lowers the browser's isolation, so it is an explicit operator choice. | dev | unset |
-| `SUMMRISE_BROWSE_BROKER` | `device/device/src/capabilities/browser.rs:4063,4087` | `off` | `off`, `shadow`, `on` (anything else = off) | The Rust CDP broker rollout: `shadow` records without taking over, `on` serves browsing through the broker. | operator-gate | unset |
+| `SUMMRISE_BROWSE_BROKER` | `device/device/src/capabilities/browser.rs:4063,4087` | `off` | `off`, `shadow`, `on` (value is trimmed before matching; anything else = off) | The Rust CDP broker rollout: `shadow` records without taking over, `on` serves browsing through the broker. | operator-gate | unset |
 | `SUMMRISE_BROWSE_TOKEN` | `device/device/src/browse/broker.rs:40,546`; set into the child at `device/device/src/capabilities/browser.rs:4065,4330` | none: the broker refuses to start without it | non-empty token | Authenticates the broker child the browser capability spawns. | system | n/a |
 | `SUMMRISE_BROWSE_ALLOW_SYSTEM_BROWSER` | `device/device/src/browse/broker.rs:41,1239` | off | `1` | Lets the broker fall back to a system browser when the managed pack is missing. | dev | unset |
 | `SUMMRISE_BROWSE_ALLOW_HOSTS` | `device/device/src/browse/broker.rs:42,1378` | empty | hosts separated by `,`, space or `;` | Extra hosts the URL policy allows beyond loopback. Widens what the browser may reach. | operator | unset |
@@ -171,7 +171,7 @@ binary's identity.
 | Flag | Read at | Default | Values | What it turns on | Class | Rollback |
 |---|---|---|---|---|---|---|
 | `SUMMRISE_PANEL_DIR` | `device/device/src/panel.rs:3245` | unset: the ignored test returns | directory | Writes the review panel HTML (`render_panel_for_review`). | test | unset |
-| `SUMMRISE_DEVICE_UI_OUT` | `device/device/src/http.rs:9796` | `$CARGO_TARGET_DIR/device-ui-browser-acceptance`, else the temp dir | directory | Where the browser-acceptance gate keeps its evidence. | test | unset |
+| `SUMMRISE_DEVICE_UI_OUT` | `device/device/src/http.rs:9826` | `$CARGO_TARGET_DIR/device-ui-browser-acceptance`, else the temp dir | directory | Where the browser-acceptance gate keeps its evidence. | test | unset |
 | `SUMMRISE_A11Y_DUMP` | `scripts/device-ui-browser.mjs:1247` | off | any non-empty value | Dumps the accessibility artifacts of the browser gate. | test | unset |
 | `SUMMRISE_A11Y_PANEL_DIR` | `scripts/device-ui-a11y-rendered.test.mjs:22` | unset: the test cannot resolve panel assets | directory | Panel pages the rendered a11y test serves read-only. | test | unset |
 | `SUMMRISE_CHROME_PROFILE` | `device/launch/tests/windows_lifecycle.rs:1064,1068` | unset | path | The Chrome profile the Windows lifecycle test inspects. | test | unset |
@@ -197,7 +197,7 @@ binary's identity.
 | `KILN_SUPERVISOR_BIN` | `device/kiln/src/build.rs:318` | unset: the built binary | path | The supervisor binary Kiln starts. | dev | unset |
 | `KILN_CONFIG` | `device/kiln/src/cli.rs:75` | `$XDG_CONFIG_HOME/kiln/projects.json`, else `$HOME/.config/kiln/projects.json` | path | The owner-only work configuration. | dev | unset |
 | `CHROME` | `scripts/device-ui-browser.mjs:621`; `scripts/layout-gate.mjs:158`; `scripts/perf-gate.mjs:192,532`; a11y harnesses | unset: search `google-chrome`, `chromium`, … | path | The browser executable the UI gates use. | test | unset |
-| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console/web/scripts/a11y-audit.mjs:1353`; `device/console/web/scripts/screenshot.mjs:2176` | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
+| `CONSOLE_BROWSER` | `scripts/console-live-check.mjs:54`; `device/console/web/scripts/a11y-audit.mjs:1307` (use), `:1312` (message); `device/console/web/scripts/screenshot.mjs:2176` | `/usr/bin/google-chrome` in the live check | path | The browser the console harnesses use. | test | unset |
 | `PERF_GATE_CHROME` | `scripts/perf-gate.mjs:192` | unset: `CHROME` or the built-in default | path | A second browser override for the perf gate. | test | unset |
 | `PLAYWRIGHT_BROWSERS_PATH` | `scripts/layout-gate.test.mjs:19` | `$HOME/.cache/ms-playwright` | directory | Where Playwright browsers are found. | test | unset |
 | `DEVICE_UI_BROWSER_NO_RETRY` | `scripts/device-ui-browser.mjs:3757` | retry on | `1` | Disables the browser gate's one retry. | test | unset |
@@ -232,13 +232,13 @@ the value is read:
 
 | Change | What to do |
 |---|---|
-| Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `CONSOLE_*`, `MESH_*`, `P5_DIAL`, `P5_MESH`, `P5_ENTRY`, `C1_VERIFY`, `NODE`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
-| Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_OPS_STREAM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
+| Device facts read at startup (`SUMMRISE_INSTALL`, `DATA`, `PORT`, `TOKEN_FILE`, `FILES_*`, `CONSOLE_*`, `MESH_*`, `P5_ENTRY`) | Set the variable in the service's environment, then restart the `SummriseLaunch` service (or the device process). A Machine-scope change needs the service restart to be seen. |
+| Device gates read when a call needs them (`SUMMRISE_C4_MAX_AGE`, `SUMMRISE_C4_EPOCH_CONFIRM`, `SUMMRISE_OPS_STREAM`, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE`, `SUMMRISE_P5_DIAL`, `SUMMRISE_P5_MESH`, `SUMMRISE_C1_VERIFY`, `SUMMRISE_NODE`) | Takes effect on the next call; no restart. An already-running browser keeps the executable and sandbox it started with. |
 | The mesh relay set (`SUMMRISE_C2_RELAY_SET`) | Takes effect on the next relay connection: it is read each time a relay channel is opened. No restart. |
 | Console gates read at startup (`SUMMRISE_P3_PRINCIPALS`, `SUMMRISE_C1_ASSERTIONS`, `SUMMRISE_OPS_STREAM`) | Restart the console: they shape its state and the page's ops stamp before the first request. |
 | Console gates read at the route (`SUMMRISE_P3_CLAIMS`, `SUMMRISE_P4_ROUTER`) | Takes effect on the next request; no restart. |
 | Console delivery and cutover (`SUMMRISE_C4_CONTROL_ACK`, `SUMMRISE_P6_CUTOVER`) | Restart the console: `C4_CONTROL_ACK` is read once (a `OnceLock`) and `P6_CUTOVER` is parsed at startup, where a typo is refused. `/health` re-reads the stage, but that is a report, not the plane a call takes. |
-| The page directory (`SUMMRISE_CONSOLE_PAGE_DIR`) | Restart the console to change the variable: it is read once at startup (`page_host.rs:84`, called from `http.rs:341`). Staged files inside the directory need no restart: the page re-reads the directory on every request (an unreadable directory is a request-time error, never a silent fallback). |
+| The page directory (`SUMMRISE_CONSOLE_PAGE_DIR`) | Restart the console to change the variable: it is read once at startup (`page_host.rs:84`, called from `http.rs:342`). Staged files inside the directory need no restart: the page re-reads the directory on every request (an unreadable directory is a request-time error, never a silent fallback). |
 | `SUMMRISE_OPS_STREAM` on the device, `SUMMRISE_BROWSE_*`, `SUMMRISE_CHROME`, `SUMMRISE_CHROME_NO_SANDBOX`, `SUMMRISE_BROWSER_VISIBLE` | Nothing for the next request or call; an already-running browser keeps the executable and sandbox it started with. |
 | `SUMMRISE_CONSOLE_URL` for the shell | Nothing for the next window; the shell re-reads it on each window open. |
 | `SUMMRISE_LIVE_CONSOLE`, `SUMMRISE_MIRROR_CONSOLE` | Nothing: each invocation of `scripts/mirror-proof-console.sh` reads them. |
