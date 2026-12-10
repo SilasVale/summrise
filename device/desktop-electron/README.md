@@ -25,9 +25,17 @@ panel, and the tray/health facts come from the device.
 
 ```
 npm install
-npm test            # node --test: shell policies, browser sessions, embedded views, device port
+npm run build:js    # tsc emit: src/*.js generated in place from src/*.ts (gitignored, never committed)
+npm test            # builds the JS first (pretest), then node --test: shell policies, browser sessions, embedded views, device port
 npm run typecheck   # tsc --noEmit
 npm run dist -- --win dir   # dist/win-unpacked (no installer; no wine needed)
 ```
 
 The tests read `device/tests/fixtures/embedded-bridge.json`.
+
+`build:js` emits in place (`outDir: "src"`), so the generated `src/*.js` sit beside their `.ts`
+sources and are gitignored — never commit them. `tsconfig.json` carries `"exclude": []` because
+tsc otherwise excludes the output directory from its own inputs (TS18003) when `outDir` is `src`;
+the `include` is already narrowed to `src/**/*.ts`, so nothing extra is pulled in. Hand-written
+JS with no `.ts` twin (`host.js`, `tray-menu.js`, `device-page.js`, `device-port.js`,
+`install-root.js`, `self-check.js`, the policy WASM loaders) stays tracked as before.
