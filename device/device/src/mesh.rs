@@ -1741,6 +1741,53 @@ mod tests {
         );
     }
 
+    /// **THE 1 MiB FRAME CAP HOLDS ON THE DEVICE PATH.** A request whose payload encodes past
+    /// [`summrise_mesh::frame::MAX_FRAME_BYTES`] is refused at the caller with the typed oversize
+    /// error, before any byte reaches the callee: the callee writes no audit row and the channel
+    /// stays usable for the next legal call.
+    #[tokio::test]
+    async fn one_mesh_frame_over_one_mib_is_refused_before_allocation() {
+        let mut pair = pair("mesh-oversize").await;
+        let target = pair.target.peer_id();
+        let before = audit_lines(&pair.target.config);
+
+        let oversized = json!({
+            "id": 7,
+            "mcp": state_call(1),
+            "grant": grant_for(&target, &["state.get"], now_ms() + 60_000),
+            "pad": "x".repeat(summrise_mesh::frame::MAX_FRAME_BYTES),
+        });
+        let request = Frame {
+            kind: Kind::Req,
+            id: 7,
+            payload: oversized,
+        };
+        let error = pair
+            .channel
+            .send_frame(&request)
+            .await
+            .expect_err("a frame over the cap cannot be written");
+        match error {
+            SessionError::Frame(summrise_mesh::FrameError::Oversize { max, .. }) => {
+                assert_eq!(max, summrise_mesh::frame::MAX_FRAME_BYTES);
+            }
+            other => panic!("expected the typed oversize refusal, got {other}"),
+        }
+
+        assert_eq!(
+            audit_lines(&pair.target.config),
+            before,
+            "a frame the caller could not write never reaches the callee"
+        );
+
+        let grant = grant_for(&target, &["state.get"], now_ms() + 60_000);
+        let answer = pair.ask(state_call(2), Some(grant)).await;
+        assert!(
+            answer.get("result").is_some(),
+            "the refusal is per frame, not per channel: {answer}"
+        );
+    }
+
     #[test]
     fn the_broker_url_must_be_the_plain_http_origin_the_rendezvous_speaks() {
         for broker in [
