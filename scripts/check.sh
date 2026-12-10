@@ -71,6 +71,11 @@ mapfile -t script_steps < <(
         grep -E '^(\./scripts/|node scripts/check-architecture\.mjs$)'
 )
 for step in "${script_steps[@]}"; do
+    if ((fast)) && [[ "$step" == ./scripts/verify-linux-unit.sh ]]; then
+        echo "== $step (skip-if-missing under --fast)"
+        VERIFY_LINUX_UNIT_SKIP_IF_MISSING=1 $step
+        continue
+    fi
     if ((fast)) && [[ "$step" == ./scripts/*smoke* || "$step" == ./scripts/device-unix-smoke.sh ]]; then
         echo "== skipped (--fast): $step"
         continue
