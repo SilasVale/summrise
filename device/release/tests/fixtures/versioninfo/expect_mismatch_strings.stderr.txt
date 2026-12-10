@@ -1,0 +1,1 @@
+FAIL expect_mismatch_strings.bin: StringFileInfo FileVersion=2.0.48 expected 2.0.48.0; StringFileInfo ProductVersion=2.0.48 expected 2.0.48.0

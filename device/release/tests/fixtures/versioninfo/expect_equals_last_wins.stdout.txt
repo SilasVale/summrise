@@ -1,0 +1,1 @@
+PASS valid_pe32.bin FileVersion=2.0.48.0 ProductVersion=2.0.48.0 strings=(2.0.48.0, 2.0.48.0)

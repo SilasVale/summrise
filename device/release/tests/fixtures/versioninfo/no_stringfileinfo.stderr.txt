@@ -1,0 +1,1 @@
+FAIL no_stringfileinfo.bin: StringFileInfo FileVersion is empty; StringFileInfo ProductVersion is empty
