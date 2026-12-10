@@ -5260,6 +5260,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "summrise-xtask"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"

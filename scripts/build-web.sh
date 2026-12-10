@@ -7,9 +7,15 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT/device/console/web"
-# THE WASM LOGIC IS PART OF THIS PAGE. A source edit that did not rebuild it is a stale artifact,
-# and this check needs only Node, so it belongs here rather than in a Rust-only job.
-node ../../../scripts/check-console-logic.mjs
+# THE WASM LOGIC IS PART OF THIS PAGE. A source edit that did not rebuild it is a stale artifact.
+# The check is now the Rust xtask (device job runs it authoritatively); a page-only checkout
+# without cargo falls back to the frozen node original, loudly, until it is deleted.
+if command -v cargo >/dev/null 2>&1; then
+    cargo run --quiet --manifest-path "$REPO_ROOT/device/Cargo.toml" -p summrise-xtask -- console-logic
+else
+    echo "build-web: cargo not found; falling back to node scripts/check-console-logic.mjs (transition)" >&2
+    node ../../../scripts/check-console-logic.mjs
+fi
 npm run build
 if [[ "${1:-}" == "--check" ]]; then
     # **THE PATHSPEC IS THE CHECK.** `git -C ../..` used to run inside device/, where the pathspec

@@ -31,11 +31,11 @@ JS_TESTS=(
   scripts/device-activity.test.mjs
   scripts/device-ui-browser.test.mjs
 )
-# Exactly the 15 crates named by ci.yml's clippy step.
+# Exactly the 16 crates named by ci.yml's clippy step.
 CRATES=(
   summrise-core summrise-protocol summrise-record summrise-bus summrise-plugin-host
   summrise-console-page summrise-device summrise-launch summrise-mesh summrise-release
-  summrise-console summrise-ui summrise-winsec summrise-winsys summrise-shell
+  summrise-console summrise-ui summrise-winsec summrise-winsys summrise-shell summrise-xtask
 )
 GATE_IDS=(js-syntax js-behavior fmt clippy final-view http-tests console-npm landing-check landing-layout landing-fingerprint)
 
