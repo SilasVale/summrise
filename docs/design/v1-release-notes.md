@@ -50,7 +50,8 @@ It ships as four executables and three library crates:
   `verify-release.sh --device` proves the built device accepts the signed document — a tampered
   document fails with `the release signature does not verify`.
 - **Numbers at the last sweep:** 1 487 Rust tests, 1 182 page tests, the gate at 14 packages / 22
-  edges / 0 upward. See `v1-verification.md` for the command-by-command record.
+  edges / 0 upward (sweep of 2026-11-13 at `e61ff51`; since superseded — 18 packages / 30 edges /
+  0 upward verified 2026-12-10). See `v1-verification.md` for the command-by-command record.
 
 ## Known boundaries (deliberate, or still open)
 

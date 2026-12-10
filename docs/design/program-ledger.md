@@ -66,7 +66,7 @@ below ladders to that; one round completes one major item end to end.
 - 2026-11-13 — S3b shipped and merged (`22f2ad8`): `summrise-plugin-host` owns the host, the session reader and
   the logs, depending only on core and bus; the device re-exports it as `plugins`. A `test-support`
   feature carries the scripted launcher for device tests. 32 plugin-host tests, 9 device plugin tests,
-  gate 14 packages / 22 edges / 0 upward.
+  gate 14 packages / 22 edges / 0 upward (then-current, 2026-11-13).
 
 - 2026-11-13 — The console's operator surface shipped and merged: a token minted from the console
   defaults to `allow_destructive: true` with a one-click off and an on-state note; the Device page

@@ -9,7 +9,7 @@ root unless it says otherwise.
 | 1 | Tests, every shipped crate | `cargo test --manifest-path device/Cargo.toml -p summrise-core -p summrise-bus -p summrise-plugin-host -p summrise-console-page -p summrise-device -p summrise-launch -p summrise-mesh -p summrise-release -p summrise-console -p summrise-ui -p summrise-winsec -p summrise-winsys -p summrise-shell` | **1 487 passed, 0 failed, 4 ignored**, exit 0 |
 | 2 | Clippy, same list | the same `-p` list with `--all-targets -- -D warnings` | clean, exit 0 |
 | 3 | Formatting | `cargo fmt --manifest-path device/Cargo.toml --all -- --check` | clean |
-| 4 | Dependency gate | `node scripts/check-architecture.mjs` | 14 packages, 22 edges, **0 upward** |
+| 4 | Dependency gate | `node scripts/check-architecture.mjs` | 18 packages, 30 edges, **0 upward** (verified 2026-12-10) |
 | 5 | The gate's own test | `node scripts/check-architecture.mjs --self-test` | clean accepted; `core -> bus` rejected |
 | 6 | The page is not stale | `bash scripts/build-web.sh --check` | ok — the committed `dist/index.html` is the built page |
 | 7 | Page tests | `cd device/console/web && npx vitest run` | 70 files, **1 182 passed** |
@@ -38,7 +38,7 @@ more on that commit:
 
 | check | result |
 |---|---|
-| `scripts/check.sh` (full: tests, fmt, clippy, gate, device smoke, product smoke, enrol smoke, linux unit, macOS plist, browser pack, deploy preflight) | exit 0; `SMOKE OK`, `ENROLL SMOKE OK`, gate 14/22/0 |
+| `scripts/check.sh` (full: tests, fmt, clippy, gate, device smoke, product smoke, enrol smoke, linux unit, macOS plist, browser pack, deploy preflight) | exit 0; `SMOKE OK`, `ENROLL SMOKE OK`, gate 14/22/0 (at that run; superseded — see row 4) |
 | `npx vitest run` | 70 files, 1 182 passed |
 | `npx tsc --noEmit` | clean |
 | `bash scripts/build-web.sh --check` | the committed page is current |
