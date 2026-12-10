@@ -632,6 +632,12 @@ pub fn cancel_job(store: &JobStore, job_id: &str) -> CliResult<JobRecord> {
 
 #[cfg(unix)]
 fn send_group_signal(pid: u32, signal: i32) {
+    // SAFETY: `pid` is the recorded pid of a supervisor spawned with
+    // `process_group(0)` and recorded from `child.id()`, so `-pid` addresses
+    // that child's process group (OS-assigned pids fit a positive i32, so the
+    // negation cannot overflow for such pids). `kill` takes plain integers
+    // and dereferences no pointers, so no Rust memory invariant depends on
+    // the values passed.
     unsafe {
         libc_kill(-(pid as i32), signal);
     }
@@ -646,6 +652,10 @@ fn group_is_live(pid: u32) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         // Fall back to the signal probe when /proc is unavailable: fail safe
         // by treating a possibly-live group as live.
+        // SAFETY: `target` is the same recorded supervisor pid described in
+        // `send_group_signal`, negated to address its process group; signal 0
+        // probes existence only, and `kill` takes plain integers with no
+        // pointers, so no Rust memory invariant depends on the values.
         return unsafe { libc_kill(-target, 0) } == 0;
     };
     for entry in entries.flatten() {
@@ -681,6 +691,14 @@ extern "C" {
 }
 
 #[cfg(unix)]
+/// # Safety
+///
+/// Both arguments are forwarded verbatim to `kill(2)`, which takes plain
+/// integers and dereferences no pointers, so no argument values can violate
+/// a Rust memory invariant. Callers remain responsible for signalling only
+/// process groups they intend to target: the call sites pass the negated
+/// recorded pid of a supervisor spawned with `process_group(0)` (so the
+/// negative pid names its whole group), with signal 15, 9, or 0 (probe).
 unsafe fn libc_kill(pid: i32, signal: i32) -> i32 {
     kill(pid, signal)
 }
