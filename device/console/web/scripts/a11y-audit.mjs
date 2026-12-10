@@ -552,6 +552,17 @@ function replyFor(request, url) {
     if (name === 'system.process_list') {
       return json({ result: { content: [{ type: 'text', text: '[]' }] } });
     }
+    if (name === 'monitor.list') {
+      // Watched services are Home's and the machine page's summary; none are configured in this
+      // fixture, which is the truthful empty state (the shape is monitorApi.readMonitors' contract).
+      return json({
+        result: {
+          content: [
+            { type: 'text', text: JSON.stringify({ ok: true, interval_secs: 15, targets: [] }) }
+          ]
+        }
+      });
+    }
     if (name === 'browser.list') {
       return json({
         result: {
@@ -678,7 +689,17 @@ async function installPage(page, origin) {
         url.pathname
       );
     if (api) {
-      console.error(`a11y-audit: no fixture for ${request.method()} ${url.pathname}`);
+      // Name the MCP tool too: `/mcp` carries many tools behind one path, and "no fixture for
+      // POST /mcp" alone does not say which answer the audit is missing.
+      let tool = '';
+      try {
+        tool = bodyOf(request)?.request?.params?.name ?? '';
+      } catch {
+        /* not a JSON body */
+      }
+      console.error(
+        `a11y-audit: no fixture for ${request.method()} ${url.pathname}${tool ? ` (${tool})` : ''}`
+      );
       await route.fulfill({
         status: 500,
         headers: { 'content-type': 'application/json' },
@@ -698,6 +719,18 @@ async function installPage(page, origin) {
 const settle = (page, ms = 250) => page.waitForTimeout(ms);
 
 async function rail(page, label) {
+  if (label === 'Device') {
+    // The machine destination is the rail's context group, and its title becomes the selected
+    // machine's name once one is chosen (Rail.tsx), so the group is the stable handle. A device
+    // page's single aria-current marker belongs to its machine tab, not to the global rail.
+    await page.locator('nav.rail .rail-context button').click();
+    await page.locator('.device-page').waitFor({ state: 'visible', timeout: 5_000 });
+    await page
+      .locator('nav.device-tabs button[aria-current="page"]')
+      .waitFor({ state: 'visible', timeout: 5_000 });
+    await settle(page);
+    return;
+  }
   await page.locator(`nav.rail button[title=${JSON.stringify(label)}]`).click();
   await page.waitForFunction(
     ({ label }) => {
@@ -724,12 +757,15 @@ async function boot(page, origin) {
     throw new Error(`GET / answered ${response ? response.status() : 'nothing'}`);
   }
   await page.locator('nav.rail').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.getByRole('heading', { name: 'Home', exact: true, level: 1 }).waitFor({
+  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({
     state: 'visible',
     timeout: 10_000
   });
+  // Home's default view is the dashboard: one work card per machine. The searchable table of
+  // `.fleet-row`s lives on the Machines destination, so the dashboard's cards are what proves the
+  // fleet read landed here.
   await page.waitForFunction(
-    () => document.querySelectorAll('.fleet-row').length > 0,
+    () => document.querySelectorAll('.machine-work-card').length > 0,
     null,
     { timeout: 10_000 }
   );
@@ -1351,7 +1387,8 @@ try {
     .locator('.machine-summary')
     .getByRole('button', { name: 'Open workshop', exact: true })
     .click();
-  await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor({
+  // The device page's h1 is the chosen machine's name; its section marker is the tab.
+  await page.getByRole('heading', { name: 'workshop', exact: true, level: 1 }).waitFor({
     state: 'visible',
     timeout: 5_000
   });
@@ -1396,7 +1433,7 @@ try {
   await page.getByRole('dialog').first().waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
 
   await deviceTab(page, 'Terminal');
-  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 1 }).waitFor({
+  await page.getByRole('heading', { name: 'Terminal', exact: true, level: 2 }).waitFor({
     state: 'visible',
     timeout: 5_000
   });
@@ -1404,7 +1441,7 @@ try {
   await measure(page, 'device-terminal');
 
   await deviceTab(page, 'Screen');
-  await page.getByRole('heading', { name: 'Screen', exact: true, level: 1 }).waitFor({
+  await page.getByRole('heading', { name: 'Screen', exact: true, level: 2 }).waitFor({
     state: 'visible',
     timeout: 5_000
   });
@@ -1462,7 +1499,8 @@ try {
   await measure(page, 'connect-endpoint');
   await measure(page, 'connect-endpoint-dialog', '[role="dialog"]');
 
-  await connect.getByRole('tab', { name: 'Tokens', exact: true }).click();
+  // One credentials section holds the client configuration and the token list together.
+  await connect.getByRole('tab', { name: 'Clients and tokens', exact: true }).click();
   // **THE CREDENTIAL LIST IS THE TOKENS SECTION'S ANSWER (backlog item 3).** The audit measures the
   // section as the operator meets it — the list first — and then opens the mint form, which is a
   // door behind `New token`, and measures that surface too.

@@ -74,9 +74,12 @@ try {
   await page.getByRole('button', { name: /sign in/i }).click();
   await page.waitForTimeout(1200);
 
-  await page.locator('.fleet-open').first().click();
+  // Home's dashboard opens a machine through its work card; the fleet table's `.fleet-open` row
+  // control lives on the Machines destination now.
+  await page.locator('.machine-work-card').first().getByRole('button', { name: /^Open / }).click();
   await page.waitForTimeout(600);
-  await page.locator('nav.rail button[title="Device"]').click();
+  // The machine destination is the rail's context group; its title becomes the machine's name.
+  await page.locator('nav.rail .rail-context button').click();
   await page.waitForTimeout(400);
   await page.locator('nav.device-tabs').getByRole('button', { name: 'Terminal', exact: true }).click();
   await page.waitForTimeout(800);
@@ -86,11 +89,12 @@ try {
     // first-run state of a machine that has not been used yet is the one an operator meets first.
     // The console's other destinations first: they are what an operator sees before choosing a
     // machine, and they read real fleet data on this rig.
+    // The console's four global destinations: the IA's Overview, Machines, Activity and Access.
     for (const [label, key] of [
-      ['Home', 'home'],
-      ['Capabilities', 'capabilities'],
+      ['Overview', 'home'],
+      ['Machines', 'machines'],
       ['Activity', 'activity'],
-      ['Plugins', 'plugins']
+      ['Access', 'access']
     ]) {
       await page.locator(`nav.rail button[title="${label}"]`).click();
       await page.waitForTimeout(1200);
@@ -98,7 +102,7 @@ try {
       console.log(`page ${key}: ${JSON.stringify(text.slice(0, 200))}`);
       await shot(`page-${key}`);
     }
-    await page.locator('nav.rail button[title="Device"]').click();
+    await page.locator('nav.rail .rail-context button').click();
     await page.waitForTimeout(600);
 
     const tabs = [
@@ -120,9 +124,14 @@ try {
         const name = `rig-${Date.now().toString(36)}`;
         await page.locator('#files-new-folder').fill(name);
         await page.getByRole('button', { name: 'Create', exact: true }).click();
-        await page.waitForTimeout(1500);
-        // The row renders a directory as `name/`, so the match is a substring on purpose.
-        const listed = await page.getByText(name).count();
+        // The write is a real device round trip on a loaded host; wait for the row instead of
+        // assuming a fixed pause is enough. The row renders a directory as `name/`, so the match
+        // is a substring on purpose.
+        let listed = 0;
+        try {
+          await page.getByText(name).first().waitFor({ state: 'visible', timeout: 15_000 });
+          listed = await page.getByText(name).count();
+        } catch { listed = 0; }
         if (listed === 0) failures.push(`Files did not list the folder it just created (${name})`);
         console.log(`files create: ${listed > 0 ? 'ok' : 'MISSING'} (${name})`);
         await shot('page-files-created');
@@ -130,7 +139,7 @@ try {
     }
     await page.locator('nav.device-tabs').getByRole('button', { name: 'Terminal', exact: true }).click();
   } else if (phase === 'live') {
-    const start = page.getByRole('button', { name: '+ New session' });
+    const start = page.getByRole('button', { name: 'New session', exact: true });
     if (await start.isDisabled()) failures.push('New session is disabled although the device is serving');
     await start.click();
     const dialog = page.getByRole('dialog', { name: 'New terminal session' });
@@ -163,7 +172,7 @@ try {
     const sentence = visible ? (await notice.innerText()).replace(/\s+/g, ' ') : '';
     if (!visible) failures.push('the offline notice is not on the page');
     if (!/offline|Last seen/i.test(sentence)) failures.push(`the notice does not name the state: ${sentence}`);
-    const start = page.getByRole('button', { name: '+ New session' });
+    const start = page.getByRole('button', { name: 'New session', exact: true });
     if (!(await start.isDisabled())) failures.push('New session is enabled on an offline machine');
     const mcp = await page.evaluate(
       () => performance.getEntriesByType('resource').filter((entry) => entry.name.includes('/mcp')).length
@@ -182,17 +191,17 @@ try {
     // And it must not still be reading: the page sat on "Reading the device's files root…" for as
     // long as the console's dial took, which reads as a stuck page rather than an absent machine.
     const filesText = (await page.locator('main').innerText().catch(() => '')).replace(/\s+/g, ' ');
-    if (!filesText.includes('cannot be read until it reconnects')) {
+    if (!filesText.includes('Its files cannot be read')) {
       failures.push('Files on an offline machine does not say its files cannot be read');
     }
     await shot('files-offline');
 
     // Runs and Machine make the same promise: nothing is read from a machine that is not there.
-    for (const [label, key] of [['Runs', 'runs'], ['Machine', 'machine']]) {
+    for (const [label, key, sentence] of [['Runs', 'runs', 'Its run history cannot be read'], ['Machine', 'machine', 'cannot be read until it reconnects']]) {
       await page.locator('nav.device-tabs').getByRole('button', { name: label, exact: true }).click();
       await page.waitForTimeout(1200);
       const text = (await page.locator('main').innerText().catch(() => '')).replace(/\s+/g, ' ');
-      if (!text.includes('cannot be read until it reconnects')) {
+      if (!text.includes(sentence)) {
         failures.push(`${label} on an offline machine does not say it cannot be read`);
       }
       if (label === 'Machine' && text.includes('Collecting memory and disk history')) {
@@ -219,10 +228,10 @@ try {
 
     // Home with the machine down: the door an operator copies from must say it is shut, not offer a
     // URL that cannot answer.
-    await page.locator('nav.rail button[title="Home"]').click();
+    await page.locator('nav.rail button[title="Overview"]').click();
     await page.waitForTimeout(1200);
     const homeText = (await page.locator('main').innerText().catch(() => '')).replace(/\s+/g, ' ');
-    if (!homeText.includes('is not connected')) {
+    if (!homeText.includes('while the machine is offline')) {
       failures.push('Home with an offline machine does not say the machine is not connected');
     }
     await shot('home-offline');
