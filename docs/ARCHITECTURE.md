@@ -80,7 +80,12 @@ port and a separate data directory, so a passive mirror can compare page, `/heal
 door without serving a call. The flip to a Linux default is a separate operator-gated step after
 the mirror soak; the Windows console and its page directory stay the fallback until then.
 
-
+**The broker hop is pinned over TLS, and only that hop changed.** In phase 2b a mesh client pins
+the broker's Ed25519 key over TLS 1.3 (`https://` with `#pin=`, or a configured `BrokerTrust`);
+there is no CA, hostname check or expiry, so the certificate is only an envelope for the key the
+client already trusts. The pin authenticates the broker only: the QUIC peer pin and the
+relay-splice pin are unchanged, and the relay and the STUN reflector stay untrusted/public. It
+does not authenticate clients, hide metadata from the broker host, or rate-limit `/lookup`.
 
 ## Console roles (A2)
 

@@ -230,6 +230,30 @@ independent of the broker pin).
 on its next write, so keep a copy before downgrading. `DELETE /workspace/mesh` clears the record;
 devices keep the last written `console.json` until an operator edits it.
 
+### Rolling back to plaintext-loopback
+
+`https://` is additive: the plaintext path is still the default, so a rollback returns the broker
+hop to the loopback/tailnet boundary the bind guard already enforces. Peer-to-peer security is
+unchanged (the QUIC peer pins are untouched); only the broker hop changes.
+
+1. Stop the app and the launcher service: `taskkill /F /IM summrise-device.exe` and
+   `Stop-Service SummriseLaunch` (or the console equivalent), so no process re-reads
+   `console.json` while it is being rewritten.
+2. Rewrite `<data>\console.json`: set `mesh_broker` to `http://127.0.0.1:<port>` and remove
+   `mesh_broker_pin`, `mesh_broker_pin_next` and `mesh_broker_allow_insecure`. **This step is
+   required before an older binary starts**: the old device and launcher refuse unknown fields
+   (`deny_unknown_fields`), and the old client refuses `https://` anyway.
+3. Start the broker without TLS: `summrise-broker --bind 127.0.0.1:<port>`. The bind guard
+   accepts loopback unchanged; a public bind is refused again unless `--allow-public-bind` (a
+   plaintext control plane behind an explicitly accepted terminator).
+4. Install the previous binaries. No credential rotates: the pin is public and the broker
+   identity file is not read by the plaintext path.
+5. Verify on the console: `GET /mesh` reports the broker and `GET /fleet/<device-id>/mesh`
+   answers.
+6. If `workspace.json` holds a `mesh` record, keep a copy before downgrading: an older console
+   ignores it on read but drops it on its next persist. `DELETE /workspace/mesh` clears it
+   deliberately.
+
 ## The audit log and its rotation
 
 The console's audit is **one record, not a set of rotated files**: `<data>/audit.db` (SQLite,

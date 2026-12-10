@@ -227,9 +227,10 @@ the file is how the operator disarms it.
 The same boundary decides which broker URLs are accepted: a plaintext `http://` broker must be a
 loopback or private/tailnet address literal (or `localhost`), because the rendezvous is unauthenticated
 plaintext; a public plaintext broker is a startup refusal. A host name is refused for plaintext because
-its address is not known before it is resolved. `https://` brokers need a pin, and the client speaks
-TLS 1.3 to them: the pin is checked against the broker certificate's Ed25519 subject public key, with
-no CA store and no hostname check.
+its address is not known before it is resolved. `https://` brokers need a pin (in the URL as
+`#pin=<64 hex>`, or in the configured trust) and are dialed over TLS 1.3 with that pin as the only
+trust anchor: it is checked against the broker certificate's Ed25519 subject public key, with no
+CA store, hostname check or expiry.
 
 The broker itself (`summrise-broker`) listens on loopback by default (`127.0.0.1:0`, an ephemeral
 port). While it is plaintext, it refuses a bind outside the local boundary: loopback, RFC 1918
@@ -244,9 +245,27 @@ the control plane is no longer plaintext. `--init-identity <path>` mints an iden
 overwriting an existing file) and prints its pin; `--print-pin --tls-identity <path>` prints an
 existing pin and binds nothing. The pin is the broker's Ed25519 public key (64 lowercase hex), and
 a client pins that key instead of trusting a CA, a hostname or an expiry. Serving still prints
-exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. A client of a
-pinned `https://` broker uses no CA store and no hostname check: a certificate that does not carry
-the pin fails the handshake as a typed pin mismatch, and a TLS failure never retries plaintext.
+exactly one line on stdout, the bound address; TLS facts and the pin go to stderr. The console
+and the mesh client both accept a pinned `https://` broker and dial it over TLS; the plaintext
+loopback/tailnet broker stays the default and the rollback. A client of a pinned `https://` broker
+uses no CA store and no hostname check: a certificate that does not carry the pin fails the
+handshake as a typed pin mismatch, and a TLS failure never retries plaintext.
+
+The mesh broker hop is the one TLS boundary phase 2b adds. What each hop trusts:
+
+| Hop | Terminates at | Observer sees | Protected by |
+|---|---|---|---|
+| operator -> console | console (or its proxy) | everything | console TLS / Access / operator token |
+| console -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
+| device -> broker | broker | broker metadata | **broker TLS + pinned broker key** |
+| peer -> peer | each peer | frames | self-signed cert pinned to peer id + challenge/exporter hello |
+| peer -> relay | relay process | session id, ciphertext lengths | peer TLS pinned end-to-end inside the splice |
+| device -> STUN | reflector | source address | none (spoofable = DoS only) |
+| device -> console channel | console | channel metadata | console TLS/ws + channel token |
+| operator -> device MCP | device loopback | calls | install token |
+
+The pin authenticates the broker only. It does not authenticate clients, hide metadata from the
+broker host, or rate-limit `/lookup`; the relay and the STUN reflector stay untrusted/public.
 
 ## Health is readiness, not liveness
 
@@ -385,8 +404,10 @@ the launcher key cannot be applied as an update. That split is the point of the 
 - **The broker is plaintext by default.** `summrise-broker` speaks HTTP unless it is given
   `--tls-identity`, and a plaintext bind outside
   loopback/private/link-local/unique-local/tailnet needs `--allow-public-bind` and a TLS
-  terminator. The pinned TLS client is wired: the console and the mesh client accept
-  `https://` broker URLs that name the broker's key, and refuse one that does not.
+  terminator. With `--tls-identity` the broker serves TLS 1.3 and a public bind needs no
+  override; clients pin its key and dial `https://` with no CA fallback. The pinned TLS client is
+  wired: the console and the mesh client accept `https://` broker URLs that name the broker's key,
+  and refuse one that does not.
 - **The mesh has no operator surface yet.** A device joins the mesh when `--mesh-broker` is
   configured, serves the same MCP frame the console sends, and writes `<data>/identity.key` as its
   peer id. The console reports mesh readiness (`/mesh`, `/fleet/:id/mesh`) but does not dial a peer
