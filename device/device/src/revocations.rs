@@ -109,6 +109,26 @@ struct Pinned {
 pub(crate) struct RevocationPin {
     path: PathBuf,
     pinned: Mutex<Option<Pinned>>,
+    /// Set when a stored file was present but did not verify: the pin is unreadable, so every
+    /// peer is refused (fail closed) rather than the snapshot silently reading as an empty set.
+    /// Cleared when a verified snapshot is loaded or applied.
+    unreadable: std::sync::atomic::AtomicBool,
+}
+
+/// The one pin per data directory, process-wide: the server and the browser entry door dial
+/// through the same instance, keyed by the data path so concurrently constructed test servers
+/// on distinct directories keep distinct pins.
+static SHARED_PINS: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<RevocationPin>>>,
+> = std::sync::OnceLock::new();
+
+/// The shared pin over `<data>/peer-revocations.json`, creating it on first use.
+pub(crate) fn shared(data: &Path) -> std::sync::Arc<RevocationPin> {
+    let pins = SHARED_PINS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut pins = pins.lock().unwrap_or_else(|poison| poison.into_inner());
+    pins.entry(data.to_path_buf())
+        .or_insert_with(|| std::sync::Arc::new(RevocationPin::new(data)))
+        .clone()
 }
 
 impl RevocationPin {
@@ -117,6 +137,7 @@ impl RevocationPin {
         RevocationPin {
             path: data.join(REVOCATIONS_FILE),
             pinned: Mutex::new(None),
+            unreadable: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -135,10 +156,24 @@ impl RevocationPin {
         key: &VerifyingKey,
         workspace: &str,
     ) -> Result<Option<u64>, StoreError> {
-        let Some(stored) = read_stored(&self.path)? else {
+        let stored = match read_stored(&self.path) {
+            Ok(stored) => stored,
+            Err(error) => {
+                self.unreadable
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(error);
+            }
+        };
+        let Some(stored) = stored else {
             return Ok(None);
         };
-        verify(&stored.revocations, key, workspace)?;
+        if let Err(error) = verify(&stored.revocations, key, workspace) {
+            self.unreadable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(error);
+        }
+        self.unreadable
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         let epoch = stored.revocations.revocation_epoch;
         let mut pinned = self.lock();
         let replace = pinned
@@ -191,11 +226,19 @@ impl RevocationPin {
             snapshot: snapshot.clone(),
             received_at_ms: now_ms,
         });
+        self.unreadable
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(Applied::Replaced)
     }
 
     /// Whether `peer` is in the pinned snapshot.
+    ///
+    /// An unreadable stored file refuses every peer: the snapshot's contents are unknown, and
+    /// trusting an empty reading of them would un-revoke everyone after a corrupt restart.
     pub(crate) fn is_revoked(&self, peer: &str) -> bool {
+        if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
         self.lock()
             .as_ref()
             .is_some_and(|pinned| pinned.snapshot.is_revoked(peer))
@@ -496,7 +539,10 @@ mod tests {
             Err(StoreError::MalformedFile)
         );
         assert_eq!(pin.epoch(), None, "a corrupt file is never an empty set");
-        assert!(!pin.is_revoked(&peer(0x11)));
+        assert!(
+            pin.is_revoked(&peer(0x11)),
+            "an unreadable pin refuses every peer rather than reading as an empty set"
+        );
     }
 
     #[test]
@@ -519,6 +565,10 @@ mod tests {
             "the body is signed: an edited list does not load"
         );
         assert_eq!(restarted.epoch(), None);
+        assert!(
+            restarted.is_revoked(&peer(0x22)),
+            "an unverifiable pin refuses every peer until a verified snapshot replaces it"
+        );
     }
 
     #[test]

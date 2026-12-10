@@ -688,7 +688,7 @@ impl DeviceServer {
             plugins,
             bus: None,
             baselines: Arc::new(Baselines::new()),
-            revocations: Arc::new(crate::revocations::RevocationPin::new(&config.data)),
+            revocations: crate::revocations::shared(&config.data),
         }
     }
 

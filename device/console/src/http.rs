@@ -3830,6 +3830,16 @@ async fn register_device(
             .await);
     }
 
+    // A revoked identity cannot re-register under the same key: re-enrolling a removed device
+    // needs a new identity key (the F3 rotation rule), so a peer id in the signed snapshot is
+    // refused here, after the key's signature proved the holder and before its code is spent.
+    // The caller proved possession of the key above, so naming the refusal costs no oracle.
+    if app.revocations().is_revoked(&request.id) {
+        return Err(app
+            .refuse(presented_id.as_deref(), ApiError::forbidden("revoked_peer"))
+            .await);
+    }
+
     // Device enrollment is unauthenticated: the one-time code IS the issuer's proof. Spend it in
     // the verified local workspace only, so a code minted by another workspace stays pending there.
     let consumed = lock(&app.codes).consume_for(&request.code, now, &app.principal().workspace);
@@ -4699,20 +4709,28 @@ async fn resolve_peer(
         .as_ref()
         .is_none_or(|tools| tools.iter().any(|tool| tool == service.as_str()));
     let workspace = app.workspace();
-    let decided: Result<String, &'static str> = if !caller.role.may_call_services() {
-        Err("operator_required")
+    // Each refusal is (wire code, audit detail): a revoked target collapses to the same wire
+    // answer as an unknown name, while the door's one row still says why.
+    let decided: Result<String, (&'static str, &'static str)> = if !caller.role.may_call_services()
+    {
+        Err(("operator_required", "operator_required"))
     } else if !tool_allows {
-        Err("tool_not_permitted")
+        Err(("tool_not_permitted", "tool_not_permitted"))
     } else {
         match app
             .channels
             .resolve_peer(&workspace.id, &service, |device_id| {
                 workspace.admits_service(&caller.workspace, device_id, service.as_str())
             }) {
+            // A revoked identity is no route at all: same wire answer as an unknown name, its
+            // own denial detail, and no device id or RouteGrant leaves this door.
+            D2dResolution::Resolved(device_id) if app.revocations().is_revoked(&device_id) => {
+                Err(("workspace_policy_denied", "revoked_peer"))
+            }
             D2dResolution::Resolved(device_id) => Ok(device_id),
-            D2dResolution::Ambiguous(_) => Err("ambiguous_service"),
+            D2dResolution::Ambiguous(_) => Err(("ambiguous_service", "ambiguous_service")),
             // An unadmitted holder and an unknown name are the same answer.
-            D2dResolution::Unknown => Err("workspace_policy_denied"),
+            D2dResolution::Unknown => Err(("workspace_policy_denied", "workspace_policy_denied")),
         }
     };
     match decided {
@@ -4750,12 +4768,12 @@ async fn resolve_peer(
             }
             Json(answer).into_response()
         }
-        Err(code) => {
+        Err((code, detail)) => {
             app.record_facts(AuditFacts {
                 kind: "denied",
                 device_id: None,
                 status: StatusCode::FORBIDDEN,
-                detail: Some(code),
+                detail: Some(detail),
                 tool: Some(service.as_str()),
                 token_id: caller.token_id.as_deref(),
                 caller: Some(if caller.node.is_some() {
@@ -4795,6 +4813,11 @@ async fn peer_route(
     // An operator session is not a node: a route names the peer id the mesh authenticates, and
     // only a device token carries one.
     let caller_peer = caller.node.as_deref()?;
+    // No RouteGrant to a revoked target, whatever resolved it: the snapshot is checked at the
+    // one minting site as well as at the door that resolved the name.
+    if app.revocations().is_revoked(target) {
+        return None;
+    }
     let broker = app.mesh_broker.as_deref()?;
     let now_ms = (app.now)();
     // The broker is candidate liveness, never presence: the directory already said the target is
@@ -8168,7 +8191,7 @@ fn inline_aggregate_resolution(
     allowed: &[String],
     requested: &str,
 ) -> DeviceResolution {
-    match service_uri {
+    let resolution = match service_uri {
         None => {
             // A `device` value that names no machine may still name a service. Routing is
             // workspace-scoped and then narrowed to this token's devices: the directory knows
@@ -8202,7 +8225,16 @@ fn inline_aggregate_resolution(
                 .collect();
             resolve_service_uri(&offering)
         }
+    };
+    // The legacy door is not a revocation bypass: a resolved device whose identity is in the
+    // signed snapshot collapses to the same Revoked outcome (Unknown on the wire, one denial
+    // row) the router gives, so flag-off and bare-name calls cannot reach a revoked peer.
+    if let DeviceResolution::Resolved(id) = &resolution {
+        if app.revocations().is_revoked(id) {
+            return DeviceResolution::Revoked;
+        }
     }
+    resolution
 }
 
 /// Add the versioned `service` member to a refusal's data when the argument was a URI.

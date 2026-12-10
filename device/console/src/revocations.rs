@@ -101,11 +101,17 @@ impl Revocations {
     }
 
     /// Whether `peer` is in the snapshot.
+    ///
+    /// A broken snapshot refuses every peer: its contents are unknown, so trusting the empty
+    /// reading would silently un-revoke every peer it had named, and the router would grant
+    /// routes to them again.
     pub(crate) fn is_revoked(&self, peer: &str) -> bool {
-        self.lock()
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.is_revoked(peer))
+        let state = self.lock();
+        state.broken
+            || state
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.is_revoked(peer))
     }
 
     /// The control-only frame carrying the current snapshot, when there is one.
@@ -293,7 +299,10 @@ mod tests {
 
         let restarted = Revocations::load(&data, &signing(), WORKSPACE);
         assert_eq!(restarted.epoch(), 0);
-        assert!(!restarted.is_revoked(&peer(0x22)));
+        assert!(
+            restarted.is_revoked(&peer(0x22)),
+            "a broken snapshot refuses every peer rather than reading as an empty set"
+        );
         assert_eq!(
             restarted.revoke(&peer(0x33), 2, &signing(), WORKSPACE),
             Err(ConsoleRevocationError::Broken),
@@ -311,7 +320,10 @@ mod tests {
             .expect("persists");
         let restarted = Revocations::load(&data, &signing(), WORKSPACE);
         assert_eq!(restarted.epoch(), 0);
-        assert!(!restarted.is_revoked(&peer(0x11)));
+        assert!(
+            restarted.is_revoked(&peer(0x11)),
+            "a foreign-workspace snapshot is broken, and broken refuses every peer"
+        );
     }
 
     #[test]
