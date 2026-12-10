@@ -9,6 +9,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
+pub(crate) mod audit;
 pub(crate) mod browser;
 pub(crate) mod door;
 pub(crate) mod headers;
