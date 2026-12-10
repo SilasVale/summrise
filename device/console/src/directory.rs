@@ -222,12 +222,6 @@ impl ServiceDirectory {
             count => D2dResolution::Ambiguous(count),
         }
     }
-
-    /// How many names are registered over all devices.
-    #[allow(dead_code)] // The directory's own count; the fleet read lists per device instead.
-    pub(crate) fn total(&self) -> usize {
-        self.total
-    }
 }
 
 #[cfg(test)]
@@ -278,7 +272,7 @@ mod tests {
                 .map(ServiceName::as_str),
             Some("terminal")
         );
-        assert_eq!(directory.total(), 2);
+        assert_eq!(directory.total, 2);
     }
 
     #[test]
@@ -298,7 +292,7 @@ mod tests {
 
         assert_eq!(directory.resolve(&ws(), "nobody", &name("terminal")), None);
         assert!(labelled(&directory, &ws(), "nobody").is_empty());
-        assert_eq!(directory.total(), 0);
+        assert_eq!(directory.total, 0);
     }
 
     #[test]
@@ -312,13 +306,13 @@ mod tests {
             .expect("a repeat is not an error");
 
         assert_eq!(labelled(&directory, &ws(), "dev1"), ["terminal"]);
-        assert_eq!(directory.total(), 1);
+        assert_eq!(directory.total, 1);
 
         // The same name on another device is a different registration.
         directory
             .register(&ws(), "dev2", &names(&["terminal"]))
             .expect("under the caps");
-        assert_eq!(directory.total(), 2);
+        assert_eq!(directory.total, 2);
     }
 
     #[test]
@@ -329,7 +323,7 @@ mod tests {
             .expect("nothing to store is not an error");
 
         assert!(labelled(&directory, &ws(), "dev1").is_empty());
-        assert_eq!(directory.total(), 0);
+        assert_eq!(directory.total, 0);
     }
 
     #[test]
@@ -356,7 +350,7 @@ mod tests {
         );
         assert_eq!(directory.list(&ws(), "dev1").len(), MAX_SERVICES_PER_DEVICE);
         assert_eq!(directory.resolve(&ws(), "dev1", &name("one-more")), None);
-        assert_eq!(directory.total(), MAX_SERVICES_PER_DEVICE);
+        assert_eq!(directory.total, MAX_SERVICES_PER_DEVICE);
     }
 
     #[test]
@@ -371,7 +365,7 @@ mod tests {
                 .register(&ws(), &format!("dev{device:02}"), &batch)
                 .expect("the directory fills to the total cap");
         }
-        assert_eq!(directory.total(), MAX_SERVICES_TOTAL);
+        assert_eq!(directory.total, MAX_SERVICES_TOTAL);
 
         assert_eq!(
             directory.register(&ws(), "one-more-device", &names(&["terminal"])),
@@ -379,7 +373,7 @@ mod tests {
                 cap: MAX_SERVICES_TOTAL
             })
         );
-        assert_eq!(directory.total(), MAX_SERVICES_TOTAL);
+        assert_eq!(directory.total, MAX_SERVICES_TOTAL);
         assert_eq!(
             directory.resolve(&ws(), "one-more-device", &name("terminal")),
             None
@@ -398,7 +392,7 @@ mod tests {
             .expect("under the caps");
 
         assert_eq!(labelled(&directory, &ws(), "dev1"), ["terminal"]);
-        assert_eq!(directory.total(), 1);
+        assert_eq!(directory.total, 1);
         assert_eq!(directory.resolve(&ws(), "dev1", &name("files")), None);
     }
 
@@ -414,7 +408,7 @@ mod tests {
             .expect("nothing to store is not an error");
 
         assert!(labelled(&directory, &ws(), "dev1").is_empty());
-        assert_eq!(directory.total(), 0);
+        assert_eq!(directory.total, 0);
     }
 
     #[test]
@@ -434,7 +428,7 @@ mod tests {
             })
         );
         assert_eq!(labelled(&directory, &ws(), "dev1"), ["terminal"]);
-        assert_eq!(directory.total(), 1);
+        assert_eq!(directory.total, 1);
     }
 
     #[test]
@@ -455,7 +449,7 @@ mod tests {
 
         assert!(labelled(&directory, &ws(), "dev1").is_empty());
         assert_eq!(directory.resolve(&ws(), "dev1", &name("terminal")), None);
-        assert_eq!(directory.total(), 1, "only dev2's name is left");
+        assert_eq!(directory.total, 1, "only dev2's name is left");
         assert_eq!(labelled(&directory, &ws(), "dev2"), ["browser"]);
     }
 
@@ -480,11 +474,7 @@ mod tests {
         directory
             .register(&other_ws(), "dev1", &names(&["terminal"]))
             .expect("under the caps");
-        assert_eq!(
-            directory.total(),
-            2,
-            "one name per workspace, counted twice"
-        );
+        assert_eq!(directory.total, 2, "one name per workspace, counted twice");
         assert!(directory.remove(&other_ws(), "dev1"));
         assert_eq!(labelled(&directory, &ws(), "dev1"), ["terminal"]);
     }
