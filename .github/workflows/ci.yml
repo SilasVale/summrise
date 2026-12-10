@@ -138,6 +138,8 @@ jobs:
           cargo test --manifest-path device/console-logic/Cargo.toml
       - name: the wasm logic matches its sources
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic
+      - name: the c6 channel-gap contract matches its fixture
+        run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- c6-contract
       - name: the device workspace formats
         run: cargo fmt --manifest-path device/Cargo.toml --all -- --check
       - name: the device workspace is clippy-clean

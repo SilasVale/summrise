@@ -1,3 +1,4 @@
+mod c6;
 mod console_logic;
 
 use std::io::Write;
@@ -61,7 +62,8 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
     let args: &[String] = &rest[1..];
     match subcommand.as_str() {
         "console-logic" => console_logic::run(&root, args, stdout, stderr),
-        "architecture" | "activity-contract" | "c6-contract" | "run-limits" => {
+        "c6-contract" => c6::run(&root, args, stdout, stderr),
+        "architecture" | "activity-contract" | "run-limits" => {
             let _ = writeln!(
                 stderr,
                 "summrise-xtask: '{subcommand}' is not migrated yet \
@@ -83,12 +85,24 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
 /// First pass (spec §1.3.1): every `--root <v>` / `--root=<v>` is removed wherever it
 /// appears; last wins; the value is consumed verbatim (it may start with `-`).
 /// Returns the resolved root and the remaining args, or the exit code already reported.
+///
+/// Slice-2 amendment (c6 spec §1.3): once the subcommand token has been identified as
+/// `c6-contract`, a token immediately following a kept `--fixture` token is never
+/// treated as a `--root` flag — it stays verbatim as that handler's fixture value.
 fn extract_root(argv: &[String], stderr: &mut dyn Write) -> Result<(PathBuf, Vec<String>), i32> {
     let mut root: Option<PathBuf> = None;
     let mut rest: Vec<String> = Vec::with_capacity(argv.len());
+    let mut c6_seen = false;
+    let mut keep_next_verbatim = false;
     let mut index = 0;
     while index < argv.len() {
         let arg = &argv[index];
+        if keep_next_verbatim {
+            rest.push(arg.clone());
+            keep_next_verbatim = false;
+            index += 1;
+            continue;
+        }
         if arg == "--root" {
             let Some(value) = argv.get(index + 1) else {
                 let _ = writeln!(stderr, "summrise-xtask: --root requires a value");
@@ -108,6 +122,12 @@ fn extract_root(argv: &[String], stderr: &mut dyn Write) -> Result<(PathBuf, Vec
             root = Some(PathBuf::from(value));
             index += 1;
         } else {
+            if rest.is_empty() && arg == "c6-contract" {
+                c6_seen = true;
+            }
+            if c6_seen && arg == "--fixture" {
+                keep_next_verbatim = true;
+            }
             rest.push(arg.clone());
             index += 1;
         }
@@ -162,12 +182,7 @@ mod tests {
 
     #[test]
     fn unmigrated_subcommands_are_exit_2_stubs_naming_their_script() {
-        for name in [
-            "architecture",
-            "activity-contract",
-            "c6-contract",
-            "run-limits",
-        ] {
+        for name in ["architecture", "activity-contract", "run-limits"] {
             let (code, stdout, stderr) = run(&[name]);
             assert_eq!(code, 2, "{name}");
             assert!(stdout.is_empty(), "{name}");
@@ -180,6 +195,20 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn fixture_value_named_like_root_flag_stays_a_fixture_value() {
+        // Slice-2 amendment: `--fixture --root` must reach the c6 handler as a
+        // fixture value (cannot-read exit 2), never the global root error.
+        let (code, stdout, stderr) = run(&["c6-contract", "--fixture", "--root"]);
+        assert_eq!(code, 2);
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(
+            stderr.starts_with("c6-contract: cannot read fixture --root: "),
+            "{stderr}"
+        );
     }
 
     #[test]
