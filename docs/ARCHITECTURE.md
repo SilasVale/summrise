@@ -383,6 +383,7 @@ contract, not a deployed enablement.
 
 ## Where things are
 
+- [ENVIRONMENT.md](ENVIRONMENT.md) — every environment variable the product reads: where, its default, its allowed values, what it turns on, its safety class and its rollback, plus what needs a restart.
 - [PROTOCOL-REFERENCE.md](PROTOCOL-REFERENCE.md) — the versioned wire shapes the console, the device and the plugin host share, one section per shape with its field table, compatibility rule, canonical message and error taxonomy.
 - `docs/RELEASE.md` — how a release is published, deployed and verified against the world.
 - `docs/superpowers/specs/` — the designs and decisions, including the ones that were reversed.
