@@ -4,8 +4,12 @@
   "description": "Summrise Desktop \u2014 the legacy Electron local surface (tray, window, menu, browser sessions), vendored into the product and pointed at the device.",
   "main": "src/main.js",
   "scripts": {
+    "build:js": "tsc -p tsconfig.json",
+    "prestart": "npm run build:js",
     "start": "electron .",
+    "predist": "npm run build:js",
     "dist": "electron-builder",
+    "pretest": "npm run build:js",
     "test": "node --test test/*.mjs",
     "typecheck": "tsc --noEmit"
   },

@@ -180,11 +180,13 @@ jobs:
           cd device/desktop-electron
           npm ci
           # THE TYPE CHECK AND UNIT TESTS ARE THE PAYLOAD'S OWN GATE, BEFORE PACKAGING. The fallback
-          # trigger and its tray row are TypeScript and committed JS; a build that skips its tests
+          # trigger and its tray row are TypeScript; src/*.js is generated from it by build:js
+          # (the JS twins are gitignored, never committed), so a build that skips its tests
           # would package a host the tests reject.
-          npx tsc
-          cmp dist/main.js src/main.js
-          cmp dist/helper-host.js src/helper-host.js
+          npm run build:js
+          test -f src/main.js
+          test -f src/helper-host.js
+          test -f src/fallback-shell.js
           node --test test/*.mjs
           npm run dist -- --win dir
           test -f dist/win-unpacked/SummriseDesktop.exe
