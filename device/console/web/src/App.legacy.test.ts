@@ -40,6 +40,10 @@ const ACCEPTED_TAILS: readonly { sha: string; why: string }[] = [
     sha: "70defa8354ae318194e70f09d93b8708bf5c50b79a528ccf7799bbfbb1214189",
     why: "R48 B3 service namespace: the page parses mcp:// selections and refuses a scheme at the wrong door (one alert strip for a refused selection) - 444f139d",
   },
+  {
+    sha: "971e70062430719fc160030a11d3d1648627c4c535281e8295e6887cd623d186",
+    why: "R48 a11y: the activity tab panel is not a tab stop of its own, its contents are - b8200966",
+  },
 ];
 
 describe("flag-off legacy page", () => {
