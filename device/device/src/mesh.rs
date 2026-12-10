@@ -1440,13 +1440,17 @@ mod tests {
     async fn a_relayed_call_carries_opaque_ciphertext() {
         let broker = start_broker().await;
         let relay = start_relay().await;
-        let (dialer_device, target) = ordered(
+        let (dialer_device, mut target) = ordered(
             device("mesh-dial-opaque-a", &broker, Some(relay)),
             device("mesh-dial-opaque-b", &broker, Some(relay)),
         );
+        // The tee is a transport in front of the relay, so both ends must name
+        // it: a relay set is shared configuration, and a target refuses a relay
+        // it does not configure (C2-4).
+        let (tee_address, captured) = tee(relay).await;
+        target.link.relays = vec![tee_address];
         let _target_serving = start_serving(&target).await;
         let _dead = poison_candidate(&broker, &target).await;
-        let (tee_address, captured) = tee(relay).await;
 
         let mut dialer = dialer(&dialer_device, true);
         dialer.link.relays = vec![tee_address];

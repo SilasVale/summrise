@@ -66,6 +66,12 @@ use crate::frame::{LENGTH_PREFIX_BYTES, MAX_FRAME_BYTES};
 /// The longest session id the relay accepts, in bytes.
 pub const MAX_SESSION_ID_BYTES: usize = 128;
 
+/// How long one relay reachability probe may take.
+///
+/// A probe only orders the relay set; it must not spend the caller's patience
+/// on a relay that is down.
+pub const RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// The largest pairing control message, in bytes. It is a session id and a
 /// boolean, so this is generous and still bounded.
 const MAX_CONTROL_BYTES: usize = 4096;
@@ -308,6 +314,23 @@ pub struct RelayClient {
 }
 
 impl RelayClient {
+    /// Whether `relay` accepts a TCP connection, bounded by
+    /// [`RELAY_PROBE_TIMEOUT`].
+    ///
+    /// This is a reachability probe, not a pairing: it opens and drops one
+    /// connection. A relay that is up answers it; one that is down costs at
+    /// most the bound. It proves nothing about the relay beyond reachability -
+    /// the pair still runs pinned TLS inside the splice.
+    pub async fn probe(relay: SocketAddr) -> bool {
+        match tokio::time::timeout(RELAY_PROBE_TIMEOUT, TcpStream::connect(relay)).await {
+            Ok(Ok(stream)) => {
+                drop(stream);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Ask the relay to pair this connection under `session_id`.
     ///
     /// The call returns once the relay says `ok`; the first caller waits
@@ -953,5 +976,84 @@ mod tests {
             .expect("the relay's copy")
             .expect("a body");
         assert_eq!(forwarded, body);
+    }
+
+    /// The suffix is part of the opaque session name, not something the relay
+    /// parses: a pair that names a relay other than this one still pairs here.
+    #[tokio::test]
+    async fn the_relay_forwards_the_suffix_as_opaque_bytes() {
+        let address = started(Duration::from_secs(5)).await;
+        let session = "0123456789abcdef0123456789abcdef@10.1.2.3:9999";
+        let (first, second) = tokio::join!(
+            RelayClient::connect(address, session),
+            RelayClient::connect(address, session),
+        );
+        let mut first = first.expect("the first client pairs");
+        let mut second = second.expect("the second client pairs");
+
+        let frame = Frame {
+            kind: frame::Kind::Req,
+            id: 9,
+            payload: json!({"echo": "suffix"}),
+        };
+        first.send(&frame).await.expect("a frame to the relay");
+        assert_eq!(second.recv().await.expect("the frame arrives"), frame);
+    }
+
+    /// An old target ignores the suffix and pairs on its primary relay with
+    /// the whole string as the name: when the suffix names that relay, both
+    /// ends use the same name and the splice opens.
+    #[tokio::test]
+    async fn an_old_target_pairs_on_the_primary_with_a_suffixed_id() {
+        let address = started(Duration::from_secs(5)).await;
+        let session = format!("0123456789abcdef0123456789abcdef@{address}");
+        let (requester, target) = tokio::join!(
+            RelayClient::connect(address, &session),
+            RelayClient::connect(address, &session),
+        );
+        let mut requester = requester.expect("the requester pairs");
+        let mut target = target.expect("the target pairs");
+
+        let frame = Frame {
+            kind: frame::Kind::Req,
+            id: 10,
+            payload: json!({"echo": "legacy-target"}),
+        };
+        requester.send(&frame).await.expect("a frame to the relay");
+        assert_eq!(target.recv().await.expect("the frame arrives"), frame);
+    }
+
+    /// The grammar's worst case is under the cap; one byte over is refused
+    /// before a connection is attempted.
+    #[tokio::test]
+    async fn a_session_id_over_128_bytes_is_refused() {
+        let too_long = "a".repeat(MAX_SESSION_ID_BYTES + 1);
+        // Port 1 on loopback would refuse a connection anyway; the assertion
+        // is that the id is rejected first, as `BadSessionId`.
+        let Err(error) =
+            RelayClient::connect("127.0.0.1:1".parse().expect("an address"), &too_long).await
+        else {
+            panic!("a session id over the cap must not pair");
+        };
+        assert!(
+            matches!(error, RelayError::BadSessionId(_)),
+            "expected BadSessionId, got {error:?}"
+        );
+    }
+
+    /// A probe is a bounded TCP connect: a listener answers it, a closed port
+    /// does not.
+    #[tokio::test]
+    async fn a_probe_reports_a_listening_relay_and_a_refused_address() {
+        let address = started(Duration::from_secs(5)).await;
+        assert!(RelayClient::probe(address).await);
+
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a loopback listener");
+            listener.local_addr().expect("the bound address")
+        };
+        assert!(!RelayClient::probe(closed).await);
     }
 }
