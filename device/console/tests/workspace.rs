@@ -3195,6 +3195,9 @@ async fn the_page_door_dual_reads_assertion_then_cookie() {
             .method("POST")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
+            // CSRF-1: a cookie-ambient write names its (derived) origin.
+            .header(header::HOST, "console.test")
+            .header(header::ORIGIN, "http://console.test")
             .header(header::COOKIE, format!("summrise_session={session}"));
         if let Some(value) = credential {
             builder = builder.header("x-summrise-principal-credential", value);

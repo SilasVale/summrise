@@ -705,6 +705,19 @@ pub enum StartupError {
         /// What is wrong with it.
         reason: String,
     },
+    /// An environment variable held a value outside its closed domain.
+    ///
+    /// The startup reads of `SUMMRISE_CONSOLE_ALLOWED_ORIGINS` and
+    /// `SUMMRISE_CONSOLE_SECURE_COOKIE` fail through this variant rather than
+    /// silently falling back: an operator who typed a value meant it, and a
+    /// mis-typed origin list or Secure mode must not quietly become a
+    /// different security posture.
+    EnvValue {
+        /// The environment variable's name.
+        name: &'static str,
+        /// The value as given.
+        value: String,
+    },
 }
 
 impl fmt::Display for StartupError {
@@ -733,6 +746,7 @@ impl fmt::Display for StartupError {
             StartupError::EnrollmentCodes { path, reason } => {
                 write!(f, "enrollment codes {}: {reason}", path.display())
             }
+            StartupError::EnvValue { name, value } => write!(f, "{name}: {value}"),
         }
     }
 }
