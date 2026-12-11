@@ -1,0 +1,1 @@
+stage-console-linux: page icon.png is not embedded in exe.bin; the page and the binary are different builds

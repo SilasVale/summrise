@@ -1,0 +1,1 @@
+stage-console-linux: no icon.png in pages and no --icon file

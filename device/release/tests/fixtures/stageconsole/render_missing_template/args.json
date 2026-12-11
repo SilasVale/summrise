@@ -1,0 +1,1 @@
+["render", "--template", "nope.txt", "--out", "out.txt"]

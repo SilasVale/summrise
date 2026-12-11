@@ -1,0 +1,1 @@
+stage-console-linux: --set wants KEY=VALUE, got 'FOO'

@@ -1,0 +1,1 @@
+["render", "--template", "tmpl.txt", "--out", "out.txt", "--set", "VERSION=2.0.50", "--set", "EQ=a=b=c", "--set", "A=__B__", "--set", "B=final"]

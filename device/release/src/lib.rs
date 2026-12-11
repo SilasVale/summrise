@@ -15,6 +15,7 @@ pub mod pe_version;
 pub mod release_bundle;
 pub mod revocations;
 pub mod sign;
+pub mod stage_console;
 pub mod url;
 pub mod verify;
 
@@ -38,6 +39,7 @@ pub use sign::{
     generate_seed, hex_encode, now_ms, read_seed, seed_from_hex, sha256_hex, sign_document,
     sign_file, sign_sidecar, ArtifactSidecar, SignError, SignRequest,
 };
+pub use stage_console::{lockstep, render, LockstepRequest, RenderRequest, StageConsoleError};
 pub use url::{parse_release_url, parse_release_url_allowing_plaintext, UrlError};
 pub use verify::{
     verify_artifact_file, verify_document_file, ArtifactVerificationError,

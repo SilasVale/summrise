@@ -1,0 +1,1 @@
+stage-console-linux: the rendered ./out.txt still has placeholder(s): __LEFT__
