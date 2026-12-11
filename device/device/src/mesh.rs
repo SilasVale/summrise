@@ -722,7 +722,6 @@ pub(crate) async fn serve(
     half.serve_with_cap_and_filter(
         HANDSHAKE_TIMEOUT,
         filter,
-        summrise_mesh::MAX_SERVED_SESSIONS,
         move |peer, channel| {
             let server = server.clone();
             let device_id = device_id.clone();
@@ -731,6 +730,7 @@ pub(crate) async fn serve(
                 handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
             }
         },
+        summrise_mesh::MAX_SERVED_SESSIONS,
     )
     .await
     .map_err(MeshError::Session)
