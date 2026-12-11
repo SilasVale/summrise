@@ -64,6 +64,120 @@ pub struct DoorState {
     pub auth: Option<Arc<EntryAuth>>,
     /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
     pub audit: Arc<crate::mcp::Audit>,
+    /// The C3_6 streaming feeds, keyed by route plus instance parameters (N5).
+    #[cfg_attr(not(test), allow(dead_code))] // read by the streaming handlers landing in N6-N9
+    pub feeds: Arc<StreamRegistry>,
+    /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
+    #[cfg_attr(not(test), allow(dead_code))] // read by the streaming handlers landing in N6-N9
+    pub viewer_caps: Arc<super::stream::ViewerCaps>,
+}
+
+/// One feed's registry key: the matrix row plus its instance parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // door 面临时豁免 (N5): 键变体仅测试构造, 摘除随真 handler 落码
+pub(crate) enum FeedKey {
+    /// `GET /events` (events.stream, Control).
+    Events,
+    /// `GET /ops/frames` (ops.frames, Target).
+    OpsFrames,
+    /// `GET /terminal/:device/:session/stream` (terminal.stream, Target).
+    Terminal {
+        /// The device the terminal session belongs to.
+        device: String,
+        /// The terminal session's id.
+        session: String,
+    },
+    // activity.shot 不入注册表: 一元中继无 feed (N9 行契约).
+}
+
+/// route+实例参数 -> feed 的注册表; 同键同 Arc, 异键不串流.
+///
+/// 同一 Mutex 内同持 feeds 与 opening 标记: opening 中的键仅首开者返回 `is_opener=true`,
+/// 其余并发首访者同 Arc 返回 false 且禁开上游.
+#[derive(Default)]
+pub(crate) struct StreamRegistry {
+    inner: std::sync::Mutex<RegistryInner>,
+}
+
+#[derive(Default)]
+struct RegistryInner {
+    feeds: std::collections::HashMap<FeedKey, Arc<super::stream::Feed>>,
+    opening: std::collections::HashSet<FeedKey>,
+}
+
+#[allow(dead_code)] // door 面临时豁免 (N5): 摘除随真调用落码 (N6 首个订阅/契约④清理)
+impl StreamRegistry {
+    /// 取键对应 feed; 无则以 limits 新建并登记. 不标 opening、不 spawn (handler 面的原子首开
+    /// 走 [`StreamRegistry::get_or_create_or_open`]).
+    pub(crate) fn get_or_create(
+        &self,
+        key: FeedKey,
+        limits: super::stream::RelayLimits,
+    ) -> Arc<super::stream::Feed> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(feed) = inner.feeds.get(&key) {
+            return Arc::clone(feed);
+        }
+        let feed = super::stream::Feed::new(limits);
+        inner.feeds.insert(key, Arc::clone(&feed));
+        feed
+    }
+
+    /// 原子取房+首开登记: 同一锁内——无键或现行 feed 已终态 (且无 opening 在先) 则新建+标
+    /// opening 并回 `(arc, true)`; 现行未终态或正在 opening 的在册 feed 则回 `(同 arc, false)`.
+    ///
+    /// 本方法不 spawn fanout: `is_opener=true` 者开上游/spawn 后调
+    /// [`StreamRegistry::finish_open`]. 锁序为注册表锁 -> feed 锁 (见 `Feed::is_ended` 文档).
+    pub(crate) fn get_or_create_or_open(
+        &self,
+        key: FeedKey,
+        limits: super::stream::RelayLimits,
+    ) -> (Arc<super::stream::Feed>, bool) {
+        let mut inner = self.inner.lock().unwrap();
+        let existing = inner.feeds.get(&key).cloned();
+        if let Some(feed) = existing {
+            // 一个正在 opening 的键只有一个首开者: 并发的首访者一律 false, 即使 feed 已终态
+            // (重复开流比一次拒绝更糟; handler 面以三态分辨再决定重呼恰一次).
+            if !inner.opening.contains(&key) && feed.is_ended() {
+                let feed = super::stream::Feed::new(limits);
+                inner.feeds.insert(key.clone(), Arc::clone(&feed));
+                inner.opening.insert(key);
+                return (feed, true);
+            }
+            return (feed, false);
+        }
+        let feed = super::stream::Feed::new(limits);
+        inner.feeds.insert(key.clone(), Arc::clone(&feed));
+        inner.opening.insert(key);
+        (feed, true)
+    }
+
+    /// 清除 opening 标记 (开流方 spawn 成功或失败后调用); 不动 feeds 登记.
+    pub(crate) fn finish_open(&self, key: &FeedKey) {
+        self.inner.lock().unwrap().opening.remove(key);
+    }
+
+    /// 移除键对应 feed 与其 opening 标记; 无键返回 false.
+    pub(crate) fn evict(&self, key: &FeedKey) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        inner.opening.remove(key);
+        inner.feeds.remove(key).is_some()
+    }
+
+    /// 仅当注册表现行登记仍为所持同一 Arc 时移除 (契约④: fanout 返回后清理归属, 防误删锁内
+    /// 已替换的新 feed). 成功删除时内部同步清该键 opening 标记.
+    pub(crate) fn evict_if_same(&self, key: &FeedKey, feed: &Arc<super::stream::Feed>) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let same = inner
+            .feeds
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, feed));
+        if same {
+            inner.feeds.remove(key);
+            inner.opening.remove(key);
+        }
+        same
+    }
 }
 
 /// The public router: the page, the identity document, the entry-local probes, the matrix
@@ -96,6 +210,9 @@ pub(crate) fn public_router(state: DoorState) -> Router {
     if let Some(auth) = &state.auth {
         router = router.merge(auth::auth_router(Arc::clone(auth)));
     }
+    // C3_6 streaming frame (N5): mounted beside the matrix like the browser door; a row whose
+    // handler slice has not landed answers the same closed 501 the fallback answers today.
+    router = router.merge(stream_router(state.clone()));
     router
         .method_not_allowed_fallback(dispatch_method_not_allowed)
         .fallback(dispatch)
@@ -134,6 +251,102 @@ fn local_router(state: DoorState) -> Router {
             router
         };
     }
+    router.with_state(state)
+}
+
+/// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
+/// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
+/// 一片只翻一行且同片替换该行 true 分支 handler.
+const C36_MOUNTED: [bool; 4] = [false, false, false, false];
+
+/// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
+fn c36_route_id(name: &'static str) -> RouteId {
+    routes::MATRIX
+        .iter()
+        .find(|route| route.id.as_str() == name)
+        .expect("C3_6 matrix row")
+        .id
+}
+
+/// The C3_6 streaming rows, mounted in the matrix's own words.
+///
+/// Every row answers the closed 501 the fallback answered before it was mounted; a slice that
+/// lands its handler flips its one `C36_MOUNTED` index in the same commit that replaces that
+/// row's handler. Wrong methods never reach these rows: axum's 405 is rewritten by
+/// `public_router`'s `method_not_allowed_fallback` into the matrix's closed 404.
+// N5: 翻转前两 arm 同形占位; 每翻一行即消除一处 (allow 不需要: clippy 不报 if_same_then_else).
+fn stream_router(state: DoorState) -> Router {
+    let mut router = Router::new();
+    // 索引 0 events.stream (Control): GET /events.
+    let id = c36_route_id("events.stream");
+    router = if C36_MOUNTED[0] {
+        // N6 翻转: 本 arm 的 get(...) 实参换成真 handler 后才许翻 C36_MOUNTED[0].
+        router.route(
+            "/events",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    } else {
+        router.route(
+            "/events",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    };
+    // 索引 1 ops.frames (Target): GET /ops/frames.
+    let id = c36_route_id("ops.frames");
+    router = if C36_MOUNTED[1] {
+        router.route(
+            "/ops/frames",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    } else {
+        router.route(
+            "/ops/frames",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    };
+    // 索引 2 terminal.stream (Target): GET /terminal/:device/:session/stream.
+    // 路径参数行: 占位闭包不提取参数, 真 handler 落码时各自提取 (Path).
+    let id = c36_route_id("terminal.stream");
+    router = if C36_MOUNTED[2] {
+        router.route(
+            "/terminal/:device/:session/stream",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    } else {
+        router.route(
+            "/terminal/:device/:session/stream",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    };
+    // 索引 3 activity.shot (Target): GET /activity/shot/:device/:id.
+    let id = c36_route_id("activity.shot");
+    router = if C36_MOUNTED[3] {
+        router.route(
+            "/activity/shot/:device/:id",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    } else {
+        router.route(
+            "/activity/shot/:device/:id",
+            get(move |_: axum::extract::State<DoorState>| async move {
+                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
+            }),
+        )
+    };
     router.with_state(state)
 }
 
@@ -364,6 +577,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::entry::stream::{RelayLimits, StreamEnd, ViewerCaps};
     use crate::entry::{
         headers as header_rules, identity, serve_entry, test_support, tls, EntryConfig, EntryError,
     };
@@ -1063,5 +1277,213 @@ mod tests {
             assert_eq!(status_code(&answer), 404, "{path}");
             assert_eq!(json_body(&answer)["error"], "entry_route_unknown", "{path}");
         }
+    }
+
+    /// **THE FOUR C3_6 ROWS STILL ANSWER THE CLOSED 501.** Mounted by the N5 framework, each row
+    /// answers exactly what the fallback answered before - the same status, code, matrix id and
+    /// no-store policy - so the two pre-existing 501 sweeps stay green beside this one.
+    #[tokio::test]
+    async fn c36_placeholders_still_answer_501() {
+        let door = test_support::start().await;
+        for (path, route) in [
+            ("/events", "events.stream"),
+            ("/ops/frames", "ops.frames"),
+            ("/terminal/dev1/sess1/stream", "terminal.stream"),
+            ("/activity/shot/dev1/id1", "activity.shot"),
+        ] {
+            let answer = ask(&door, "GET", path, "").await;
+            assert_eq!(status_code(&answer), 501, "{path}");
+            let body = json_body(&answer);
+            assert_eq!(body["error"], "entry_not_routed", "{path}");
+            assert_eq!(body["route"], route, "{path}");
+            assert_eq!(body["status"], 501, "{path}");
+            assert_eq!(
+                test_support::header(&answer, "cache-control"),
+                Some("no-store"),
+                "{path}"
+            );
+        }
+    }
+
+    /// **A WRONG METHOD ON A MOUNTED ROW STAYS THE CLOSED 404.** Mounting `GET /events` must not
+    /// turn `POST /events` into axum's own 405: the door's method-not-allowed fallback runs the
+    /// matrix demultiplexer, which knows no row for that method and answers `entry_route_unknown`.
+    #[tokio::test]
+    async fn c36_wrong_method_stays_closed_404() {
+        let door = test_support::start().await;
+        for path in ["/events", "/ops/frames"] {
+            let answer = ask(&door, "POST", path, "").await;
+            assert_eq!(status_code(&answer), 404, "{path}");
+            let body = json_body(&answer);
+            assert_eq!(body["error"], "entry_route_unknown", "{path}");
+            assert!(body.get("route").is_none(), "{path}: {body}");
+        }
+    }
+
+    /// **ONE KEY, ONE FEED.** The registry hands the same `Arc` to every caller of a key, and an
+    /// evicted key is rebuilt as a different feed.
+    #[test]
+    fn registry_same_key_shares_one_feed() {
+        let registry = StreamRegistry::default();
+        let limits = RelayLimits::default();
+        let first = registry.get_or_create(FeedKey::Events, limits);
+        let second = registry.get_or_create(FeedKey::Events, limits);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(registry.evict(&FeedKey::Events));
+        let third = registry.get_or_create(FeedKey::Events, limits);
+        assert!(!Arc::ptr_eq(&first, &third));
+    }
+
+    /// **KEYS DO NOT CROSS INSTANCES.** A terminal key is per (device, session), and the two
+    /// singleton routes are keys of their own: no two distinct keys share a feed.
+    #[test]
+    fn registry_keys_do_not_cross_sessions() {
+        use std::collections::HashSet;
+
+        let keys = [
+            FeedKey::Terminal {
+                device: "dev1".to_owned(),
+                session: "sess1".to_owned(),
+            },
+            FeedKey::Terminal {
+                device: "dev1".to_owned(),
+                session: "sess2".to_owned(),
+            },
+            FeedKey::Terminal {
+                device: "dev2".to_owned(),
+                session: "sess1".to_owned(),
+            },
+            FeedKey::Events,
+            FeedKey::OpsFrames,
+        ];
+        let unique: HashSet<&FeedKey> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "the five keys are distinct");
+
+        let registry = StreamRegistry::default();
+        let limits = RelayLimits::default();
+        let feeds: Vec<_> = keys
+            .iter()
+            .cloned()
+            .map(|key| registry.get_or_create(key, limits))
+            .collect();
+        for (index, feed) in feeds.iter().enumerate() {
+            for (other, other_feed) in feeds.iter().enumerate().skip(index + 1) {
+                assert!(
+                    !Arc::ptr_eq(feed, other_feed),
+                    "keys {index} and {other} must not alias"
+                );
+            }
+        }
+    }
+
+    /// **A REFUSED SUBSCRIBE HAS TWO CAUSES, AND ONLY ONE IS TERMINAL.** An ended feed is replaced
+    /// through the registry's open path; a full feed is not evicted - its live viewers stay - and
+    /// the registry keeps handing out the same feed.
+    #[test]
+    fn registry_resubscribe_distinguishes_ended_vs_full() {
+        let registry = StreamRegistry::default();
+        let caps = Arc::new(ViewerCaps::new(16));
+        let limits = RelayLimits::default();
+
+        // (a) terminal: replaced exactly once by the open path.
+        let (ended, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+        assert!(opener);
+        registry.finish_open(&FeedKey::Events);
+        assert!(ended.subscribe(&caps).is_some());
+        ended.end(StreamEnd::UpstreamEnd);
+        assert!(ended.is_ended());
+        assert!(ended.subscribe(&caps).is_none());
+        let (replacement, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+        assert!(opener);
+        assert!(!Arc::ptr_eq(&ended, &replacement));
+        assert!(replacement.subscribe(&caps).is_some());
+
+        // (b) full is not ended and is not evicted: the held viewer keeps its slot.
+        let small = RelayLimits {
+            viewers_per_feed: 1,
+            ..RelayLimits::default()
+        };
+        let (full, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, small);
+        assert!(opener);
+        registry.finish_open(&FeedKey::OpsFrames);
+        let held = full.subscribe(&caps).expect("the first viewer");
+        assert!(full.subscribe(&caps).is_none());
+        assert!(!full.is_ended(), "a full feed is not a terminal one");
+        let used = caps.used();
+        let (same, opener) = registry.get_or_create_or_open(FeedKey::OpsFrames, small);
+        assert!(!opener);
+        assert!(Arc::ptr_eq(&full, &same));
+        assert_eq!(caps.used(), used, "the held viewer was not evicted");
+        assert_eq!(full.viewers(), 1);
+        drop(held);
+        assert_eq!(caps.used(), used - 1);
+    }
+
+    /// **THE VIEWER CAP IS PROCESS-WIDE, NOT PER FEED.** Sixteen viewers spread over two feeds use
+    /// the one `ViewerCaps`; the seventeenth is refused wherever it asks, and a released slot is
+    /// acquirable again.
+    #[test]
+    fn viewer_caps_bound_across_feeds() {
+        let registry = StreamRegistry::default();
+        let limits = RelayLimits {
+            viewers_per_feed: 64,
+            ..RelayLimits::default()
+        };
+        let first = registry.get_or_create(FeedKey::Events, limits);
+        let second = registry.get_or_create(FeedKey::OpsFrames, limits);
+        let caps = Arc::new(ViewerCaps::new(16));
+        let mut viewers = Vec::new();
+        for index in 0..16 {
+            let feed = if index % 2 == 0 { &first } else { &second };
+            viewers.push(feed.subscribe(&caps).expect("a viewer under the cap"));
+        }
+        assert!(first.subscribe(&caps).is_none(), "the process cap is full");
+        assert!(second.subscribe(&caps).is_none(), "the cap is shared");
+        drop(viewers.pop().expect("one viewer"));
+        assert!(
+            first.subscribe(&caps).is_some(),
+            "a released slot is reusable"
+        );
+    }
+
+    /// **A CLONE SHARES THE STREAM STATE.** `DoorState` is cloned per request; the registry and
+    /// the caps must be the same process-wide values behind the clone.
+    #[test]
+    fn door_state_clone_shares_registry() {
+        let state = test_support::state();
+        let clone = state.clone();
+        assert!(Arc::ptr_eq(&state.feeds, &clone.feeds));
+        assert!(Arc::ptr_eq(&state.viewer_caps, &clone.viewer_caps));
+    }
+
+    /// **ONE OPENER PER KEY, AND CLEANUP OBEYS POINTER EQUALITY.** While a key is opening only its
+    /// first caller is the opener; a finished feed stays shared; a cleanup for a foreign feed
+    /// removes nothing, and the same feed's cleanup removes exactly its own registration.
+    #[test]
+    fn registry_open_once_is_atomic() {
+        let registry = StreamRegistry::default();
+        let limits = RelayLimits::default();
+        let (feed, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+        assert!(opener);
+        let (again, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+        assert!(!opener, "the key is already opening");
+        assert!(Arc::ptr_eq(&feed, &again));
+        registry.finish_open(&FeedKey::Events);
+        let (after, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+        assert!(!opener, "a live feed is not reopened");
+        assert!(Arc::ptr_eq(&feed, &after));
+
+        let foreign = StreamRegistry::default().get_or_create(FeedKey::Events, limits);
+        assert!(!registry.evict_if_same(&FeedKey::Events, &foreign));
+        let still = registry.get_or_create(FeedKey::Events, limits);
+        assert!(
+            Arc::ptr_eq(&feed, &still),
+            "a foreign cleanup deleted nothing"
+        );
+
+        assert!(registry.evict_if_same(&FeedKey::Events, &feed));
+        let (fresh, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
+        assert!(opener, "an evicted key opens again");
+        assert!(!Arc::ptr_eq(&feed, &fresh));
     }
 }

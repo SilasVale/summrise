@@ -236,6 +236,9 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         // The relay's one ingress row goes to the same audit log as every other door row: the
         // data directory `browser.rs`'s ingress row is built from (`entry.data` is the config's).
         audit: std::sync::Arc::new(crate::mcp::Audit::new(&config.data)),
+        // The C3_6 streaming state (N5): one process-wide registry and viewer cap, empty at boot.
+        feeds: std::sync::Arc::new(door::StreamRegistry::default()),
+        viewer_caps: std::sync::Arc::new(stream::ViewerCaps::new(stream::MAX_VIEWERS_TOTAL)),
     };
     let router = door::public_router(state);
     door::serve(public_bind, tls.config, router).await.map(Some)
