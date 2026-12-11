@@ -13,6 +13,7 @@ pub(crate) mod audit;
 pub(crate) mod auth;
 pub(crate) mod browser;
 pub(crate) mod door;
+pub(crate) mod events;
 pub(crate) mod headers;
 pub(crate) mod identity;
 pub(crate) mod proxy;

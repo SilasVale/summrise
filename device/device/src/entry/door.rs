@@ -65,10 +65,8 @@ pub struct DoorState {
     /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
     pub audit: Arc<crate::mcp::Audit>,
     /// The C3_6 streaming feeds, keyed by route plus instance parameters (N5).
-    #[cfg_attr(not(test), allow(dead_code))] // read by the streaming handlers landing in N6-N9
     pub feeds: Arc<StreamRegistry>,
     /// The process-wide viewer cap every feed shares (N3 stream's `ViewerCaps`).
-    #[cfg_attr(not(test), allow(dead_code))] // read by the streaming handlers landing in N6-N9
     pub viewer_caps: Arc<super::stream::ViewerCaps>,
 }
 
@@ -257,10 +255,10 @@ fn local_router(state: DoorState) -> Router {
 /// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
 /// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
 /// 一片只翻一行且同片替换该行 true 分支 handler.
-const C36_MOUNTED: [bool; 4] = [false, false, false, false];
+const C36_MOUNTED: [bool; 4] = [true, false, false, false];
 
 /// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
-fn c36_route_id(name: &'static str) -> RouteId {
+pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
     routes::MATRIX
         .iter()
         .find(|route| route.id.as_str() == name)
@@ -280,13 +278,8 @@ fn stream_router(state: DoorState) -> Router {
     // 索引 0 events.stream (Control): GET /events.
     let id = c36_route_id("events.stream");
     router = if C36_MOUNTED[0] {
-        // N6 翻转: 本 arm 的 get(...) 实参换成真 handler 后才许翻 C36_MOUNTED[0].
-        router.route(
-            "/events",
-            get(move |_: axum::extract::State<DoorState>| async move {
-                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
-            }),
-        )
+        // N6: the real handler; the placeholder arm below stays as the rollback face.
+        router.route("/events", get(super::events::events_stream_handler))
     } else {
         router.route(
             "/events",
@@ -1095,10 +1088,13 @@ mod tests {
         use crate::entry::routes::{RouteClass, MATRIX};
 
         let door = test_support::start().await;
-        for route in MATRIX
-            .iter()
-            .filter(|route| route.class != RouteClass::Local)
-        {
+        for route in MATRIX.iter().filter(|route| {
+            route.class != RouteClass::Local
+                // N6 mounted `GET /events`: the row answers from its handler now, so it leaves
+                // this placeholder sweep (its 501 with `auth=None` is still asserted by
+                // `c36_placeholders_still_answer_501`, its non-501 faces by `entry::events`).
+                && route.id.as_str() != "events.stream"
+        }) {
             let path = concrete(route.path);
             let answer = ask(&door, route.method.as_str(), &path, "").await;
             let body = json_body(&answer);
