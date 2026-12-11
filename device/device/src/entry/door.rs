@@ -10,25 +10,28 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Extension};
-use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::extract::{ConnectInfo, Extension, Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use base64::Engine as _;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use rustls::ServerConfig;
-use serde_json::Value;
+use serde_json::{json, Value};
 use summrise_console_page::{static_router, StaticPage};
 use summrise_mesh::Identity;
+use summrise_protocol::{EntryCall, ENTRY_OP_HTTP_REQUEST, MAX_ENTRY_HTTP_REPLY_BYTES};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::auth::{self, EntryAuth};
+use super::auth::{self, assertion_text, random_hex, CookieJar, EntryAuth};
 use super::identity;
 use super::routes::{self, RouteClass, RouteError, RouteId};
+use super::upstream::{self, UpstreamError};
 use super::EntryError;
 
 /// How long a client may take to finish the TLS handshake.
@@ -255,7 +258,7 @@ fn local_router(state: DoorState) -> Router {
 /// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
 /// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
 /// 一片只翻一行且同片替换该行 true 分支 handler.
-const C36_MOUNTED: [bool; 4] = [true, true, true, false];
+const C36_MOUNTED: [bool; 4] = [true, true, true, true];
 
 /// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
 pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
@@ -321,12 +324,8 @@ fn stream_router(state: DoorState) -> Router {
     // 索引 3 activity.shot (Target): GET /activity/shot/:device/:id.
     let id = c36_route_id("activity.shot");
     router = if C36_MOUNTED[3] {
-        router.route(
-            "/activity/shot/:device/:id",
-            get(move |_: axum::extract::State<DoorState>| async move {
-                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
-            }),
-        )
+        // N9: the real unary relay; the placeholder arm below stays as the rollback face.
+        router.route("/activity/shot/:device/:id", get(activity_shot_handler))
     } else {
         router.route(
             "/activity/shot/:device/:id",
@@ -359,6 +358,111 @@ async fn session() -> Response {
         "access": { "configured": false, "header": false },
     }))
     .into_response()
+}
+
+/// `GET /activity/shot/:device/:id`: relay one unary screen capture through `http.request`.
+///
+/// The gate order is the entry's: no auth state is the closed 501 (an unconfigured door never
+/// relays), an instance segment that could smuggle a separator is the closed 400, a missing or
+/// bad assertion is the closed 401 - all before any upstream call. The one upstream call carries
+/// the ten-field `entry.request.v1` body and forwards no browser header: the assertion travels in
+/// its own field, and a shot is a read.
+async fn activity_shot_handler(
+    State(state): State<DoorState>,
+    Path((device, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let route = c36_route_id("activity.shot");
+    let Some(auth) = state.auth.clone() else {
+        return entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(route));
+    };
+    if !path_segment_ok(&device) || !path_segment_ok(&id) {
+        return entry_error(StatusCode::BAD_REQUEST, "entry_path_invalid", Some(route));
+    }
+    let Some(cookie) = CookieJar::from_headers(&headers).assertion else {
+        return entry_error(StatusCode::UNAUTHORIZED, "entry_auth_required", Some(route));
+    };
+    // The assertion binds the concrete instance path, never the matrix template.
+    let path = format!("/activity/shot/{device}/{id}");
+    if let Err(error) = auth.verify(&cookie, "GET", &path, None) {
+        return super::auth::auth_error(error);
+    }
+    let Ok(assertion) = assertion_text(&cookie) else {
+        return entry_error(StatusCode::UNAUTHORIZED, "entry_auth_required", Some(route));
+    };
+    let inner = json!({
+        "schema": "entry.request.v1", "method": "GET", "route": route.as_str(),
+        "path": path, "query": Value::Null, "headers": {},
+        "body_b64": Value::Null, "assertion": assertion,
+        "entry_device": state.identity.public_hex(),
+        "request_id": random_hex(16),
+    });
+    let call = EntryCall::new(ENTRY_OP_HTTP_REQUEST, inner);
+    let (status, code) = match upstream::http_request(auth.control.as_ref(), call.body).await {
+        Ok(reply) if reply.ok => {
+            return match shot_reply(&reply.body) {
+                Ok(answer) => answer,
+                Err(code) => entry_error(StatusCode::BAD_GATEWAY, code, Some(route)),
+            }
+        }
+        Ok(_) => (StatusCode::BAD_GATEWAY, "entry_upstream_refused"),
+        Err(UpstreamError::Unavailable) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "entry_upstream_unavailable",
+        ),
+        Err(UpstreamError::Timeout) => (StatusCode::GATEWAY_TIMEOUT, "entry_upstream_timeout"),
+        Err(UpstreamError::Refused(_)) => (StatusCode::BAD_GATEWAY, "entry_upstream_refused"),
+        Err(UpstreamError::Malformed) => (StatusCode::BAD_GATEWAY, "entry_upstream_malformed"),
+    };
+    entry_error(status, code, Some(route))
+}
+
+/// Whether one instance segment is a plain path segment.
+///
+/// The mounted route bypasses the matrix's strict path rule, so the two `:param` segments are
+/// held to its core shape here: non-empty, no separator (a decoded `%2F` is one), no control byte.
+fn path_segment_ok(segment: &str) -> bool {
+    !segment.is_empty() && !segment.contains('/') && !segment.chars().any(char::is_control)
+}
+
+/// Parse one `entry.reply.v1` into the browser answer, or the closed code that refuses it whole.
+///
+/// A truncated answer is refused, never delivered: half a PNG is not a picture.
+fn shot_reply(reply: &Value) -> Result<Response, &'static str> {
+    const MALFORMED: &str = "entry_upstream_malformed";
+    let object = reply
+        .as_object()
+        .filter(|o| o.len() == 5 && o["schema"] == "entry.reply.v1" && o["truncated"].is_boolean())
+        .ok_or(MALFORMED)?;
+    let code = object["status"].as_u64().ok_or(MALFORMED)?;
+    let status =
+        StatusCode::from_u16(u16::try_from(code).map_err(|_| MALFORMED)?).map_err(|_| MALFORMED)?;
+    let headers = object["headers"].as_object().ok_or(MALFORMED)?;
+    let encoded = object["body_b64"].as_str().ok_or(MALFORMED)?;
+    let body = crate::mcp::BASE64.decode(encoded).map_err(|_| MALFORMED)?;
+    let carried = headers.get("content-length");
+    let length = carried.and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()));
+    if body.len() > MAX_ENTRY_HTTP_REPLY_BYTES
+        || (carried.is_some() && length != Some(body.len() as u64))
+    {
+        return Err(MALFORMED);
+    }
+    if object["truncated"].as_bool() == Some(true) {
+        return Err("entry_upstream_truncated");
+    }
+    let value = |name: &str| headers.get(name).and_then(Value::as_str);
+    let mut answer = Response::builder()
+        .status(status)
+        .header(header::CONTENT_LENGTH, body.len());
+    answer = answer.header(
+        header::CONTENT_TYPE,
+        value("content-type").unwrap_or("application/octet-stream"),
+    );
+    if let Some(cache_control) = value("cache-control") {
+        answer = answer.header(header::CACHE_CONTROL, cache_control);
+    }
+    let answer = answer.body(axum::body::Body::from(body));
+    answer.map_err(|_| MALFORMED)
 }
 
 /// The matrix's one demultiplexer: classify, then answer the row's closed disposition.
@@ -468,12 +572,19 @@ async fn security_headers(request: Request<axum::body::Body>, next: middleware::
     response
 }
 
-/// `cache-control: no-store` on every public answer: nothing here is cacheable.
+/// `cache-control: no-store` on every public answer except the shot relay's own.
+///
+/// Only `/activity/shot/` may keep a cache policy it set (the console's `private, max-age=60`);
+/// every other answer - the page's icon included, which asks for a public max-age - stays
+/// no-store, exactly as before.
 async fn no_store(request: Request<axum::body::Body>, next: middleware::Next) -> Response {
+    let shot = request.uri().path().starts_with("/activity/shot/");
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !shot || !response.headers().contains_key(header::CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 
@@ -1092,6 +1203,8 @@ mod tests {
                 && route.id.as_str() != "terminal.stream"
                 // N7 mounted `GET /ops/frames` for the same reason.
                 && route.id.as_str() != "ops.frames"
+                // N9 mounted `GET /activity/shot/:device/:id` for the same reason.
+                && route.id.as_str() != "activity.shot"
         }) {
             let path = concrete(route.path);
             let answer = ask(&door, route.method.as_str(), &path, "").await;
@@ -1273,9 +1386,10 @@ mod tests {
         }
     }
 
-    /// **THE FOUR C3_6 ROWS STILL ANSWER THE CLOSED 501.** Mounted by the N5 framework, each row
-    /// answers exactly what the fallback answered before - the same status, code, matrix id and
-    /// no-store policy - so the two pre-existing 501 sweeps stay green beside this one.
+    /// **THE UNMOUNTED C3_6 ROWS STILL ANSWER THE CLOSED 501.** Mounted by the N5 framework, each
+    /// row answers exactly what the fallback answered before - the same status, code, matrix id
+    /// and no-store policy - so the two pre-existing 501 sweeps stay green beside this one. The
+    /// shot row left this sweep with N9; its `auth=None` 501 is pinned by the N9 test.
     #[tokio::test]
     async fn c36_placeholders_still_answer_501() {
         let door = test_support::start().await;
@@ -1283,7 +1397,6 @@ mod tests {
             ("/events", "events.stream"),
             ("/ops/frames", "ops.frames"),
             ("/terminal/dev1/sess1/stream", "terminal.stream"),
-            ("/activity/shot/dev1/id1", "activity.shot"),
         ] {
             let answer = ask(&door, "GET", path, "").await;
             assert_eq!(status_code(&answer), 501, "{path}");
@@ -1305,7 +1418,12 @@ mod tests {
     #[tokio::test]
     async fn c36_wrong_method_stays_closed_404() {
         let door = test_support::start().await;
-        for path in ["/events", "/ops/frames", "/terminal/dev1/sess1/stream"] {
+        for path in [
+            "/events",
+            "/ops/frames",
+            "/terminal/dev1/sess1/stream",
+            "/activity/shot/dev1/id1",
+        ] {
             let answer = ask(&door, "POST", path, "").await;
             assert_eq!(status_code(&answer), 404, "{path}");
             let body = json_body(&answer);
@@ -1479,5 +1597,386 @@ mod tests {
         let (fresh, opener) = registry.get_or_create_or_open(FeedKey::Events, limits);
         assert!(opener, "an evicted key opens again");
         assert!(!Arc::ptr_eq(&feed, &fresh));
+    }
+
+    // ---- N9: the /activity/shot unary relay ---------------------------------
+
+    use summrise_protocol::EntryReply;
+
+    /// A small PNG-shaped payload: the signature plus arbitrary bytes the relay must not touch.
+    const SHOT_PNG: &[u8] = b"\x89PNG\r\n\x1a\nN9-shot-fixture";
+
+    fn shot_b64(bytes: &[u8]) -> String {
+        crate::mcp::BASE64.encode(bytes)
+    }
+
+    /// One `entry.reply.v1` as the console would assemble it.
+    fn shot_reply_ok(
+        status: u16,
+        headers: &[(&str, Value)],
+        body: &[u8],
+        truncated: bool,
+    ) -> EntryReply {
+        let headers: serde_json::Map<String, Value> = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect();
+        EntryReply::ok(json!({
+            "schema": "entry.reply.v1",
+            "status": status,
+            "headers": Value::Object(headers),
+            "body_b64": shot_b64(body),
+            "truncated": truncated,
+        }))
+    }
+
+    /// One GET through the public router, with a cookie when given.
+    fn shot_request(path: &str, cookie: Option<String>) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("host", "localhost");
+        if let Some(cookie) = cookie {
+            builder = builder.header("cookie", cookie);
+        }
+        builder.body(Body::empty()).expect("a request")
+    }
+
+    /// One request through an auth door's real router: (status, headers, body).
+    async fn ask_auth(
+        door: &test_support::AuthDoor,
+        request: Request<Body>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = request;
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
+        let response = door
+            .router()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body")
+            .to_vec();
+        (status, headers, body)
+    }
+
+    fn answer_header(headers: &HeaderMap, name: &str) -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    fn answer_text(body: &[u8]) -> String {
+        String::from_utf8_lossy(body).into_owned()
+    }
+
+    /// R1: a PNG answer is relayed whole - status, type, the console's cache policy and bytes -
+    /// and it is the one upstream call.
+    #[tokio::test]
+    async fn r1_a_png_shot_is_relayed_with_its_headers_and_bytes() {
+        let door = test_support::auth_door();
+        door.control.answer(vec![Ok(shot_reply_ok(
+            200,
+            &[
+                ("content-type", json!("image/png")),
+                ("cache-control", json!("private, max-age=60")),
+                ("content-length", json!(SHOT_PNG.len())),
+            ],
+            SHOT_PNG,
+            false,
+        ))]);
+        let (status, headers, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, SHOT_PNG);
+        assert_eq!(
+            answer_header(&headers, "content-type").as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(
+            answer_header(&headers, "cache-control").as_deref(),
+            Some("private, max-age=60")
+        );
+        assert_eq!(door.control.calls(), 1);
+    }
+
+    /// R2: a truncated answer is refused whole and never delivers half a PNG.
+    #[tokio::test]
+    async fn r2_a_truncated_shot_is_refused_without_delivering_half_a_png() {
+        let door = test_support::auth_door();
+        door.control.answer(vec![Ok(shot_reply_ok(
+            200,
+            &[("content-type", json!("image/png"))],
+            SHOT_PNG,
+            true,
+        ))]);
+        let (status, _, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!body.starts_with(b"\x89PNG"), "no PNG prefix is delivered");
+        assert!(answer_text(&body).contains("entry_upstream_truncated"));
+    }
+
+    /// R3: the reply shape is closed - each broken field is one 502 malformed.
+    #[tokio::test]
+    async fn r3_a_malformed_reply_is_refused_whole() {
+        let door = test_support::auth_door();
+        let good = json!({
+            "schema": "entry.reply.v1",
+            "status": 200,
+            "headers": {},
+            "body_b64": shot_b64(SHOT_PNG),
+            "truncated": false,
+        });
+        let mut bad_schema = good.clone();
+        bad_schema["schema"] = json!("entry.reply.v2");
+        let mut bad_status = good.clone();
+        bad_status["status"] = json!("200");
+        let mut bad_b64 = good.clone();
+        bad_b64["body_b64"] = json!("!!not-base64!!");
+        let mut bad_length = good.clone();
+        bad_length["headers"] = json!({ "content-length": SHOT_PNG.len() + 1 });
+        for body in [bad_schema, bad_status, bad_b64, bad_length] {
+            door.control.answer(vec![Ok(EntryReply::ok(body))]);
+            let (status, _, answer) = ask_auth(
+                &door,
+                shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert!(
+                answer_text(&answer).contains("entry_upstream_malformed"),
+                "{}",
+                answer_text(&answer)
+            );
+        }
+    }
+
+    /// R3: an upstream that cannot answer keeps its distinct statuses, and a refusal (a closed
+    /// upstream code or `ok=false`) is one 502 that never echoes the console's code.
+    #[tokio::test]
+    async fn r3_upstream_failures_keep_their_closed_codes() {
+        let door = test_support::auth_door();
+        door.control.answer(vec![
+            Err(UpstreamError::Unavailable),
+            Err(UpstreamError::Timeout),
+            Err(UpstreamError::Refused("bad_assertion".to_owned())),
+            Ok(EntryReply::refused("route_mismatch")),
+        ]);
+        let (status, _, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(answer_text(&body).contains("entry_upstream_unavailable"));
+        let (status, _, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(answer_text(&body).contains("entry_upstream_timeout"));
+        for _ in 0..2 {
+            let (status, _, body) = ask_auth(
+                &door,
+                shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            let text = answer_text(&body);
+            assert!(text.contains("entry_upstream_refused"), "{text}");
+            assert!(!text.contains("bad_assertion"), "{text}");
+            assert!(!text.contains("route_mismatch"), "{text}");
+        }
+    }
+
+    /// R4: the gates refuse before any call - an unconfigured door keeps the closed 501
+    /// (GU-N9-3 A, the N6/N7/N8 precedent), and no, expired, tampered or other-workspace
+    /// cookies are the closed 401.
+    #[tokio::test]
+    async fn r4_the_auth_gates_refuse_before_any_call() {
+        let unconfigured = test_support::start().await;
+        let answer = ask(&unconfigured, "GET", "/activity/shot/dev1/id1", "").await;
+        assert_eq!(status_code(&answer), 501);
+        let body = json_body(&answer);
+        assert_eq!(body["error"], "entry_not_routed");
+        assert_eq!(body["route"], "activity.shot");
+
+        let door = test_support::auth_door();
+        for cookie in [
+            None,
+            Some(door.expired_cookie()),
+            Some(door.tampered_cookie()),
+            Some(door.foreign_cookie()),
+        ] {
+            let (status, _, body) =
+                ask_auth(&door, shot_request("/activity/shot/dev1/id1", cookie)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert!(answer_text(&body).contains("entry_auth_required"));
+        }
+        assert_eq!(door.control.calls(), 0);
+    }
+
+    /// R4: a good cookie relays exactly once with the ten-field inner body, and no browser
+    /// header is forwarded.
+    #[tokio::test]
+    async fn r4_the_inner_body_is_the_ten_field_request_with_no_forwarded_header() {
+        let door = test_support::auth_door();
+        door.control.answer(vec![Ok(shot_reply_ok(
+            200,
+            &[("content-type", json!("image/png"))],
+            SHOT_PNG,
+            false,
+        ))]);
+        let cookie = door.live_cookie();
+        let (status, _, _) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(cookie.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(door.control.calls(), 1);
+        let seen = door.control.seen();
+        assert_eq!(seen[0].op, ENTRY_OP_HTTP_REQUEST);
+        let inner = &seen[0].body;
+        assert_eq!(inner["schema"], "entry.request.v1");
+        assert_eq!(inner["method"], "GET");
+        assert_eq!(inner["route"], "activity.shot");
+        assert_eq!(inner["path"], "/activity/shot/dev1/id1");
+        assert_eq!(inner["query"], Value::Null);
+        assert_eq!(inner["headers"], json!({}));
+        assert_eq!(inner["body_b64"], Value::Null);
+        let cookie_value = cookie.split_once('=').expect("name=value").1;
+        assert_eq!(
+            inner["assertion"],
+            assertion_text(cookie_value).expect("the envelope text")
+        );
+        let device = inner["entry_device"].as_str().expect("entry_device");
+        assert_eq!(device.len(), 64);
+        assert!(device
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        let request_id = inner["request_id"].as_str().expect("request_id");
+        assert_eq!(request_id.len(), 32);
+        assert!(request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+    }
+
+    /// R5: an upstream 404 is passed through verbatim - status, body and type.
+    #[tokio::test]
+    async fn r5_an_upstream_404_passes_through_verbatim() {
+        let door = test_support::auth_door();
+        let payload = br#"{"error":"shot_not_found"}"#;
+        door.control.answer(vec![Ok(shot_reply_ok(
+            404,
+            &[("content-type", json!("application/json"))],
+            payload,
+            false,
+        ))]);
+        let (status, headers, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, payload);
+        assert_eq!(
+            answer_header(&headers, "content-type").as_deref(),
+            Some("application/json")
+        );
+    }
+
+    /// R6: a segment that could smuggle a separator is refused with zero calls; a doubled
+    /// slash never reaches the mounted route and keeps the matrix's strict-path answer.
+    #[tokio::test]
+    async fn r6_a_smuggled_separator_is_refused_before_any_call() {
+        let door = test_support::auth_door();
+        let cookie = door.live_cookie();
+        let (status, _, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id%2F1", Some(cookie.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let answer = answer_text(&body);
+        assert!(answer.contains("entry_path_invalid"), "{answer}");
+        let parsed: Value = serde_json::from_str(&answer).expect("a JSON body");
+        assert_eq!(parsed["route"], "activity.shot", "{answer}");
+        let (status, _, body) =
+            ask_auth(&door, shot_request("/activity/shot//id1", Some(cookie))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(answer_text(&body).contains("entry_path_invalid"));
+        assert_eq!(door.control.calls(), 0);
+    }
+
+    /// R9: every non-shot answer keeps the door's no-store, the shot answer keeps its own.
+    #[tokio::test]
+    async fn r9_no_store_stays_on_every_other_answer() {
+        let door = test_support::auth_door();
+        let (status, headers, _) = ask_auth(
+            &door,
+            Request::builder()
+                .uri("/health")
+                .header("host", "localhost")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            answer_header(&headers, "cache-control").as_deref(),
+            Some("no-store")
+        );
+        // The page icon asks for a public max-age of its own; the entry's no-store still wins.
+        let (status, headers, _) = ask_auth(
+            &door,
+            Request::builder()
+                .uri("/assets/icon.png")
+                .header("host", "localhost")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            answer_header(&headers, "cache-control").as_deref(),
+            Some("no-store")
+        );
+    }
+
+    /// R10: a 100KiB PNG (a serialized reply over 64KiB) is relayed whole.
+    #[tokio::test]
+    async fn r10_a_large_png_passes_the_reply_cap() {
+        let door = test_support::auth_door();
+        let mut big = SHOT_PNG.to_vec();
+        big.resize(100 * 1024, 0x5a);
+        door.control.answer(vec![Ok(shot_reply_ok(
+            200,
+            &[("content-type", json!("image/png"))],
+            &big,
+            false,
+        ))]);
+        let (status, _, body) = ask_auth(
+            &door,
+            shot_request("/activity/shot/dev1/id1", Some(door.live_cookie())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.len(), big.len());
+        assert_eq!(body, big);
     }
 }

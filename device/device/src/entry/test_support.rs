@@ -282,8 +282,21 @@ impl AuthDoor {
     /// One root-signed assertion cookie (`summrise_entry=...`) valid over `[issued, expires]`.
     pub(crate) fn cookie_for(&self, issued_at_ms: u64, expires_at_ms: u64) -> String {
         self.mint(
+            "07".repeat(16),
             issued_at_ms,
             expires_at_ms,
+            summrise_protocol::Role::Operator,
+            false,
+        )
+    }
+
+    /// A live assertion cookie minted for another workspace: the door's workspace pin refuses it.
+    pub(crate) fn foreign_cookie(&self) -> String {
+        let now = self.now_ms();
+        self.mint(
+            "08".repeat(16),
+            now,
+            now + 300_000,
             summrise_protocol::Role::Operator,
             false,
         )
@@ -305,11 +318,18 @@ impl AuthDoor {
     /// signature no longer covers the claims.
     pub(crate) fn tampered_cookie(&self) -> String {
         let now = self.now_ms();
-        self.mint(now, now + 300_000, summrise_protocol::Role::Admin, true)
+        self.mint(
+            "07".repeat(16),
+            now,
+            now + 300_000,
+            summrise_protocol::Role::Admin,
+            true,
+        )
     }
 
     fn mint(
         &self,
+        workspace: String,
         issued_at_ms: u64,
         expires_at_ms: u64,
         role: summrise_protocol::Role,
@@ -327,7 +347,7 @@ impl AuthDoor {
         };
         let claims = PrincipalAssertion {
             v: ASSERTION_VERSION,
-            workspace: "07".repeat(16),
+            workspace,
             principal: "00".repeat(16),
             role: signed_role,
             services: None,

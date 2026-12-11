@@ -440,6 +440,7 @@ const FORWARDABLE_ROUTES: &[(&str, &str, &str)] = &[
     ("ops.frames.pack", "GET", "/ops/frames/pack"),
     ("ops.health", "GET", "/ops/health"),
     ("ops.takeover", "POST", "/ops/takeover"),
+    ("activity.shot", "GET", "/activity/shot/:device/:id"),
 ];
 
 /// The path's segments: `/fleet/x` is `["fleet", "x"]`, `/` is empty.
@@ -2083,6 +2084,70 @@ mod tests {
         )
         .await;
         assert_eq!(reply, EntryReply::refused("route_mismatch"));
+    }
+
+    /// R8 (N9): `activity.shot` is on the forwardable closed set, so its claim reaches the
+    /// router and its PNG comes back whole; the C3_6 streaming rows are not forwardable through
+    /// `http.request`, so impersonating them is still a mismatch.
+    #[tokio::test]
+    async fn an_activity_shot_http_request_is_forwarded_and_streaming_rows_are_not() {
+        let (console, _dir) = console();
+        let app = console.app();
+        let handler = handler(console.router(), Arc::clone(&app), true);
+        let assertion = minted_assertion(&handler).await;
+        // A scripted inner router: the real shot handler reads the capture store, so the
+        // dispatch seam is proven with the same path answering a known PNG.
+        let png = b"\x89PNG\r\n\x1a\nscripted-inner";
+        let scripted = Router::new().route(
+            "/activity/shot/:device/:id",
+            axum::routing::get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    axum::body::Bytes::from_static(png),
+                )
+            }),
+        );
+        let request_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let (reply, actor) = http_dispatch(
+            &scripted,
+            &app,
+            &http_call(
+                &assertion,
+                "GET",
+                "activity.shot",
+                "/activity/shot/dev1/id1",
+                None,
+                request_id,
+            ),
+        )
+        .await;
+        assert!(reply.ok, "the shot row forwards: {reply:?}");
+        assert_eq!(reply.body["schema"], "entry.reply.v1");
+        assert_eq!(reply.body["status"], 200);
+        assert_eq!(reply.body["truncated"], false);
+        assert_eq!(reply.body["headers"]["content-type"], "image/png");
+        assert!(actor.is_some(), "the assertion verified");
+        let delivered =
+            crate::captures::decode_base64(reply.body["body_b64"].as_str().expect("body_b64"))
+                .expect("the scripted PNG decodes");
+        assert_eq!(delivered, png);
+
+        for route in ["terminal.stream", "events.stream", "ops.frames"] {
+            let (reply, _) = http_dispatch(
+                &scripted,
+                &app,
+                &http_call(
+                    &assertion,
+                    "GET",
+                    route,
+                    "/activity/shot/dev1/id1",
+                    None,
+                    request_id,
+                ),
+            )
+            .await;
+            assert_eq!(reply, EntryReply::refused("route_mismatch"), "{route}");
+        }
     }
 
     /// Q2: set-cookie (and authorization, and any non-allowlisted header) never crosses
