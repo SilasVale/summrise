@@ -14,6 +14,9 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "summrise-stage/release_bundle.rs"]
+mod release_bundle;
+
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -104,13 +107,17 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check-versioninfo") => check_versioninfo(&args[1..]),
+        Some("stage") => release_bundle::run("stage", &args[1..]),
+        Some("verify") => release_bundle::run("verify", &args[1..]),
+        Some("authority") => release_bundle::run("authority", &args[1..]),
         Some("-h") | Some("--help") => {
             print!("{HELP}");
+            println!("Additional subcommands: stage, verify, authority (run `summrise-stage <subcommand> --help` for details).");
             ExitCode::SUCCESS
         }
         _ => {
             eprintln!("{USAGE}");
-            eprintln!("summrise-stage: error: expected subcommand check-versioninfo");
+            eprintln!("summrise-stage: error: expected subcommand check-versioninfo, stage, verify, or authority");
             ExitCode::from(2)
         }
     }

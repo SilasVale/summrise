@@ -1,0 +1,67 @@
+{
+  "artifacts": {
+    "console": "summrise-console-2.0.987-canary.exe",
+    "device": "summrise-device-2.0.987-canary.exe",
+    "launch": "summrise-launch-2.0.987-canary.exe",
+    "setup": "SummriseSetup-2.0.987-canary.exe",
+    "shell": "summrise-shell-2.0.987-canary.exe"
+  },
+  "channel": "canary",
+  "files": {
+    "SummriseSetup-2.0.987-canary.exe": {
+      "bytes": 35,
+      "sha256": "6132d151c0f9c0ae18c4db10635c3508c7a38edf3e10c7f96f2ded4348a70201"
+    },
+    "SummriseSetup-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "57aad9f4eb218462f76a4f62360c0ac55463438cf73242f900a2b8b89304a376"
+    },
+    "summrise-console-2.0.987-canary.exe": {
+      "bytes": 37,
+      "sha256": "3c36f246742a7d6f7f27d14553bbfeafdd6ca666b294b5f443b3b21f61abe986"
+    },
+    "summrise-console-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "fdd8bed266c82ec276e3aff3ba95072f101f3201238de386c48916f006aff12f"
+    },
+    "summrise-device-2.0.987-canary.exe": {
+      "bytes": 36,
+      "sha256": "d42d3103c1df678074e20c95085d07a933f3de7466a9e88956e198ff19d4a822"
+    },
+    "summrise-device-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "6c8b442fb514ec5a71e557afc689f09751c3bfcb4597f23b8a9fb30c63b29ea4"
+    },
+    "summrise-launch-2.0.987-canary.exe": {
+      "bytes": 36,
+      "sha256": "d7f1106f1d39f0a3eceaac3164efa187d4eb070259b230370f5da7667af01a57"
+    },
+    "summrise-launch-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "ed5ea0363692b681844ca541b96ad6bbf77a74b73714d4b94efcd8c4daf22fd5"
+    },
+    "summrise-shell-2.0.987-canary.exe": {
+      "bytes": 35,
+      "sha256": "8ff937ca7be6fd6d851650a457d400be6fc881bfe83900c94455b3d7fcac4b01"
+    },
+    "summrise-shell-2.0.987-canary.sidecar.json": {
+      "bytes": 277,
+      "sha256": "3b53f30fdc2b584c4f6b059899aa6be5818f650e415928ad39dfd0a88bc47d0d"
+    }
+  },
+  "minVersion": "0.1.0",
+  "mirror": "https://example.invalid/releases",
+  "schema": 1,
+  "sourceSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tooling": {
+    "source": {
+      "Cargo.lock": "e068d9fee6671ae9b38e87712d925786ea92ddf2d6e4003f3fe3c527662ed97a",
+      "src/bin/summrise-release.rs": "09c3c19d21c85eaef944de2d6980b904fd096c0480fd9520cab81f15e521b946",
+      "src/document.rs": "1b25ee0db503d214c026134bba7f474e701db2a94432c2c1a47da9d3ea0e9830",
+      "src/lib.rs": "dc636802cb2dbae1ddcbbed40f77982e4e9823494eac057116e25504e1c31a2f",
+      "src/verify.rs": "87bac753ac7d1e8528621ba11a07d3537eee75d94dd203ef463e6c89c467a448",
+      "tests/cli.rs": "6db72e280440da5194412ece631817bd3dca6fd8b915b2d1fe8c62b72ff5a7d7"
+    }
+  },
+  "version": "2.0.987"
+}
