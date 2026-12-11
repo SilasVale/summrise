@@ -35,6 +35,7 @@ use summrise_protocol::{AssertionEnvelope, PrincipalCredential};
 
 use super::sessions::{EntrySession, EntrySessions, REFRESH_LIFETIME_MS};
 use super::upstream::{self, ControlPlane, ExchangeCredential, UpstreamError};
+use super::ws::WsAssertionGate;
 use crate::principal::{AssertionContext, ReplayLog, RequestBinding};
 
 /// The assertion cookie. HttpOnly: the page never reads it.
@@ -411,6 +412,33 @@ impl EntryAuth {
             epoch: admitted.grant_epoch,
             expires_at_ms: admitted.expires_at_ms,
         })
+    }
+}
+
+/// The C3-6 WebSocket seam ([`super::ws::WsAssertionGate`]) over this door's offline check:
+/// the presented assertion is verified exactly as a cookie is, bound to the upgrade's path.
+/// Nothing calls it until the WS handler lands (C3-6, blocked on the C3-4 upstream); the
+/// tests below prove the gate against the real verifier meanwhile.
+#[allow(dead_code)]
+pub(crate) struct WsGate {
+    auth: Arc<EntryAuth>,
+    path: String,
+}
+
+#[allow(dead_code)]
+impl WsGate {
+    /// A gate for upgrades to `path` (the matrix row the handler will mount).
+    pub(crate) fn new(auth: Arc<EntryAuth>, path: String) -> WsGate {
+        WsGate { auth, path }
+    }
+}
+
+impl WsAssertionGate for WsGate {
+    fn valid(&self, assertion: Option<&str>) -> bool {
+        match assertion {
+            Some(cookie) => self.auth.verify(cookie, "GET", &self.path, None).is_ok(),
+            None => false,
+        }
     }
 }
 
@@ -1051,6 +1079,25 @@ mod tests {
         assert_eq!(answer["workspace"], workspace());
         assert_eq!(answer["role"], "operator");
         assert_eq!(fixture.control.calls(), 0, "offline verification");
+    }
+
+    #[test]
+    fn the_ws_gate_accepts_only_a_live_assertion() {
+        let fixture = fixture();
+        let gate = WsGate::new(Arc::clone(&fixture.auth), "/ops/frames".to_owned());
+        let live = encode_assertion(&fixture.live());
+        assert!(
+            gate.valid(Some(&live)),
+            "a live assertion opens the upgrade"
+        );
+        assert!(!gate.valid(None), "no assertion presented: refused");
+        assert!(
+            !gate.valid(Some("forged")),
+            "a malformed assertion: refused"
+        );
+        let expired = encode_assertion(&fixture.assertion(START - 1_200_000, START - 600_000));
+        assert!(!gate.valid(Some(&expired)), "an expired assertion: refused");
+        assert_eq!(fixture.control.calls(), 0, "the gate never calls upstream");
     }
 
     #[tokio::test]
