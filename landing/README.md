@@ -23,12 +23,12 @@ public/
   assets/console-home-720.6f6c3876b7.webp  small-screen variant (srcset; loading="lazy")
   assets/panel-hero-redacted.7e1c26301f.png  the hero's real active panel render, redacted (capture-hero.sh)
   assets/activity-redacted.b8776750c3.png  a real AI-activity crop, redacted (capture-activity.mjs)
-  assets/og.e72552478f.png       1200x630 social card, rendered from og.html
+  assets/og.173f8498af.png       1200x630 social card, rendered from og.html
   assets/manifest.json  content-addressed name map (written by fingerprint.mjs)
   _headers            cache policy: the page revalidates, assets are immutable
 check.mjs             the gate: translations, anchors, assets, contrast (light+dark), social card
 fingerprint.mjs       content-addresses the assets and rewrites every reference
-render-og.sh          re-renders public/assets/og.e72552478f.png from og.html
+render-og.sh          re-renders public/assets/og.173f8498af.png from og.html
 capture-hero.sh       regenerates the hero image from the real panel, offline
 capture-activity.mjs  regenerates the activity crop from the same real panel, offline
 redact-panel.mjs      redaction + S5 skin; refuses to emit a credential-shaped capture
@@ -108,11 +108,11 @@ Re-running with unchanged bytes is a no-op.
 ## Render the social card
 
 ```bash
-./render-og.sh          # needs Chrome/Chromium; writes public/assets/og.e72552478f.png
+./render-og.sh          # needs Chrome/Chromium; writes public/assets/og.173f8498af.png
 ```
 
 `og.html` carries the page's S5 tokens and the current hero copy, with the logo unchanged. The
-meta block in `index.html` points at `/assets/og.e72552478f.png` and declares 1200x630 plus an image alt.
+meta block in `index.html` points at `/assets/og.173f8498af.png` and declares 1200x630 plus an image alt.
 Re-run `fingerprint.mjs` after regenerating it.
 
 ## Capture the images
