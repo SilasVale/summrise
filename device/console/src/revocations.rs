@@ -130,6 +130,8 @@ impl Revocations {
             control: None,
             entry: None,
             revocations: Some(snapshot),
+            entry_stream: None,
+            entry_stream_up: None,
         })
         .ok()
     }

@@ -5989,6 +5989,8 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         control: Some(control),
         entry: None,
         revocations: None,
+        entry_stream: None,
+        entry_stream_up: None,
     })
     .ok()
 }
