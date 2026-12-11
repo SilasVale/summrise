@@ -3177,6 +3177,42 @@ mod tests {
         }
     }
 
+    /// The frame discipline a stream sink observes, asserted from the frames alone: every sent
+    /// frame is one the protocol's own `validate()` accepts, `seq` is dense from 0, and exactly
+    /// one terminal frame (`end` or `error`) closes the stream as its last frame - an `error`
+    /// terminal is never followed by an `end`.
+    fn assert_stream_frame_discipline(frames: &[EntryStreamFrame]) {
+        assert!(!frames.is_empty(), "a stream sends at least one frame");
+        for (index, frame) in frames.iter().enumerate() {
+            assert!(
+                frame.validate().is_ok(),
+                "frame {index} passes EntryStreamFrame::validate(): {frame:?}"
+            );
+            assert_eq!(
+                frame.seq, index as u64,
+                "seq is dense from 0 (frame {index}): {frames:?}"
+            );
+        }
+        let terminals: Vec<usize> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.kind != StreamKind::Chunk)
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(terminals.len(), 1, "exactly one terminal frame: {frames:?}");
+        assert_eq!(
+            terminals[0],
+            frames.len() - 1,
+            "nothing is sent after the terminal: {frames:?}"
+        );
+        if frames[terminals[0]].kind == StreamKind::Error {
+            assert!(
+                !frames.iter().any(|frame| frame.kind == StreamKind::End),
+                "an error terminal is never followed by an end: {frames:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn stream_sends_three_sse_chunks_in_order_then_one_end() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3534,6 +3570,14 @@ mod tests {
                 },
                 "exactly one end, no error terminal"
             );
+            assert_eq!(
+                serde_json::to_vec(&frames[0])
+                    .expect("the frame serializes")
+                    .len(),
+                summrise_protocol::MAX_ENTRY_STREAM_CHUNK_BYTES,
+                "the accepted chunk sits exactly on the per-chunk cap"
+            );
+            assert_stream_frame_discipline(&frames);
         }
         let router = scripted_router(vec![
             Ok(axum::body::Bytes::from_static(b"ok")),
@@ -3570,6 +3614,12 @@ mod tests {
         assert_eq!(frames[1].kind, StreamKind::Error);
         assert_eq!(frames[1].code.as_deref(), Some("malformed"));
         assert_eq!(frames[1].seq, 1);
+        assert_eq!(frames[1].body_b64, None, "the terminal carries no body");
+        assert!(
+            frames.iter().all(|frame| frame.kind != StreamKind::End),
+            "no end after the error terminal: {frames:?}"
+        );
+        assert_stream_frame_discipline(&frames);
     }
 
     #[tokio::test]
@@ -3905,7 +3955,11 @@ mod tests {
             opened, None,
             "a cursor stream opens; ?from= mapping stays N8"
         );
-        assert_eq!(frames.lock().unwrap().len(), 2);
+        {
+            let frames = frames.lock().unwrap();
+            assert_eq!(frames.len(), 2);
+            assert_stream_frame_discipline(&frames);
+        }
         // A cursor of the wrong type is refused by the frame-shape layer, zero frames.
         let mut bad = stream_body(
             &assertion,
