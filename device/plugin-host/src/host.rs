@@ -1590,9 +1590,9 @@ impl Inner {
             Some(audit),
         )
         .await
-        .map_err(|_| PluginError::Failed {
+        .map_err(|error| PluginError::Failed {
             namespace: namespace.clone(),
-            detail: "the capability broker could not bind".to_owned(),
+            detail: error.to_string(),
         })?;
         Ok(Arc::new(BrokerRuntime {
             handle,
@@ -2371,13 +2371,29 @@ fn prepare_broker_endpoint(data_dir: &Path, namespace: &str) -> io::Result<Strin
     let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
     #[cfg(unix)]
     {
-        Ok(run
-            .join(format!(
-                "plugin-{namespace}-{}-{nonce}.sock",
-                std::process::id()
-            ))
-            .display()
-            .to_string())
+        use std::os::unix::ffi::OsStrExt;
+
+        // `sun_path` is a hard kernel limit, NUL included: 108 bytes on Linux, 104 on macOS/BSD.
+        // A long `data_dir` (a deep home, macOS's long TMPDIR) must not stop a plugin from starting,
+        // so the endpoint is budgeted: a short name in `data/run` when it fits, and the temp
+        // directory when even that does not. The pid and the nonce keep it unique per process and
+        // per broker, which is what the old name's uniqueness rested on too.
+        const SUN_PATH_MAX: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+        let pid = std::process::id();
+        let candidates = [
+            run.join(format!("b-{namespace}-{pid}-{nonce}.sock")),
+            run.join(format!("b-{pid}-{nonce}.sock")),
+            std::env::temp_dir().join(format!("sm-b-{pid}-{nonce}.sock")),
+        ];
+        for candidate in candidates {
+            if candidate.as_os_str().as_bytes().len() <= SUN_PATH_MAX {
+                return Ok(candidate.display().to_string());
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the broker endpoint does not fit in {SUN_PATH_MAX} bytes"),
+        ))
     }
     #[cfg(windows)]
     {
@@ -3062,6 +3078,32 @@ mod tests {
         assert!(!Path::new(&old_endpoint).exists());
         assert!(Path::new(&new_endpoint).exists());
         host.stop_all().await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broker_endpoints_fit_the_unix_socket_path_limit() {
+        // `sun_path` is a hard kernel limit (NUL included), so the endpoint is budgeted even when
+        // the data directory alone is longer than a socket path may be.
+        const SUN_PATH_MAX: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+        let dir = TempDir::new("broker-endpoint-budget");
+        let first = prepare_broker_endpoint(dir.as_ref(), "kiln").expect("an endpoint is chosen");
+        let second = prepare_broker_endpoint(dir.as_ref(), "kiln").expect("an endpoint is chosen");
+        assert!(first.len() <= SUN_PATH_MAX);
+        assert!(
+            Path::new(&first).starts_with(dir.join("run"))
+                || Path::new(&first).starts_with(std::env::temp_dir()),
+            "the endpoint is in the run directory or the short fallback: {first}"
+        );
+        assert_ne!(first, second, "each broker gets its own endpoint");
+
+        let long = dir.join(&"d".repeat(120));
+        match prepare_broker_endpoint(&long, "kiln") {
+            Ok(endpoint) => assert!(endpoint.len() <= SUN_PATH_MAX),
+            // A temp directory that is itself too long is refused with a sentence, not handed to
+            // the kernel to fail with a bare `InvalidInput`.
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput),
+        }
     }
 
     #[cfg(unix)]
