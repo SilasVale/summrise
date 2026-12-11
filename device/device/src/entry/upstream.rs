@@ -3,8 +3,9 @@
 //! A browser that is not signed in yet has nothing this device can verify offline, so the entry
 //! asks the control plane exactly two questions over the channel it already holds ([`crate::console`]):
 //! `auth.exchange` (a typed token or a one-time code becomes an assertion and a refresh token) and
-//! `auth.refresh` (a refresh token becomes a fresh assertion, or is revoked). Nothing else is
-//! proxied in this slice; C3-4 extends the same client to the rest of the control-plane class.
+//! `auth.refresh` (a refresh token becomes a fresh assertion, or is revoked). C3-4's S3 relay adds
+//! the third call, [`http_request`], over the same client for the control-plane class; Target rows
+//! are not proxied here.
 //!
 //! The trait is the seam a unit test drives: the real implementation is the console link, and a
 //! test's fake counts the calls it saw, which is how "a valid cookie is verified without any
@@ -16,7 +17,9 @@ use std::pin::Pin;
 
 use serde_json::{json, Value};
 use summrise_protocol::principal::Role;
-use summrise_protocol::{EntryCall, EntryReply, ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH};
+use summrise_protocol::{
+    EntryCall, EntryReply, ENTRY_OP_EXCHANGE, ENTRY_OP_HTTP_REQUEST, ENTRY_OP_REFRESH,
+};
 
 /// A boxed future, so the trait stays object-safe without an `async-trait` dependency.
 pub(crate) type UpstreamFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -114,6 +117,20 @@ pub(crate) async fn refresh(
     }
     let reply = control.call(EntryCall::new(ENTRY_OP_REFRESH, body)).await?;
     read_credential(reply)
+}
+
+/// Relay one inner `entry.request.v1` page request to the control plane (`http.request`, C3-4 S3).
+///
+/// Mirrors [`exchange`]'s shape over the same [`ControlPlane`] call - the trait is unchanged. The
+/// reply is handed back uninterpreted: its defensive parsing (`entry.reply.v1` closed shape, the
+/// Q2/Q6/Q7 rules) lives in [`super::proxy`], the device-side consumer, not here.
+pub(crate) async fn http_request(
+    control: &dyn ControlPlane,
+    body: Value,
+) -> Result<EntryReply, UpstreamError> {
+    control
+        .call(EntryCall::new(ENTRY_OP_HTTP_REQUEST, body))
+        .await
 }
 
 /// Read the answer of an exchange/refresh: one credential, or the closed refusal code.
