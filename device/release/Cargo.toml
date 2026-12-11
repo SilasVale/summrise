@@ -18,6 +18,9 @@ summrise-core = { path = "../core" }
 # refuses. `url` is the parser `reqwest` already links; naming it here makes the shared predicate
 # the one parser both ends read.
 url = "2"
+# The stage-console bundle is a deterministic gzip; the pure-Rust zlib-rs backend keeps the
+# deflate stream identical on every host (the Python original used the host C zlib).
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 # The signer's output is checked by the same parser and signature check the launcher uses on a
 # device. The test constructs the key pair from the seed it wrote to the CLI, so this is the real

@@ -1,0 +1,20 @@
+{
+  "exe": {
+    "bytes": 44,
+    "name": "exe.bin",
+    "sha256": "70950d7b2c0b76f13404c6912dfd1cd7b4709866d11f230e4c395aa4f1835b9e"
+  },
+  "page": {
+    "icon.png": {
+      "bytes": 12,
+      "sha256": "3cb7a5dc62f2684b15b6117611757a746154a549ff3eba60272814fc9143ea63"
+    },
+    "index.html": {
+      "bytes": 16,
+      "sha256": "09f965cd15db6b2c312952fbe4f2c6f2fd638c0d9609115bf90ce35fa735fa4a"
+    }
+  },
+  "platform": "linux",
+  "schema": 1,
+  "version": "2.0.50"
+}

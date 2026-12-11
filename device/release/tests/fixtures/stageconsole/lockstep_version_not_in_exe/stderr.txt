@@ -1,0 +1,1 @@
+stage-console-linux: exe.bin does not contain the string 9.9.9 - was it built with SUMMRISE_BUILD_VERSION?

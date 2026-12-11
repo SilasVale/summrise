@@ -1,0 +1,1 @@
+["lockstep", "--exe", "exe.bin", "--page-dir", "pages", "--version", "12", "--manifest", "out.manifest.json", "--bundle", "out.bundle.tar.gz"]
