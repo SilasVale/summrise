@@ -414,6 +414,18 @@ impl EntryAuth {
     }
 }
 
+/// The verified assertion's envelope JSON text, for the control plane's own re-verification.
+///
+/// The cookie carries `base64url(envelope JSON)`; the console's `verify_assertion` eats the JSON
+/// text (bounded there), so the relay hands it the decoded-and-reserialized envelope - never the
+/// cookie value. Callers must call this only for a cookie [`EntryAuth::verify`] has just admitted:
+/// the text is a credential, so it is returned to the caller alone - never logged, never put in an
+/// error body or an audit row.
+pub(crate) fn assertion_text(cookie: &str) -> Result<String, AuthError> {
+    let envelope = decode_assertion(cookie)?;
+    serde_json::to_string(&envelope.to_value()).map_err(|_| AuthError::Malformed)
+}
+
 /// Decode the cookie: base64url (no padding) of the assertion envelope JSON.
 fn decode_assertion(cookie: &str) -> Result<AssertionEnvelope, AuthError> {
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
