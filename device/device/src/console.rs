@@ -3429,7 +3429,7 @@ mod tests {
     ///   cargo test -p summrise-device console::tests::a_stream_frame_over_the_serve_loop \
     ///       --offline -j 2 -- --ignored --test-threads=1
     #[tokio::test]
-    #[ignore = "process-global console_entry::LINK: run with --ignored --test-threads=1"]
+    #[ignore = "manual: process-global console_entry::LINK: run with --ignored --test-threads=1"]
     async fn a_stream_frame_over_the_serve_loop_reaches_its_source_once() {
         use crate::entry::stream::StreamSource;
         use summrise_protocol::{EntryCall, ENTRY_OP_STREAM_REQUEST};
