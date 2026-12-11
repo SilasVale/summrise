@@ -1,3 +1,4 @@
+mod activity_contract;
 mod architecture;
 mod c6;
 mod console_logic;
@@ -67,14 +68,7 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
         "c6-contract" => c6::run(&root, args, stdout, stderr),
         "run-limits" => run_limits::run(&root, args, stdout, stderr),
         "architecture" => architecture::run(&root, args, stdout, stderr),
-        "activity-contract" => {
-            let _ = writeln!(
-                stderr,
-                "summrise-xtask: '{subcommand}' is not migrated yet \
-                 (run: node scripts/check-{subcommand}.mjs)"
-            );
-            2
-        }
+        "activity-contract" => activity_contract::run(&root, args, stdout, stderr),
         _ => {
             let _ = writeln!(
                 stderr,
@@ -191,22 +185,6 @@ mod tests {
             String::from_utf8(stderr).unwrap(),
             "summrise-xtask: unknown subcommand 'bogus' \
              (use: architecture, activity-contract, console-logic, c6-contract, run-limits)\n"
-        );
-    }
-
-    #[test]
-    fn unmigrated_subcommands_are_exit_2_stubs_naming_their_script() {
-        let name = "activity-contract";
-        let (code, stdout, stderr) = run(&[name]);
-        assert_eq!(code, 2, "{name}");
-        assert!(stdout.is_empty(), "{name}");
-        assert_eq!(
-            String::from_utf8(stderr).unwrap(),
-            format!(
-                "summrise-xtask: '{name}' is not migrated yet \
-                 (run: node scripts/check-{name}.mjs)\n"
-            ),
-            "{name}"
         );
     }
 
