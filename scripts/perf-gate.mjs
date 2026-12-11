@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync, readFileSync } from "
 import { gzipSync } from "node:zlib";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveChrome } from "./chrome-path.mjs";
 
 const requireTools = createRequire(new URL("../tools/playwright/package.json", import.meta.url));
 
@@ -185,7 +186,11 @@ export function classifyFailure(failure) {
 // ---------------------------------------------------------------------------
 // Browser measurement
 // ---------------------------------------------------------------------------
-export const DEFAULT_CHROME = "/home/zss/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome";
+// Import-time env snapshot via the shared resolver (see chrome-path.mjs):
+// re-exported under this name so perf-gate.test.mjs can keep importing
+// DEFAULT_CHROME from here. resolveChrome() never throws at load, so the
+// pure tests still import cleanly without a browser installed.
+export const DEFAULT_CHROME = resolveChrome();
 
 export function launchBrowser() {
   const { chromium } = requireTools("playwright");
