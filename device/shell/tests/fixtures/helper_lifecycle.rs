@@ -1,5 +1,14 @@
 //! Non-shipped executable fixture. Build only this final target with `--cfg test`.
 //! All alternate token/registrar/lease inputs are constructed by cfg(test) shared factories.
+//!
+//! SAFETY (file-level, per r48 audit I3): the unsafe blocks here follow two
+//! patterns. (1) `slice::from_raw_parts(sessions, count)` over the buffer
+//! `WTSEnumerateSessions` returned, null-checked first and borrowed only
+//! until the matching `WTSFreeMemory`. (2) The `EnumWindows` callback casts
+//! its `lParam` back to `&mut (u32, usize)` naming a stack tuple in the
+//! synchronous caller, which outlives the enumeration. This fixture is
+//! test-only and never shipped; do not copy these patterns into shipped
+//! code without the per-block SAFETY the shipped crates carry.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(all(windows, test))]
 #[path = "../../src/helper.rs"]
@@ -226,6 +235,7 @@ mod fixture {
             let mut sessions: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
             let mut count = 0;
             check(
+                // SAFETY: `sessions` and `count` are valid stack out-parameters; success is checked before either is read, and the array allocated here is freed exactly once by `WTSFreeMemory` below.
                 unsafe {
                     WTSEnumerateSessionsW(
                         WTS_CURRENT_SERVER_HANDLE,
@@ -241,6 +251,7 @@ mod fixture {
             let rows = if sessions.is_null() {
                 &[][..]
             } else {
+                // SAFETY: reached only after a successful enumeration (checked above) with `sessions` non-null (null takes the empty-slice branch); `count` is the API-reported entry count for that allocation, which is not mutated and stays alive until `WTSFreeMemory` after the loop.
                 unsafe { std::slice::from_raw_parts(sessions, count as usize) }
             };
             for session in rows {
@@ -248,14 +259,17 @@ mod fixture {
                     continue;
                 }
                 let mut token: HANDLE = 0;
+                // SAFETY: `token` is a valid stack out-parameter initialized to 0; on success it holds an owned handle that the branch below closes.
                 if unsafe { WTSQueryUserToken(session.SessionId, &mut token) } != 0 {
                     eligible
                         .push(serde_json::json!({"id":session.SessionId,"state":session.State}));
+                    // SAFETY: `token` is the owned handle from the successful `WTSQueryUserToken` above; it is closed exactly once here and never used afterward.
                     unsafe {
                         CloseHandle(token);
                     }
                 }
             }
+            // SAFETY: `sessions` is the allocation returned by the checked `WTSEnumerateSessionsW` above (null if the API returned none, which `WTSFreeMemory` accepts), freed exactly once here after `rows` is done being read.
             unsafe {
                 WTSFreeMemory(sessions.cast());
             }
@@ -425,6 +439,7 @@ mod fixture {
         }
     }
     fn process_record(pid: u32, image: &Path) -> Result<serde_json::Value> {
+        // SAFETY: a plain pid value is passed and no pointers are involved; the returned handle is checked non-null before any use below.
         let handle = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
@@ -434,22 +449,26 @@ mod fixture {
         };
         check(handle != 0, "open owned process")?;
         let record = identify(handle, pid, image);
+        // SAFETY: `handle` passed the non-null check above, was only borrowed by `identify`, and is closed exactly once here.
         unsafe {
             CloseHandle(handle);
         }
         record
     }
     fn identify(handle: HANDLE, pid: u32, image: &Path) -> Result<serde_json::Value> {
+        // SAFETY: FILETIME is plain-old-data (two u32 fields), so an all-zero bit pattern is a valid value.
         let mut c: FILETIME = unsafe { std::mem::zeroed() };
         let mut e = c;
         let mut k = c;
         let mut u = c;
+        // SAFETY: the four out-parameters are valid stack FILETIMEs for the call, and callers pass only a handle already checked non-null from `OpenProcess`.
         check(
             unsafe { GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u) } != 0,
             "process creation",
         )?;
         let mut path = [0u16; 32768];
         let mut len = path.len() as u32;
+        // SAFETY: `path` is a valid writable 32768-u16 buffer and `len` starts at its capacity, so the API cannot write past the buffer; on success it reports the length actually written.
         check(
             unsafe { QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len) } != 0,
             "process image",
@@ -472,6 +491,7 @@ mod fixture {
             "process path outside private fixture",
         )?;
         let pid = record["pid"].as_u64().ok_or("pid")? as u32;
+        // SAFETY: a plain pid value is passed and no pointers are involved; a null result is handled by the check immediately below, and the handle is identity-verified (canonical image + creation time) before it escapes this function.
         let handle = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
@@ -482,8 +502,10 @@ mod fixture {
         if handle == 0 {
             return Ok(None);
         }
+        // SAFETY: `handle` is non-null here (checked just above), still open, and owned by this function until it is returned or closed below.
         let live = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
         if !live {
+            // SAFETY: `handle` is the non-null owned handle checked above; this is its single close on this path, and the function returns immediately after.
             unsafe {
                 CloseHandle(handle);
             }
@@ -491,6 +513,7 @@ mod fixture {
         }
         let actual = identify(handle, pid, &image)?;
         if actual != *record {
+            // SAFETY: `handle` is the non-null owned handle checked above; this is its single close on this path, and the function returns an error immediately after.
             unsafe {
                 CloseHandle(handle);
             }
@@ -620,9 +643,12 @@ mod fixture {
                 )?;
                 // Enumerate actual native top-level windows by helper PID, not UI/source mirrors.
                 let mut owned_windows = (pid, 0usize);
+                // SAFETY: `EnumWindows` invokes this callback synchronously, passing each top-level `hwnd` and the `lParam` given to `EnumWindows` below unchanged; the two blocks in the body rely on exactly that contract.
                 unsafe extern "system" fn window(hwnd: isize, data: isize) -> i32 {
+                    // SAFETY: `data` is the `&mut owned_windows` pointer passed as `lParam` to `EnumWindows` below; that local outlives the synchronous call, the callback runs on this thread during it, and no other reference to the local is live meanwhile.
                     let state = unsafe { &mut *(data as *mut (u32, usize)) };
                     let mut owner = 0;
+                    // SAFETY: `hwnd` is a valid top-level window handle supplied by `EnumWindows` for this callback, and `owner` is a valid stack out-parameter.
                     unsafe {
                         windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
                             hwnd, &mut owner,
@@ -633,6 +659,7 @@ mod fixture {
                     }
                     1
                 }
+                // SAFETY: `window` matches the `WNDENUMPROC` callback signature `EnumWindows` requires, and `owned_windows` is a live local whose pointer is passed as `lParam` for exactly the duration of this synchronous call.
                 unsafe {
                     windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
                         Some(window),
@@ -671,11 +698,13 @@ mod fixture {
                 let before = Instant::now();
                 owner.kill()?;
                 owner.wait()?;
+                // SAFETY: `handle` is the identity-verified handle from `owned_handle` above, still open and owned here (it is closed below).
                 check(
                     unsafe { WaitForSingleObject(handle, 5000) } != WAIT_TIMEOUT
                         && before.elapsed() < Duration::from_secs(5),
                     "parent exit helper deadline",
                 )?;
+                // SAFETY: `handle` is the same identity-verified owned handle, closed exactly once here after the wait above and never used afterward.
                 unsafe {
                     CloseHandle(handle);
                 }
@@ -698,10 +727,12 @@ mod fixture {
                 "unrelated sentinel survived",
             )?;
             if let Some(handle) = browser_handle {
+                // SAFETY: `browser_handle` is the identity-verified handle from `owned_handle`, still open on this path (closed in the block below).
                 check(
                     unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT,
                     "helper-launched browser sentinel did not survive",
                 )?;
+                // SAFETY: `browser_handle` is the identity-verified owned handle; it is terminated, waited on, and closed once, in that order, and never used afterward.
                 unsafe {
                     TerminateProcess(handle, 0);
                     WaitForSingleObject(handle, 1000);
@@ -1282,10 +1313,12 @@ mod fixture {
             let record = &state["processes"]["summrise-launch.exe"];
             if !record.is_null() {
                 if let Some(handle) = owned_handle(record, &root)? {
+                    // SAFETY: `handle` comes from `owned_handle`, which returns a handle only after image + creation-time identity verification, and it is still open here.
                     check(
                         unsafe { TerminateProcess(handle, 0) } != 0,
                         "stop retained private service",
                     )?;
+                    // SAFETY: the same identity-verified owned `handle`, waited on then closed exactly once; this branch returns right after.
                     unsafe {
                         WaitForSingleObject(handle, 500);
                         CloseHandle(handle);
@@ -1312,10 +1345,12 @@ mod fixture {
                 if state["failure"] != "refuse"
                     || !matches!(logical, "summrise-helper.exe" | "SummriseDesktop.exe")
                 {
+                    // SAFETY: `handle` is from `owned_handle` (identity-verified before return) and still open; on the success path it is waited on below and closed at the end of this block.
                     check(
                         unsafe { TerminateProcess(handle, 0) } != 0,
                         "terminate retained private process",
                     )?;
+                    // SAFETY: `handle` is the same owned handle just terminated above and still open; it is closed once by the `CloseHandle` at the end of this block.
                     unsafe {
                         WaitForSingleObject(handle, 500);
                     }
@@ -1326,6 +1361,7 @@ mod fixture {
                     record["pid"]
                 );
             }
+            // SAFETY: `handle` is the owned handle from `owned_handle`, closed exactly once here at the end of its scope and never used afterward.
             unsafe {
                 CloseHandle(handle);
             }

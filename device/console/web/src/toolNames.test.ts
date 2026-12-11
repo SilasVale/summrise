@@ -31,8 +31,19 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Every tool name `callTool` is handed anywhere under `src/` (tests excluded — they answer, they do not call). */
-function calledNames(): Map<string, string[]> {
+/**
+ * Every tool name `callTool` is handed anywhere under `src/` (tests excluded — they answer, they do not call).
+ *
+ * Computed ONCE at module load (`CALLED_NAMES` below), not per test. This file used to re-walk
+ * and re-read all of `src/` inside each of three tests — four full synchronous scans per file
+ * run (the exemptions test alone scanned twice, once per name) — each against vitest's default
+ * 5000 ms per-test budget. On a loaded host a cold first scan can eat that budget by itself
+ * (registry F13: `TestTimeoutError: Test timed out in 5000ms` at this scan, 2026-12-07), so the
+ * census is a file-scoped fixture measured at collection instead: one scan, and a scan that
+ * cannot complete still fails the file at import rather than passing quietly. No assertion
+ * below changes; only how often the same unchanged tree is re-read.
+ */
+function scanCalledNames(): Map<string, string[]> {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -51,6 +62,9 @@ function calledNames(): Map<string, string[]> {
   }
   return out;
 }
+
+/** The one census every test below reads. See `scanCalledNames` for why it is measured once, here. */
+const CALLED_NAMES = scanCalledNames();
 
 /**
  * **THE INVENTORY IS MEASURED NOW, NOT TYPED (the hundred-and-eighty-third list).** Every name below used to be a literal in this
@@ -76,19 +90,19 @@ const NOT_IN_ANY_LIVE_CATALOGUE = ["forward.list", "runs.status"] as const;
 
 describe("the console's tool vocabulary", () => {
   it("reads names at all — a scan over nothing must not pass", () => {
-    expect(calledNames().size).toBeGreaterThan(20);
+    expect(CALLED_NAMES.size).toBeGreaterThan(20);
   });
 
   it("draws every name it calls from the MEASURED snapshot, or names the exemption", () => {
     const catalogue = new Set(SNAPSHOT.tools.map((tool) => tool.name));
     const exempt = new Set<string>(NOT_IN_ANY_LIVE_CATALOGUE);
-    const unknown = [...calledNames().keys()].filter((name) => !catalogue.has(name) && !exempt.has(name)).sort();
+    const unknown = [...CALLED_NAMES.keys()].filter((name) => !catalogue.has(name) && !exempt.has(name)).sort();
     expect(unknown, "a name this page calls that no measured catalogue has shown").toEqual([]);
   });
 
   it("keeps every exemption honest — each is still called, and still absent from the catalogue", () => {
     for (const name of NOT_IN_ANY_LIVE_CATALOGUE) {
-      expect(calledNames().has(name), `${name} is exempted but no longer called`).toBe(true);
+      expect(CALLED_NAMES.has(name), `${name} is exempted but no longer called`).toBe(true);
       expect(SNAPSHOT.tools.some((tool) => tool.name === name), `${name} is now in the catalogue — drop the exemption`).toBe(
         false
       );

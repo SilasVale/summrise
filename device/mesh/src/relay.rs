@@ -759,6 +759,55 @@ mod tests {
         assert_eq!(first.recv().await.expect("the echo arrives"), frame);
     }
 
+    /// **THE SPLICE APPLIES BACKPRESSURE; IT DOES NOT BUFFER A SLOW READER'S TRAFFIC.** A writer
+    /// that keeps sending while its peer never reads must block once the bounded splice (relay
+    /// copy buffer + socket windows) is full, instead of queueing frames unboundedly in memory.
+    /// Once the peer drains, every frame arrives, in order: the traffic waited, it was not lost.
+    #[tokio::test]
+    async fn a_slow_reader_applies_backpressure_through_the_relay() {
+        const FRAMES: usize = 64;
+        let address = started(Duration::from_secs(5)).await;
+        let (writer, mut reader) = paired(address).await;
+
+        let frame = Arc::new(Frame {
+            kind: frame::Kind::Req,
+            id: 7,
+            payload: json!({ "chunk": "x".repeat(512 * 1024) }),
+        });
+        // More bytes than any splice's buffers can absorb: an unbounded relay would finish this
+        // loop immediately, a bounded one parks the writer until the reader takes the data.
+        let sending = {
+            let frame = Arc::clone(&frame);
+            tokio::spawn(async move {
+                let mut writer = writer;
+                for _ in 0..FRAMES {
+                    writer
+                        .send(&frame)
+                        .await
+                        .expect("the relay accepts a frame");
+                }
+                writer
+            })
+        };
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            !sending.is_finished(),
+            "the writer must block once the unread traffic fills the bounded splice"
+        );
+
+        for index in 0..FRAMES {
+            let received = tokio::time::timeout(Duration::from_secs(10), reader.recv())
+                .await
+                .expect("the drained frame arrives in time")
+                .expect("a frame");
+            assert_eq!(received, *frame, "frame {index} is the one that was sent");
+        }
+        tokio::time::timeout(Duration::from_secs(10), sending)
+            .await
+            .expect("the writer finishes once the reader drains")
+            .expect("the writer task did not panic");
+    }
+
     /// **THE CAP IS TAKEN AT ACCEPT, NOT AT THE HELLO.** One client asking for a session holds a permit
     /// while it waits for a partner; a second connection is accepted and CLOSED rather than queued, so a
     /// public relay cannot be buried in sockets and tasks that are waiting for pairings.

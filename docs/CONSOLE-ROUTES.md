@@ -101,8 +101,8 @@ holder key.
 | POST | `/fleet/:id/connections` | `OperatorSession` | Save a connection for the machine. | 201 JSON `Connection` |
 | DELETE | `/fleet/:id/connections/:connection` | `OperatorSession` | Remove one saved connection. | Status (no body) |
 | GET | `/fleet/:id/tools` | `OperatorSession` | The selected machine's live `tools/list`, read over its channel; no cache, no copy. | JSON live tool list (`builtin`/namespace, `destructive`); a refusal is a sentence |
-| GET | `/fleet/:id/mesh` | `OperatorSession` | Mesh readiness of one machine. | JSON readiness facts, or a refusal |
-| GET | `/mesh` | `OperatorSession` | Mesh configuration as the console sees it. | JSON `{configured, broker}` |
+| GET | `/fleet/:id/mesh` | `OperatorSession` | Mesh readiness of one machine, asked of every configured broker. | JSON `{configured, reachable, candidates, brokers}` (each broker `{url, reachable[, error]}`), or a refusal |
+| GET | `/mesh` | `OperatorSession` | Mesh configuration as the console sees it, with one reachability probe per endpoint. | JSON `{configured, broker, brokers, pinned, pins}`; a stored broker value that does not parse is refused whole with 502 `invalid_broker_configuration` (named with its detail, no endpoint probed) |
 | GET | `/tools` | `OperatorSession` | The static built-in tool registry the grant form reads. | JSON `Vec<ToolView>` |
 | GET | `/workspace` | `OperatorSession` | The workspace trust profile. | JSON `WorkspaceView` |
 | POST | `/workspace/policy` | `OperatorSession + admin` | Set the workspace policy explicitly. | JSON `WorkspaceView` |

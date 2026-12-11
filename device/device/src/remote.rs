@@ -325,7 +325,10 @@ impl NonceLog {
     /// later grant is a new grant.
     pub(crate) fn first_use(&self, nonce: &str, expires_at_ms: u64, now_ms: i64) -> bool {
         let now = now_ms.max(0) as u64;
-        let mut seen = self.seen.lock().expect("the nonce log");
+        let mut seen = self
+            .seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // The same skew the expiry check allows: an entry stays until its grant could no longer run.
         seen.retain(|(_, expires)| expires.saturating_add(CLOCK_SKEW_MS as u64) > now);
         if seen.iter().any(|(known, _)| known == nonce) {
@@ -670,6 +673,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 
@@ -712,6 +716,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert!(
             matches!(
@@ -748,6 +753,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert!(admit(
             &covered,
@@ -769,6 +775,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert_eq!(
             admit(
@@ -804,6 +811,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert!(
             matches!(
@@ -918,6 +926,7 @@ pub(crate) mod tests {
             principal: None,
             trace: None,
             control: None,
+            entry: None,
         };
         assert_eq!(
             admit(
@@ -954,6 +963,20 @@ pub(crate) mod tests {
             log.first_use("aa", later, later as i64),
             "an expired grant's nonce is forgotten"
         );
+    }
+
+    #[test]
+    fn a_poisoned_nonce_log_recovers_instead_of_refusing_admission() {
+        let log = std::sync::Arc::new(NonceLog::new());
+        let panicking = std::sync::Arc::clone(&log);
+        let joined = std::thread::spawn(move || {
+            let _guard = panicking.seen.lock().expect("lock before poisoning");
+            panic!("poison the nonce log");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(log.first_use("after-poison", u64::MAX, 1_000));
+        assert!(!log.first_use("after-poison", u64::MAX, 1_000));
     }
 
     #[test]
@@ -1343,6 +1366,7 @@ pub(crate) mod tests {
             principal: credential,
             trace: None,
             control: None,
+            entry: None,
         }
     }
 

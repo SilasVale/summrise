@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, MatchedPath, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -144,21 +144,31 @@ pub struct Console {
     inner: Arc<Inner>,
 }
 
-struct Inner {
+impl Console {
+    /// The state behind this console, for the entry tests that drive the dispatch through
+    /// the same router. Test-only: production wiring in `router()` clones `self.inner`
+    /// directly, so no non-test caller exists.
+    #[cfg(test)]
+    pub(crate) fn app(&self) -> AppState {
+        Arc::clone(&self.inner)
+    }
+}
+
+pub(crate) struct Inner {
     operator_token: [u8; 32],
-    grant_key: SigningKey,
+    pub(crate) grant_key: SigningKey,
     /// The one local workspace every verified credential is minted into. Loaded once at startup
     /// from `<data>/workspace.json` (the same file the registries adopt into); the request body
     /// never selects it. This is the principal source for every server edge.
     ///
     /// Behind a lock because the profile and its grants are the one part of the workspace an
     /// admin can change while the console runs; the id is never rewritten.
-    workspace: Mutex<Workspace>,
+    pub(crate) workspace: Mutex<Workspace>,
     /// Serialises the two admin writes (`/workspace/policy`, `/workspace/grants`). The read state
     /// above is a std lock taken briefly; this one is held across the persist + audit await, so two
     /// changes cannot interleave their read-modify-write.
     workspace_write: tokio::sync::Mutex<()>,
-    sessions: Mutex<Vec<Session>>,
+    pub(crate) sessions: Mutex<Vec<Session>>,
     devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
     tokens: Mutex<Tokens>,
@@ -188,12 +198,12 @@ struct Inner {
     /// version is stamped before the first request; the router only mounts it.
     page: Arc<Page>,
     mcp_timeout: Duration,
-    now: Now,
+    pub(crate) now: Now,
     started: Instant,
     /// What `/health` reports as this build.
     version: String,
     /// The data directory: the login-code file lives here.
-    data: std::path::PathBuf,
+    pub(crate) data: std::path::PathBuf,
     /// When set, a verified Cloudflare Access JWT is an operator session.
     access: Option<crate::access::Access>,
     /// When set, a request from exactly this peer is the operator named by [`PROXY_IDENTITY_HEADER`].
@@ -223,6 +233,9 @@ struct Inner {
     /// it owns. All of it comes from startup configuration only; a request can neither read nor
     /// replace it.
     ops_frames: Arc<ops::frames::FeedRegistry>,
+    /// `--entry-listener on`: the device-channel entry dispatch is served. Off by default, so a
+    /// console that was never told about an entry refuses its frames like any unknown frame.
+    pub(crate) entry_listener: bool,
 }
 
 /// Compress only a JSON answer.
@@ -386,6 +399,7 @@ impl Console {
                     },
                     config.ops_frame_device.clone(),
                 )),
+                entry_listener: config.entry_listener,
                 access: match &config.access {
                     Some(access) => Some(
                         crate::access::Access::from_jwks_file(
@@ -646,7 +660,16 @@ impl Console {
             ));
         // Outermost layer: every answer, from the page's to the MCP door's, meets the client's
         // offered codings - and only a JSON one is taken up on the offer.
-        router.layer(CompressionLayer::new().compress_when(compressible()))
+        let router = router.layer(CompressionLayer::new().compress_when(compressible()));
+        // The one place both roles meet: the entry dispatch runs the same router through
+        // `oneshot`, so an entry call meets exactly the handlers, extractors and layers a direct
+        // request would - never a parallel copy of them.
+        self.inner.channels.set_entry(crate::entry::handler(
+            router.clone(),
+            Arc::clone(&self.inner),
+            self.inner.entry_listener,
+        ));
+        router
     }
 }
 
@@ -836,7 +859,7 @@ fn consent_detail(allow_destructive: bool) -> &'static str {
 }
 
 /// The state axum hands to every handler and extractor.
-type AppState = Arc<Inner>;
+pub(crate) type AppState = Arc<Inner>;
 
 impl Inner {
     /// The local workspace as it stands now: the id is fixed, the profile and grants are not.
@@ -848,7 +871,7 @@ impl Inner {
     }
 
     /// The one workspace id, copied out of the lock.
-    fn workspace_id(&self) -> WorkspaceId {
+    pub(crate) fn workspace_id(&self) -> WorkspaceId {
         lock(&self.workspace).id
     }
 
@@ -921,8 +944,13 @@ impl Inner {
     ///
     /// Access is checked only when the operator configured it, and a token that does not verify falls
     /// through to the session check — the feature can let a request in, never let one skip a check.
-    fn operator_from(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<Operator> {
-        self.identity_from(headers, peer).0
+    fn operator_from(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<IpAddr>,
+        entry: Option<&crate::entry::EntryPrincipal>,
+    ) -> Option<Operator> {
+        self.identity_from(headers, peer, entry).0
     }
 
     /// The operator, and the reason there is none when Access was the intended identity.
@@ -930,60 +958,55 @@ impl Inner {
     /// One verification serves both callers: the routes only need `operator`, and `/session` needs
     /// the report so the sign-in page can say *why* it is asking for a token.
     fn identity(&self, headers: &HeaderMap) -> (Option<Operator>, AccessReport) {
-        self.identity_from(headers, None)
+        self.identity_from(headers, None, None)
     }
 
     /// [`Inner::identity`] with the connection's peer address: the only shape that can honor
     /// `--trusted-proxy`, because a header is only as good as the address that sent it.
-    fn identity_from(
+    pub(crate) fn identity_from(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
+        entry: Option<&crate::entry::EntryPrincipal>,
     ) -> (Option<Operator>, AccessReport) {
         let header = crate::access::token_from_headers(headers).is_some();
-        let Some(access) = &self.access else {
-            return (
-                self.session_operator_from(headers, peer),
-                AccessReport {
-                    configured: false,
-                    header,
-                    error: None,
-                },
-            );
+        let mut report = AccessReport {
+            configured: self.access.is_some(),
+            header,
+            error: None,
         };
-        let Some(token) = crate::access::token_from_headers(headers) else {
-            return (
-                self.session_operator_from(headers, peer),
-                AccessReport {
-                    configured: true,
-                    header: false,
-                    error: None,
-                },
-            );
-        };
-        match access.verify(token) {
-            Ok(claims) => (
-                Some(Operator {
-                    email: claims.email,
-                    via: "access",
-                    role: Role::Admin,
-                    principal: PrincipalId::OWNER,
-                }),
-                AccessReport {
-                    configured: true,
-                    header: true,
-                    error: None,
-                },
-            ),
-            Err(error) => (
-                self.session_operator_from(headers, peer),
-                AccessReport {
-                    configured: true,
-                    header: true,
-                    error: Some(error.to_string()),
-                },
-            ),
+        if let Some(access) = &self.access {
+            if let Some(token) = crate::access::token_from_headers(headers) {
+                match access.verify(token) {
+                    Ok(claims) => {
+                        return (
+                            Some(Operator {
+                                email: claims.email,
+                                via: "access",
+                                role: Role::Admin,
+                                principal: PrincipalId::OWNER,
+                            }),
+                            report,
+                        )
+                    }
+                    Err(error) => report.error = Some(error.to_string()),
+                }
+            }
         }
+        // The entry's extension comes next: it is an identity this console's own entry handler
+        // verified, never a header, and it never outranks Access.
+        if let Some(entry) = entry {
+            return (
+                Some(Operator {
+                    email: entry.email.clone(),
+                    via: "entry",
+                    role: entry.role,
+                    principal: entry.principal,
+                }),
+                report,
+            );
+        }
+        (self.session_operator_from(headers, peer), report)
     }
 
     /// The operator this request names: the reverse proxy's header first, then a live session.
@@ -1606,8 +1629,8 @@ fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)> {
 pub(crate) struct Operator {
     /// The verified email, when Access answered.
     email: Option<String>,
-    /// `"access"` or `"session"`, for the probe and the audit.
-    via: &'static str,
+    /// `"access"`, `"entry"`, `"proxy"` or `"session"`, for the probe and the audit.
+    pub(crate) via: &'static str,
     /// The role the verified identity acts with: the session's stored role, or admin for the
     /// edge/proxy identities that are the operator itself.
     pub(crate) role: Role,
@@ -1629,6 +1652,7 @@ impl Operator {
             ("proxy", Some(login)) => format!("proxy:{login}"),
             ("access", None) => "access".to_owned(),
             ("proxy", None) => "proxy".to_owned(),
+            ("entry", _) => "entry".to_owned(),
             _ => "session".to_owned(),
         };
         label.chars().take(MAX_CHARS).collect()
@@ -1657,7 +1681,11 @@ impl axum::extract::FromRequestParts<AppState> for OperatorSession {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(address)| address.ip());
-        match state.operator_from(&parts.headers, peer) {
+        match state.operator_from(
+            &parts.headers,
+            peer,
+            parts.extensions.get::<crate::entry::EntryPrincipal>(),
+        ) {
             Some(operator) => Ok(OperatorSession {
                 principal: Principal {
                     workspace: state.workspace_id(),
@@ -2304,7 +2332,7 @@ async fn ops_capability_gate(
         .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7);
     // One authentication read serves both the 401 below and the viewer: the capability set is
     // derived from this principal, never from a header it sent.
-    let operator = app.operator_from(&parts.headers, peer);
+    let operator = app.operator_from(&parts.headers, peer, None);
     // The audit's actor is the authenticated principal alone, in the bounded `Operator::label`
     // vocabulary (`session` / `access:<email>` / `proxy:<login>`). It is computed here, from the
     // verified identity, so no request header or body can choose it.
@@ -2811,7 +2839,7 @@ struct SessionProbe {
 /// The three facts that explain a login box that appeared while Access was supposed to be the
 /// identity: whether the trust is configured, whether the header arrived, and why it was refused.
 #[derive(Serialize)]
-struct AccessReport {
+pub(crate) struct AccessReport {
     configured: bool,
     header: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2822,9 +2850,13 @@ async fn session_probe(
     State(app): State<AppState>,
     headers: HeaderMap,
     peer: Option<ConnectInfo<SocketAddr>>,
+    entry: Option<Extension<crate::entry::EntryPrincipal>>,
 ) -> Json<SessionProbe> {
-    let (operator, access) =
-        app.identity_from(&headers, peer.map(|ConnectInfo(address)| address.ip()));
+    let (operator, access) = app.identity_from(
+        &headers,
+        peer.map(|ConnectInfo(address)| address.ip()),
+        entry.as_ref().map(|Extension(entry)| entry),
+    );
     // A page session travels in the cookie, and the probe can be asked with one: `identity` reads
     // the bearer, so the cookie is the fallback that makes `via: "session"` mean what it says.
     let operator = operator.or_else(|| {
@@ -2856,7 +2888,7 @@ async fn session_probe(
 /// A session that cannot be written out must stay live: adopting the removal in memory and only
 /// logging a failed save leaves the signed-out token in `sessions.json`, where the next start
 /// re-admits it — a cookie accepted after logout.
-fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), String> {
+pub(crate) fn end_session(app: &AppState, token_hash: &[u8; 32]) -> Result<(), String> {
     let next: Vec<crate::auth::Session> = {
         let sessions = lock(&app.sessions);
         sessions
@@ -2975,7 +3007,7 @@ fn local_workspace(app: &AppState) -> Result<Workspace, StartupError> {
 /// `via` is one of `access`, `token`, `login-link`. The line is written here rather than at each
 /// caller so no future way in can forget it: the audit is where "did the edge deliver the header?"
 /// gets answered, and an answer with holes is not an answer.
-async fn new_session(
+pub(crate) async fn new_session(
     app: &AppState,
     via: &'static str,
     workspace: &WorkspaceId,
@@ -3012,7 +3044,7 @@ async fn new_session(
 }
 
 /// The stored form of a session token: its SHA-256 bytes, never the token.
-fn hash_of(token: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn hash_of(token: &[u8; 32]) -> [u8; 32] {
     let mut hash = [0u8; 32];
     hash.copy_from_slice(&sha2::Sha256::digest(token));
     hash
@@ -5507,6 +5539,7 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         principal: None,
         trace: None,
         control: Some(control),
+        entry: None,
     })
     .ok()
 }
@@ -9378,37 +9411,291 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
         .unwrap_or(true)
 }
 
-/// `GET /mesh`: whether this console has a mesh view at all.
+/// How long one broker gets to answer the console's `/health` probe on `GET /mesh`.
 ///
-/// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not a
-/// failure of the request.
-async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Json<serde_json::Value> {
+/// The view is an operator read, not a call path: a slow broker is reported unreachable rather
+/// than holding the answer for a rendezvous timeout.
+const MESH_HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long one broker gets to answer a readiness lookup.
+const MESH_READINESS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The broker endpoints this console would ask, in configured order.
+///
+/// The stored value is one origin today; it is read through the set grammar the mesh already
+/// defines, so the view and its fan-out do not change when the configuration carries a list.
+///
+/// An unparseable stored value is a configuration error, not an empty set: the parse error is
+/// propagated untouched so both mesh routes can name it instead of silently reporting no endpoints.
+fn mesh_endpoints(
+    broker: &str,
+    trust: &summrise_mesh::BrokerTrust,
+) -> Result<Vec<summrise_mesh::BrokerEndpoint>, summrise_mesh::RendezvousError> {
+    summrise_mesh::parse_broker_list_trusted(broker, trust)
+}
+
+/// One endpoint as the view spells it: the origin without a trailing slash, exactly as the
+/// configuration stores a single broker.
+fn endpoint_url(endpoint: &summrise_mesh::BrokerEndpoint) -> String {
+    endpoint.origin.to_string().trim_end_matches('/').to_owned()
+}
+
+/// Join indexed probe tasks back into configured order, one slot per url.
+///
+/// A lost task (panicked or aborted) leaves its slot empty and is filled by `missing` at its
+/// own index: the result always has `urls.len()` members, in order, so a lost probe is named
+/// in place rather than silently shortening the list.
+async fn join_in_order<V: 'static>(
+    urls: &[String],
+    mut probes: tokio::task::JoinSet<(usize, V)>,
+    missing: impl Fn(&str) -> V,
+) -> Vec<V> {
+    let mut slots: Vec<Option<V>> = urls.iter().map(|_| None).collect();
+    while let Some(joined) = probes.join_next().await {
+        if let Ok((index, value)) = joined {
+            slots[index] = Some(value);
+        }
+    }
+    slots
+        .into_iter()
+        .zip(urls)
+        .map(|(slot, url)| slot.unwrap_or_else(|| missing(url)))
+        .collect()
+}
+
+/// One health probe per endpoint, concurrently, answered in configured order.
+///
+/// Each member is exactly `{url, reachable}`: an address and a boolean, never a peer id or a
+/// count from the broker's table.
+async fn broker_health_view(
+    endpoints: &[summrise_mesh::BrokerEndpoint],
+    trust: &summrise_mesh::BrokerTrust,
+) -> Vec<serde_json::Value> {
+    let urls: Vec<String> = endpoints.iter().map(endpoint_url).collect();
+    let mut probes = tokio::task::JoinSet::new();
+    for (index, url) in urls.iter().enumerate() {
+        let url = url.clone();
+        let trust = trust.clone();
+        probes.spawn(async move {
+            let reachable = summrise_mesh::broker_health(&url, MESH_HEALTH_TIMEOUT, &trust)
+                .await
+                .is_ok();
+            (index, json!({ "url": url, "reachable": reachable }))
+        });
+    }
+    join_in_order(
+        &urls,
+        probes,
+        |url| json!({ "url": url, "reachable": false }),
+    )
+    .await
+}
+
+/// `GET /mesh`: whether this console has a mesh view at all, and which endpoints it would ask.
+///
+/// It answers 200 in both cases: "the operator did not configure it" is a fact about this console, not
+/// a failure of the request. `broker` is the legacy primary origin; `brokers` is one
+/// `{url, reachable}` per configured endpoint, in order, and carries nothing else.
+/// A stored value that does not parse is refused whole (502 `invalid_broker_configuration`):
+/// the trust half of the view still answers truthfully, but no endpoint is probed from a list
+/// the parser rejected.
+async fn mesh_status(State(app): State<AppState>, _: OperatorSession) -> Response {
     let Some((broker, trust)) = app.effective_mesh() else {
         return Json(json!({
             "configured": false,
             "broker": null,
+            "brokers": [],
             "pinned": false,
             "pins": [],
-        }));
+        }))
+        .into_response();
     };
     let pins: Vec<String> = trust
         .pins()
         .iter()
         .map(|pin| crate::hex::encode(pin))
         .collect();
+    let endpoints = match mesh_endpoints(&broker, &trust) {
+        Ok(endpoints) => endpoints,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "configured": true,
+                    "broker": null,
+                    "brokers": [],
+                    "pinned": !pins.is_empty(),
+                    "pins": pins,
+                    "error": "invalid_broker_configuration",
+                    "detail": error.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+    let brokers = broker_health_view(&endpoints, &trust).await;
     Json(json!({
         "configured": true,
-        "broker": broker,
+        "broker": endpoints.first().map(endpoint_url).unwrap_or(broker),
+        "brokers": brokers,
         "pinned": !pins.is_empty(),
         "pins": pins,
     }))
+    .into_response()
 }
 
-/// `GET /fleet/:id/mesh`: ask the broker whether this device is registered **right now**.
+/// One broker's answer to the readiness lookup.
+enum Readiness {
+    /// The broker answered with this peer's candidates (possibly an empty list).
+    Registered(Vec<summrise_mesh::Candidate>),
+    /// The broker answered that it holds no fresh registration for the peer.
+    Unknown,
+    /// The broker did not answer; `kind` is the member name and `detail` the sentence.
+    Failed { kind: &'static str, detail: String },
+}
+
+/// Ask every endpoint whether `device_id` is registered, concurrently.
 ///
-/// This contacts the broker, never the device: no operator frame and no tool call moves on this route. A
-/// device the broker does not know is `reachable: false` (200); a broker that does not answer in time is
-/// 504, another broker refusal is 502.
+/// The answers come back as `(url, readiness)` in configured order.
+async fn readiness_answers(
+    endpoints: &[summrise_mesh::BrokerEndpoint],
+    trust: &summrise_mesh::BrokerTrust,
+    device_id: &str,
+    now_ms: u64,
+) -> Vec<(String, Readiness)> {
+    let urls: Vec<String> = endpoints.iter().map(endpoint_url).collect();
+    let mut probes = tokio::task::JoinSet::new();
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        let url = endpoint_url(endpoint);
+        let trust = trust.clone();
+        let device_id = device_id.to_owned();
+        probes.spawn(async move {
+            let answer = summrise_mesh::lookup_candidates(
+                &url,
+                &device_id,
+                now_ms,
+                MESH_READINESS_TIMEOUT,
+                &trust,
+            )
+            .await;
+            let readiness = match answer {
+                Ok(candidates) => Readiness::Registered(candidates),
+                Err(summrise_mesh::RendezvousError::UnknownPeer(_)) => Readiness::Unknown,
+                Err(summrise_mesh::RendezvousError::Timeout) => Readiness::Failed {
+                    kind: "broker_timeout",
+                    detail: "the mesh broker did not answer in time".to_owned(),
+                },
+                Err(error) => Readiness::Failed {
+                    kind: "broker_unreachable",
+                    detail: error.to_string(),
+                },
+            };
+            (index, (url, readiness))
+        });
+    }
+    join_in_order(&urls, probes, |url| {
+        (
+            url.to_owned(),
+            Readiness::Failed {
+                kind: "broker_unreachable",
+                detail: "the mesh broker probe did not complete".to_owned(),
+            },
+        )
+    })
+    .await
+}
+
+/// The readiness route's answer: one member per endpoint, and yes if any broker knows the peer.
+///
+/// `reachable` is candidate liveness, never presence: a registration says a dial could reach the
+/// peer, not that the machine is present. A broker that answered "no such peer" is not an error;
+/// only a broker that did not answer names `broker_unreachable`/`broker_timeout`.
+fn readiness_body(answers: &[(String, Readiness)]) -> (StatusCode, serde_json::Value) {
+    let mut brokers = Vec::with_capacity(answers.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = 0usize;
+    let mut reachable = false;
+    let mut answered = false;
+    let mut all_timeout = true;
+    let mut first_failure: Option<String> = None;
+    // Invariant: `answers` is never empty here. The parser guarantees `Ok` yields at least one
+    // endpoint (an unparseable stored value is refused by the handler before any fan-out), and
+    // `join_in_order` guarantees one answer per endpoint, including for a lost probe task.
+    for (url, readiness) in answers {
+        match readiness {
+            Readiness::Registered(list) => {
+                reachable = true;
+                answered = true;
+                all_timeout = false;
+                for candidate in list {
+                    if seen.insert((candidate.kind.as_str(), candidate.addr.clone())) {
+                        candidates += 1;
+                    }
+                }
+                brokers.push(json!({ "url": url, "reachable": true }));
+            }
+            Readiness::Unknown => {
+                answered = true;
+                all_timeout = false;
+                brokers.push(json!({ "url": url, "reachable": false }));
+            }
+            Readiness::Failed { kind, detail } => {
+                if *kind != "broker_timeout" {
+                    all_timeout = false;
+                }
+                if first_failure.is_none() && *kind == "broker_unreachable" {
+                    first_failure = Some(detail.clone());
+                }
+                brokers.push(json!({ "url": url, "reachable": false, "error": kind }));
+            }
+        }
+    }
+    if reachable {
+        return (
+            StatusCode::OK,
+            json!({
+                "configured": true,
+                "reachable": true,
+                "candidates": candidates.min(summrise_mesh::MAX_CANDIDATES),
+                "brokers": brokers,
+            }),
+        );
+    }
+    if answered {
+        return (
+            StatusCode::OK,
+            json!({
+                "configured": true,
+                "reachable": false,
+                "candidates": 0,
+                "brokers": brokers,
+            }),
+        );
+    }
+    if all_timeout {
+        (
+            StatusCode::GATEWAY_TIMEOUT,
+            json!({ "configured": true, "error": "broker_timeout", "brokers": brokers }),
+        )
+    } else {
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "configured": true,
+                "error": "broker_unreachable",
+                "detail": first_failure.unwrap_or_default(),
+                "brokers": brokers,
+            }),
+        )
+    }
+}
+
+/// `GET /fleet/:id/mesh`: ask every broker whether this device is registered **right now**.
+///
+/// This contacts the brokers, never the device: no operator frame and no tool call moves on this route.
+/// A device no broker knows is `reachable: false` (200); brokers that do not answer in time or at all
+/// are named per endpoint (`broker_timeout`/`broker_unreachable`) and decide the status only when none
+/// answered.
 async fn device_mesh_readiness(
     State(app): State<AppState>,
     _: OperatorSession,
@@ -9426,48 +9713,24 @@ async fn device_mesh_readiness(
     if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
         return error.into_response();
     }
-    match summrise_mesh::lookup_candidates(
-        &broker,
-        &device_id,
-        (app.now)(),
-        Duration::from_secs(3),
-        &trust,
-    )
-    .await
-    {
-        Ok(candidates) => (
-            StatusCode::OK,
-            Json(json!({
-                "configured": true,
-                "reachable": true,
-                "candidates": candidates.len(),
-            })),
-        )
-            .into_response(),
-        Err(summrise_mesh::RendezvousError::UnknownPeer(_)) => (
-            StatusCode::OK,
-            Json(json!({
-                "configured": true,
-                "reachable": false,
-                "candidates": 0,
-            })),
-        )
-            .into_response(),
-        Err(summrise_mesh::RendezvousError::Timeout) => (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({ "configured": true, "error": "broker_timeout" })),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "configured": true,
-                "error": "broker_unreachable",
-                "detail": error.to_string(),
-            })),
-        )
-            .into_response(),
-    }
+    let endpoints = match mesh_endpoints(&broker, &trust) {
+        Ok(endpoints) => endpoints,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "configured": true,
+                    "error": "invalid_broker_configuration",
+                    "detail": error.to_string(),
+                    "brokers": [],
+                })),
+            )
+                .into_response();
+        }
+    };
+    let answers = readiness_answers(&endpoints, &trust, &device_id, (app.now)()).await;
+    let (status, body) = readiness_body(&answers);
+    (status, Json(body)).into_response()
 }
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
@@ -11498,7 +11761,9 @@ mod tests {
                 });
             }
             assert_eq!(
-                app.operator_from(&headers, None).expect("a session").role,
+                app.operator_from(&headers, None, None)
+                    .expect("a session")
+                    .role,
                 role,
                 "the session's role is the principal's role"
             );
@@ -13156,6 +13421,7 @@ mod ops_http_tests {
             ops_device_token_file: None,
             ops_frame_device: Some(device.to_owned()),
             version: "n4-test".to_owned(),
+            entry_listener: false,
         };
         let mut console = Console::load_with_clock(&config, || 1_000).unwrap();
         Arc::get_mut(&mut console.inner)
@@ -13330,6 +13596,7 @@ mod ops_http_tests {
             ops_device_token_file: None,
             ops_frame_device: upstream.map(|_| "ab".repeat(32)),
             version: "m0-t4-test".to_owned(),
+            entry_listener: false,
         };
         Console::load_with_clock(&config, || 1_000).unwrap()
     }
@@ -13775,7 +14042,9 @@ mod ops_http_tests {
         let pin = summrise_mesh::Identity::generate().public_hex();
         {
             let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
-            inner.mesh_broker = Some("https://broker.example.test:8443".to_owned());
+            // A loopback endpoint nothing listens on: the probe fails fast, and the test is about
+            // what the view reports, not about a live broker.
+            inner.mesh_broker = Some("https://127.0.0.1:1".to_owned());
             inner.mesh_broker_trust = summrise_mesh::BrokerTrust::from_hex(Some(&pin), None, false)
                 .expect("the pin is a public key");
         }
@@ -13798,9 +14067,381 @@ mod ops_http_tests {
             .unwrap();
         let answer: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(answer["configured"], json!(true));
-        assert_eq!(answer["broker"], json!("https://broker.example.test:8443"));
+        assert_eq!(answer["broker"], json!("https://127.0.0.1:1"));
         assert_eq!(answer["pinned"], json!(true));
         assert_eq!(answer["pins"], json!([pin]));
+    }
+
+    /// Start a real broker on an ephemeral loopback port and return its origin.
+    async fn start_test_broker() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral port binds");
+        let address = listener.local_addr().expect("a bound address");
+        tokio::spawn(async move {
+            summrise_mesh::Broker::new()
+                .serve(listener)
+                .await
+                .expect("the test broker serves");
+        });
+        format!("http://{address}")
+    }
+
+    /// Register `key`'s peer id at `broker`: registration alone is what readiness asks about.
+    async fn register_test_peer(broker: &str, key: &SigningKey) {
+        summrise_mesh::Rendezvous::new(
+            summrise_mesh::Identity::from_private_bytes(key.to_bytes()),
+            Vec::new(),
+            30_000,
+        )
+        .register(broker)
+        .await
+        .expect("the test peer registers");
+    }
+
+    /// One operator GET, answered as `(status, JSON)`.
+    async fn operator_get(console: &Console, uri: &str) -> (StatusCode, Value) {
+        let router = console.router();
+        let operator = session_bearer(console).await;
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("authorization", operator)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// **THE MESH VIEW NAMES EVERY ENDPOINT AND NO PEER.** The console's mesh answer is addresses
+    /// and booleans: the configured order is kept, each endpoint says whether it answered, and
+    /// nothing from the broker's table (a peer id, a registration count) is copied into it.
+    #[tokio::test]
+    async fn the_console_mesh_status_shows_each_endpoint_and_no_peer_id() {
+        let mut console = real_console();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            // Two loopback ports nothing listens on: the view is about the endpoints, not a live
+            // broker.
+            inner.mesh_broker = Some("http://127.0.0.1:1,http://127.0.0.1:2".to_owned());
+        }
+
+        let (status, answer) = operator_get(&console, "/mesh").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["broker"], json!("http://127.0.0.1:1"));
+        let brokers = answer["brokers"]
+            .as_array()
+            .expect("the endpoints are one array");
+        assert_eq!(
+            brokers.len(),
+            2,
+            "one member per configured endpoint: {answer}"
+        );
+        assert_eq!(brokers[0]["url"], json!("http://127.0.0.1:1"));
+        assert_eq!(brokers[1]["url"], json!("http://127.0.0.1:2"));
+        for broker in brokers {
+            let object = broker.as_object().expect("an endpoint is an object");
+            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["reachable", "url"],
+                "an address and a boolean: {broker}"
+            );
+            assert_eq!(
+                broker["reachable"],
+                json!(false),
+                "nothing listens on that port: {broker}"
+            );
+        }
+        assert!(
+            !answer.to_string().contains("peer"),
+            "the view names no peer: {answer}"
+        );
+    }
+
+    /// **A LIVE BROKER IS REACHABLE ON THE `/mesh` HEALTH PROBE.** `/health` is liveness
+    /// independent of the registration table: no peer is registered at this broker, and the
+    /// live endpoint still answers `reachable:true` while the dead one before it does not.
+    #[tokio::test]
+    async fn the_console_mesh_status_reports_a_live_broker_as_reachable() {
+        let broker = start_test_broker().await;
+        let mut console = real_console();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some(format!("http://127.0.0.1:1,{broker}"));
+        }
+
+        let (status, answer) = operator_get(&console, "/mesh").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["broker"], json!("http://127.0.0.1:1"));
+        let brokers = answer["brokers"]
+            .as_array()
+            .expect("the endpoints are one array");
+        assert_eq!(
+            brokers.len(),
+            2,
+            "one member per configured endpoint: {answer}"
+        );
+        assert_eq!(brokers[0]["url"], json!("http://127.0.0.1:1"));
+        assert_eq!(brokers[0]["reachable"], json!(false));
+        assert_eq!(brokers[1]["url"], json!(broker));
+        assert_eq!(brokers[1]["reachable"], json!(true));
+        for broker in brokers {
+            let object = broker.as_object().expect("an endpoint is an object");
+            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["reachable", "url"],
+                "an address and a boolean: {broker}"
+            );
+        }
+        assert!(
+            !answer.to_string().contains("peer"),
+            "the view names no peer: {answer}"
+        );
+    }
+
+    /// **AN UNPARSEABLE CONFIGURATION IS NAMED, NOT EMPTIED.** A stored broker value the parser
+    /// refuses (here an empty entry, set past startup validation on purpose) is refused whole
+    /// on the mesh view: 502 naming the reason, never a silent `brokers:[]` under
+    /// `configured:true`.
+    #[tokio::test]
+    async fn an_unparseable_mesh_broker_configuration_is_named_on_the_mesh_view() {
+        let mut console = real_console();
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("http://127.0.0.1:1,,http://127.0.0.1:2".to_owned());
+        }
+
+        let (status, answer) = operator_get(&console, "/mesh").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["error"], json!("invalid_broker_configuration"));
+        let detail = answer["detail"]
+            .as_str()
+            .expect("the refusal names its reason");
+        assert!(
+            detail.contains("empty entry"),
+            "the parse reason is kept: {answer}"
+        );
+        assert!(
+            answer["broker"].is_null(),
+            "no unvalidated broker: {answer}"
+        );
+        assert_eq!(answer["brokers"], json!([]));
+    }
+
+    /// **AN UNPARSEABLE CONFIGURATION IS NAMED ON READINESS TOO.** The same bad stored value
+    /// refuses the readiness route with the same error and detail before any fan-out, and the
+    /// device's presence answer does not move: a configuration error is not an offline device.
+    #[tokio::test]
+    async fn an_unparseable_mesh_broker_configuration_is_named_on_the_readiness_route() {
+        let mut console = real_console();
+        let workspace = console.inner.workspace_id();
+        let key = SigningKey::from_bytes(&[0x63; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("http://127.0.0.1:1,,http://127.0.0.1:2".to_owned());
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+            inner
+                .channels
+                .test_bring_online(&workspace, &device_id, &[])
+                .await;
+        }
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a frame just arrived: the device is present"
+        );
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["configured"], json!(true));
+        assert_eq!(answer["error"], json!("invalid_broker_configuration"));
+        let detail = answer["detail"]
+            .as_str()
+            .expect("the refusal names its reason");
+        assert!(
+            detail.contains("empty entry"),
+            "the parse reason is kept: {answer}"
+        );
+        assert_eq!(answer["brokers"], json!([]));
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a configuration failure changes no presence answer: {answer}"
+        );
+    }
+
+    /// **A PANICKED PROBE STILL ANSWERS ITS ENDPOINT, IN PLACE.** `join_in_order` fills a lost
+    /// task's slot at its own index: the surviving answer keeps its position and the list is
+    /// never shortened or renumbered.
+    #[tokio::test]
+    async fn a_panicked_mesh_probe_still_answers_its_endpoint_in_place() {
+        let urls = vec!["a".to_owned(), "b".to_owned()];
+        let mut probes: tokio::task::JoinSet<(usize, String)> = tokio::task::JoinSet::new();
+        probes.spawn(async move { (1, "b".to_owned()) });
+        probes.spawn(async move { panic!("the probe task is lost") });
+        let answers = join_in_order(&urls, probes, |url| format!("{url}-missing")).await;
+        assert_eq!(
+            answers,
+            vec!["a-missing".to_owned(), "b".to_owned()],
+            "len 2, order kept, the panic filled at its own index"
+        );
+    }
+
+    /// **A FAILED PROBE DOES NOT SHORTEN THE READINESS BROKERS.** The fill for a probe that did
+    /// not complete is a named `broker_unreachable` member in place: beside a live registration
+    /// the route still answers 200, and alone it is the 502 with one member per endpoint.
+    #[tokio::test]
+    async fn a_failed_mesh_probe_does_not_shorten_the_readiness_brokers() {
+        let lost = || Readiness::Failed {
+            kind: "broker_unreachable",
+            detail: "the mesh broker probe did not complete".to_owned(),
+        };
+        let answers = vec![
+            ("http://a".to_owned(), lost()),
+            ("http://b".to_owned(), Readiness::Registered(Vec::new())),
+        ];
+        let (status, answer) = readiness_body(&answers);
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["reachable"], json!(true), "{answer}");
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers.len(), 2, "one member per endpoint: {answer}");
+        assert_eq!(brokers[0]["error"], json!("broker_unreachable"));
+        assert!(
+            brokers[1].get("error").is_none(),
+            "an answer is not an error: {answer}"
+        );
+
+        let answers = vec![
+            ("http://a".to_owned(), lost()),
+            ("http://b".to_owned(), lost()),
+        ];
+        let (status, answer) = readiness_body(&answers);
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["error"], json!("broker_unreachable"));
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers.len(), 2, "one member per endpoint: {answer}");
+    }
+
+    /// **A BROKER OUTAGE IS NOT A DEVICE OUTAGE.** The readiness route failing is a fact about the
+    /// broker hop; presence is the console channel's answer and does not move.
+    #[tokio::test]
+    async fn a_dead_broker_is_not_an_offline_device() {
+        let mut console = real_console();
+        let workspace = console.inner.workspace_id();
+        let key = SigningKey::from_bytes(&[0x5d; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some("http://127.0.0.1:1".to_owned());
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+            inner
+                .channels
+                .test_bring_online(&workspace, &device_id, &[])
+                .await;
+        }
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a frame just arrived: the device is present"
+        );
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_GATEWAY,
+            "the broker is dead: {answer}"
+        );
+        assert_eq!(answer["error"], json!("broker_unreachable"));
+        assert!(
+            console.inner.channels.online_for(&workspace, &device_id),
+            "a broker failure changes no presence answer: {answer}"
+        );
+    }
+
+    /// **ANY BROKER WITH THE REGISTRATION IS ENOUGH.** The readiness route asks every configured
+    /// endpoint: a dead one is reported by name, and a registration at any live one answers yes.
+    #[tokio::test]
+    async fn the_readiness_route_is_reachable_if_any_broker_has_the_registration() {
+        let broker = start_test_broker().await;
+        let mut console = real_console();
+        let key = SigningKey::from_bytes(&[0x5e; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        register_test_peer(&broker, &key).await;
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some(format!("http://127.0.0.1:1,{broker}"));
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+        }
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["reachable"], json!(true), "{answer}");
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers.len(), 2, "one member per endpoint: {answer}");
+        assert_eq!(brokers[0]["reachable"], json!(false));
+        assert_eq!(brokers[0]["error"], json!("broker_unreachable"));
+        assert_eq!(brokers[1]["reachable"], json!(true));
+        assert!(
+            brokers[1].get("error").is_none(),
+            "an answer is not an error"
+        );
+    }
+
+    /// **A TIMEOUT IS NAMED PER ENDPOINT.** A broker that accepts the connection and never
+    /// answers is a `broker_timeout` for that endpoint only; the other endpoint's registration
+    /// still answers the route.
+    #[tokio::test]
+    async fn a_broker_that_times_out_is_reported_per_endpoint() {
+        let hung = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral port binds");
+        let hung_address = hung.local_addr().expect("a bound address");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (socket, _) = hung.accept().await.expect("the listener accepts");
+                held.push(socket);
+            }
+        });
+        let broker = start_test_broker().await;
+        let mut console = real_console();
+        let key = SigningKey::from_bytes(&[0x5f; 32]);
+        let device_id = crate::hex::encode(key.verifying_key().as_bytes());
+        register_test_peer(&broker, &key).await;
+        {
+            let inner = Arc::get_mut(&mut console.inner).expect("the test owns the console");
+            inner.mesh_broker = Some(format!("http://{hung_address},{broker}"));
+            lock(&inner.devices)
+                .register(&device_id, &device_id, None, &[9u8; 32], 1_000)
+                .expect("the test device registers");
+        }
+
+        let (status, answer) = operator_get(&console, &format!("/fleet/{device_id}/mesh")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["reachable"], json!(true), "{answer}");
+        let brokers = answer["brokers"].as_array().expect("one array");
+        assert_eq!(brokers[0]["reachable"], json!(false));
+        assert_eq!(brokers[0]["error"], json!("broker_timeout"));
+        assert_eq!(brokers[1]["reachable"], json!(true));
     }
 
     /// The real `Console::router`, not a synthetic table: two devices share one ring, the snapshot

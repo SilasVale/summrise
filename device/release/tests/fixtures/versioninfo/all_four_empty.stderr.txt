@@ -1,0 +1,1 @@
+FAIL all_four_empty.bin: VS_FIXEDFILEINFO FileVersion is empty; VS_FIXEDFILEINFO ProductVersion is empty; StringFileInfo FileVersion is empty; StringFileInfo ProductVersion is empty

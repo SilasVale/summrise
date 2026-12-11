@@ -31,6 +31,7 @@ pub mod cutover;
 mod denials;
 mod devices;
 mod directory;
+mod entry;
 mod grants;
 mod hash;
 mod hex;

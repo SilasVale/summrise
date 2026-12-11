@@ -117,20 +117,32 @@ impl Helper {
 
     /// Record where the helper said it listens, and which process said it.
     pub fn registered(&self, port: u16, pid: u32) {
-        *self.port.lock().expect("the helper port is never poisoned") = Some(port);
-        *self.pid.lock().expect("the helper pid is never poisoned") = Some(pid);
+        *self
+            .port
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(port);
+        *self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pid);
     }
 
     /// The helper process, once it has registered this boot.
     pub fn pid(&self) -> Option<u32> {
-        *self.pid.lock().expect("the helper pid is never poisoned")
+        *self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Where the helper listens, if it has registered this boot. The browser preference (next
     /// commit) is the caller that needs it; today only the registration test reads it.
     #[allow(dead_code)]
     pub fn port(&self) -> Option<u16> {
-        *self.port.lock().expect("the helper port is never poisoned")
+        *self
+            .port
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -261,6 +273,21 @@ mod tests {
         let helper = Helper::with_token("a".repeat(64));
         assert_eq!(helper.port(), None);
         assert_eq!(helper.pid(), None);
+        helper.registered(49812, 2260);
+        assert_eq!(helper.port(), Some(49812));
+        assert_eq!(helper.pid(), Some(2260));
+    }
+
+    #[test]
+    fn a_poisoned_helper_lock_recovers_instead_of_refusing_registration() {
+        let helper = std::sync::Arc::new(Helper::with_token("a".repeat(64)));
+        let panicking = std::sync::Arc::clone(&helper);
+        let joined = std::thread::spawn(move || {
+            let _guard = panicking.port.lock().expect("lock before poisoning");
+            panic!("poison the helper port lock");
+        })
+        .join();
+        assert!(joined.is_err());
         helper.registered(49812, 2260);
         assert_eq!(helper.port(), Some(49812));
         assert_eq!(helper.pid(), Some(2260));

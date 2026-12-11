@@ -1,0 +1,111 @@
+//! Spawn tests for the `console-logic` subcommand (Slice 1 spec §3.2, S0 #03):
+//! the argv-ignored quirk and every `--root` position/form, exercised through the
+//! real binary. The in-crate tests in `src/console_logic.rs` cover the verdicts.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const PASS_LINE: &str =
+    "console-logic: ok \u{2014} source dd7df0c1c68d\u{2026}, wasm 4 B, inlined 4 B, glue patched\n";
+
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write(root: &Path, rel: &str, bytes: &[u8]) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The same passing fixture tree the in-crate tests build (stamp written from the
+/// known-answer double-hash of `x`/`y`, pinned independently in `console_logic.rs`).
+fn passing_tree() -> TempRoot {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "summrise-xtask-cl-spawn-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    write(&root, "device/console-logic/Cargo.toml", b"x");
+    write(&root, "device/console-logic/src/lib.rs", b"y");
+    write(
+        &root,
+        "device/console-logic/LOGIC_SOURCE.sha256",
+        b"dd7df0c1c68df756200648431ccda7ccb529a2e1d1791cd6c68fb250383339e2\n",
+    );
+    write(
+        &root,
+        "device/console/web/src/wasm/console_logic.js",
+        b"throw new Error('pass the wasm bytes to init()');\n",
+    );
+    write(
+        &root,
+        "device/console/web/src/wasm/console_logic_bg.wasm",
+        &[0, 1, 2, 3],
+    );
+    write(
+        &root,
+        "device/console/web/src/wasm/console_logic_bg.ts",
+        b"export const CONSOLE_LOGIC_WASM_BASE64 =\n  'AAECAw==';\n",
+    );
+    TempRoot(root)
+}
+
+fn spawn(args: &[String], cwd: &Path) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_summrise-xtask"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn assert_pass(args: &[String]) {
+    let (code, stdout, stderr) = spawn(args, &std::env::temp_dir());
+    assert_eq!(code, 0, "{args:?}");
+    assert_eq!(stdout, PASS_LINE, "{args:?}");
+    assert_eq!(stderr, "", "{args:?}");
+}
+
+#[test]
+fn help_after_subcommand_runs_the_check_not_usage() {
+    let tree = passing_tree();
+    let root = tree.0.to_string_lossy().into_owned();
+    assert_pass(&[
+        "console-logic".to_owned(),
+        "--root".to_owned(),
+        root,
+        "--help".to_owned(),
+    ]);
+}
+
+#[test]
+fn junk_args_are_ignored_and_root_equals_form_after_subcommand() {
+    let tree = passing_tree();
+    let root = tree.0.to_string_lossy().into_owned();
+    assert_pass(&[
+        "console-logic".to_owned(),
+        "--bogus".to_owned(),
+        "extra".to_owned(),
+        format!("--root={root}"),
+    ]);
+}
+
+#[test]
+fn root_before_subcommand_from_another_cwd() {
+    let tree = passing_tree();
+    let root = tree.0.to_string_lossy().into_owned();
+    assert_pass(&["--root".to_owned(), root, "console-logic".to_owned()]);
+}

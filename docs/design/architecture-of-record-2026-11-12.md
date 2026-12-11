@@ -69,7 +69,7 @@ OS sandbox; that section is withdrawn (§9).
 | I5 | The operator sees everything; a client token sees its tools | one operator session; tokens are tool scopes, not topic scopes |
 | I6 | A plugin is trusted; its process is supervised | restart with backoff, mark failed, kill on close — availability, not isolation |
 | I7 | The page holds no keys | crate boundary (`summrise-console-page`, no workspace dependency) + a source guard test |
-| I8 | Dependencies point one way | `scripts/check-architecture.mjs` reads `cargo metadata --no-deps` and runs in CI before the build: 14 packages, 22 edges, 0 upward |
+| I8 | Dependencies point one way | `scripts/check-architecture.mjs` reads `cargo metadata --no-deps` and runs in CI before the build: 14 packages, 22 edges, 0 upward (as of 2026-11-12; since superseded — 18 packages, 30 edges, 0 upward verified 2026-12-10) |
 | I9 | Failure domains restart independently | process domains: device, launch, console, plugin children; the page may be a module and restarts with the console |
 | I10 | One UI, one auth path | desktop is a surface of the console, never a second device auth |
 | I11 | A destructive call runs only for the owner on loopback, or under a token that carries destructive consent; otherwise it is refused with a reason | `allow_destructive` on the token; a refusal row naming the fix |

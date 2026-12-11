@@ -15,6 +15,7 @@
 //   CONSOLE_GATE_ROOT                   where the profile and artifacts go; default is the roomiest
 //                                       tmpfs (/dev/shm) when it has room, else the system tmpdir
 //   CONSOLE_GATE_HTML_SHA256             optional fingerprint of dist/index.html to pin before launch
+//   CONSOLE_GATE_AX=1                    r48 AX pilot: +5 ax: legs + $OUT/ax evidence; unset = no CDP session, zero change
 
 import { chromium } from 'playwright';
 import { createHash } from 'node:crypto';
@@ -27,6 +28,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { withAuthorPaintScope } from '../../../../scripts/author-paint-scope.mjs';
+import { AX_ENABLED, createAxClient, axFind, axFocused, axDescendants } from './ax-tree.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
@@ -714,6 +716,13 @@ function apiReply(request, url) {
       ...(state.c6HealthUptimeS === null ? {} : { uptime_s: state.c6HealthUptimeS })
     });
   }
+  // THE ENTRY IDENTITY READ (C3-7). The page fetches `/entry/identity` before it mounts; the
+  // loopback console has no such route, and a 404 is that origin's honest answer — the page
+  // reads it as `not-entry-origin` and pins nothing (entryIdentity.ts). Answering it here keeps
+  // the request handled instead of failing the gate's final unhandled-request check.
+  if (method === 'GET' && pathname === '/entry/identity') {
+    return json({ error: 'not_found' }, 404);
+  }
   if (method === 'POST' && pathname === '/enroll' && state.failEnroll) {
     return json({ error: 'enrollment_unavailable' }, 500);
   }
@@ -1297,6 +1306,8 @@ console.log(`browser-gate: page at ${base} (echo MCP, not a shell)`);
 // machine minutes, not Playwright's 30 s default, to publish its port.
 const context = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { executablePath: EXECUTABLE, headless: true, colorScheme: 'light', forcedColors: 'none', reducedMotion: 'no-preference', viewport: { width: 1280, height: 900 }, ignoreDefaultArgs: ['--disable-dev-shm-usage'], timeout: 600_000 }).catch((error) => { server.close(); throw error; });
 const page = context.pages()[0];
+// r48 AX pilot: lazy client; no CDP session exists unless CONSOLE_GATE_AX=1 and a leg snapshots.
+const ax = AX_ENABLED ? createAxClient(page, OUT, EXECUTABLE) : null;
 // **AND THE BROWSER AGREES WITH THE FIXTURE.** `NOW` is pinned; the page's clock is pinned to the SAME
 // instant, so the labels it draws ("2m ago", "Today") and the windows it asks for are computed from the
 // time the fixture was built at. Without this the gate would reason about noon and the page about 00:09 —
@@ -1321,6 +1332,10 @@ page.on('console', (message) => {
   // The last two legs answer `/fleet` and `/enroll` with 500 on purpose: the failure state is
   // what they measure, not a page fault.
   if ((state.failFleet || state.failEnroll) && message.text().includes('500')) return;
+  // The boot-time `/entry/identity` read (C3-7) is answered 404 by this fixture, which is the
+  // loopback console's honest no-identity-route answer; the browser logs it as a resource
+  // error on every page load. Excused by URL so no other 404 is let through.
+  if (message.text().includes('404') && (message.location()?.url ?? '').includes('/entry/identity')) return;
   errors.push(message.text());
 });
 page.on('pageerror', (error) => errors.push('pageerror: ' + error.message));
@@ -1944,7 +1959,8 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       surfaceRoles = selector ? whitePlane('.activity-inspector') : [
         ...requiredRole('.panel.activity-panel.is-record', 'activity wrapper', 'backgroundColor', 'rgba(0, 0, 0, 0)'),
         ...['Top', 'Right', 'Bottom', 'Left'].flatMap((side) => requiredRole('.panel.activity-panel.is-record', 'activity wrapper border', `border${side}Width`, '0px')),
-        ...whitePlane('.activity-filterbar'),
+        ...requiredRole('.activity-filterbar', 'filterbar', 'backgroundColor', 'rgba(0, 0, 0, 0)'),
+        ...requiredRole('.activity-filterbar', 'filterbar border', 'borderTopColor', 'rgb(236, 236, 240)'),
         ...whitePlane('.activity-record'),
         ...(matchMedia('(min-width: 1024px)').matches ? whitePlane('.activity-inspector') : [])
       ];
@@ -2481,6 +2497,45 @@ try {
   await page.waitForTimeout(300);
   state.refuseSignIn = false;
   step('a refused sign-in is an alert, its sentence capitalized, its cause in the title');
+  // r48 AX1/AX2 (flag-gated): alert node by role+name; Tab focus order via focused prop.
+  if (ax) {
+    const { all, pruned } = await ax.snapshot('ax:sign-in-alert', 'signin-alert.ax.jsonl');
+    const alerts = axFind(pruned, { role: 'alert' });
+    // Dump-proven divergence (eval §4): Chromium computes the alert's AX name from `title`
+    // ('401 invalid_token'); the sentence is a descendant StaticText. Assert both facts.
+    if (alerts.length !== 1) throw new Error(`ax:sign-in-alert expected exactly 1 alert, got ${alerts.length}`);
+    if (alerts[0].name !== '401 invalid_token') throw new Error(`ax:sign-in-alert expected AX name from title '401 invalid_token', got ${JSON.stringify(alerts[0].name)}`);
+    const sentence = axDescendants(all, alerts[0]).some((n) => n.role === 'StaticText' && n.name === 'The console could not sign you in.');
+    if (!sentence) throw new Error('ax:sign-in-alert alert has no descendant text \'The console could not sign you in.\'');
+    step('ax:sign-in-alert');
+    // Heading is not natively focusable; make it programmatically focusable (test-side only),
+    // then wait for DOM focus to settle before each AX snapshot (focused prop lags the keypress).
+    await page.evaluate(() => { const h = document.querySelector('h1'); if (h) { h.tabIndex = -1; h.focus(); } });
+    await page.waitForFunction(() => document.activeElement?.tagName === 'H1', undefined, { timeout: 5_000 });
+    const seq = [];
+    for (let tab = 0; tab < 5; tab++) {
+      const prev = await page.evaluate(() => document.activeElement ? `${document.activeElement.tagName}:${document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.slice(0, 40)}` : '');
+      await page.keyboard.press('Tab');
+      await page.waitForFunction((p) => {
+        const el = document.activeElement;
+        return el && `${el.tagName}:${el.getAttribute('aria-label') ?? el.textContent.slice(0, 40)}` !== p;
+      }, prev, { timeout: 5_000 });
+      const snap = await ax.snapshot('ax:signin-focus-order', 'signin-focus-order.ax.jsonl');
+      const focused = axFocused(snap.pruned);
+      if (!focused) throw new Error(`ax:signin-focus-order Tab ${tab + 1} focused no AX node`);
+      seq.push({ role: focused.role, name: focused.name });
+      if (focused.role === 'button' && focused.name === 'Sign in') break;
+    }
+    const tokIdx = seq.findIndex((s) => s.role === 'textbox' && s.name === 'Operator token');
+    const btnIdx = seq.findIndex((s) => s.role === 'button' && s.name === 'Sign in');
+    const allowed = (s) => (s.role === 'textbox' && s.name === 'Operator token')
+      || (s.role === 'button' && s.name === 'Sign in')
+      || (s.role === 'heading' && s.name === 'Sign in to the console');
+    if (tokIdx < 0 || btnIdx < 0 || tokIdx >= btnIdx) throw new Error(`ax:signin-focus-order expected textbox 'Operator token' before button 'Sign in', got ${JSON.stringify(seq)}`);
+    if (seq.some((s) => !s.name)) throw new Error(`ax:signin-focus-order unnamed focus stop in ${JSON.stringify(seq)}`);
+    if (seq.some((s) => !allowed(s))) throw new Error(`ax:signin-focus-order focus outside the sign-in form in ${JSON.stringify(seq)}`);
+    step('ax:signin-focus-order');
+  }
   await renderedAcceptance('signin-refused-1280', 'signin', 'overview');
   await page.screenshot({ path: path.join(OUT, '01b-login-refused.png') });
 
@@ -6290,6 +6345,15 @@ try {
     throw new Error('the disabled Capture screen does not name the helper\'s session');
   }
   step(`the Screen page states "${helperSessionLine}" and disables Capture screen`);
+  // r48 AX3 (flag-gated): Capture disabled state as one AX node (disconnected direction).
+  if (ax) {
+    const { pruned } = await ax.snapshot('ax:screen-capture-disabled', 'screen-capture.ax.jsonl');
+    const btns = axFind(pruned, { role: 'button', name: 'Capture screen' });
+    if (btns.length !== 1 || btns[0].props.disabled !== true) {
+      throw new Error(`ax:screen-capture-disabled expected button 'Capture screen' props.disabled=true, got ${JSON.stringify(btns.map((n) => n.props))}`);
+    }
+    step('ax:screen-capture-disabled');
+  }
   await renderedAcceptance('screen-disconnected-1280', 'screen', 'workspace');
   await page.screenshot({ path: path.join(OUT, '05b-screen-disconnected.png') });
 
@@ -6332,6 +6396,14 @@ try {
     await renderedAcceptance('screen-helper-missing-1280', 'screen', 'workspace');
     await page.screenshot({ path: path.join(OUT, '05c-screen-helper-missing.png') });
     step('the Screen page disables Capture screen when the fleet says the helper has not registered');
+    // r48 AX3 (flag-gated, helper-missing direction; same leg/file, no extra step).
+    if (ax) {
+      const { pruned } = await ax.snapshot('ax:screen-capture-disabled', 'screen-capture.ax.jsonl');
+      const btns = axFind(pruned, { role: 'button', name: 'Capture screen' });
+      if (btns.length !== 1 || btns[0].props.disabled !== true) {
+        throw new Error(`ax:screen-capture-disabled (helper missing) expected props.disabled=true, got ${JSON.stringify(btns.map((n) => n.props))}`);
+      }
+    }
   } finally {
     DEVICE.host.helper = registeredHelper;
   }
@@ -7901,6 +7973,19 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
   const originalSessions = DEVICE.host.sessions;
   DEVICE.host.sessions = originalSessions.map((entry) => entry.id === 2 ? { ...entry, state: 'active' } : entry);
+  // r48 AX3 (flag-gated, helper-present/enabled direction; same leg/file, no extra step).
+  if (ax) {
+    await page.evaluate(() => { location.hash = '#device/screen'; });
+    await page.waitForFunction(() => {
+      const b = document.querySelector('.screen-capture');
+      return b instanceof HTMLButtonElement && !b.disabled;
+    }, undefined, { timeout: 15_000 });
+    const { pruned } = await ax.snapshot('ax:screen-capture-disabled', 'screen-capture.ax.jsonl');
+    const btns = axFind(pruned, { role: 'button', name: 'Capture screen' });
+    if (btns.length !== 1 || btns[0].props.disabled === true) {
+      throw new Error(`ax:screen-capture-disabled (helper present) expected button 'Capture screen' present and not disabled, got ${JSON.stringify(btns.map((n) => n.props))}`);
+    }
+  }
   const surfaces = [
     { name: 'home', hash: '#home', surface: 'home', density: 'overview', ready: '.machine-work-card' },
     { name: 'machines', hash: '#machines', surface: 'machines', density: 'overview', ready: '.fleet-inventory .fleet-row' },
@@ -8178,8 +8263,27 @@ try {
       await sheet.getByRole('tab', { name: 'Clients and tokens', exact: true }).focus();
       await page.keyboard.press('Home');
       if (await sheet.getByRole('tab', { name: 'Endpoint', exact: true }).getAttribute('aria-selected') !== 'true') throw new Error('Connect Home did not activate Endpoint');
+      // r48 AX4 (flag-gated, first width only): dialog modal + Endpoint selected in one snapshot.
+      if (ax && width === 390) {
+        const { pruned } = await ax.snapshot('ax:connect-sheet-tabs', 'connect-sheet-tabs.ax.jsonl');
+        const dialogs = axFind(pruned, { role: 'dialog' });
+        if (dialogs.filter((d) => d.props.modal === true).length !== 1) throw new Error(`ax:connect-sheet-tabs expected exactly 1 modal dialog, got ${JSON.stringify(dialogs.map((d) => [d.name, d.props]))}`);
+        const ep = axFind(pruned, { role: 'tab', name: 'Endpoint' });
+        if (ep.length !== 1 || ep[0].props.selected !== true) throw new Error(`ax:connect-sheet-tabs expected tab 'Endpoint' selected=true after Home, got ${JSON.stringify(ep.map((n) => n.props))}`);
+      }
       await page.keyboard.press('ArrowRight');
       if (await sheet.getByRole('tab', { name: 'Clients and tokens', exact: true }).getAttribute('aria-selected') !== 'true') throw new Error('Connect ArrowRight did not activate Clients and tokens');
+      // r48 AX4 (flag-gated, first width only): ArrowRight selection + focus in one snapshot.
+      if (ax && width === 390) {
+        const { pruned } = await ax.snapshot('ax:connect-sheet-tabs', 'connect-sheet-tabs.ax.jsonl');
+        const clients = axFind(pruned, { role: 'tab', name: 'Clients and tokens' });
+        const endpoint = axFind(pruned, { role: 'tab', name: 'Endpoint' });
+        const focused = axFocused(pruned);
+        if (clients.length !== 1 || clients[0].props.selected !== true) throw new Error(`ax:connect-sheet-tabs expected tab 'Clients and tokens' selected=true, got ${JSON.stringify(clients.map((n) => n.props))}`);
+        if (endpoint.length !== 1 || endpoint[0].props.selected === true) throw new Error('ax:connect-sheet-tabs tab Endpoint still selected after ArrowRight');
+        if (!focused || focused.role !== 'tab' || focused.name !== 'Clients and tokens') throw new Error(`ax:connect-sheet-tabs expected focus on tab 'Clients and tokens', got ${focused ? `${focused.role} '${focused.name}'` : 'none'}`);
+        step('ax:connect-sheet-tabs');
+      }
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'detached' });
       if (!await page.getByRole('button', { name: 'Connect a client', exact: true }).evaluate((el) => el === document.activeElement)) throw new Error('Connect did not restore its trigger');
@@ -8189,6 +8293,19 @@ try {
       const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
       await discard.waitFor({ state: 'visible' });
       if (!await discard.getByRole('button', { name: 'Cancel', exact: true }).evaluate((el) => el === document.activeElement)) throw new Error('Discard does not focus Cancel first');
+      // r48 AX5 (flag-gated, first width only): Discard dialog, focused Cancel, inert trigger prune.
+      if (ax && width === 390) {
+        const { all, pruned } = await ax.snapshot('ax:discard-dialog-focus', 'discard-dialog.ax.jsonl');
+        const dlg = axFind(pruned, { role: 'dialog', name: 'Discard unsaved changes?' });
+        if (dlg.length !== 1) throw new Error(`ax:discard-dialog-focus expected dialog 'Discard unsaved changes?', got ${dlg.length}`);
+        const cancel = axDescendants(all, dlg[0]).find((n) => n.role === 'button' && n.name === 'Cancel');
+        if (!cancel || cancel.props.focused !== true) throw new Error(`ax:discard-dialog-focus expected descendant button 'Cancel' focused=true, got ${cancel ? JSON.stringify(cancel.props) : 'absent'}`);
+        const trigPruned = axFind(pruned, { role: 'button', name: 'Connect a client' });
+        const trigAll = axFind(all, { role: 'button', name: 'Connect a client' });
+        const inertOk = trigAll.length === 0 || trigAll.every((n) => n.ignored && n.ignoredReasons.some((r) => String(r).includes('inert')));
+        if (trigPruned.length !== 0 || !inertOk) throw new Error(`ax:discard-dialog-focus expected trigger 'Connect a client' inert-pruned, pruned=${trigPruned.length} all=${JSON.stringify(trigAll.map((n) => [n.ignored, n.ignoredReasons]))}`);
+        step('ax:discard-dialog-focus');
+      }
       await collectRenderedAcceptance(`files-discard-${width}`, 'files', 'workspace', { overlay: true });
       await discard.getByRole('button', { name: 'Cancel', exact: true }).click();
       if (await page.locator('#files-editor').inputValue() !== LONG_UNICODE + '\nDraft / 未保存。') throw new Error('Cancel lost the file draft');
@@ -9135,6 +9252,7 @@ try {
   process.exitCode = 1;
 } finally {
   try {
+    if (ax) { try { await ax.flushSummary(); } catch {} try { await ax.close(); } catch {} }
     await writeFile(path.join(OUT, 'rendered.json'), JSON.stringify({ inputs, passed: process.exitCode === 0, checks: rendered }, null, 2) + '\n');
   } finally {
     try { await context.close(); } finally {

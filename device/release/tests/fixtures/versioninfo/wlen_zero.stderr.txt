@@ -1,0 +1,1 @@
+FAIL wlen_zero.bin: StringFileInfo FileVersion is empty; StringFileInfo ProductVersion is empty

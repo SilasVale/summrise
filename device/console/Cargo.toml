@@ -15,7 +15,7 @@ summrise-ui = { path = "../ui" }
 # MCP exchange over that socket.
 axum = { version = "0.7", features = ["ws"] }
 # The grant key signs; the grant is verified by the device against a pinned public key.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # The day read cuts at the console host's local midnight, the same midnight the page's timeline
 # cuts at. `clock` is only the local-timezone lookup; the console keeps no calendar of its own.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -66,6 +66,10 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = [
 
 # `oneshot` drives the router without binding a socket: the same tower service axum builds. The
 # WebSocket tests need a real listener and a client, because a handshake is not a tower response.
+[dependencies.tower]
+version = "0.5"
+features = ["util"]
+
 [dev-dependencies]
 futures-util = "0.3"
 # The compression tests decode what the wire carried: asserting the header alone would not
@@ -77,4 +81,3 @@ tokio = { version = "1", features = ["test-util"] }
 # The page's Access sign-in is tested with a real signed assertion, not a stub: the verifier the
 # test exercises is the one the deployment runs.
 jsonwebtoken = "9"
-tower = { version = "0.5", features = ["util"] }

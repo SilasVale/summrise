@@ -43,7 +43,7 @@ job="$(awk '/^  device:/{inside=1; next} /^  [a-z][a-z0-9-]*:/{inside=0} inside'
 mapfile -t commands < <(
     printf '%s\n' "$job" |
         sed -n 's/^        run: //p' |
-        grep -E '^cargo (test|fmt|clippy)( |$)'
+        grep -E '^cargo (test|fmt|clippy|run)( |$)'
 )
 
 if [[ ${#commands[@]} -eq 0 ]]; then
@@ -71,6 +71,11 @@ mapfile -t script_steps < <(
         grep -E '^(\./scripts/|node scripts/check-architecture\.mjs$)'
 )
 for step in "${script_steps[@]}"; do
+    if ((fast)) && [[ "$step" == ./scripts/verify-linux-unit.sh ]]; then
+        echo "== $step (skip-if-missing under --fast)"
+        VERIFY_LINUX_UNIT_SKIP_IF_MISSING=1 $step
+        continue
+    fi
     if ((fast)) && [[ "$step" == ./scripts/*smoke* || "$step" == ./scripts/device-unix-smoke.sh ]]; then
         echo "== skipped (--fast): $step"
         continue

@@ -10,15 +10,18 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 pub(crate) mod audit;
+pub(crate) mod auth;
 pub(crate) mod browser;
 pub(crate) mod door;
 pub(crate) mod headers;
 pub(crate) mod identity;
 pub(crate) mod routes;
+pub(crate) mod sessions;
 pub(crate) mod stream;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod tls;
+pub(crate) mod upstream;
 pub(crate) mod ws;
 
 use crate::config::Config;
@@ -40,6 +43,11 @@ pub struct EntryConfig {
     pub trusted_proxy: Option<IpAddr>,
     /// An operator-supplied page directory (the page role's `page_dir` override).
     pub page_dir: Option<PathBuf>,
+    /// The control-plane peer the entry asks for its two bootstrap calls.
+    ///
+    /// `None` is C3-2's door: the page is served but nobody can sign in. Setting it turns on C3-3's
+    /// browser authentication, and requires the device's console link to be configured.
+    pub control_plane: Option<String>,
 }
 
 impl EntryConfig {
@@ -95,6 +103,8 @@ pub enum EntryError {
     Tls(tls::TlsError),
     /// The device identity could not be read or minted.
     Identity(crate::identity::IdentityError),
+    /// The browser authentication state could not be opened.
+    Auth(String),
 }
 
 impl std::fmt::Display for EntryError {
@@ -120,6 +130,9 @@ impl std::fmt::Display for EntryError {
             }
             EntryError::Tls(error) => write!(f, "{error}"),
             EntryError::Identity(error) => write!(f, "{error}"),
+            EntryError::Auth(detail) => {
+                write!(f, "the entry authentication cannot start: {detail}")
+            }
         }
     }
 }
@@ -130,6 +143,7 @@ impl std::error::Error for EntryError {
             EntryError::Bind { source, .. } => Some(source),
             EntryError::Tls(error) => Some(error),
             EntryError::Identity(error) => Some(error),
+            EntryError::Auth(_) => None,
             _ => None,
         }
     }
@@ -174,6 +188,38 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         summrise_console_page::StaticPage::new(&release.version, "")
             .with_page_dir(config.entry.page_dir.clone()),
     );
+    // C3-3: the browser's sign-in and refresh need a control plane to ask over the console link.
+    // Without one the door stays exactly C3-2's: the page is served, nothing can sign in.
+    let auth = match &config.entry.control_plane {
+        Some(_) => {
+            if config.console_url.is_none() {
+                return Err(EntryError::Auth(
+                    "a control_plane is set but no console link is configured".to_owned(),
+                ));
+            }
+            let sessions = sessions::EntrySessions::open(&config.data)
+                .map_err(|error| EntryError::Auth(error.to_string()))?;
+            let pin = crate::node::current_pin()
+                .map(|pin| (pin.workspace().to_owned(), pin.grant_epoch()));
+            let page_id: String = identity.public_hex().chars().take(32).collect();
+            let now = || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_millis() as u64)
+                    .unwrap_or(0)
+            };
+            Some(std::sync::Arc::new(auth::EntryAuth::new(
+                sessions,
+                std::sync::Arc::new(crate::console_entry::LinkedControlPlane),
+                crate::console::pinned_console_key().ok(),
+                pin,
+                format!("page:{page_id}"),
+                std::sync::Arc::new(config.entry.allowed_hosts.clone()),
+                std::sync::Arc::new(now),
+            )))
+        }
+        None => None,
+    };
     let state = door::DoorState {
         page,
         identity: std::sync::Arc::new(identity),
@@ -185,6 +231,7 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         // The browser call door is a separate opt-in: without it the public entry is the page
         // and the identity document only, exactly as before.
         browser: browser::from_config(config),
+        auth,
     };
     let router = door::public_router(state);
     door::serve(public_bind, tls.config, router).await.map(Some)

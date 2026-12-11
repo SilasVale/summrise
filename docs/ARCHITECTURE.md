@@ -91,9 +91,10 @@ does not authenticate clients, hide metadata from the broker host, or rate-limit
 
 The console process plays four roles - page host, directory, token minting and relay (the
 architecture design, [2026-12-07-console-device-architecture-design.md](superpowers/specs/2026-12-07-console-device-architecture-design.md)
-§8 A2). They share one process, one `Console` value (`device/console/src/http.rs:136`), one
-router (`http.rs:409`) and one audit record; the boundary below is who owns which state, not yet
-a process boundary.
+§8 A2). They share one process, one `Console` value and one `router()` (both in
+`device/console/src/http.rs`) and one audit record; the boundary below is who owns which state,
+not yet a process boundary. Line numbers drift as the file grows, so this section cites symbols,
+not lines (r48 audit m2).
 
 | Role | What it answers | State it owns | Persisted |
 |---|---|---|---|
@@ -102,41 +103,36 @@ a process boundary.
 | Token minting | Permanent API tokens: create, rotate, revoke; the grant they exchange for | `tokens.json` (hashes only), the Ed25519 grant key, the workspace policy and grants | Yes |
 | Relay | MCP calls, terminal and frame streams to devices over their outbound channel | Device sockets and presence, in-flight calls, streams, transactions, frame feeds. The only stateful hop. | No |
 
-- **Page host.** The routes are the page crate: `device/console-page/src/lib.rs:318` `router`,
-  `:334` `root`, `:359` `react_page`, `:374` `favicon`, `:389` `icon`, `:415` `event_stream`;
-  `Page` is `:256`, and the runtime page directory is read at `:294`/`:305`. The console mounts it
-  at `device/console/src/http.rs:555`, and the glue it cannot own lives in
+- **Page host.** The routes are the page crate (`device/console-page/src/lib.rs`): `router`,
+  `root`, `react_page`, `favicon`, `icon` and `event_stream`, over the `Page` value whose runtime
+  directory is read when the page is built. The console mounts it from `Console::router` in
+  `device/console/src/http.rs`, and the glue it cannot own lives in
   `device/console/src/http/page_host.rs`: the `PageSource` reads, the version/ops stamp and the
-  operator gate over `/events` (installed at `http.rs:560`). The page is handed those reads and
+  `operator_gate` over `/events`. The page is handed those reads and
   nothing else - not the workspace registry, not the tokens, not the signing key.
-- **Directory.** `device/console/src/directory.rs:33` is the in-memory map keyed by
-  `(workspace, device)`; `register`/`replace`/`remove`/`resolve`/`list`/`holders` are
-  `:71`/`:113`/`:138`/`:149`/`:161`/`:172`. The relay's channel registry feeds it from the device
-  status frame (`device/console/src/channels.rs:584`), clears a device's row on close
-  (`channels.rs:544`), and reads it through `services` (`channels.rs:540`) and `route_service`
-  (`channels.rs:561`); the page's device views (`rename_device`
-  `http.rs:6843`; `device_views` `http.rs:7168`) and the aggregate MCP door (`http.rs:6545`) are
-  the consumers. A registration exists only while the channel is
-  online (`channels.rs:514`): presence is the evidence the name is still served. The device
-  registry (`devices.rs:143`, persisted `devices.json`) is identity and outlives a restart; the
-  directory is a claim that expires with the socket.
-- **Token minting.** `device/console/src/tokens.rs` owns the store: `Token` `:92`, the mint
-  `issue` `:226`, `hash_token` `:892`, and `Tokens` `:288` with `create` `:400`, `rotate` `:512`,
-  `revoke` `:563`, `find_by_hash` `:639` and `mark_used` `:663`. The routes are `http.rs:380-382`
-  (`list_tokens` `:3334`, `create_token` `:3507`, `rotate_token` `:3668`, `revoke_token` `:3705`);
-  a presented token is exchanged for a grant at `http.rs:5131` (`live_token`), `:5151`
-  (`token_scope`), and signed by `grants::sign` (`grants.rs:87`, called at `http.rs:3269`). The
-  grant key is the console's (`http.rs:132`), and the MCP door verifies it (`grants::verify`
-  `grants.rs:40`, called at `http.rs:3977`).
-- **Relay.** `device/console/src/channels.rs:224` (`ChannelRegistry`) holds the live sockets,
-  in-flight calls, streams and the directory; the device channel route is `http.rs:354`
-  (`device_channel` `:3734`), the MCP doors are `http.rs:389-391` (`proxy_mcp` `:5767`,
-  `standard_mcp` `:5840`, `aggregate_mcp` `:6354`), and the terminal stream is `http.rs:396`
-  (`terminal_stream` `:2713`). The pure transport half is `device/console/src/mcp.rs`; the
-  console's own transaction book is `TxnBook` (`http.rs:4079`), and the frame relay is
-  `device/console/src/ops/frames.rs:119` behind `/ops/frames` (`http.rs:453`).
+- **Directory.** `device/console/src/directory.rs` is the in-memory map keyed by
+  `(workspace, device)`, with `register`/`replace`/`remove`/`resolve`/`list`/`holders`. The
+  relay's channel registry (`device/console/src/channels.rs`) feeds it from the device
+  status frame, clears a device's row on close, and reads it through `services` and
+  `route_service`; the page's device views (`rename_device`, `device_views` in
+  `device/console/src/http.rs`) and the aggregate MCP door (`aggregate_mcp`) are the consumers. A
+  registration exists only while the channel is online: presence is the evidence the name is still
+  served. The device registry (`devices.rs`, persisted `devices.json`) is identity and outlives a
+  restart; the directory is a claim that expires with the socket.
+- **Token minting.** `device/console/src/tokens.rs` owns the store: `Token`, the mint `issue`,
+  `hash_token`, and `Tokens` with `create`, `rotate`, `revoke`, `find_by_hash` and `mark_used`.
+  The routes are in `device/console/src/http.rs` (`list_tokens`, `create_token`, `rotate_token`,
+  `revoke_token`); a presented token is exchanged for a grant there (`live_token`,
+  `token_scope`), and signed by `grants::sign` (`device/console/src/grants.rs`). The grant key is
+  the console's (`Console::grant_key`), and the MCP door verifies it (`grants::verify`).
+- **Relay.** `device/console/src/channels.rs` (`ChannelRegistry`) holds the live sockets,
+  in-flight calls, streams and the directory; the device channel route is `device_channel` in
+  `device/console/src/http.rs`, the MCP doors are `proxy_mcp`, `standard_mcp` and `aggregate_mcp`,
+  and the terminal stream is `terminal_stream`. The pure transport half is
+  `device/console/src/mcp.rs`; the console's own transaction book is `TxnBook`, and the frame relay
+  is `device/console/src/ops/frames.rs` behind `/ops/frames`.
 
-**Coupling points.** One `Inner` (`http.rs:130`) holds every role's state, and one router table
+**Coupling points.** One `Inner` (in `device/console/src/http.rs`) holds every role's state, and one router table
 registers every role's routes, so the roles are separated by state ownership rather than by
 process. The directory's rows are a field of the relay's `ChannelRegistry` (`channels.rs:303`)
 and expire on the relay's presence check, so the directory cannot be read without the relay.
@@ -232,7 +228,7 @@ navigation; the old names are bookmarks, not a second rail.
 
 The console serves one HTTP surface from two roles: the control role in
 `device/console/src/http.rs` and the page role in `device/console-page/src/lib.rs`. The complete
-table — 61 method+path pairs, each with its auth class, purpose and response shape, grouped by
+table — 70 method+path pairs, each with its auth class, purpose and response shape, grouped by
 area, plus every public route and its justification (including the intentional unauthenticated
 diagnostic exemption `/ops/health`) — is [CONSOLE-ROUTES.md](CONSOLE-ROUTES.md). The router is the
 contract; that page is the map, kept in step with it.
@@ -364,6 +360,14 @@ online answer to the page. `GET /fleet/:id/mesh` is the registration read; `GET 
 The fixture pair `a_mesh_registration_does_not_change_the_page_presence_answer` and
 `an_offline_channel_drops_the_directory_row_even_if_the_registration_is_fresh` pins that split.
 
+**Broker health is liveness, and the endpoint view says only that.** The broker's `GET /health`
+answers `{v, service, status}` - it names the service and nothing about its table: no peer id, no
+registration count. The console's `GET /mesh` keeps the legacy `broker` and adds
+`brokers: [{url, reachable}]`, one address-and-boolean per configured endpoint, and
+`GET /fleet/:id/mesh` asks every broker: `reachable` is true when any holds a fresh registration,
+a broker that does not answer is named per endpoint (`broker_unreachable`/`broker_timeout`), and a
+stale registration is still only candidate liveness - never presence.
+
 **A route is a routing fact, not an authorization.** `RouteGrant v1` names the caller, the target,
 the service, an epoch floor, an expiry and at most eight signed candidates. The caller checks it and
 writes one ingress row; the callee checks the binding inside its one `remote::admit` pass, then runs
@@ -396,3 +400,63 @@ contract, not a deployed enablement.
   committed and embedded in the console binary.
 - `device/device/src/panel.rs` — the device's own panel, rendered in Rust from the same design tokens.
 - `docs/OPERATIONS.md` — build, test, install, update and onboarding commands.
+
+## The mesh trust root (C2)
+
+C2 adds broker and relay redundancy without adding a trust root. The one root for console-signed
+facts stays the console grant key, and everything the mesh pins is a service or peer pin that
+authenticates a connection, never an authorization input.
+
+**The grant key is pinned in the device at build time; its seed never leaves the console.**
+`summrise-device` embeds the grant *public* key as `CONSOLE_GRANT_KEY_HEX`, taken from
+`SUMMRISE_CONSOLE_GRANT_KEY` at compile time (`device/device/src/console.rs`); a build that pins
+only the all-zero placeholder accepts no console frame, because `parse_console_key` refuses the
+placeholder by name. The matching seed lives only with the console, read once at startup from the
+required `--grant-key-file` by `load_grant_key` (`device/console/src/config.rs`), which refuses a
+grant-key file another account can read. There is no runtime reload on the device side: rotating
+this key means rebuilding devices with a new `SUMMRISE_CONSOLE_GRANT_KEY` — a new trust-root
+ceremony, not a configuration change.
+
+**A broker pin is a service pin, stored with its endpoint.** Each broker endpoint may carry its
+Ed25519 pin as a `#pin=<64 lowercase hex>` fragment (`BrokerEndpoint` in
+`device/mesh/src/rendezvous.rs`), and the client trusts the listed keys through `BrokerTrust`,
+checked against the certificate's SPKI. The pin authenticates the broker endpoint for the
+rendezvous hop; it never authorizes a peer, a grant or a revocation. The broker's own identity is
+a hex-seed file minted only by an explicit `mint_identity` (`device/mesh/src/broker_tls.rs`),
+created owner-only (0600) and never replaced in place — a second mint over a published identity is
+refused, so a broker rotation mints a new identity and endpoint pin and drains the old endpoint
+from configuration.
+
+**Brokers are independent caches, not replicas.** The broker table is an in-memory, metadata-only
+map (`device/mesh/src/broker.rs`): it stores signed registrations and connect notes and never a
+frame or tool call. A peer publishes its registration at every configured broker and reads union
+the answers (`device/mesh/src/session.rs`); there is no quorum, no broker-to-broker replication
+and no shared broker secret. A peer can meet another only at a broker both can reach. One lying
+broker can therefore deny service or leak metadata, but it cannot impersonate a peer — peers pin
+each other's public keys (`peer_key_matches` in `device/mesh/src/endpoint.rs`), and there is no
+CA: the public key is the peer's name (`device/mesh/src/keys.rs`). Nor can it forge a grant: grants
+verify against the pinned console key above.
+
+**The relay adds availability, not trust.** The relay is a splicer, not a party
+(`device/mesh/src/relay.rs`): it pairs two clients by session id and copies opaque,
+length-prefixed bodies without inspecting them. Relay choice can travel in the signed session id
+(the `<32 hex>@<SocketAddr>` form parsed in `device/mesh/src/session.rs`, with the relay set from
+`parse_relay_list` in `device/mesh/src/rendezvous.rs`), and the pinned TLS inside the splice runs
+peer to peer (`RelayTlsSession::for_peer` in `device/mesh/src/relay_tls.rs`). A redundant relay
+gives a pair another meeting place; it grants the relay no identity and no authority.
+
+**Brokers and relays hold no trust root and enforce no revocation.** Neither broker nor relay code
+carries the grant key or makes an authorization decision, so neither can enforce a peer
+revocation; this record claims no peer-revocation snapshot on their behalf. The revocation hook
+that does ship today is the signed release list (`Revocations` in
+`device/release/src/revocations.rs`), verified against the separately pinned release key
+(`RELEASE_PUBKEY_HEX` from `SUMMRISE_RELEASE_PUBKEY` in `device/device/src/update.rs`): a withdrawn
+release artifact is refused before staging. A peer identity rotates the same way its pin does — a
+new Ed25519 key is a new peer id, with the seed kept in the device's owner-only identity file
+(`device/device/src/identity.rs`) — while broker pins rotate inside the two-key limit
+`BrokerTrust` allows (the current key and the next one, trusted before it is presented).
+
+**C2 does not make the control plane highly available.** The grant key above is a single
+`SigningKey` loaded from one file by one console process, and C2 replicates neither that key nor
+the signer. Broker and relay redundancy removes those components as single points of failure; signer
+availability remains P6-D2 plus operator failover, and the key stays on one signing host.
