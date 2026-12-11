@@ -1,0 +1,126 @@
+{
+  "frame_id": 7,
+  "request": {
+    "v": 1,
+    "op": "route.grant",
+    "body": {
+      "schema": "entry.route.v1",
+      "service": "terminal.create",
+      "target": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "assertion": {
+        "assertion": {
+          "allow_destructive": false,
+          "audience": "device:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "expires_at_ms": 1700000900000,
+          "grant_epoch": 7,
+          "holder": "abababababababababababababababababababababababababababababababab",
+          "issued_at_ms": 1700000000000,
+          "nonce": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "policy": "open",
+          "principal": "22222222222222222222222222222222",
+          "role": "operator",
+          "services": [
+            "files.read",
+            "terminal.create"
+          ],
+          "v": 1,
+          "workspace": "00112233445566778899aabbccddeeff"
+        },
+        "signature": "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+      },
+      "proof": {
+        "proof": {
+          "assertion_hash": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+          "issued_at_ms": 1700000001000,
+          "nonce": "34343434343434343434343434343434",
+          "request_hash": "5656565656565656565656565656565656565656565656565656565656565656",
+          "target": "mcp:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "v": 1
+        },
+        "signature": "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
+      }
+    }
+  },
+  "reply": {
+    "v": 1,
+    "ok": true,
+    "body": {
+      "route": {
+        "route_grant": {
+          "caller": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "candidates": [
+            {
+              "addr": "10.0.0.2:51820",
+              "kind": "udp"
+            },
+            {
+              "addr": "10.0.0.2:443",
+              "kind": "tcp"
+            }
+          ],
+          "expires_at_ms": 1700000000060,
+          "grant_epoch": 3,
+          "id": "0011223344556677",
+          "issued_at_ms": 1700000000000,
+          "service": {
+            "name": "terminal.create",
+            "scheme": "mcp",
+            "v": 1
+          },
+          "target": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "v": 1,
+          "workspace": "00112233445566778899aabbccddeeff"
+        },
+        "signature": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      }
+    }
+  },
+  "refuses_unknown_schema": {
+    "request": {
+      "v": 1,
+      "op": "route.grant",
+      "body": {
+        "schema": "entry.route.v999",
+        "service": "terminal.create",
+        "target": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "assertion": {
+          "assertion": {
+            "allow_destructive": false,
+            "audience": "device:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "expires_at_ms": 1700000900000,
+            "grant_epoch": 7,
+            "holder": "abababababababababababababababababababababababababababababababab",
+            "issued_at_ms": 1700000000000,
+            "nonce": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "policy": "open",
+            "principal": "22222222222222222222222222222222",
+            "role": "operator",
+            "services": [
+              "files.read",
+              "terminal.create"
+            ],
+            "v": 1,
+            "workspace": "00112233445566778899aabbccddeeff"
+          },
+          "signature": "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+        },
+        "proof": {
+          "proof": {
+            "assertion_hash": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+            "issued_at_ms": 1700000001000,
+            "nonce": "34343434343434343434343434343434",
+            "request_hash": "5656565656565656565656565656565656565656565656565656565656565656",
+            "target": "mcp:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "v": 1
+          },
+          "signature": "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
+        }
+      }
+    },
+    "expected": "EntryCallError::Malformed"
+  },
+  "refuses_unknown_op": {
+    "op": "route.unknown",
+    "expected": "EntryCallError::UnknownOp"
+  }
+}

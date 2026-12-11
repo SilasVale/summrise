@@ -196,6 +196,13 @@ pub const ENTRY_OP_REFRESH: &str = "auth.refresh";
 /// The http request operation: carry one inner `entry.request.v1` page request.
 pub const ENTRY_OP_HTTP_REQUEST: &str = "http.request";
 
+/// The route grant operation: ask the control plane for one signed route to a target device.
+///
+/// The literal is dotted like its siblings (`auth.exchange`, `http.request`): the first segment
+/// names the door family, the second the act. No underscore spelling exists anywhere in the entry
+/// vocabulary, and this slice introduces none.
+pub const ENTRY_OP_ROUTE_GRANT: &str = "route.grant";
+
 /// The largest entry body one call may carry, before any allocation of its text.
 pub const MAX_ENTRY_BODY_BYTES: usize = 64 * 1024;
 
@@ -210,13 +217,16 @@ pub const MAX_ENTRY_HTTP_REPLY_BYTES: usize = 8 * 1024 * 1024;
 /// This is the transport-neutral envelope: the entry never speaks the control plane's HTTP
 /// itself, it asks over the device channel it already holds. The exchange and refresh
 /// operations are bootstrap operations (see `c3-briefs.md` C3-3): a signed-in browser does
-/// not need the control plane. The http operation carries an inner `entry.request.v1` body.
+/// not need the control plane. The http operation carries an inner `entry.request.v1` body, and
+/// the route operation carries an inner `entry.route.v1` ask (see
+/// [`validate_route_grant_body`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryCall {
     /// The schema version; only [`ENTRY_CALL_VERSION`] is understood.
     pub v: u8,
-    /// [`ENTRY_OP_EXCHANGE`], [`ENTRY_OP_REFRESH`] or [`ENTRY_OP_HTTP_REQUEST`].
+    /// [`ENTRY_OP_EXCHANGE`], [`ENTRY_OP_REFRESH`], [`ENTRY_OP_HTTP_REQUEST`] or
+    /// [`ENTRY_OP_ROUTE_GRANT`].
     pub op: String,
     /// The operation's body, bounded by the per-operation limit for `op`.
     pub body: Value,
@@ -236,7 +246,12 @@ pub enum EntryCallError {
 
 impl EntryCall {
     /// The operations this build serves.
-    pub const OPS: [&'static str; 3] = [ENTRY_OP_EXCHANGE, ENTRY_OP_REFRESH, ENTRY_OP_HTTP_REQUEST];
+    pub const OPS: [&'static str; 4] = [
+        ENTRY_OP_EXCHANGE,
+        ENTRY_OP_REFRESH,
+        ENTRY_OP_HTTP_REQUEST,
+        ENTRY_OP_ROUTE_GRANT,
+    ];
 
     /// One call of a known operation.
     pub fn new(op: &str, body: Value) -> Self {
@@ -267,13 +282,16 @@ impl EntryCall {
         if self.op == ENTRY_OP_HTTP_REQUEST {
             validate_http_request_body(object)?;
         }
+        if self.op == ENTRY_OP_ROUTE_GRANT {
+            validate_route_grant_body(object)?;
+        }
         Ok(())
     }
 }
 
 fn max_body_bytes(op: &str) -> Option<usize> {
     match op {
-        ENTRY_OP_EXCHANGE | ENTRY_OP_REFRESH => Some(MAX_ENTRY_BODY_BYTES),
+        ENTRY_OP_EXCHANGE | ENTRY_OP_REFRESH | ENTRY_OP_ROUTE_GRANT => Some(MAX_ENTRY_BODY_BYTES),
         ENTRY_OP_HTTP_REQUEST => Some(MAX_ENTRY_HTTP_BODY_BYTES),
         _ => None,
     }
@@ -355,6 +373,62 @@ fn validate_http_request_body(
     }
     if !is_lower_hex(string("request_id")?, 32) {
         return Err(EntryCallError::Malformed);
+    }
+    Ok(())
+}
+
+/// The closed inner shape of one [`ENTRY_OP_ROUTE_GRANT`] body: exactly five fields.
+///
+/// ```text
+/// { "schema": "entry.route.v1", "service": <ServiceName>, "target": <64 hex> | null,
+///   "assertion": <AssertionEnvelope>, "proof": <ProofEnvelope> }
+/// ```
+///
+/// This is an *ask*, not a grant: the entry names the service it was asked for, the target when
+/// the door already named one (`null` leaves resolution to the console, the `mcp.proxy` case),
+/// and the caller's credential split into its two envelopes so the console can verify the holder
+/// itself before it issues anything. Caller, workspace, epoch, the one-shot route id and the
+/// candidates never travel in the body - they are the issuing door's verified facts, exactly as
+/// `GrantInput` documents them on the console side. Signatures inside the envelopes are carried,
+/// not checked: this crate is crypto-free, and verification is the issuer's pass.
+///
+/// A named target binds the proof: `proof.proof.target` must be `mcp:<target>`, the door
+/// spelling the browser entry already verifies against. With no named target there is nothing
+/// in the body to bind against, so only the proof's own shape is checked here and the binding is
+/// the issuer's job once it has resolved the target. Every inner refusal collapses to
+/// [`EntryCallError::Malformed`], the same closed answer the http inner shape gives.
+fn validate_route_grant_body(
+    object: &serde_json::Map<String, Value>,
+) -> Result<(), EntryCallError> {
+    const FIELDS: [&str; 5] = ["schema", "service", "target", "assertion", "proof"];
+    if object.len() != FIELDS.len() || FIELDS.iter().any(|field| !object.contains_key(*field)) {
+        return Err(EntryCallError::Malformed);
+    }
+    let string = |name: &str| -> Result<&str, EntryCallError> {
+        object
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or(EntryCallError::Malformed)
+    };
+    if string("schema")? != "entry.route.v1" {
+        return Err(EntryCallError::Malformed);
+    }
+    if ServiceName::parse(string("service")?).is_err() {
+        return Err(EntryCallError::Malformed);
+    }
+    let target = match object.get("target") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) if is_lower_hex(text, 64) => Some(text.as_str()),
+        _ => return Err(EntryCallError::Malformed),
+    };
+    AssertionEnvelope::from_value(object.get("assertion").expect("closed set"))
+        .map_err(|_| EntryCallError::Malformed)?;
+    let proof = ProofEnvelope::from_value(object.get("proof").expect("closed set"))
+        .map_err(|_| EntryCallError::Malformed)?;
+    if let Some(target) = target {
+        if proof.proof.target != format!("mcp:{target}") {
+            return Err(EntryCallError::Malformed);
+        }
     }
     Ok(())
 }
@@ -1036,5 +1110,132 @@ mod entry_tests {
         let mut extra_field = valid;
         extra_field["surprise"] = json!(true);
         refused(extra_field);
+    }
+
+    fn entry_route_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../device/tests/fixtures/entry/entry-route-v1.json"
+        ))
+        .expect("the route entry fixture parses")
+    }
+
+    fn valid_route_body() -> Value {
+        entry_route_fixture()["request"]["body"].clone()
+    }
+
+    #[test]
+    fn entry_route_v1_round_trips_and_refuses_an_unknown_schema() {
+        let fixture = entry_route_fixture();
+        let frame_id = fixture["frame_id"].as_u64().expect("frame id is a number");
+        assert_eq!(frame_id, 7);
+
+        let call: EntryCall =
+            serde_json::from_value(fixture["request"].clone()).expect("the fixture request reads");
+        assert_eq!(call.validate(), Ok(()));
+        assert_eq!(
+            serde_json::to_value(&call).expect("the call serializes"),
+            fixture["request"]
+        );
+
+        let reply: EntryReply =
+            serde_json::from_value(fixture["reply"].clone()).expect("the fixture reply reads");
+        assert_eq!(
+            serde_json::to_value(&reply).expect("the reply serializes"),
+            fixture["reply"]
+        );
+
+        let frame = Frame::entry(frame_id, call);
+        let text = serde_json::to_value(&frame).expect("the frame serializes");
+        assert_eq!(text["id"], 7);
+        assert_eq!(text["entry"]["op"], "route.grant");
+
+        let refused: EntryCall =
+            serde_json::from_value(fixture["refuses_unknown_schema"]["request"].clone())
+                .expect("the unknown-schema request reads");
+        assert_eq!(refused.validate(), Err(EntryCallError::Malformed));
+
+        let mut unknown = EntryCall::new(ENTRY_OP_ROUTE_GRANT, valid_route_body());
+        unknown.op = fixture["refuses_unknown_op"]["op"]
+            .as_str()
+            .expect("unknown op is a string")
+            .to_owned();
+        assert_eq!(unknown.validate(), Err(EntryCallError::UnknownOp));
+    }
+
+    #[test]
+    fn an_entry_route_inner_body_is_a_closed_five_field_set_with_proof() {
+        let valid = valid_route_body();
+        let refused = |body: Value| {
+            let call = EntryCall::new(ENTRY_OP_ROUTE_GRANT, body);
+            assert_eq!(call.validate(), Err(EntryCallError::Malformed));
+        };
+
+        for field in ["schema", "service", "target", "assertion", "proof"] {
+            let mut missing = valid.clone();
+            missing
+                .as_object_mut()
+                .expect("body is object")
+                .remove(field);
+            refused(missing);
+        }
+
+        let mut wrong_schema = valid.clone();
+        wrong_schema["schema"] = json!("entry.route.v999");
+        refused(wrong_schema);
+
+        let mut uppercase_service = valid.clone();
+        uppercase_service["service"] = json!("Terminal.Create");
+        refused(uppercase_service);
+
+        let mut uppercase_target = valid.clone();
+        uppercase_target["target"] =
+            json!("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF");
+        refused(uppercase_target);
+
+        let mut short_target = valid.clone();
+        short_target["target"] = json!("0".repeat(63));
+        refused(short_target);
+
+        let mut mistyped_target = valid.clone();
+        mistyped_target["target"] = json!(7);
+        refused(mistyped_target);
+
+        // A proof bound to another target does not answer a named-target request.
+        let mut other_target_proof = valid.clone();
+        other_target_proof["proof"]["proof"]["target"] = json!(format!("mcp:{}", "e".repeat(64)));
+        refused(other_target_proof);
+
+        let mut bad_proof_signature = valid.clone();
+        bad_proof_signature["proof"]["signature"] = json!("zz");
+        refused(bad_proof_signature);
+
+        let mut bad_assertion_signature = valid.clone();
+        bad_assertion_signature["assertion"]["signature"] = json!("zz");
+        refused(bad_assertion_signature);
+
+        let mut extra_field = valid;
+        extra_field["surprise"] = json!(true);
+        refused(extra_field);
+    }
+
+    #[test]
+    fn an_entry_route_body_over_the_bootstrap_cap_is_malformed_but_http_keeps_8mib() {
+        let mut over_body = valid_route_body();
+        over_body["service"] = json!("a".repeat(MAX_ENTRY_BODY_BYTES));
+        let over = EntryCall::new(ENTRY_OP_ROUTE_GRANT, over_body);
+        assert_eq!(over.validate(), Err(EntryCallError::Malformed));
+
+        let mut middle_body = valid_http_body();
+        middle_body["body_b64"] = json!("a".repeat(128 * 1024));
+        let middle_http = EntryCall::new(ENTRY_OP_HTTP_REQUEST, middle_body);
+        assert_eq!(middle_http.validate(), Ok(()));
+    }
+
+    #[test]
+    fn an_entry_route_body_may_leave_the_target_to_console_resolution() {
+        let mut unresolved = valid_route_body();
+        unresolved["target"] = Value::Null;
+        let call = EntryCall::new(ENTRY_OP_ROUTE_GRANT, unresolved);
+        assert_eq!(call.validate(), Ok(()));
     }
 }
