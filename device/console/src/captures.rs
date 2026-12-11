@@ -164,7 +164,7 @@ fn decode_png(encoded: &str) -> Option<Vec<u8>> {
 /// The workspace already carries a base64 crate for the device's own surfaces; the console needs
 /// exactly one direction and one alphabet, so the dozen lines that decode it live here instead of a
 /// new dependency.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
