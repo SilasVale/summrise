@@ -176,20 +176,23 @@ impl ViewerQueue {
         }
     }
 
-    /// Queue one event, returning how many of this viewer's oldest rows had to be dropped.
-    fn push(&mut self, event: FeedEvent, slots: usize) -> usize {
+    /// Queue one event, returning how many of this viewer's oldest rows had to be dropped
+    /// and how many bytes those rows held.
+    fn push(&mut self, event: FeedEvent, slots: usize) -> (usize, usize) {
         let mut dropped = 0;
+        let mut evicted = 0;
         while self.rows.len() >= slots.max(1) {
             let Some(old) = self.rows.pop_front() else {
                 break;
             };
             self.bytes = self.bytes.saturating_sub(old.bytes());
+            evicted += old.bytes();
             dropped += 1;
         }
         self.bytes += event.bytes();
         self.rows.push_back(event);
         self.dropped += dropped;
-        dropped
+        (dropped, evicted)
     }
 
     /// Drop this viewer's oldest row, returning its size.
@@ -292,7 +295,12 @@ impl Feed {
         if let Some(end) = inner.ended {
             return Err(end);
         }
-        while inner.bytes + chunk.len() > self.limits.feed_budget {
+        if inner.viewers.is_empty() {
+            return Ok(());
+        }
+        // Every viewer holds its own copy, so one chunk is charged once per viewer.
+        let n = inner.viewers.len();
+        while inner.bytes + chunk.len() * n > self.limits.feed_budget {
             let largest = inner
                 .viewers
                 .iter_mut()
@@ -304,14 +312,20 @@ impl Feed {
                 return Err(StreamEnd::Budget);
             };
             let freed = inner.viewers[index].drop_oldest().unwrap_or(0);
+            debug_assert!(inner.bytes >= freed);
             inner.bytes = inner.bytes.saturating_sub(freed);
         }
         let event = FeedEvent::Chunk(chunk);
         let bytes = event.bytes();
+        let mut evicted = 0;
         for viewer in inner.viewers.iter_mut() {
-            viewer.push(event.clone(), self.limits.viewer_slots);
+            evicted += viewer.push(event.clone(), self.limits.viewer_slots).1;
         }
-        inner.bytes += bytes;
+        // Rows evicted from the queues no longer occupy the budget; add this chunk's
+        // per-viewer copies on top.
+        debug_assert!(inner.bytes >= evicted);
+        inner.bytes = inner.bytes.saturating_sub(evicted) + bytes * n;
+        debug_assert!(inner.bytes <= self.limits.feed_budget);
         drop(inner);
         self.wake.notify_waiters();
         Ok(())
@@ -324,9 +338,13 @@ impl Feed {
             return;
         }
         inner.ended = Some(end);
+        let mut evicted = 0;
         for viewer in inner.viewers.iter_mut() {
-            viewer.push(FeedEvent::End(end), self.limits.viewer_slots);
+            evicted += viewer.push(FeedEvent::End(end), self.limits.viewer_slots).1;
         }
+        // The terminal event is empty, but its push may have evicted unread rows.
+        debug_assert!(inner.bytes >= evicted);
+        inner.bytes = inner.bytes.saturating_sub(evicted);
         drop(inner);
         self.wake.notify_waiters();
     }
@@ -341,9 +359,9 @@ impl Feed {
                 let mut inner = self.inner.lock().unwrap();
                 let viewer = inner.viewers.iter_mut().find(|viewer| viewer.id == id)?;
                 if let Some(event) = viewer.pop() {
-                    // Bytes a viewer has read no longer queue against the feed's budget
-                    // (saturating: one chunk is counted once at publish but may be popped by
-                    // several viewers).
+                    // Bytes a viewer has read no longer queue against the feed's budget:
+                    // each viewer's copy was counted at publish, so this pop releases only
+                    // this viewer's.
                     inner.bytes = inner.bytes.saturating_sub(event.bytes());
                     return Some(event);
                 }
@@ -358,6 +376,15 @@ impl Feed {
     /// Remove one viewer and release its process-wide slot.
     fn release(&self, id: u64) {
         let mut inner = self.inner.lock().unwrap();
+        // The viewer's unread rows will never be popped, so their bytes leave with it.
+        let unread = inner
+            .viewers
+            .iter()
+            .find(|viewer| viewer.id == id)
+            .map(|viewer| viewer.bytes)
+            .unwrap_or(0);
+        debug_assert!(inner.bytes >= unread);
+        inner.bytes = inner.bytes.saturating_sub(unread);
         inner.viewers.retain(|viewer| viewer.id != id);
         let empty = inner.viewers.is_empty();
         drop(inner);
@@ -464,6 +491,32 @@ mod tests {
 
     fn caps(limit: usize) -> Arc<ViewerCaps> {
         Arc::new(ViewerCaps::new(limit))
+    }
+
+    /// The feed's invariant: its byte count is the sum of its viewers' unread bytes, and it
+    /// never exceeds the budget.
+    fn assert_accounting(feed: &Feed) {
+        // Read under the lock, assert outside it: a failed assertion must not poison the
+        // mutex (the viewers' drops would then panic too and abort the whole test binary).
+        let (bytes, sum) = {
+            let inner = feed.inner.lock().unwrap();
+            (
+                inner.bytes,
+                inner
+                    .viewers
+                    .iter()
+                    .map(|viewer| viewer.bytes)
+                    .sum::<usize>(),
+            )
+        };
+        assert_eq!(
+            bytes, sum,
+            "the feed's bytes must equal the sum of its viewers' unread bytes"
+        );
+        assert!(
+            bytes <= feed.limits.feed_budget,
+            "the feed's bytes must stay within its budget"
+        );
     }
 
     /// An upstream scripted by the test: chunks, then an error or a clean end.
@@ -625,23 +678,34 @@ mod tests {
             ..limits()
         });
         let caps = caps(16);
+        // Subscription order breaks the largest-queue tie: the slow viewer subscribes
+        // last, so the budget ring picks it first.
         let mut fast = feed.subscribe(&caps).expect("a viewer fits");
         let mut slow = feed.subscribe(&caps).expect("a viewer fits");
 
+        // p1: 0 + 40*2 = 80 <= 100, queued for both; fast reads its copy: 80 -> 40.
         feed.publish(Arc::from([1u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
         assert_eq!(fast.next().await.map(|event| event.bytes()), Some(40));
+
+        // p2: 40 + 80 > 100, so the ring drops slow's p1 (40 -> 0) before queueing: 80
+        // again; fast reads its copy: 40.
         feed.publish(Arc::from([2u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
         assert_eq!(fast.next().await.map(|event| event.bytes()), Some(40));
-        // 40 (slow, queued) + 40 (fast, queued) + 40 would be 120 > 100: the slow viewer's
-        // oldest row is dropped and the feed keeps going.
+
+        // p3: 40 + 80 > 100 again, so the ring drops slow's p2 and then queues: 80 <= 100.
+        // Slow has now lost two rows to the budget ring (slot eviction never fired).
         feed.publish(Arc::from([3u8; 40].as_slice())).unwrap();
-        assert_eq!(slow.next().await, Some(FeedEvent::Lagged(1)));
+        assert_accounting(&feed);
+        assert_eq!(slow.next().await, Some(FeedEvent::Lagged(2)));
 
         // A chunk no queue can make room for is the one case that ends the feed.
         assert_eq!(
             feed.publish(Arc::from([4u8; 200].as_slice())),
             Err(StreamEnd::Budget)
         );
+        assert_accounting(&feed);
     }
 
     #[tokio::test]
@@ -723,5 +787,234 @@ mod tests {
             Some("events-4096".to_owned())
         );
         assert_eq!(upstream_cursor(None), None);
+    }
+
+    /// The feed's byte count, read without leaving a guard to poison on a failed assert.
+    fn feed_bytes(feed: &Feed) -> usize {
+        feed.inner.lock().unwrap().bytes
+    }
+
+    #[tokio::test]
+    async fn a_multi_viewer_feed_does_not_release_budget_on_first_read() {
+        let feed = Feed::new(RelayLimits {
+            feed_budget: 100,
+            viewer_slots: 64,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut a = feed.subscribe(&caps).expect("a viewer fits");
+        let mut b = feed.subscribe(&caps).expect("a viewer fits");
+
+        // p1: 0 + 40*2 = 80 <= 100; A reads its copy: 80 -> 40.
+        feed.publish(Arc::from([1u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
+        assert_eq!(a.next().await.map(|event| event.bytes()), Some(40));
+        assert_accounting(&feed);
+
+        // p2: 40 + 80 > 100, so the ring drops B's p1 before queueing: 80 again.
+        feed.publish(Arc::from([2u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
+
+        // p3: 80 + 80 > 100, so the ring drops B's p2 and then A's p2 before queueing:
+        // 80 <= 100.
+        feed.publish(Arc::from([3u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
+        assert_eq!(feed_bytes(&feed), 80);
+
+        // B lost two rows to the budget ring, A one.
+        assert_eq!(b.next().await, Some(FeedEvent::Lagged(2)));
+        assert_eq!(
+            b.next().await,
+            Some(FeedEvent::Chunk(Arc::from([3u8; 40].as_slice())))
+        );
+        assert_eq!(a.next().await, Some(FeedEvent::Lagged(1)));
+        assert_eq!(
+            a.next().await,
+            Some(FeedEvent::Chunk(Arc::from([3u8; 40].as_slice())))
+        );
+        assert_accounting(&feed);
+        assert_eq!(feed_bytes(&feed), 0);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_viewer_returns_its_unread_bytes() {
+        let feed = Feed::new(RelayLimits {
+            feed_budget: 1000,
+            viewer_slots: 64,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut a = feed.subscribe(&caps).expect("a viewer fits");
+        let mut b = feed.subscribe(&caps).expect("a viewer fits");
+
+        feed.publish(Arc::from([1u8; 40].as_slice())).unwrap();
+        feed.publish(Arc::from([2u8; 40].as_slice())).unwrap();
+        // B reads one copy first, so a single feed-wide count no longer matches the sum of
+        // the viewers' unread bytes: only an honest release can restore it.
+        assert_eq!(b.next().await.map(|event| event.bytes()), Some(40));
+
+        drop(b);
+        // B held one unread row when it went away; only A's two queued rows remain.
+        assert_eq!(feed_bytes(&feed), 80);
+        assert_accounting(&feed);
+
+        feed.publish(Arc::from([3u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
+        assert_eq!(a.next().await.map(|event| event.bytes()), Some(40));
+        assert_accounting(&feed);
+    }
+
+    #[tokio::test]
+    async fn publishing_without_viewers_queues_nothing() {
+        let feed = Feed::new(RelayLimits {
+            feed_budget: 100,
+            ..limits()
+        });
+        let caps = caps(16);
+        for value in [1u8, 2, 3] {
+            feed.publish(Arc::from([value; 40].as_slice())).unwrap();
+            assert_accounting(&feed);
+        }
+        assert_eq!(feed_bytes(&feed), 0);
+
+        // No viewer means no copy to hold, so a chunk that would exceed the budget is
+        // dropped silently; one over the frame ceiling is still refused.
+        assert_eq!(feed.publish(Arc::from([4u8; 200].as_slice())), Ok(()));
+        assert_accounting(&feed);
+        assert_eq!(
+            feed.publish(Arc::from([5u8; 2048].as_slice())),
+            Err(StreamEnd::Budget)
+        );
+
+        let mut viewer = feed.subscribe(&caps).expect("a viewer fits");
+        feed.publish(Arc::from([6u8; 40].as_slice())).unwrap();
+        assert_eq!(
+            viewer.next().await,
+            Some(FeedEvent::Chunk(Arc::from([6u8; 40].as_slice())))
+        );
+    }
+
+    #[tokio::test]
+    async fn slot_eviction_returns_bytes_to_the_feed() {
+        let feed = Feed::new(RelayLimits {
+            feed_budget: 4096,
+            viewer_slots: 1,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut a = feed.subscribe(&caps).expect("a viewer fits");
+        let _b = feed.subscribe(&caps).expect("a viewer fits");
+
+        // One slot each: every publish evicts both viewers' previous row, and the feed must
+        // take those evicted bytes back out of its own count. Two publishes happen to
+        // balance even without that (one add equals both viewers' one row), so the third
+        // is what exposes the leak.
+        for value in [1u8, 2, 3] {
+            feed.publish(Arc::from([value; 40].as_slice())).unwrap();
+            assert_accounting(&feed);
+        }
+        assert_eq!(feed_bytes(&feed), 80);
+
+        assert_eq!(a.next().await, Some(FeedEvent::Lagged(2)));
+        assert_eq!(
+            a.next().await,
+            Some(FeedEvent::Chunk(Arc::from([3u8; 40].as_slice())))
+        );
+    }
+
+    #[tokio::test]
+    async fn ending_a_feed_returns_bytes_evicted_by_the_terminal_push() {
+        let feed = Feed::new(RelayLimits {
+            feed_budget: 4096,
+            viewer_slots: 1,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut a = feed.subscribe(&caps).expect("a viewer fits");
+        let mut b = feed.subscribe(&caps).expect("a viewer fits");
+
+        feed.publish(Arc::from([1u8; 40].as_slice())).unwrap();
+        assert_accounting(&feed);
+
+        // The End push evicts each viewer's unread chunk (one slot): those bytes must leave
+        // the feed's count too, even though the End event itself is empty.
+        feed.end(StreamEnd::UpstreamEnd);
+        assert_accounting(&feed);
+        assert_eq!(feed_bytes(&feed), 0);
+
+        // The eviction is delivered as one lag marker before the terminal row.
+        assert_eq!(a.next().await, Some(FeedEvent::Lagged(1)));
+        assert_eq!(a.next().await, Some(FeedEvent::End(StreamEnd::UpstreamEnd)));
+        assert_eq!(b.next().await, Some(FeedEvent::Lagged(1)));
+        assert_eq!(b.next().await, Some(FeedEvent::End(StreamEnd::UpstreamEnd)));
+    }
+
+    #[tokio::test]
+    async fn every_operation_keeps_the_feed_bytes_equal_to_the_viewer_sum() {
+        let feed = Feed::new(RelayLimits {
+            feed_budget: 100,
+            viewer_slots: 2,
+            viewers_per_feed: 3,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut a = feed.subscribe(&caps).expect("a viewer fits");
+        let b = feed.subscribe(&caps).expect("a viewer fits");
+        assert_accounting(&feed);
+
+        feed.publish(Arc::from([1u8; 10].as_slice())).unwrap();
+        assert_accounting(&feed);
+        assert_eq!(a.next().await.map(|event| event.bytes()), Some(10));
+
+        feed.publish(Arc::from([2u8; 10].as_slice())).unwrap();
+        assert_accounting(&feed);
+        feed.publish(Arc::from([3u8; 10].as_slice())).unwrap();
+        assert_accounting(&feed);
+
+        drop(b);
+        assert_accounting(&feed);
+
+        feed.publish(Arc::from([4u8; 10].as_slice())).unwrap();
+        assert_accounting(&feed);
+        // A's queue was full, so this read starts with the lag marker.
+        assert_eq!(a.next().await, Some(FeedEvent::Lagged(1)));
+        assert_eq!(a.next().await.map(|event| event.bytes()), Some(10));
+        assert_accounting(&feed);
+
+        feed.end(StreamEnd::UpstreamEnd);
+        assert_accounting(&feed);
+        let events = drain(&mut a).await;
+        assert_eq!(events.last(), Some(&FeedEvent::End(StreamEnd::UpstreamEnd)));
+        assert_accounting(&feed);
+
+        drop(a);
+        assert_accounting(&feed);
+        assert_eq!(feed_bytes(&feed), 0);
+        assert_eq!(feed.viewers(), 0);
+    }
+
+    #[tokio::test]
+    async fn ending_twice_delivers_one_terminal_event() {
+        let feed = Feed::new(RelayLimits {
+            viewer_slots: 64,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut viewer = feed.subscribe(&caps).expect("a viewer fits");
+
+        feed.publish(Arc::from([1u8; 40].as_slice())).unwrap();
+        feed.end(StreamEnd::UpstreamEnd);
+        feed.end(StreamEnd::Idle);
+        assert_accounting(&feed);
+
+        assert_eq!(
+            drain(&mut viewer).await,
+            vec![
+                FeedEvent::Chunk(Arc::from([1u8; 40].as_slice())),
+                FeedEvent::End(StreamEnd::UpstreamEnd),
+            ]
+        );
+        assert_eq!(viewer.next().await, None);
+        assert_accounting(&feed);
     }
 }
