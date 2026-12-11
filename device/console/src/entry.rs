@@ -359,12 +359,24 @@ fn classify_forwardable(method: &str, path: &str) -> Option<&'static str> {
 /// ones that could let the entry device present a *different* identity than the verified
 /// assertion: Access outranks the entry identity, so a forwarded `authorization` or `cookie`
 /// would let the device's claim become the highest-priority identity on the request.
+/// `accept-encoding` is stripped for a second reason, accounted at the match below: it is the
+/// one deliberate addition to Q4's literal list, and Q2's closed reply allowlist is why.
 fn http_header_forwarded(name: &str) -> bool {
     // The Access assertion header rides with `authorization`: it outranks the entry
     // identity in `identity_from`, so forwarding it would let the device's claim become
     // the highest-priority (owner) identity instead of the verified assertion's.
+    // `accept-encoding`: the entry dispatch runs this same router, whose outermost
+    // CompressionLayer takes the forwarded offer up on a JSON answer over its size
+    // floor - and the reply allowlist (ruling Q2) has no `content-encoding` to name
+    // that coding, so the entry device would receive compressed bytes labelled as
+    // identity. Stripping the offer keeps both rulings true at once: the inner answer
+    // stays identity and its absent coding header stays honest. Direct requests never
+    // pass through here, so their CompressionLayer offers are untouched.
     name != crate::access::ACCESS_HEADER
-        && !matches!(name, "authorization" | "cookie" | "host" | "content-length")
+        && !matches!(
+            name,
+            "authorization" | "cookie" | "host" | "content-length" | "accept-encoding"
+        )
         && !name.starts_with("x-forwarded-")
 }
 
@@ -1390,6 +1402,68 @@ mod tests {
         assert!(
             status != 401 && status != 403,
             "the POST ran under the assertion, not refused: {reply:?}"
+        );
+    }
+
+    /// I-2: a forwarded `accept-encoding` must not let the shared router's
+    /// CompressionLayer encode the inner body. The reply's closed header
+    /// allowlist carries no `content-encoding`, so coding bytes would reach
+    /// the entry device (and through it the browser) wearing identity's
+    /// clothes. The strip is the minimal surface: `accept-encoding` alone is
+    /// dropped; an ordinary header still forwards.
+    #[tokio::test]
+    async fn an_http_entry_reply_over_the_compression_floor_stays_identity_without_a_coding_header()
+    {
+        let (console, _dir) = console();
+        let handler = handler(console.router(), console.app(), true);
+        let assertion = minted_assertion(&handler).await;
+        let mut body = http_call(
+            &assertion,
+            "GET",
+            "tools.list",
+            "/tools",
+            None,
+            "abababababababababababababababab",
+        );
+        body["headers"]["accept-encoding"] = json!("gzip");
+        let reply = handler(EntryCall::new(
+            summrise_protocol::ENTRY_OP_HTTP_REQUEST,
+            body,
+        ))
+        .await;
+        assert!(reply.ok, "the entry layer answered: {reply:?}");
+        assert_eq!(reply.body["status"], 200, "{reply:?}");
+        assert!(
+            reply.body["headers"].get("content-encoding").is_none(),
+            "an identity body carries no coding header: {:?}",
+            reply.body["headers"]
+        );
+        let encoded = reply.body["body_b64"]
+            .as_str()
+            .expect("the reply carries a body");
+        let decoded =
+            crate::captures::decode_base64(encoded).expect("the reply body is padded base64");
+        assert!(
+            decoded.len() > 256,
+            "the catalogue clears the compression floor: {} bytes",
+            decoded.len()
+        );
+        let value: Value = serde_json::from_slice(&decoded).expect(
+            "the reply body is the plain JSON its headers describe, not unnamed coding bytes",
+        );
+        assert!(
+            value.as_array().is_some_and(|tools| !tools.is_empty()),
+            "the tools catalogue answers as a non-empty array: {value}"
+        );
+        // The mechanism, pinned: the coding offer is the one header stripped
+        // here; an ordinary header still forwards.
+        assert!(
+            !http_header_forwarded("accept-encoding"),
+            "the entry layer must not forward the browser's offered codings"
+        );
+        assert!(
+            http_header_forwarded("accept"),
+            "only the coding offer is stripped, ordinary headers still forward"
         );
     }
 }
