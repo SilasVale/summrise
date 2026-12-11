@@ -26,9 +26,9 @@ use axum::http::{header, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ContentBlock, ErrorCode, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
-    ToolsCapability,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+    Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
+    ServerConfig, Tool, ToolAnnotations, ToolsCapability,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -1966,12 +1966,15 @@ fn jsonrpc_error(id: Value, code: i32, message: &str) -> Value {
 }
 
 impl ServerHandler for DeviceServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         let mut tools_capability = ToolsCapability::default();
         // The registry is a compile-time table: the list cannot change while the process serves.
         tools_capability.list_changed = Some(false);
 
-        let mut info = ServerInfo::default();
+        let mut info = ServerConfig::default();
+        // The negotiated initialize answer must name a revision that still has the
+        // handshake; rmcp 3's default is the sessionless LATEST, so pin explicitly.
+        info.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
         info.instructions = Some(
             "Summrise device: files inside the device's files root, its append-only memory, \
              terminal sessions (local PTY or SSH), a headless browser, reachability monitors, one-shot
@@ -2001,18 +2004,18 @@ impl ServerHandler for DeviceServer {
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref().to_owned();
         let arguments = request.arguments.unwrap_or_default();
         match self.execute_call(&name, arguments, Caller::Owner).await {
-            (Ok(result), _) => Ok(result),
+            (Ok(result), _) => Ok(result.into()),
             (Err(CallFailure::Refused(message)), _) => {
-                Ok(CallToolResult::error(vec![ContentBlock::text(message)]))
+                Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
             }
             (Err(CallFailure::RefusedNamed(message, data)), _) => {
                 let mut result = CallToolResult::error(vec![ContentBlock::text(message)]);
                 result.structured_content = Some(data);
-                Ok(result)
+                Ok(result.into())
             }
             (Err(failure), _) => Err(failure.into_mcp_error()),
         }

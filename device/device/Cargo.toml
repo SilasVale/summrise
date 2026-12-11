@@ -55,7 +55,7 @@ serialport = { version = "4", default-features = false }
 # The MCP surface. Default features are off: the default set includes `base64`, which nothing in this
 # crate uses, and the transport is streamable HTTP, so no TLS stack rides along. `server` brings the
 # model and the handler trait; the transport is the axum-mountable streamable-HTTP service.
-rmcp = { version = "2", default-features = false, features = [
+rmcp = { version = "=3.12.1", default-features = false, features = [
     "macros",
     "server",
     "transport-streamable-http-server",
@@ -146,7 +146,7 @@ summrise-plugin-host = { path = "../plugin-host", features = ["test-support"] }
 # `transport-streamable-http-client-reqwest` is the transport this server speaks. That transport's
 # reqwest is 0.13 while the updater above stays on 0.12; Cargo resolves both, and only the test
 # binary links the client stack.
-rmcp = { version = "2", default-features = false, features = [
+rmcp = { version = "=3.12.1", default-features = false, features = [
     "client",
     "transport-streamable-http-client-reqwest",
 ] }
