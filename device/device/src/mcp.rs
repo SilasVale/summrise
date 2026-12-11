@@ -375,6 +375,16 @@ pub(crate) fn service_with_terminal(
     )
 }
 
+/// Arm the shared revocation pin from disk, unconditionally, before any spawn.
+///
+/// A pin file this boot cannot verify (no pinned key, no workspace pin, or no console link
+/// at all) must fail closed from the first admission, not only when `spawn_with_key` happens
+/// to run its verified load. A later verified load still installs the snapshot and clears
+/// the mark; with no file on disk the mark is a no-op and a never-pinned device is unchanged.
+fn arm_revocation_pin_from_disk(server: &DeviceServer) {
+    server.revocations().mark_unreadable_if_file_present();
+}
+
 /// The same service, with the caller's one boot-scoped baseline store shared into it.
 #[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
 pub(crate) fn service_with_terminal_and_baselines(
@@ -401,6 +411,10 @@ pub(crate) fn service_with_terminal_and_baselines(
         .with_baselines(baselines)
         .with_nonces(nonces)
         .with_principal_replay(principal_replay);
+    // The revocation pin is armed before either spawn below: console and mesh are
+    // independently optional, so hanging this on the console's verified-load path would
+    // leave the mesh doors open whenever the console link is absent.
+    arm_revocation_pin_from_disk(&server);
     let terminal = Arc::clone(&server.terminal);
     let browser = Arc::clone(&server.browser);
     let txns = Arc::clone(&server.txns);
@@ -8803,6 +8817,30 @@ mod tests {
                     .expect("the 401 body is JSON");
             assert_eq!(body, json!({ "error": "unauthorized" }));
         }
+    }
+
+    /// **CONSOLE=None STILL FAILS CLOSED.** The startup arming runs unconditionally, before
+    /// either spawn: with the console link absent the mesh spawn still follows, so a pin file
+    /// already on disk must mark the shared pin unreadable here rather than wait for a console
+    /// `spawn_with_key` else-branch that may never run.
+    #[test]
+    fn console_none_mesh_startup_marks_present_pin_unreadable() {
+        let (server, config, _dir) = console_server("c25-startup-mark");
+        std::fs::write(
+            config.data.join(crate::revocations::REVOCATIONS_FILE),
+            b"{}",
+        )
+        .expect("the pin file is present before startup");
+        assert!(
+            !server.revocations().is_revoked(&"ab".repeat(32)),
+            "before the unconditional startup arming, nothing has been marked"
+        );
+        super::arm_revocation_pin_from_disk(&server);
+        assert!(
+            server.revocations().is_revoked(&"ab".repeat(32)),
+            "the startup arming marks a present pin file unreadable with no console link"
+        );
+        assert_eq!(server.revocations().epoch(), None, "nothing was trusted");
     }
 
     /// A handler with its own data directory, for the console path that does not speak HTTP.

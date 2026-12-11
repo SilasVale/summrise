@@ -5003,6 +5003,34 @@ mod tests {
             "a lower epoch adds nothing"
         );
     }
+    #[test]
+    fn drop_frame_without_key_does_not_clear_unreadable() {
+        let dir = TempDir::new("drop-frame-unreadable");
+        std::fs::create_dir_all(dir.join("data")).expect("the data directory");
+        std::fs::write(
+            dir.join("data").join(crate::revocations::REVOCATIONS_FILE),
+            b"{ this is not json",
+        )
+        .expect("the present but unverifiable file");
+        let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+        pin.mark_unreadable_if_file_present();
+        assert!(
+            pin.is_revoked(&"11".repeat(32)),
+            "setup: a present but unverifiable pin is unreadable"
+        );
+        let signer = signing();
+        let frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &signer);
+        assert!(
+            handle_control(&frame, None, &pin),
+            "a revocation frame with no key is dropped as a control frame, not a call"
+        );
+        assert!(
+            pin.is_revoked(&"11".repeat(32)),
+            "dropping the frame does not clear unreadable"
+        );
+        assert_eq!(pin.epoch(), None, "and installs nothing");
+    }
+
     /// The status report is the acknowledgement's carrier: it advertises control state and names
     /// the pin this device applied. No pin is no member, never epoch zero.
     #[test]
