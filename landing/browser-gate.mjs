@@ -156,6 +156,10 @@ async function focusedControl(page, nativeSlotSelector = '') {
     // (x=0, y<0, blur=0, spread=0, opaque colour) merges its colour into the background
     // candidates and must still pass the same contrast thresholds; every other non-none
     // boxShadow form stays rejected. No node is exempted as a whole.
+    // Approximation (registered, stricter side): ancestor shadow colours merge into ONE
+    // candidate (an opaque colour occludes farther ancestors, so effectively the nearest
+    // shadow ancestor wins) and the whole element must pass against every candidate
+    // (min ratio), rather than a regional bottom-strip split.
     const singleInsetBottomShadow = (value) => {
       const parts = []; let depth = 0, current = '';
       for (const ch of value) {
@@ -206,6 +210,7 @@ async function focusedControl(page, nativeSlotSelector = '') {
       // The root background (or propagated body background) paints the canvas, outside the
       // element opacity groups. Do not paint it a second time as a child-layer background.
       const htmlPaint = paint(html), bodyPaint = paint(body);
+      if (htmlPaint.shadowBg || bodyPaint.shadowBg) throw new Error('contrast: unsupported root canvas shadow');
       const propagated = htmlPaint.bg.a === 0;
       const canvas = over(propagated ? bodyPaint.bg : htmlPaint.bg, { r: 255, g: 255, b: 255, a: 1 });
       let front = foreground, back = clear, shadowBack = clear, hasShadow = false;
@@ -743,6 +748,10 @@ async function browserGate() {
       // (x=0, y<0, blur=0, spread=0, opaque colour) merges its colour into the background
       // candidates and must still pass the same contrast thresholds; every other non-none
       // boxShadow form stays rejected. No node is exempted as a whole.
+      // Approximation (registered, stricter side): ancestor shadow colours merge into ONE
+      // candidate (an opaque colour occludes farther ancestors, so effectively the nearest
+      // shadow ancestor wins) and the whole element must pass against every candidate
+      // (min ratio), rather than a regional bottom-strip split.
       const singleInsetBottomShadow = (value) => {
         const parts = []; let depth = 0, current = '';
         for (const ch of value) {
@@ -793,6 +802,7 @@ async function browserGate() {
         // The root background (or propagated body background) paints the canvas, outside the
         // element opacity groups. Do not paint it a second time as a child-layer background.
         const htmlPaint = paint(html), bodyPaint = paint(body);
+        if (htmlPaint.shadowBg || bodyPaint.shadowBg) throw new Error('contrast: unsupported root canvas shadow');
         const propagated = htmlPaint.bg.a === 0;
         const canvas = over(propagated ? bodyPaint.bg : htmlPaint.bg, { r: 255, g: 255, b: 255, a: 1 });
         let front = foreground, back = clear, shadowBack = clear, hasShadow = false;

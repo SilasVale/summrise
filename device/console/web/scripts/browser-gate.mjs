@@ -1621,6 +1621,10 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     // Bounded single inset-bottom shadow: exactly one hard inset bottom-edge shadow
     // (x=0, y<0, blur=0, spread=0, opaque colour). compositePixels adds its colour as an
     // extra background candidate held to the same thresholds; not a whole-node waiver.
+    // Approximation (registered, stricter side): ancestor shadow colours merge into ONE
+    // candidate (an opaque colour occludes farther ancestors, so effectively the nearest
+    // shadow ancestor wins) and the whole element must pass against every candidate
+    // (min ratio), rather than a regional bottom-strip split.
     const singleInsetBottomShadow = (value) => {
       let shadows;
       try { shadows = parseShadows(value); } catch { return null; }
@@ -2220,6 +2224,10 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
     // Bounded single inset-bottom shadow: exactly one hard inset bottom-edge shadow
     // (x=0, y<0, blur=0, spread=0, opaque colour). compositePixels adds its colour as an
     // extra background candidate held to the same thresholds; not a whole-node waiver.
+    // Approximation (registered, stricter side): ancestor shadow colours merge into ONE
+    // candidate (an opaque colour occludes farther ancestors, so effectively the nearest
+    // shadow ancestor wins) and the whole element must pass against every candidate
+    // (min ratio), rather than a regional bottom-strip split.
     const singleInsetBottomShadow = (value) => {
       let shadows;
       try { shadows = parseShadows(value); } catch { return null; }
