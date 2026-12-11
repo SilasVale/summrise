@@ -204,6 +204,9 @@ pub(crate) struct Inner {
     version: String,
     /// The data directory: the login-code file lives here.
     pub(crate) data: std::path::PathBuf,
+    /// The workspace's signed peer-revocation snapshot: bumped on a device removal, read by the
+    /// router and delivered to every live device that advertised it.
+    revocations: crate::revocations::Revocations,
     /// When set, a verified Cloudflare Access JWT is an operator session.
     access: Option<crate::access::Access>,
     /// When set, a request from exactly this peer is the operator named by [`PROXY_IDENTITY_HEADER`].
@@ -336,6 +339,11 @@ impl Console {
         // One workspace id, resolved once at load from the persisted file. The registries below
         // adopt legacy rows into this same id, so every store agrees on what "owned" means.
         let workspace = Workspace::local(&config.data)?;
+        let revocations = crate::revocations::Revocations::load(
+            &config.data,
+            &grant_key,
+            &workspace.id.to_string(),
+        );
         let devices = DeviceRegistry::load(&config.data)?;
         let tokens = Tokens::load(&config.data)?;
         let connections = connections::Connections::load(&config.data)?;
@@ -385,6 +393,7 @@ impl Console {
                 started: Instant::now(),
                 version: config.version.clone(),
                 data: config.data.clone(),
+                revocations,
                 trusted_proxy: config.trusted_proxy,
                 ops_policy: config.ops_policy.clone(),
                 mesh_broker: config.mesh_broker.clone(),
@@ -886,6 +895,11 @@ impl Inner {
         self.mesh_broker
             .clone()
             .map(|broker| (broker, self.mesh_broker_trust.clone()))
+    }
+
+    /// The workspace's signed peer-revocation snapshot.
+    fn revocations(&self) -> &crate::revocations::Revocations {
+        &self.revocations
     }
 
     /// The verified local principal for every server edge.
@@ -3848,6 +3862,16 @@ async fn register_device(
             .await);
     }
 
+    // A revoked identity cannot re-register under the same key: re-enrolling a removed device
+    // needs a new identity key (the F3 rotation rule), so a peer id in the signed snapshot is
+    // refused here, after the key's signature proved the holder and before its code is spent.
+    // The caller proved possession of the key above, so naming the refusal costs no oracle.
+    if app.revocations().is_revoked(&request.id) {
+        return Err(app
+            .refuse(presented_id.as_deref(), ApiError::forbidden("revoked_peer"))
+            .await);
+    }
+
     // Device enrollment is unauthenticated: the one-time code IS the issuer's proof. Spend it in
     // the verified local workspace only, so a code minted by another workspace stays pending there.
     let consumed = lock(&app.codes).consume_for(&request.code, now, &app.principal().workspace);
@@ -4717,20 +4741,28 @@ async fn resolve_peer(
         .as_ref()
         .is_none_or(|tools| tools.iter().any(|tool| tool == service.as_str()));
     let workspace = app.workspace();
-    let decided: Result<String, &'static str> = if !caller.role.may_call_services() {
-        Err("operator_required")
+    // Each refusal is (wire code, audit detail): a revoked target collapses to the same wire
+    // answer as an unknown name, while the door's one row still says why.
+    let decided: Result<String, (&'static str, &'static str)> = if !caller.role.may_call_services()
+    {
+        Err(("operator_required", "operator_required"))
     } else if !tool_allows {
-        Err("tool_not_permitted")
+        Err(("tool_not_permitted", "tool_not_permitted"))
     } else {
         match app
             .channels
             .resolve_peer(&workspace.id, &service, |device_id| {
                 workspace.admits_service(&caller.workspace, device_id, service.as_str())
             }) {
+            // A revoked identity is no route at all: same wire answer as an unknown name, its
+            // own denial detail, and no device id or RouteGrant leaves this door.
+            D2dResolution::Resolved(device_id) if app.revocations().is_revoked(&device_id) => {
+                Err(("workspace_policy_denied", "revoked_peer"))
+            }
             D2dResolution::Resolved(device_id) => Ok(device_id),
-            D2dResolution::Ambiguous(_) => Err("ambiguous_service"),
+            D2dResolution::Ambiguous(_) => Err(("ambiguous_service", "ambiguous_service")),
             // An unadmitted holder and an unknown name are the same answer.
-            D2dResolution::Unknown => Err("workspace_policy_denied"),
+            D2dResolution::Unknown => Err(("workspace_policy_denied", "workspace_policy_denied")),
         }
     };
     match decided {
@@ -4768,12 +4800,12 @@ async fn resolve_peer(
             }
             Json(answer).into_response()
         }
-        Err(code) => {
+        Err((code, detail)) => {
             app.record_facts(AuditFacts {
                 kind: "denied",
                 device_id: None,
                 status: StatusCode::FORBIDDEN,
-                detail: Some(code),
+                detail: Some(detail),
                 tool: Some(service.as_str()),
                 token_id: caller.token_id.as_deref(),
                 caller: Some(if caller.node.is_some() {
@@ -4813,6 +4845,11 @@ async fn peer_route(
     // An operator session is not a node: a route names the peer id the mesh authenticates, and
     // only a device token carries one.
     let caller_peer = caller.node.as_deref()?;
+    // No RouteGrant to a revoked target, whatever resolved it: the snapshot is checked at the
+    // one minting site as well as at the door that resolved the name.
+    if app.revocations().is_revoked(target) {
+        return None;
+    }
     let broker = app.mesh_broker.as_deref()?;
     let now_ms = (app.now)();
     // The broker is candidate liveness, never presence: the directory already said the target is
@@ -5480,6 +5517,12 @@ async fn device_channel(
         app.channels
             .offer_epoch(&device_id, workspace.grant_epoch, frame);
     }
+    // Owe this join the current revocation snapshot too. It is written once the device's status
+    // frame advertises `features.revocations`; an old device never receives the unknown frame.
+    if let Some(frame) = app.revocations().frame() {
+        app.channels
+            .offer_revocation(&device_id, app.revocations().epoch(), frame);
+    }
     start_control_retry(&app);
 
     upgrade.on_upgrade(move |socket| async move {
@@ -5502,10 +5545,12 @@ fn start_control_retry(app: &AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut last_stuck = 0;
+        let mut last_revocation_stuck = 0;
         loop {
             tick.tick().await;
             let now = (app.now)();
             app.channels.retry_pending_control(now);
+            app.channels.retry_pending_revocations(now);
             // Until the observability slice serves these on /health, the console's own log is
             // where a stuck fact is visible: one line when the count changes, not one a second.
             let stuck = app.channels.control_stuck(now);
@@ -5515,6 +5560,14 @@ fn start_control_retry(app: &AppState) {
                     app.channels.control_pending()
                 );
                 last_stuck = stuck;
+            }
+            let revocation_stuck = app.channels.revocation_stuck(now);
+            if revocation_stuck != last_revocation_stuck {
+                eprintln!(
+                    "summrise-console: revocation delivery: {} pending, {revocation_stuck} stuck past the gate",
+                    app.channels.revocation_pending()
+                );
+                last_revocation_stuck = revocation_stuck;
             }
         }
     });
@@ -5540,6 +5593,7 @@ fn signed_control_frame(app: &AppState, workspace: &str, epoch: u64) -> Option<S
         trace: None,
         control: Some(control),
         entry: None,
+        revocations: None,
     })
     .ok()
 }
@@ -8057,6 +8111,9 @@ async fn standard_mcp(
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DeviceResolution {
     Resolved(String),
+    /// The machine resolved, but its identity is revoked: answered exactly like [`Unknown`],
+    /// with one denial row that says `revoked_peer`.
+    Revoked,
     /// A registered machine, but not one this token lists.
     OutOfScope,
     /// A name or id no machine in the fleet has: a typo or a removed machine, not a scope refusal.
@@ -8167,7 +8224,7 @@ fn inline_aggregate_resolution(
     allowed: &[String],
     requested: &str,
 ) -> DeviceResolution {
-    match service_uri {
+    let resolution = match service_uri {
         None => {
             // A `device` value that names no machine may still name a service. Routing is
             // workspace-scoped and then narrowed to this token's devices: the directory knows
@@ -8201,7 +8258,16 @@ fn inline_aggregate_resolution(
                 .collect();
             resolve_service_uri(&offering)
         }
+    };
+    // The legacy door is not a revocation bypass: a resolved device whose identity is in the
+    // signed snapshot collapses to the same Revoked outcome (Unknown on the wire, one denial
+    // row) the router gives, so flag-off and bare-name calls cannot reach a revoked peer.
+    if let DeviceResolution::Resolved(id) = &resolution {
+        if app.revocations().is_revoked(id) {
+            return DeviceResolution::Revoked;
+        }
     }
+    resolution
 }
 
 /// Add the versioned `service` member to a refusal's data when the argument was a URI.
@@ -8389,6 +8455,7 @@ fn route_aggregate_device(
         },
         holders: &holders,
         permits: &permits,
+        revoked: &|id: &str| app.revocations().is_revoked(id),
     })
 }
 
@@ -8799,6 +8866,7 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                                 Some(data),
                             );
                         }
+                        RouteDecision::Revoked(_) => DeviceResolution::Revoked,
                         RouteDecision::Refused(refusal) => match refusal {
                             // `live_token` already refuses a stale token; this keeps the same
                             // answer if a revocation lands between the two reads.
@@ -8936,6 +9004,25 @@ async fn aggregate_mcp(State(app): State<AppState>, request: axum::extract::Requ
                     let (message, data) = unknown_device_refusal(&requested, service_uri.as_ref());
                     jsonrpc_error(StatusCode::NOT_FOUND, id, -32602, &message, Some(data))
                 }
+                DeviceResolution::Revoked => {
+                    // The identity is revoked: the wire answer is the unknown-device one (a
+                    // distinct answer would be an oracle), and the operator's one row says why.
+                    app.record_facts(AuditFacts {
+                        kind: "denied",
+                        device_id: Some(requested.as_str()),
+                        status: StatusCode::NOT_FOUND,
+                        detail: Some("revoked_peer"),
+                        tool: None,
+                        token_id: Some(&record.id),
+                        caller: Some(Caller::Client),
+                        trace: None,
+                        txn: None,
+                        machine_seq: None,
+                    })
+                    .await;
+                    let (message, data) = unknown_device_refusal(&requested, service_uri.as_ref());
+                    jsonrpc_error(StatusCode::NOT_FOUND, id, -32602, &message, Some(data))
+                }
                 DeviceResolution::OutOfScope
                 | DeviceResolution::Ambiguous
                 | DeviceResolution::AmbiguousService(_) => {
@@ -9049,10 +9136,54 @@ async fn remove_device(
         ),
     }
 
+    // A removal also revokes the machine's mesh peer id, in the snapshot's own epoch. The device
+    // id and the mesh peer id are one key only under the node identity check (P2-2), so without
+    // `SUMMRISE_NODE=1` the console cannot know the peer key and appends nothing rather than
+    // revoking the wrong id. A live device learns the snapshot now; a reconnect is owed it.
+    let workspace_id = app.workspace_id();
+    if node_mode_enabled() && is_canonical_peer_id(&device_id) {
+        match app.revocations().revoke(
+            &device_id,
+            (app.now)(),
+            &app.grant_key,
+            &workspace_id.to_string(),
+        ) {
+            Ok(Some(epoch)) => {
+                if let Some(frame) = app.revocations().frame() {
+                    app.channels
+                        .broadcast_revocation(&workspace_id, epoch, frame);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!(
+                "summrise-console: the peer revocation was not recorded for {device_id}: {error}"
+            ),
+        }
+    } else if !node_mode_enabled() {
+        eprintln!(
+            "summrise-console: not revoking {device_id}'s peer id: SUMMRISE_NODE is not 1, so the \
+             device id and the mesh peer id are not known to be one key"
+        );
+    }
+
     // The registration is gone, so the device's next connect is refused; closing the live channel
     // makes the revocation immediate instead of waiting for a disconnect.
     app.channels.disconnect(&device_id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether this deployment runs the node identity check (`SUMMRISE_NODE=1`), the rule that makes
+/// the console's device id and the mesh peer id one key (P2-2).
+fn node_mode_enabled() -> bool {
+    std::env::var_os("SUMMRISE_NODE").is_some_and(|value| value == "1")
+}
+
+/// Whether a value is a canonical mesh peer id: 64 lowercase hex characters.
+fn is_canonical_peer_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 /// `POST /devices/:id/name`: the operator's label for a machine, or `null` to clear it.

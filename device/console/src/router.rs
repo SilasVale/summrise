@@ -217,6 +217,8 @@ pub struct RouteInput<'a> {
     pub holders: &'a [String],
     /// The workspace profile's answer for one device id (`permits_device`). Called at most once.
     pub permits: &'a dyn Fn(&str) -> bool,
+    /// Whether one device id is revoked by the workspace's signed snapshot. Called at most once.
+    pub revoked: &'a dyn Fn(&str) -> bool,
 }
 
 /// What one [`route`] decided.
@@ -234,6 +236,9 @@ pub enum RouteDecision {
     OutOfScope,
     /// One device resolved and the workspace profile refused it.
     PolicyDenied(ResolveReply),
+    /// One device resolved but its identity is revoked: the caller sees the existing Unknown
+    /// collapse, and the door writes its one denial row with detail `revoked_peer`.
+    Revoked(ResolveReply),
     /// Refused before a reply: a stale credential epoch, the wrong door, an unreadable wire.
     Refused(ResolveRefusal),
 }
@@ -248,7 +253,8 @@ impl RouteDecision {
             RouteDecision::Legacy | RouteDecision::Refused(_) => None,
             RouteDecision::Resolved(reply)
             | RouteDecision::Ambiguous(reply)
-            | RouteDecision::PolicyDenied(reply) => Some(reply.clone()),
+            | RouteDecision::PolicyDenied(reply)
+            | RouteDecision::Revoked(reply) => Some(reply.clone()),
             RouteDecision::Unknown | RouteDecision::OutOfScope => Some(ResolveReply::unknown()),
         }
     }
@@ -274,6 +280,11 @@ pub fn route(input: RouteInput<'_>) -> RouteDecision {
                 .device
                 .clone()
                 .expect("a resolved reply names its device");
+            // A revoked identity is no route at all: the caller gets the Unknown collapse and
+            // never a grant to dial a key the console has already withdrawn.
+            if (input.revoked)(&device) {
+                return RouteDecision::Revoked(ResolveReply::unknown());
+            }
             // One policy pass, and only after the allow-list left exactly one device.
             if (input.permits)(&device) {
                 RouteDecision::Resolved(reply)
@@ -687,7 +698,80 @@ mod route_tests {
             scope,
             holders,
             permits,
+            revoked: &|_| false,
         })
+    }
+
+    /// The same route with the workspace's revocation snapshot as the one extra fact.
+    fn route_revoked(
+        request: &ResolveRequest,
+        scope: &ResolveScope<'_>,
+        holders: &[String],
+        revoked: &dyn Fn(&str) -> bool,
+    ) -> RouteDecision {
+        route(RouteInput {
+            request,
+            scope,
+            holders,
+            permits: &|_| true,
+            revoked,
+        })
+    }
+
+    #[test]
+    fn a_revoked_target_is_not_granted_a_route() {
+        let a = id(0xa1);
+        let devices = [device(&a, Some("alpha"))];
+        let allowed = [a.clone()];
+        let request = v1("terminal");
+        let decision = route_revoked(
+            &request,
+            &scope(&allowed, &devices),
+            std::slice::from_ref(&a),
+            &|peer| peer == a,
+        );
+        match decision {
+            RouteDecision::Revoked(reply) => {
+                assert_eq!(reply.resolution, Resolution::Unknown);
+                assert!(reply.device.is_none(), "no device is named to dial");
+            }
+            other => panic!("a revoked target collapses to Unknown, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_router_issues_no_route_grant_to_a_revoked_target() {
+        let a = id(0xa1);
+        let devices = [device(&a, Some("alpha"))];
+        let allowed = [a.clone()];
+        let request = v1("terminal");
+        let decision = route_revoked(
+            &request,
+            &scope(&allowed, &devices),
+            std::slice::from_ref(&a),
+            &|peer| peer == a,
+        );
+        let service = ServiceRef::new(
+            UriScheme::Mcp,
+            ServiceName::parse("terminal").expect("a service name"),
+        );
+        let key = ed25519_dalek::SigningKey::from_bytes(&[0x51; 32]);
+        let input = GrantInput {
+            decision: &decision,
+            service,
+            workspace: &"ab".repeat(16),
+            caller: &"cd".repeat(32),
+            grant_epoch: 1,
+            id: &"ef".repeat(8),
+            candidates: &[],
+            now_ms: 1_000,
+            ttl_ms: 1_000,
+        };
+        assert_eq!(
+            issue_route(input, &key),
+            Err(GrantRefusal::NotResolved),
+            "a revoked target gets no grant to dial"
+        );
     }
 
     #[test]

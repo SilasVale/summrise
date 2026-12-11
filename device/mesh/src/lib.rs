@@ -65,7 +65,7 @@ pub use rendezvous::{
     RendezvousError, RequestsResponse, MAX_BROKERS, MAX_RELAYS,
 };
 pub use session::{
-    Channel, DialHandle, MeshConfig, MeshSession, PeerId, ServeHalf, SessionError, Uri,
+    Channel, DialHandle, MeshConfig, MeshSession, PeerFilter, PeerId, ServeHalf, SessionError, Uri,
     LOOKUP_TIMEOUT_MS, MAX_CANDIDATES, MIN_CANDIDATE_SLICE_MS, REGISTRATION_REFRESH_MS,
     REGISTRATION_TTL_MS, RELAY_PATIENCE, REQUEST_POLL_INTERVAL, REQUEST_TTL_MS, STABLE_WINDOW_MS,
     STUN_TIMEOUT,

@@ -7,6 +7,9 @@ use serde_json::Value;
 use summrise_protocol::enrollment::{
     Enrollment, EnrollmentEnvelope, EnrollmentError, EnrollmentV1, ENROLLMENT_VERSION,
 };
+use summrise_protocol::revocations::{
+    PeerRevocationsV1, RevocationsError, MAX_REVOKED_PEERS, REVOCATIONS_VERSION,
+};
 use summrise_protocol::{
     canonical_json, AssertionEnvelope, Audience, AuthorityCredential, Policy, PrincipalAssertion,
     PrincipalCredential, PrincipalWireError, ProofEnvelope, Role, ASSERTION_VERSION,
@@ -132,6 +135,192 @@ fn a_malformed_control_state_is_refused() {
     let mut value = fixture("control_state_v1.json");
     value["control"]["workspace"] = serde_json::json!("AB");
     assert!(serde_json::from_value::<Frame>(value).is_err());
+}
+
+// ---- PeerRevocations v1: the signed, monotonic full snapshot of revoked peer ids ----
+
+fn revocations_fixture() -> Value {
+    fixture("revocations_v1.json")
+}
+
+fn revoked_body(value: &Value) -> Value {
+    value["revocations"].clone()
+}
+
+fn parse_revocations(value: &Value) -> Result<PeerRevocationsV1, RevocationsError> {
+    PeerRevocationsV1::from_value(&revoked_body(value))
+}
+
+#[test]
+fn a_revocation_v1_round_trips_and_revalidates() {
+    let value = revocations_fixture();
+    assert_eq!(round_trip::<Frame>(&value), value, "the frame round-trips");
+    let parsed = parse_revocations(&value).expect("the fixture is a valid v1");
+    assert_eq!(parsed.v, REVOCATIONS_VERSION);
+    assert_eq!(parsed.revocation_epoch, 3);
+    assert_eq!(
+        parsed.peer_ids(),
+        ["11".repeat(32), "aa".repeat(32),],
+        "the list is kept in its canonical order"
+    );
+    assert!(parsed.is_revoked(&"aa".repeat(32)));
+    assert!(!parsed.is_revoked(&"bb".repeat(32)));
+    assert_eq!(
+        serde_json::to_value(&parsed).expect("serializes"),
+        revoked_body(&value),
+        "the validated value is byte-identical to the fixture's body"
+    );
+}
+
+#[test]
+fn an_unknown_revocation_version_is_refused_whole() {
+    let mut value = revocations_fixture();
+    value["revocations"]["v"] = serde_json::json!(REVOCATIONS_VERSION + 1);
+    assert_eq!(
+        parse_revocations(&value),
+        Err(RevocationsError::UnsupportedVersion),
+        "a version this build does not know is refused before any member is read"
+    );
+    assert!(
+        serde_json::from_value::<Frame>(value).is_err(),
+        "the frame refuses it too"
+    );
+}
+
+#[test]
+fn a_partial_v1_is_rejected() {
+    for member in [
+        "v",
+        "workspace",
+        "revocation_epoch",
+        "issued_at_ms",
+        "peers",
+        "signature",
+    ] {
+        let mut value = revocations_fixture();
+        value["revocations"]
+            .as_object_mut()
+            .expect("an object")
+            .remove(member);
+        assert_eq!(
+            parse_revocations(&value),
+            Err(RevocationsError::Malformed),
+            "a v1 without {member} is not partially read"
+        );
+    }
+}
+
+#[test]
+fn a_bad_revocation_signature_is_refused() {
+    // Shape is what this reader owns: whether the bytes are the console key's is the device
+    // store's check, not the wire type's.
+    for signature in [
+        String::new(),
+        "00".to_owned(),
+        "22".repeat(63),
+        "22".repeat(65),
+        format!("{}zz", "22".repeat(63)),
+        "aa".repeat(64).to_uppercase(),
+    ] {
+        let mut value = revocations_fixture();
+        value["revocations"]["signature"] = serde_json::json!(signature);
+        assert_eq!(
+            parse_revocations(&value),
+            Err(RevocationsError::Malformed),
+            "a signature is 128 lowercase hex characters"
+        );
+    }
+    let mut value = revocations_fixture();
+    value["revocations"]["signature"] = serde_json::json!("22".repeat(64));
+    assert!(
+        parse_revocations(&value).is_ok(),
+        "a well-shaped signature is carried for the store to verify"
+    );
+}
+
+#[test]
+fn an_unsorted_or_duplicate_peer_list_is_malformed() {
+    let low = "11".repeat(32);
+    let high = "aa".repeat(32);
+    for peers in [
+        serde_json::json!([high, low]),
+        serde_json::json!([low, low]),
+    ] {
+        let mut value = revocations_fixture();
+        value["revocations"]["peers"] = peers;
+        assert_eq!(
+            parse_revocations(&value),
+            Err(RevocationsError::Malformed),
+            "the list is sorted and unique, or refused"
+        );
+    }
+}
+
+#[test]
+fn a_peer_id_that_is_not_a_key_is_malformed() {
+    for bad in [
+        "ab".to_owned(),
+        "11".repeat(31),
+        "AA".repeat(32),
+        format!("{}g", "11".repeat(31)),
+    ] {
+        let mut value = revocations_fixture();
+        value["revocations"]["peers"] = serde_json::json!([bad]);
+        assert_eq!(
+            parse_revocations(&value),
+            Err(RevocationsError::Malformed),
+            "a peer id is canonically 64 lowercase hex characters"
+        );
+    }
+}
+
+#[test]
+fn the_peer_list_over_the_cap_is_refused_whole() {
+    let mut peers: Vec<String> = (0..=MAX_REVOKED_PEERS)
+        .map(|index| format!("{index:064x}"))
+        .collect();
+    peers.sort();
+    let mut value = revocations_fixture();
+    value["revocations"]["peers"] = serde_json::json!(peers);
+    assert_eq!(
+        parse_revocations(&value),
+        Err(RevocationsError::PeerCapExceeded),
+        "the snapshot is bounded and never truncated"
+    );
+}
+
+#[test]
+fn a_foreign_workspace_never_appears_in_a_revocation_error() {
+    let foreign = "cd".repeat(16);
+    let mut value = revocations_fixture();
+    value["revocations"]["workspace"] = serde_json::json!(foreign);
+    value["revocations"]["peers"] = serde_json::json!(["not-a-key"]);
+    let error = parse_revocations(&value).expect_err("the body is refused");
+    let text = error.to_string();
+    assert!(
+        !text.contains(&foreign),
+        "a foreign workspace id never reaches an error"
+    );
+    assert!(
+        !text.contains("not-a-key"),
+        "a peer id never reaches an error"
+    );
+    assert!(
+        !text.contains(&"22".repeat(64)),
+        "the signature never reaches an error"
+    );
+}
+
+#[test]
+fn the_revocation_golden_fixture_bytes_are_stable() {
+    let text =
+        std::fs::read_to_string("tests/fixtures/revocations_v1.json").expect("the fixture reads");
+    let parsed: Frame = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        serde_json::to_string(&parsed).expect("serializes"),
+        text.trim_end(),
+        "a re-serialized fixture is byte-for-byte the committed one"
+    );
 }
 
 #[test]

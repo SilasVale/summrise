@@ -700,6 +700,19 @@ pub(crate) fn spawn_with_key(
     server: DeviceServer,
     key: Option<VerifyingKey>,
 ) -> JoinHandle<()> {
+    // The pinned revocation snapshot is re-verified from disk before the channel connects: a
+    // revoked peer must be refused after an offline restart, not only after the next frame.
+    if let (Some(key), Some(pin)) = (key.as_ref(), endpoint.pin()) {
+        match server.revocations().load(key, pin.workspace()) {
+            Ok(Some(epoch)) => eprintln!(
+                "summrise-device: the peer revocation snapshot at epoch {epoch} is loaded"
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("summrise-device: the peer revocation snapshot was not loaded: {error}")
+            }
+        }
+    }
     tokio::spawn(async move { run(endpoint, server, key).await })
 }
 
@@ -1003,6 +1016,7 @@ where
                 let text = status_frame(
                     &text,
                     crate::node::current_pin().map(|pin| pin.grant_epoch()),
+                    server.revocations().epoch(),
                 );
                 let sent = socket.send(Message::text(text)).await;
                 match sent {
@@ -1044,8 +1058,8 @@ where
                         // can be spawned: the pin it confirms must be visible to the next call's
                         // admission, and a spawned task would race that call.
                         if let Some(frame) = parsed.as_ref() {
-                            if frame.control.is_some() {
-                                handle_control(frame, key);
+                            if frame.control.is_some() || frame.revocations.is_some() {
+                                handle_control(frame, key, server.revocations());
                                 continue;
                             }
                         }
@@ -1598,12 +1612,15 @@ fn busy_answer(text: &str) -> Option<(Value, String)> {
 ///
 /// Both members are additive: an old console reads the frame exactly as before, and a device with
 /// no pin sends no `epoch` at all rather than a zero that would read as a real epoch.
-fn status_frame(text: &str, epoch: Option<u64>) -> String {
+fn status_frame(text: &str, epoch: Option<u64>, revocation_epoch: Option<u64>) -> String {
     match serde_json::from_str::<Value>(text) {
         Ok(mut value) => {
-            value["features"] = json!({ "control_state": 1 });
+            value["features"] = json!({ "control_state": 1, "revocations": 1 });
             if let Some(epoch) = epoch {
                 value["epoch"] = json!(epoch);
+            }
+            if let Some(revocation_epoch) = revocation_epoch {
+                value["revocation_epoch"] = json!(revocation_epoch);
             }
             value.to_string()
         }
@@ -1617,10 +1634,18 @@ fn status_frame(text: &str, epoch: Option<u64>) -> String {
 /// the monotonic `(workspace, epoch)` pin, and returns without an answer, an audit row or a journal
 /// row. Every failure is silent for the same reason. A frame that mixes control with a call is
 /// dropped as malformed, so no caller can hide work behind a control section.
-fn handle_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
-    let Some(control) = frame.control.as_ref() else {
+fn handle_control(
+    frame: &RemoteFrame,
+    key: Option<&VerifyingKey>,
+    revocations: &crate::revocations::RevocationPin,
+) -> bool {
+    let control = frame.control.as_ref();
+    let signed_revocations = frame.revocations.as_ref();
+    if control.is_none() && signed_revocations.is_none() {
         return false;
-    };
+    }
+    // Two control members, or a control member beside a call, is dropped whole: no caller may
+    // hide work behind a control section, and the two control facts have different epochs.
     if frame.mcp.is_some()
         || frame.subscribe.is_some()
         || frame.events.is_some()
@@ -1629,9 +1654,44 @@ fn handle_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
         || frame.token.is_some()
         || frame.principal.is_some()
         || frame.trace.is_some()
+        || (control.is_some() && signed_revocations.is_some())
     {
         return true;
     }
+    if let Some(snapshot) = signed_revocations {
+        let Some(key) = key else {
+            return true;
+        };
+        let workspace = match crate::node::current_pin() {
+            Some(pin) => pin.workspace().to_owned(),
+            None => return true,
+        };
+        match revocations.apply(
+            snapshot,
+            key,
+            &workspace,
+            crate::http::now_ms().max(0) as u64,
+        ) {
+            Ok(crate::revocations::Applied::Replaced) => {}
+            Ok(crate::revocations::Applied::EqualEpochIgnored) => {
+                eprintln!(
+                    "summrise-device: ignoring a revocation snapshot at the pinned epoch with a different set"
+                );
+            }
+            Ok(
+                crate::revocations::Applied::Unchanged
+                | crate::revocations::Applied::Stale
+                | crate::revocations::Applied::Disabled,
+            ) => {}
+            Err(error) => {
+                eprintln!("summrise-device: a revocation snapshot was not applied: {error}");
+            }
+        }
+        return true;
+    }
+    let Some(control) = control else {
+        return true;
+    };
     let Some(key) = key else {
         return true;
     };
@@ -1687,7 +1747,7 @@ async fn handle_frame(
     };
 
     // Control frames are handled before admission: they carry no call and write no row.
-    if handle_control(&frame, key) {
+    if handle_control(&frame, key, server.revocations()) {
         return None;
     }
 
@@ -1787,6 +1847,7 @@ mod tests {
 
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
+    use summrise_protocol::revocations::PeerRevocationsV1;
     use summrise_protocol::ControlStateV1;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
@@ -1889,6 +1950,22 @@ mod tests {
 
     fn signing() -> SigningKey {
         SigningKey::from_bytes(&SIGNING_SEED)
+    }
+
+    /// A pin over a unique empty path: the control-state tests never apply a snapshot, so nothing
+    /// is written and no two tests share a file.
+    fn no_revocations() -> crate::revocations::RevocationPin {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::revocations::RevocationPin::new(&std::env::temp_dir().join(format!(
+            "summrise-revocations-{}-{unique}",
+            std::process::id()
+        )))
+    }
+
+    /// The control-state tests' `handle_control`, over an empty pin.
+    fn handle_test_control(frame: &RemoteFrame, key: Option<&VerifyingKey>) -> bool {
+        handle_control(frame, key, &no_revocations())
     }
 
     fn endpoint(url: &str) -> ConsoleEndpoint {
@@ -4640,6 +4717,7 @@ mod tests {
             trace: None,
             control: Some(body),
             entry: None,
+            revocations: None,
         }
     }
 
@@ -4648,7 +4726,7 @@ mod tests {
         let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 0));
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame(3, &signer),
             Some(&signer.verifying_key())
         ));
@@ -4665,7 +4743,7 @@ mod tests {
         let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame(2, &signer),
             Some(&signer.verifying_key())
         ));
@@ -4684,7 +4762,7 @@ mod tests {
             Err(node::EpochRefusal::Unconfirmed),
             "the enrollment pin is a floor: an equal epoch is refused"
         );
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame(3, &signer),
             Some(&signer.verifying_key())
         ));
@@ -4700,7 +4778,7 @@ mod tests {
         let _guard = EPOCH_TEST_LOCK.lock().expect("the control pin test");
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"ab".repeat(16), 3));
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame(3, &signer),
             Some(&signer.verifying_key())
         ));
@@ -4714,7 +4792,7 @@ mod tests {
             node::admit_epoch(3, Some(&pin), true),
             Err(node::EpochRefusal::Unconfirmed)
         );
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame(3, &signer),
             Some(&signer.verifying_key())
         ));
@@ -4727,7 +4805,7 @@ mod tests {
         let signer = signing();
         let other = SigningKey::from_bytes(&[0x77; 32]);
         let before = node::current_pin();
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame(99, &other),
             Some(&signer.verifying_key())
         ));
@@ -4739,7 +4817,7 @@ mod tests {
         let frame = control_frame(3, &signing());
         assert!(frame.mcp.is_none());
         // `handle_control` takes no server, audit or journal: it cannot write a row.
-        assert!(handle_control(&frame, None));
+        assert!(handle_test_control(&frame, None));
     }
 
     // ---- C1-5: epoch and revocation ----
@@ -4764,6 +4842,7 @@ mod tests {
             trace: None,
             control: None,
             entry: None,
+            revocations: None,
         }
     }
 
@@ -4775,7 +4854,7 @@ mod tests {
         let signer = signing();
         node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
 
-        assert!(handle_control(
+        assert!(handle_test_control(
             &control_frame_for(&"07".repeat(16), 6, &signer),
             Some(&signer.verifying_key())
         ));
@@ -4823,7 +4902,7 @@ mod tests {
         ));
 
         assert!(
-            handle_control(&frame, Some(&signer.verifying_key())),
+            handle_test_control(&frame, Some(&signer.verifying_key())),
             "a mixed frame is dropped, never treated as a call"
         );
         assert_eq!(
@@ -4832,19 +4911,123 @@ mod tests {
             "a malformed mixed frame does not move the pin"
         );
     }
+
+    // ---- C2-5: peer revocation, the console's signed snapshot ----
+
+    /// A signed revocation frame, built exactly as the console writes it.
+    fn revocation_frame(
+        workspace: &str,
+        epoch: u64,
+        peers: &[&str],
+        signer: &SigningKey,
+    ) -> RemoteFrame {
+        let peers: Vec<String> = peers.iter().map(|peer| (*peer).to_owned()).collect();
+        let mut body = PeerRevocationsV1::new(workspace, epoch, 1_000, peers, &"00".repeat(64))
+            .expect("a valid revocation body");
+        body.signature = hex(&signer.sign(body.canonical_message().as_bytes()).to_bytes());
+        RemoteFrame {
+            id: 0,
+            mcp: None,
+            subscribe: None,
+            events: None,
+            unsubscribe: None,
+            grant: None,
+            token: None,
+            principal: None,
+            trace: None,
+            control: None,
+            entry: None,
+            revocations: Some(body),
+        }
+    }
+
+    #[test]
+    fn a_revocation_frame_pins_and_is_not_a_call() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+        let dir = TempDir::new("revocations-pin");
+        let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+        let frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &signer);
+        assert!(frame.mcp.is_none(), "a control frame carries no call");
+        assert!(handle_control(&frame, Some(&signer.verifying_key()), &pin));
+        assert_eq!(pin.epoch(), Some(2));
+        assert!(pin.is_revoked(&"11".repeat(32)));
+    }
+
+    #[test]
+    fn a_frame_with_two_control_members_is_dropped() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+        let dir = TempDir::new("revocations-two-control");
+        let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+        let mut frame = revocation_frame(&"07".repeat(16), 2, &[&"11".repeat(32)], &signer);
+        frame.control = control_frame_for(&"07".repeat(16), 9, &signer).control;
+        assert!(handle_control(&frame, Some(&signer.verifying_key()), &pin));
+        assert_eq!(pin.epoch(), None, "a two-control frame pins nothing");
+        assert_eq!(
+            node::current_pin().expect("pinned").grant_epoch(),
+            5,
+            "and raises no epoch"
+        );
+    }
+
+    #[test]
+    fn a_revocation_from_another_workspace_is_not_applied() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+        let dir = TempDir::new("revocations-foreign");
+        let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+        let frame = revocation_frame(&"08".repeat(16), 2, &[&"11".repeat(32)], &signer);
+        assert!(handle_control(&frame, Some(&signer.verifying_key()), &pin));
+        assert_eq!(pin.epoch(), None, "a stranger's snapshot pins nothing");
+    }
+
+    #[test]
+    fn a_lower_revocation_epoch_never_lowers_the_pin() {
+        let _guard = EPOCH_TEST_LOCK.lock().expect("the pin test");
+        let signer = signing();
+        node::seed_pin(WorkspacePin::from_credential(&"07".repeat(16), 5));
+        let dir = TempDir::new("revocations-lower");
+        let pin = crate::revocations::RevocationPin::new(&dir.join("data"));
+        let high = revocation_frame(&"07".repeat(16), 5, &[&"11".repeat(32)], &signer);
+        handle_control(&high, Some(&signer.verifying_key()), &pin);
+        let low = revocation_frame(&"07".repeat(16), 4, &[&"22".repeat(32)], &signer);
+        handle_control(&low, Some(&signer.verifying_key()), &pin);
+        assert_eq!(pin.epoch(), Some(5));
+        assert!(pin.is_revoked(&"11".repeat(32)));
+        assert!(
+            !pin.is_revoked(&"22".repeat(32)),
+            "a lower epoch adds nothing"
+        );
+    }
     /// The status report is the acknowledgement's carrier: it advertises control state and names
     /// the pin this device applied. No pin is no member, never epoch zero.
     #[test]
     fn the_status_frame_reports_the_applied_epoch() {
         let text = json!({ "host": { "machine": "workshop" } }).to_string();
 
-        let pinned: Value = serde_json::from_str(&status_frame(&text, Some(7))).expect("json");
+        let pinned: Value =
+            serde_json::from_str(&status_frame(&text, Some(7), Some(2))).expect("json");
         assert_eq!(pinned["epoch"], json!(7));
-        assert_eq!(pinned["features"], json!({ "control_state": 1 }));
+        assert_eq!(pinned["revocation_epoch"], json!(2));
+        assert_eq!(
+            pinned["features"],
+            json!({ "control_state": 1, "revocations": 1 })
+        );
         assert_eq!(pinned["host"]["machine"], json!("workshop"));
 
-        let unpinned: Value = serde_json::from_str(&status_frame(&text, None)).expect("json");
+        let unpinned: Value = serde_json::from_str(&status_frame(&text, None, None)).expect("json");
         assert!(unpinned.get("epoch").is_none(), "no pin is not epoch zero");
-        assert_eq!(unpinned["features"], json!({ "control_state": 1 }));
+        assert!(
+            unpinned.get("revocation_epoch").is_none(),
+            "no revocation pin is not epoch zero"
+        );
+        assert_eq!(
+            unpinned["features"],
+            json!({ "control_state": 1, "revocations": 1 })
+        );
     }
 }

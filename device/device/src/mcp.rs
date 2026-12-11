@@ -111,6 +111,8 @@ pub(crate) struct DeviceServer {
     /// The one boot-scoped pre-write baseline store, shared with the panel. Captures at the
     /// `files.write` seam reach this instance; a restart builds a fresh one.
     baselines: Arc<Baselines>,
+    /// The pinned peer-revocation snapshot, shared by the console, mesh and admission doors.
+    revocations: Arc<crate::revocations::RevocationPin>,
 }
 
 /// One tool call, after a door has parsed whatever carried it.
@@ -686,7 +688,13 @@ impl DeviceServer {
             plugins,
             bus: None,
             baselines: Arc::new(Baselines::new()),
+            revocations: crate::revocations::shared(&config.data),
         }
+    }
+
+    /// The one pinned revocation snapshot every door reads.
+    pub(crate) fn revocations(&self) -> &Arc<crate::revocations::RevocationPin> {
+        &self.revocations
     }
 
     /// Scope this process's transaction ids to the boot nonce minted at startup.
@@ -2344,6 +2352,9 @@ struct AuditBegin<'a> {
     /// can tell an exemption from a missing id.
     #[serde(skip_serializing_if = "Option::is_none")]
     bootstrap: Option<bool>,
+    /// The closed reason a call was refused before dispatch; absent on every row that ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<&'a str>,
 }
 
 /// One `end` line: the call returned. `error_kind` is a closed set of names, never a message and
@@ -2493,6 +2504,35 @@ impl Audit {
             txn,
             call,
             bootstrap: bootstrap.then_some(true),
+            refused: None,
+        })
+        .await
+    }
+
+    /// One begin row for a call that was refused before it ran: the closed reason is recorded and
+    /// there is no end row, because nothing was dispatched.
+    pub(crate) async fn begin_refused(
+        &self,
+        tool: &str,
+        reason: &'static str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        call: Option<&str>,
+    ) -> bool {
+        self.append_line(&AuditBegin {
+            id: self.next_id(),
+            ts_ms: crate::http::now_ms(),
+            event: "begin",
+            tool: audit_tool(tool),
+            decision: "refuse",
+            transport: arrival.as_str(),
+            peer,
+            token_id: None,
+            args: None,
+            txn: None,
+            call,
+            bootstrap: None,
+            refused: Some(reason),
         })
         .await
     }
