@@ -1,0 +1,23 @@
+[
+  "verify",
+  "--signer",
+  "<SIGNER>",
+  "--out",
+  "<OUT>",
+  "--version",
+  "2.0.987",
+  "--channel",
+  "canary",
+  "--source-sha",
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "--mirror",
+  "https://example.invalid/releases",
+  "--launcher-pubkey",
+  "<PUBKEY_launcher>",
+  "--release-pubkey",
+  "<PUBKEY_release>",
+  "--release-source-root",
+  "<SRCROOT>",
+  "--expected-cli-bytes",
+  "1"
+]

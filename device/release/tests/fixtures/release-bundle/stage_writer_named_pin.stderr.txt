@@ -1,0 +1,1 @@
+release-bundle: a named signing CLI pin belongs to the reader; the writer records the CLI it uses
