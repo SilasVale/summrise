@@ -140,9 +140,8 @@ impl EntryLink {
 
     /// Forget one stream: drop its sender, so its source drains what is queued and then fails.
     ///
-    /// The registry itself deregisters inline under its lock; this is the handler's cleanup
-    /// entry (N5) and the test's, pending that caller.
-    #[allow(dead_code)]
+    /// The registry itself deregisters inline under its lock; the handler's cleanup entry is the
+    /// free [`stream_forget`] (N5), which resolves the process link for it.
     fn forget_stream(&self, id: u64) {
         self.pending
             .lock()
@@ -155,11 +154,29 @@ impl EntryLink {
     ///
     /// No acknowledgement is awaited (GU-N3-1): the write is the open, and a first-frame timeout
     /// is the relay's idle bound, never [`REPLY_TIMEOUT`].
+    // The id-less form is the N3 contract's (`l433` §1.2.3) and the tests' entry; the production
+    // seam uses [`Self::open_stream_registered`] so the source can deregister on drop.
+    #[allow(dead_code)]
     async fn open_stream(
         &self,
         call: EntryCall,
     ) -> Result<tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>, UpstreamError>
     {
+        self.open_stream_registered(call).await.map(|(_, rx)| rx)
+    }
+
+    /// [`Self::open_stream`] keeping the allocated id, so the production source can deregister
+    /// itself when it is dropped.
+    async fn open_stream_registered(
+        &self,
+        call: EntryCall,
+    ) -> Result<
+        (
+            u64,
+            tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
+        ),
+        UpstreamError,
+    > {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
         if !self.try_insert_stream(id, tx) {
@@ -177,7 +194,7 @@ impl EntryLink {
             self.forget_stream(id);
             return Err(UpstreamError::Unavailable);
         }
-        Ok(rx)
+        Ok((id, rx))
     }
 
     /// Ask the control plane one question and wait for its correlated answer.
@@ -230,15 +247,43 @@ pub(crate) async fn entry_call(call: EntryCall) -> Result<EntryReply, UpstreamEr
 /// invents no cursor.
 #[allow(dead_code)]
 pub(crate) async fn stream_open(call: EntryCall) -> Result<ConsoleStreamSource, UpstreamError> {
-    let link = cell().clone().ok_or(UpstreamError::Unavailable)?;
+    let link = cell().clone();
+    stream_open_over(link.as_ref(), call).await
+}
+
+/// The body of [`stream_open`] over a named link (or none), shared with its tests so neither
+/// keeps a second copy of the route extraction or the deregistration wiring.
+async fn stream_open_over(
+    link: Option<&EntryLink>,
+    call: EntryCall,
+) -> Result<ConsoleStreamSource, UpstreamError> {
+    let Some(link) = link else {
+        return Err(UpstreamError::Unavailable);
+    };
     let route = call
         .body
         .get("route")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let rx = link.open_stream(call).await?;
-    Ok(ConsoleStreamSource::new(route, rx))
+    let (id, rx) = link.open_stream_registered(call).await?;
+    let tables = Arc::clone(&link.pending);
+    Ok(ConsoleStreamSource::with_cleanup(route, rx, move || {
+        tables
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .streams
+            .remove(&id);
+    }))
+}
+
+/// Forget one open stream by id over the process's current link; with no link there is nothing
+/// to forget.
+#[allow(dead_code)]
+pub(crate) fn stream_forget(id: u64) {
+    if let Some(link) = cell().clone() {
+        link.forget_stream(id);
+    }
 }
 
 /// Route one inbound text as an entry reply; `true` when it was one.
@@ -400,8 +445,10 @@ mod tests {
     /// One exchange round trip over an in-memory console socket: the frame the entry wrote, the
     /// correlated reply, and the refusals the channel itself enforces.
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn an_auth_exchange_round_trips_over_the_device_channel() {
         let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let _process_link = process_link();
         install(EntryLink::new(outbound));
 
         let call = EntryCall::new(
@@ -566,6 +613,16 @@ mod tests {
         link.pending.lock().expect("the entry tables").streams.len()
     }
 
+    /// The process link is one global cell; tests that install it hold this lock so they never
+    /// race each other's link.
+    static PROCESS_LINK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn process_link() -> std::sync::MutexGuard<'static, ()> {
+        PROCESS_LINK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn relay_limits() -> RelayLimits {
         RelayLimits {
             max_frame: 1024,
@@ -581,31 +638,13 @@ mod tests {
         written: &mut tokio::sync::mpsc::Receiver<Outbound>,
         body: serde_json::Value,
     ) -> (serde_json::Value, ConsoleStreamSource) {
-        let source = stream_open_with(Some(link), EntryCall::new(ENTRY_OP_STREAM_REQUEST, body))
+        let source = stream_open_over(Some(link), EntryCall::new(ENTRY_OP_STREAM_REQUEST, body))
             .await
             .expect("a stream opens");
         let Outbound::Answer(frame) = written.recv().await.expect("a frame") else {
             panic!("the entry writes a text frame");
         };
         (frame, source)
-    }
-
-    /// The test's stand-in for the process seam: the same open over a named link (or none).
-    async fn stream_open_with(
-        link: Option<&EntryLink>,
-        call: EntryCall,
-    ) -> Result<ConsoleStreamSource, UpstreamError> {
-        let Some(link) = link else {
-            return Err(UpstreamError::Unavailable);
-        };
-        let route = call
-            .body
-            .get("route")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let rx = link.open_stream(call).await?;
-        Ok(ConsoleStreamSource::new(route, rx))
     }
 
     async fn open_stream(
@@ -633,9 +672,41 @@ mod tests {
     async fn a_stream_open_without_a_link_is_unavailable() {
         let call = EntryCall::new(ENTRY_OP_STREAM_REQUEST, stream_body("cdp-1"));
         assert_eq!(
-            stream_open_with(None, call).await.err(),
+            stream_open_over(None, call).await.err(),
             Some(UpstreamError::Unavailable)
         );
+    }
+
+    /// N3-3: the production `stream_open` itself is the seam N5 calls: without a process link it
+    /// is unavailable, and with one it writes the call, registers the id and keeps the route.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_production_stream_open_uses_the_process_link() {
+        let _process_link = process_link();
+        *cell() = None;
+        let call = EntryCall::new(ENTRY_OP_STREAM_REQUEST, stream_body("cdp-1"));
+        assert_eq!(
+            stream_open(call).await.err(),
+            Some(UpstreamError::Unavailable)
+        );
+
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        install(link.clone());
+        let source = stream_open(EntryCall::new(
+            ENTRY_OP_STREAM_REQUEST,
+            stream_body("cdp-1"),
+        ))
+        .await
+        .expect("a stream opens");
+        let Outbound::Answer(frame) = written.recv().await.expect("a frame") else {
+            panic!("the entry writes a text frame");
+        };
+        assert_eq!(frame["entry"]["op"], ENTRY_OP_STREAM_REQUEST);
+        let id = frame["id"].as_u64().expect("an id");
+        assert_eq!(stream_count(&link), 1);
+        assert_eq!(source.route(), "cdp-1", "the source keeps the call's route");
+        assert!(route_stream(Some(&link), &wire(id, &chunk(0, b"hi"))));
     }
 
     /// R1: the frame on the wire is the N1 stream call, and its id is registered for delivery.
@@ -654,6 +725,32 @@ mod tests {
             source.next_chunk().await,
             Some(Ok(Arc::from(b"hi".as_slice())))
         );
+    }
+
+    /// N3-1: `stream_forget` is the free cleanup entry N5/N8 can call - it resolves the process
+    /// link and deregisters the id.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_free_stream_forget_deregisters_the_open_id() {
+        let _process_link = process_link();
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        install(link.clone());
+        let source = stream_open(EntryCall::new(
+            ENTRY_OP_STREAM_REQUEST,
+            stream_body("cdp-1"),
+        ))
+        .await
+        .expect("a stream opens");
+        let Outbound::Answer(frame) = written.recv().await.expect("a frame") else {
+            panic!("the entry writes a text frame");
+        };
+        let id = frame["id"].as_u64().expect("an id");
+        assert_eq!(stream_count(&link), 1);
+        stream_forget(id);
+        assert_eq!(stream_count(&link), 0, "the free function deregisters");
+        drop(source);
+        assert_eq!(stream_count(&link), 0);
     }
 
     /// R1: a failed write deregisters the id - no half-open stream is left behind.
@@ -718,9 +815,9 @@ mod tests {
         assert!(route_stream(None, &wire(99, &chunk(0, b"x"))));
     }
 
-    /// R5: a silent stream ends by idle, and `forget_stream`/the source drop leave no row.
+    /// R5: a silent stream ends by idle, and dropping the source leaves no registry row.
     #[tokio::test]
-    async fn a_silent_stream_times_out_and_forget_leaves_no_row() {
+    async fn a_silent_stream_times_out_and_the_source_drop_leaves_no_row() {
         let (outbound, mut written) = tokio::sync::mpsc::channel(8);
         let link = EntryLink::new(outbound);
         let (frame, mut source) = open_stream(&link, &mut written, "cdp-1").await;
@@ -738,9 +835,20 @@ mod tests {
             1,
             "the relay timing out does not deregister by itself"
         );
-        link.forget_stream(id);
-        assert_eq!(stream_count(&link), 0);
+        assert!(
+            link.pending
+                .lock()
+                .expect("the entry tables")
+                .streams
+                .contains_key(&id),
+            "the idle stream is still registered under its id"
+        );
         drop(source);
+        assert_eq!(
+            stream_count(&link),
+            0,
+            "dropping the source deregisters its id"
+        );
     }
 
     /// R6a: one cap over both tables, judged under the one lock, in both directions.

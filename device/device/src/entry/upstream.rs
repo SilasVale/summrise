@@ -191,15 +191,52 @@ pub(crate) struct ConsoleStreamSource {
     route: String,
     /// Frames the registry queues for this source.
     rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
+    /// Deregisters this stream when the source is dropped, so a relay that ends by idle leaves
+    /// no registry row behind (R5). `None` for a source built without a registry.
+    cleanup: Option<Box<dyn FnOnce() + Send + 'static>>,
 }
 
 impl ConsoleStreamSource {
     /// The source over one opened stream's receiver, labelled with its route.
+    // Frozen for N5 (`l433` §1.2.3/§4); the production seam opens through [`Self::with_cleanup`].
+    #[allow(dead_code)]
     pub(crate) fn new(
         route: String,
         rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
     ) -> Self {
-        Self { route, rx }
+        Self {
+            route,
+            rx,
+            cleanup: None,
+        }
+    }
+
+    /// [`Self::new`] plus the deregistration a dropped source runs. The closure owns whatever the
+    /// registry needs (its tables and the stream id), so the source keeps no second copy of them.
+    pub(crate) fn with_cleanup(
+        route: String,
+        rx: tokio::sync::mpsc::Receiver<Result<EntryStreamFrame, StreamFail>>,
+        cleanup: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self {
+            route,
+            rx,
+            cleanup: Some(Box::new(cleanup)),
+        }
+    }
+
+    /// The route label, for tests of the production seam.
+    #[cfg(test)]
+    pub(crate) fn route(&self) -> &str {
+        &self.route
+    }
+}
+
+impl Drop for ConsoleStreamSource {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup();
+        }
     }
 }
 
