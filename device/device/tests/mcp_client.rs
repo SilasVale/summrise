@@ -258,11 +258,15 @@ async fn a_real_mcp_client_proves_the_registry_surface() {
         .expect("the client kept the server's initialize result");
     assert_eq!(
         info.protocol_version,
-        ProtocolVersion::LATEST,
-        "both ends are rmcp 2 and agree on the latest protocol version"
+        ProtocolVersion::LATEST_WITH_INITIALIZE,
+        "both ends are rmcp 3 and agree on the newest initialize protocol version"
     );
-    assert_eq!(info.server_info.name, "summrise-device");
-    assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+    let server_info = info
+        .server_info
+        .as_ref()
+        .expect("the initialize result carries the server implementation");
+    assert_eq!(server_info.name, "summrise-device");
+    assert_eq!(server_info.version, env!("CARGO_PKG_VERSION"));
     assert!(
         info.capabilities.tools.is_some(),
         "the server advertises the tools capability: {:?}",
