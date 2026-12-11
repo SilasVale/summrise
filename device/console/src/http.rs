@@ -76,6 +76,8 @@ use summrise_protocol::{
 mod ops;
 /// The page-host role's glue: the reads, the stamp and the `/events` gate.
 mod page_host;
+/// The server-rendered Rust shell: the script-free sign-in and sign-out surface (`http/shell.rs`).
+mod shell;
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -204,6 +206,9 @@ pub(crate) struct Inner {
     /// Whether the session cookie carries `Secure`
     /// (`SUMMRISE_CONSOLE_SECURE_COOKIE`, CSRF-1 §8).
     secure_cookie: SecureCookieMode,
+    /// `SUMMRISE_CONSOLE_RUST_PAGE=1`: mount the server-rendered shell routes (S1). Off
+    /// registers no route at all, so the surface is exactly today's.
+    rust_shell: bool,
     channels: ChannelRegistry,
     pub(crate) audit: Audit,
     denials: Denials,
@@ -370,6 +375,8 @@ impl Console {
             std::env::var_os("SUMMRISE_P3_PRINCIPALS").is_some_and(|value| value == "1");
         let c1_assertions =
             std::env::var_os("SUMMRISE_C1_ASSERTIONS").is_some_and(|value| value == "1");
+        let rust_shell =
+            std::env::var_os("SUMMRISE_CONSOLE_RUST_PAGE").is_some_and(|value| value == "1");
         let allowed_origins = parse_allowed_origins(
             std::env::var_os(ALLOWED_ORIGINS_ENV).map(|value| value.to_string_lossy().into_owned()),
         )?;
@@ -412,6 +419,7 @@ impl Console {
                 joins: Mutex::new(joins),
                 p3_principals,
                 c1_assertions,
+                rust_shell,
                 allowed_origins,
                 secure_cookie,
                 channels: ChannelRegistry::recording(audit.clone(), now.clone()),
@@ -677,6 +685,15 @@ impl Console {
         // documented as an always-on row (C1-7 owns that row).
         if self.inner.c1_assertions {
             control = control.route(assertion::MINT_PATH, post(mint_assertion));
+        }
+        // S1: the Rust shell is mounted only under its flag - flag off is today's router, not a
+        // registered route that answers 404. The paths are the module's constants because the
+        // route-document guard scans this file for literals (the C1 mint's reason, verbatim).
+        if self.inner.rust_shell {
+            control = control
+                .route(shell::SHELL_PATH, get(shell::shell_page))
+                .route(shell::SHELL_LOGIN_PATH, post(shell::shell_login))
+                .route(shell::SHELL_LOGOUT_PATH, post(shell::shell_logout));
         }
         let control: Router = control.fallback(not_found).with_state(self.inner.clone());
         let router = control

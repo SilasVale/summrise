@@ -17647,7 +17647,7 @@ mod recovery_gap {
 
 // ---- the documented auth matrix --------------------------------------------------------------
 //
-// `docs/CONSOLE-ROUTES.md` is the map of this surface: 67 method+path pairs, each with one auth
+// `docs/CONSOLE-ROUTES.md` is the map of this surface: 73 method+path pairs, each with one auth
 // class. These tests read that table at compile time and drive every row, so a re-gated route or a
 // new row without a probe is a red test instead of a doc that quietly stopped being true.
 
@@ -17865,18 +17865,51 @@ fn c1_assertions(on: bool) -> C1Env {
     C1Env { _lock: lock }
 }
 
+// ---- the Rust shell's flag --------------------------------------------------------------------
+//
+// `SUMMRISE_CONSOLE_RUST_PAGE` is process-wide and read once at console load, exactly like the
+// mint flag above, so shell tests hold this lock for their whole fixture lifetime.
+
+static SHELL_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct ShellEnv {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ShellEnv {
+    fn drop(&mut self) {
+        std::env::remove_var("SUMMRISE_CONSOLE_RUST_PAGE");
+    }
+}
+
+/// Set (or clear) the shell flag before a fixture loads; the guard restores it on drop.
+fn shell_flag(on: bool) -> ShellEnv {
+    let lock = SHELL_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if on {
+        std::env::set_var("SUMMRISE_CONSOLE_RUST_PAGE", "1");
+    } else {
+        std::env::remove_var("SUMMRISE_CONSOLE_RUST_PAGE");
+    }
+    ShellEnv { _lock: lock }
+}
+
 #[tokio::test]
 async fn every_documented_route_enforces_its_documented_auth_class() {
     // The P3-5 routes are flag-gated at load; the matrix must prove them, not their 404 fallback.
     std::env::set_var("SUMMRISE_P3_PRINCIPALS", "1");
     // The C1 mint is flag-gated too; the flag-off half is the test right below.
     let _c1 = c1_assertions(true);
+    // The Rust shell mounts only under its flag; the flag-off half is
+    // `rust_shell_is_absent_when_its_flag_is_off` below.
+    let _shell = shell_flag(true);
     let fixture = Fixture::new("route-auth-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
 
     // The doc opens by saying how many pairs it describes; the table is the assertion.
-    assert_eq!(rows.len(), 70, "the doc names 70 method+path pairs");
+    assert_eq!(rows.len(), 73, "the doc names 73 method+path pairs");
     let mut seen = std::collections::BTreeSet::new();
     for row in &rows {
         assert!(
@@ -18073,6 +18106,36 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 row.label()
             );
         }
+        "/shell" => {
+            // The signed-out shell: the token form, and nothing a session would know — no
+            // csrf field exists before a session does (the signed-in half is the shell tests).
+            assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
+            assert!(
+                reply
+                    .headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.contains("text/html")),
+                "{} is HTML",
+                row.label()
+            );
+            let page = String::from_utf8(reply.body).expect("the shell is UTF-8");
+            assert!(
+                page.contains("<title>Summrise console</title>"),
+                "{} is the shell document",
+                row.label()
+            );
+            assert!(
+                page.contains("name=\"token\""),
+                "{} carries the sign-in form",
+                row.label()
+            );
+            assert!(
+                !page.contains("name=\"csrf\""),
+                "{} names no csrf field while signed out",
+                row.label()
+            );
+        }
         other => panic!("a public row with no probe: {other}"),
     }
     None
@@ -18204,6 +18267,39 @@ async fn verify_credential_in_body(fixture: &Fixture, row: &DocRow) -> Option<&'
             .await;
             assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", row.label());
             assert_eq!(unknown.json()["error"], json!("join_code_denied"));
+        }
+        "/shell/auth" => {
+            // The shell form's credential, in the form's own encoding: an empty or wrong token
+            // is refused as a credential, never accepted, and mints no cookie. The origin half
+            // of the predicate is `shell_login_origin_gate_refuses_cross_origin_and_named_fetch_sites`.
+            for (label, form) in [
+                ("an empty form", "".to_owned()),
+                ("a wrong token", format!("token={}", "00".repeat(32))),
+            ] {
+                let reply = probe(
+                    fixture.app(),
+                    shell_login_request(&form, None, None),
+                    BodyRead::Read,
+                )
+                .await;
+                assert_eq!(
+                    reply.status,
+                    StatusCode::UNAUTHORIZED,
+                    "{} refuses {label}",
+                    row.label()
+                );
+                assert_eq!(
+                    reply.json()["error"],
+                    json!("unauthorized"),
+                    "{} refuses {label} as a credential, not as an origin",
+                    row.label()
+                );
+                assert!(
+                    reply.headers.get(header::SET_COOKIE).is_none(),
+                    "{} sets no cookie for {label}",
+                    row.label()
+                );
+            }
         }
         other => panic!("a credential-in-body row with no probe: {other}"),
     }
@@ -18493,10 +18589,11 @@ async fn verify_c1_mint(
 
 /// The router's method set per path is the doc's too: an undocumented method is a 405 whose
 /// `Allow` header names exactly the documented ones. Together with the matrix above (every doc row
-/// is registered) this pins the 66 pairs as a set, not just a count.
+/// is registered) this pins the 73 pairs as a set, not just a count.
 #[tokio::test]
 async fn the_router_has_exactly_the_documented_methods_for_each_path() {
     let _c1 = c1_assertions(true);
+    let _shell = shell_flag(true);
     let fixture = Fixture::new("route-method-matrix");
     let session = fixture.authenticate().await;
     let rows = documented_route_rows();
@@ -18576,6 +18673,20 @@ fn every_registered_route_path_is_documented() {
         &SOURCE[start..end]
     }
 
+    /// One of the shell module's three path constants, read from `http/shell.rs` the same way:
+    /// the shell routes are mounted through those constants behind their flag, in this file's
+    /// sibling module, so a literal scan of `http.rs` alone cannot see them either.
+    fn shell_path(name: &str) -> String {
+        const SOURCE: &str = include_str!("../src/http/shell.rs");
+        let marker = format!("const {name}: &str = \"");
+        let start = SOURCE
+            .find(&marker)
+            .unwrap_or_else(|| panic!("shell.rs defines {name}"))
+            + marker.len();
+        let end = start + SOURCE[start..].find('"').expect("a closed literal");
+        SOURCE[start..end].to_owned()
+    }
+
     fn registered_paths(source: &str) -> std::collections::BTreeSet<String> {
         let mut paths = std::collections::BTreeSet::new();
         let mut rest = source;
@@ -18586,6 +18697,15 @@ fn every_registered_route_path_is_documented() {
                 // `every_documented_route_enforces_its_documented_auth_class` (on) and
                 // `the_c1_mint_row_is_absent_when_its_flag_is_off` (off).
                 paths.insert(c1_mint_path().to_owned());
+            } else if let Some(shell_rest) = rest.strip_prefix("shell::") {
+                // Flag-gated: mounted only when `SUMMRISE_CONSOLE_RUST_PAGE=1`. The runtime
+                // halves are `every_documented_route_enforces_its_documented_auth_class` (on)
+                // and `rust_shell_is_absent_when_its_flag_is_off` (off).
+                for name in ["SHELL_PATH", "SHELL_LOGIN_PATH", "SHELL_LOGOUT_PATH"] {
+                    if shell_rest.starts_with(name) {
+                        paths.insert(shell_path(name));
+                    }
+                }
             } else if let Some(literal) = rest.strip_prefix('"') {
                 let end = literal.find('"').expect("a closed path literal");
                 paths.insert(literal[..end].to_owned());
@@ -18605,7 +18725,7 @@ fn every_registered_route_path_is_documented() {
         registered, documented,
         "the routers and docs/CONSOLE-ROUTES.md name the same paths"
     );
-    assert_eq!(registered.len(), 66, "70 method+path pairs over 66 paths");
+    assert_eq!(registered.len(), 69, "73 method+path pairs over 69 paths");
 }
 
 /// **ROUTER WIRE, NOT A NEW DOOR.** The resolver is a library seam: it reads the caller's
@@ -19719,5 +19839,447 @@ async fn compression_a_304_keeps_its_validator_and_no_store_without_an_encoding(
             .get(header::CACHE_CONTROL)
             .and_then(|value| value.to_str().ok()),
         Some("no-store")
+    );
+}
+
+// ---- the Rust shell (S1) ----------------------------------------------------------------------
+//
+// The shell is flag-gated at load like the C1 mint, so every test below holds `shell_flag` for
+// its fixture's lifetime. The form posts mirror what a browser sends: a urlencoded body, a Host
+// the derived expected origin is built from, and a matching Origin on the cookie-ambient posts
+// (the origin gate answers those cross-origin before the handler's own token check can).
+
+/// A `POST /shell/auth` in the form's own encoding, with the headers the origin predicate reads.
+fn shell_login_request(
+    form_body: &str,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/shell/auth")
+        .header(header::HOST, "console.test")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    if let Some(site) = sec_fetch_site {
+        builder = builder.header("sec-fetch-site", site);
+    }
+    builder
+        .body(Body::from(form_body.to_owned()))
+        .expect("the request builds")
+}
+
+/// A cookie-ambient `POST /shell/logout` from the console's own origin - the only shape in
+/// which the handler's token check, not the origin gate, is the one that answers.
+fn shell_logout_request(cookie: &str, form_body: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/shell/logout")
+        .header(header::HOST, "console.test")
+        .header(header::ORIGIN, "http://console.test")
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form_body.to_owned()))
+        .expect("the request builds")
+}
+
+/// The csrf hex the signed-in shell echoes for this cookie, read off the rendered form.
+fn shell_csrf_from(html: &str) -> String {
+    let field = html.find("name=\"csrf\"").expect("the hidden csrf field");
+    let rest = &html[field..];
+    let value = rest.find("value=\"").expect("the csrf value") + "value=\"".len();
+    let end = rest[value..].find('"').expect("a closed value") + value;
+    rest[value..end].to_owned()
+}
+
+async fn shell_csrf_hex(fixture: &Fixture, cookie: &str) -> String {
+    let (status, _, html) = send_text(fixture.app(), get_with_cookie("/shell", cookie)).await;
+    assert_eq!(status, StatusCode::OK, "the signed-in shell renders");
+    shell_csrf_from(&html)
+}
+
+/// The token bytes a `summrise_session=<hex>` cookie pair carries.
+fn unhex_32(text: &str) -> [u8; 32] {
+    assert_eq!(text.len(), 64, "a session token is 64 hex chars");
+    let mut bytes = [0u8; 32];
+    for (index, pair) in text.as_bytes().chunks(2).enumerate() {
+        let text = std::str::from_utf8(pair).expect("hex is ASCII");
+        bytes[index] = u8::from_str_radix(text, 16).expect("hex parses");
+    }
+    bytes
+}
+
+/// Whether `GET /session` with this cookie still answers `authenticated: true`.
+async fn session_authenticated(fixture: &Fixture, cookie: &str) -> bool {
+    let (status, _, body) = send_text(fixture.app(), get_with_cookie("/session", cookie)).await;
+    assert_eq!(status, StatusCode::OK, "the session probe answers");
+    let probe: Value = serde_json::from_str(&body).expect("the probe is JSON");
+    probe["authenticated"].as_bool().expect("a boolean")
+}
+
+#[tokio::test]
+async fn rust_shell_is_absent_when_its_flag_is_off() {
+    let _shell = shell_flag(false);
+    let fixture = Fixture::new("rust-shell-off");
+    // No cookie: the unmounted path is the page fallback's 303, not a shell document and not a
+    // registered route (a registered path would name its methods in `Allow`). The form of the
+    // absence is the fallback's, the same one the C1 mint row takes when its flag is off.
+    let reply = probe(
+        fixture.app(),
+        matrix_request("GET", "/shell", None, None),
+        BodyRead::Read,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::SEE_OTHER,
+        "GET /shell is not a route while the flag is off"
+    );
+    assert_eq!(
+        reply
+            .headers
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/#shell"),
+        "the unmounted path falls to the page fallback"
+    );
+    assert!(
+        reply.headers.get(header::ALLOW).is_none(),
+        "a registered path would name its methods"
+    );
+    let body = String::from_utf8(reply.body).expect("the fallback is UTF-8");
+    assert!(!body.contains("name=\"token\""), "no shell is rendered");
+    for uri in ["/", "/app"] {
+        let (status, _, page) =
+            send_text(fixture.app(), matrix_request("GET", uri, None, None)).await;
+        assert_eq!(status, StatusCode::OK, "{uri} still serves");
+        assert!(
+            page.contains("id=\"root\""),
+            "{uri} is still the React page"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rust_shell_serves_the_document_and_refuses_framing_when_flag_on() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-on");
+    let (status, headers, html) =
+        send_text(fixture.app(), matrix_request("GET", "/shell", None, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .expect("a content type");
+    assert!(content_type.contains("text/html"), "{content_type}");
+    assert_eq!(
+        headers
+            .get(header::X_FRAME_OPTIONS)
+            .and_then(|value| value.to_str().ok()),
+        Some("DENY"),
+        "the credential-entry surface must not be frameable"
+    );
+    assert!(html.contains("<title>Summrise console</title>"));
+    assert!(
+        html.contains("name=\"token\""),
+        "the signed-out shell is the login form"
+    );
+    assert!(
+        !html.contains("name=\"csrf\""),
+        "no csrf field exists before a session does"
+    );
+
+    // Signed in, the same document carries this session's csrf hidden field; signed out it
+    // does not (asserted above on the same path).
+    let cookie = sign_in_cookie(&fixture).await;
+    let (status, _, signed_in) = send_text(fixture.app(), get_with_cookie("/shell", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let csrf = shell_csrf_from(&signed_in);
+    assert_eq!(
+        csrf.len(),
+        64,
+        "the hidden field is a session csrf hex: {csrf}"
+    );
+    assert!(
+        csrf.chars().all(|c| c.is_ascii_hexdigit()),
+        "the hidden field is hex: {csrf}"
+    );
+}
+
+#[tokio::test]
+async fn shell_login_form_sets_the_session_cookie_and_a_bad_token_sets_none() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-login");
+    let good = shell_login_request(
+        &format!("token={}", hex(&OPERATOR_TOKEN)),
+        Some("http://console.test"),
+        None,
+    );
+    let (status, headers, _) = send_text(fixture.app(), good).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "the form lands back on the shell"
+    );
+    assert_eq!(
+        headers
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/shell")
+    );
+    let cookie = headers
+        .get(header::SET_COOKIE)
+        .expect("the session cookie")
+        .to_str()
+        .expect("a cookie is ASCII")
+        .to_owned();
+    assert!(cookie.starts_with("summrise_session="), "{cookie}");
+    assert!(cookie.contains("HttpOnly"), "{cookie}");
+    assert!(cookie.contains("SameSite=Lax"), "{cookie}");
+
+    // The Secure bit is the shared construction's, not the shell's own judgement: under the
+    // same headers `/auth`'s cookie carries the same bit.
+    let mut auth = post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) }));
+    auth.headers_mut()
+        .insert(header::HOST, "console.test".parse().expect("a host"));
+    auth.headers_mut().insert(
+        header::ORIGIN,
+        "http://console.test".parse().expect("an origin"),
+    );
+    let (status, auth_headers, _) = send_text(fixture.app(), auth).await;
+    assert_eq!(status, StatusCode::OK);
+    let auth_cookie = auth_headers
+        .get(header::SET_COOKIE)
+        .expect("the /auth cookie")
+        .to_str()
+        .expect("a cookie is ASCII");
+    assert_eq!(
+        cookie.contains("; Secure"),
+        auth_cookie.contains("; Secure"),
+        "shell and /auth agree on Secure: {cookie} vs {auth_cookie}"
+    );
+
+    let bad = shell_login_request(
+        &format!("token={}", "00".repeat(32)),
+        Some("http://console.test"),
+        None,
+    );
+    let (status, headers, body) = send_text(fixture.app(), bad).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        headers.get(header::SET_COOKIE).is_none(),
+        "a bad token sets no cookie"
+    );
+    let refused: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+    assert_eq!(refused["error"], json!("unauthorized"));
+}
+
+#[tokio::test]
+async fn shell_login_origin_gate_refuses_cross_origin_and_named_fetch_sites() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-login-origin");
+    let good_token = format!("token={}", hex(&OPERATOR_TOKEN));
+    let bad_token = format!("token={}", "00".repeat(32));
+
+    // The sign-in mirror of the /auth predicate (CSRF-1 phase 2), judged before the credential:
+    // a present Origin must match the expected set, and an absent one defers to Sec-Fetch-Site,
+    // where only `same-origin` passes. Every refusal is the origin code, sets no cookie, and
+    // mints nothing - even with the right token in the body.
+    for (label, request) in [
+        (
+            "a foreign Origin",
+            shell_login_request(&good_token, Some("https://evil.example"), None),
+        ),
+        (
+            "no Origin and a cross-site fetch",
+            shell_login_request(&good_token, None, Some("cross-site")),
+        ),
+        (
+            "no Origin and a same-site fetch",
+            shell_login_request(&good_token, None, Some("same-site")),
+        ),
+    ] {
+        let (status, headers, body) = send_text(fixture.app(), request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{label}");
+        assert!(
+            headers.get(header::SET_COOKIE).is_none(),
+            "{label} sets no cookie"
+        );
+        let refused: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(refused["error"], json!("csrf_origin_refused"), "{label}");
+    }
+
+    // Past the origin gate, the credential decides: a matching Origin outranks a cross-site
+    // fetch marker, and a same-origin marker reaches the credential check too - a bad token
+    // is the credential's 401, never the origin code.
+    for (label, request) in [
+        (
+            "no Origin and a same-origin fetch, bad token",
+            shell_login_request(&bad_token, None, Some("same-origin")),
+        ),
+        (
+            "a matching Origin over a cross-site fetch, bad token",
+            shell_login_request(&bad_token, Some("http://console.test"), Some("cross-site")),
+        ),
+        (
+            "neither marker, bad token",
+            shell_login_request(&bad_token, None, None),
+        ),
+    ] {
+        let (status, headers, body) = send_text(fixture.app(), request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{label}");
+        assert!(
+            headers.get(header::SET_COOKIE).is_none(),
+            "{label} sets no cookie"
+        );
+        let refused: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        assert_eq!(refused["error"], json!("unauthorized"), "{label}");
+    }
+
+    // Neither marker with the right token is the non-browser path: it signs in.
+    let (status, headers, _) =
+        send_text(fixture.app(), shell_login_request(&good_token, None, None)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "neither marker, good token");
+    assert!(
+        headers.get(header::SET_COOKIE).is_some(),
+        "a session is minted"
+    );
+}
+
+#[tokio::test]
+async fn shell_logout_without_or_with_a_wrong_csrf_is_refused_and_the_session_survives() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-logout-refused");
+    let cookie = sign_in_cookie(&fixture).await;
+    for (label, form) in [
+        ("no csrf field", "".to_owned()),
+        ("a short csrf", "csrf=deadbeef".to_owned()),
+        ("a wrong csrf", format!("csrf={}", "00".repeat(32))),
+    ] {
+        let (status, headers, body) =
+            send_text(fixture.app(), shell_logout_request(&cookie, &form)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{label}");
+        let refused: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+        // The token gate's code, not the origin gate's: the request carried a matching Origin,
+        // so this refusal is the handler's own, and the two stay distinguishable on the wire.
+        assert_eq!(refused["error"], json!("csrf_token_refused"), "{label}");
+        assert!(
+            headers.get(header::SET_COOKIE).is_none(),
+            "{label} clears nothing"
+        );
+        assert!(
+            session_authenticated(&fixture, &cookie).await,
+            "{label} leaves the session alive"
+        );
+    }
+}
+
+#[tokio::test]
+async fn shell_logout_with_the_session_csrf_ends_the_session() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-logout");
+    let cookie = sign_in_cookie(&fixture).await;
+    let token = unhex_32(cookie.split('=').nth(1).expect("the cookie token"));
+    let token_hash = hex(&Sha256::digest(token));
+    let stored =
+        fs::read_to_string(fixture.config.data.join("sessions.json")).expect("the session store");
+    assert!(
+        stored.contains(&token_hash),
+        "the session is stored: {stored}"
+    );
+
+    let csrf = shell_csrf_hex(&fixture, &cookie).await;
+    let (status, headers, _) = send_text(
+        fixture.app(),
+        shell_logout_request(&cookie, &format!("csrf={csrf}")),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "the form lands back on the shell"
+    );
+    assert_eq!(
+        headers
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/shell")
+    );
+    let cleared = headers
+        .get(header::SET_COOKIE)
+        .expect("the clearing cookie")
+        .to_str()
+        .expect("a cookie is ASCII")
+        .to_owned();
+    assert!(cleared.starts_with("summrise_session=;"), "{cleared}");
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    assert!(cleared.contains("HttpOnly"), "{cleared}");
+    assert!(cleared.contains("SameSite=Lax"), "{cleared}");
+
+    assert!(
+        !session_authenticated(&fixture, &cookie).await,
+        "the ended session is not a session"
+    );
+    let stored =
+        fs::read_to_string(fixture.config.data.join("sessions.json")).expect("the session store");
+    assert!(
+        !stored.contains(&token_hash),
+        "the token hash is gone from the store"
+    );
+}
+
+#[tokio::test]
+async fn a_csrf_value_from_another_session_does_not_log_this_session_out() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-logout-foreign");
+    let cookie_a = sign_in_cookie(&fixture).await;
+    let cookie_b = sign_in_cookie(&fixture).await;
+    assert_ne!(cookie_a, cookie_b, "two sign-ins are two sessions");
+    let csrf_b = shell_csrf_hex(&fixture, &cookie_b).await;
+
+    let (status, _, body) = send_text(
+        fixture.app(),
+        shell_logout_request(&cookie_a, &format!("csrf={csrf_b}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let refused: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+    assert_eq!(refused["error"], json!("csrf_token_refused"));
+    assert!(
+        session_authenticated(&fixture, &cookie_a).await,
+        "A survives B's token"
+    );
+    assert!(
+        session_authenticated(&fixture, &cookie_b).await,
+        "B is untouched too"
+    );
+}
+
+#[tokio::test]
+async fn the_react_page_and_events_are_unchanged_with_the_rust_shell_on() {
+    let _shell = shell_flag(true);
+    let fixture = Fixture::new("rust-shell-alongside-react");
+    for uri in ["/", "/app"] {
+        let (status, _, page) =
+            send_text(fixture.app(), matrix_request("GET", uri, None, None)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(
+            page.contains("id=\"root\""),
+            "{uri} is still the React workspace"
+        );
+        assert!(page.contains("<title>"), "{uri} still carries its title");
+    }
+    let reply = probe(
+        fixture.app(),
+        matrix_request("GET", "/events", None, None),
+        BodyRead::Read,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNAUTHORIZED,
+        "the shell flag opens no page gate"
     );
 }
