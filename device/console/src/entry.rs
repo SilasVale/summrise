@@ -1073,7 +1073,8 @@ pub(crate) fn stream_cursor(body: &Value) -> Option<u64> {
 pub(crate) enum StreamUpOutcome {
     /// A registered `{keyframe: true}` was forwarded to its feed exactly once.
     Forwarded,
-    /// Unknown kind, wrong shape, bad version or no owning stream: nothing forwarded.
+    /// Unknown kind, wrong shape, bad version, no owning stream, or a registered feed that is
+    /// gone: nothing forwarded.
     Ignored,
     /// `{pause}`/`{target}` on a registered stream: known and recorded, but no hub state is
     /// invented before ruling ⑥ refines their semantics (C2 half-gate).
@@ -1104,8 +1105,13 @@ pub(crate) fn stream_up_receive(
         return StreamUpOutcome::Ignored;
     }
     if body.get("keyframe").and_then(Value::as_bool) == Some(true) {
-        let _ = forward(key);
-        return StreamUpOutcome::Forwarded;
+        // The feed's own answer is the outcome: a registered target whose feed is gone
+        // forwarded nothing, and claiming `Forwarded` would hide that.
+        return if forward(key) {
+            StreamUpOutcome::Forwarded
+        } else {
+            StreamUpOutcome::Ignored
+        };
     }
     if body.get("pause").is_some_and(Value::is_boolean) {
         return StreamUpOutcome::RegisteredNoForward;
@@ -3449,6 +3455,14 @@ mod tests {
                 StreamUpOutcome::RegisteredNoForward
             );
         }
+        // A registered stream whose feed is gone forwarded nothing: the feed's answer is the
+        // outcome, never a claimed Forwarded.
+        let closed = |_: &FeedKey| false;
+        assert_eq!(
+            stream_up_receive(Some(&key), &up(json!({"keyframe": true})), &closed),
+            StreamUpOutcome::Ignored,
+            "a closed feed is not Forwarded"
+        );
         assert_eq!(
             stream_up_receive(None, &up(json!({"pause": true})), &forward),
             StreamUpOutcome::Ignored,
@@ -3463,6 +3477,64 @@ mod tests {
         let app = console.app();
         let minted = handler(console.router(), Arc::clone(&app), true);
         let assertion = minted_assertion(&minted).await;
+        // Exactly at the cap: the frame validates and is delivered whole, never truncated.
+        // The payload length is derived from the frame's own serialized overhead, so the
+        // boundary is the protocol constant's, never a hardcoded number.
+        let base = serde_json::to_vec(&chunk_frame(0, b""))
+            .expect("the frame serializes")
+            .len();
+        let pad = summrise_protocol::MAX_ENTRY_STREAM_CHUNK_BYTES - base;
+        assert_eq!(
+            pad % 4,
+            0,
+            "a real base64 payload is 4-aligned and fills the cap exactly: {pad}"
+        );
+        let at_cap = vec![b'x'; pad / 4 * 3];
+        assert_eq!(
+            base64_encode(&at_cap).len(),
+            pad,
+            "the encoded payload is exactly the cap's remainder"
+        );
+        let router = scripted_router(vec![Ok(axum::body::Bytes::from(at_cap.clone()))]);
+        let (stream_handler, _up) = stream_handlers(router, &app);
+        let (sink, frames) = collecting_sink();
+        let outcome = stream_handler(
+            caller_id(),
+            EntryCall::new(
+                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
+                stream_body(
+                    &assertion,
+                    "events.stream",
+                    "/stream-test",
+                    "61616161616161616161616161616161",
+                ),
+            ),
+            sink,
+        )
+        .await;
+        assert_eq!(outcome, None);
+        {
+            // The guard's own scope ends before the next await: a held lock across one is
+            // exactly what the next case would trip on.
+            let frames = frames.lock().unwrap();
+            assert_eq!(frames.len(), 2, "exactly one chunk and one end");
+            assert_eq!(
+                frames[0],
+                chunk_frame(0, &at_cap),
+                "the at-cap chunk is intact, never truncated"
+            );
+            assert_eq!(
+                frames[1],
+                EntryStreamFrame {
+                    v: summrise_protocol::ENTRY_CALL_VERSION,
+                    kind: StreamKind::End,
+                    seq: 1,
+                    body_b64: None,
+                    code: None,
+                },
+                "exactly one end, no error terminal"
+            );
+        }
         let router = scripted_router(vec![
             Ok(axum::body::Bytes::from_static(b"ok")),
             Ok(axum::body::Bytes::from(vec![b'x'; 1_600_000])),
