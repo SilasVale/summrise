@@ -26,9 +26,11 @@
 //! address the kernel would use to reach the reflector, or publishes nothing and leaves the relay
 //! as the floor.
 //!
-//! **The caller side.** A serving session cannot also dial: `MeshSession::serve` borrows what
-//! `connect` mutates, so a device that wants to open a channel of its own holds a second session
-//! with the same identity ([`Dialer`]). The dial is gated by `SUMMRISE_P5_DIAL=1` and consumes a
+//! **The caller side.** A serving session is split on join: `MeshSession::serve_half` is taken
+//! first, then the session itself moves into a [`summrise_mesh::DialHandle`] published into the
+//! shared [`DialSlot`], so this device can also dial out on the same session (the entry target
+//! path reads the slot). The P5 one-shot route dial ([`Dialer`]) keeps its own second session
+//! with the same identity. That dial is gated by `SUMMRISE_P5_DIAL=1` and consumes a
 //! signed [`RouteGrantEnvelope`]: the grant names the peer to dial, and the channel's authenticated
 //! key must be that peer before a frame is sent. The caller decides nothing: it writes one
 //! ingress/routing row and the target's own admission pass makes the authorization decision.
@@ -36,6 +38,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -45,8 +48,8 @@ use tokio::task::JoinHandle;
 use summrise_core::mesh::backoff;
 use summrise_mesh::keys::hex_decode;
 use summrise_mesh::{
-    parse_relay_list, BrokerEndpoint, BrokerTrust, Channel, Frame, Identity, Kind, MeshConfig,
-    MeshSession, SessionError,
+    parse_relay_list, BrokerEndpoint, BrokerTrust, Channel, DialHandle, Frame, Identity, Kind,
+    MeshConfig, MeshSession, ServeHalf, SessionError,
 };
 use summrise_protocol::route::{RouteError, RouteGrantEnvelope};
 
@@ -387,10 +390,10 @@ pub(crate) struct Dialed {
     pub(crate) answer: Value,
 }
 
-/// The caller side of the mesh: a second session with the same identity, used only to dial.
+/// The P5 caller side of the mesh: a second session with the same identity, used only to dial.
 ///
-/// A device that serves cannot also dial from that session (`serve` borrows what `connect`
-/// mutates), so this holds its own. The session is joined lazily, on the first dial that passes
+/// This dialer holds its own session rather than dialing on the serving one (whose
+/// `DialHandle` the shared [`DialSlot`] publishes for entry target forwarding). The session is joined lazily, on the first dial that passes
 /// every check, and kept for the next call; the route ids it has used are kept with it, because a
 /// route is one-shot.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -658,11 +661,54 @@ impl CallAuthority {
         }
     }
 }
+/// The shared slot a serving session publishes its dial handle into, per join generation.
+///
+/// `run` takes the session's [`ServeHalf`] first, moves the session into a
+/// [`DialHandle`] and publishes it here with a fresh generation on every re-join;
+/// a reader (the entry target path) compares generations and drops channels
+/// dialed under an older one, because that session is dead.
+#[derive(Clone, Default)]
+pub(crate) struct DialSlot {
+    inner: Arc<Mutex<DialSlotInner>>,
+}
+
+#[derive(Default)]
+struct DialSlotInner {
+    generation: u64,
+    handle: Option<DialHandle>,
+}
+
+impl DialSlot {
+    pub(crate) fn new() -> DialSlot {
+        DialSlot::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, DialSlotInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Publish `handle` as the dial handle of `generation`, replacing any older one.
+    pub(crate) fn publish(&self, generation: u64, handle: DialHandle) {
+        let mut inner = self.lock();
+        inner.generation = generation;
+        inner.handle = Some(handle);
+    }
+
+    /// The current generation and dial handle, if a session has joined.
+    #[allow(dead_code)] // the entry target reader lands with C3-5 S3; this slice is the publish side
+    pub(crate) fn snapshot(&self) -> (u64, Option<DialHandle>) {
+        let inner = self.lock();
+        (inner.generation, inner.handle.clone())
+    }
+}
+
 /// Serve every inbound channel of `session` through `server`, until the endpoint closes.
 ///
 /// `device_id` is the id a frame's grant must name: this device's peer id.
 pub(crate) async fn serve(
-    session: MeshSession,
+    half: ServeHalf,
     server: DeviceServer,
     key: VerifyingKey,
     device_id: String,
@@ -673,21 +719,21 @@ pub(crate) async fn serve(
     let revocations = server.revocations().clone();
     let filter: summrise_mesh::PeerFilter =
         std::sync::Arc::new(move |peer: &str| !revocations.is_revoked(peer));
-    session
-        .serve_with_filter(
-            HANDSHAKE_TIMEOUT,
-            filter,
-            move |peer, channel| {
-                let server = server.clone();
-                let device_id = device_id.clone();
-                let key = key;
-                async move {
-                    handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
-                }
-            },
-        )
-        .await
-        .map_err(MeshError::Session)
+    half.serve_with_cap_and_filter(
+        HANDSHAKE_TIMEOUT,
+        filter,
+        summrise_mesh::MAX_SERVED_SESSIONS,
+        move |peer, channel| {
+            let server = server.clone();
+            let device_id = device_id.clone();
+            let key = key;
+            async move {
+                handle_channel(&server, &key, &device_id, peer, channel, route_enabled).await
+            }
+        },
+    )
+    .await
+    .map_err(MeshError::Session)
 }
 
 /// Answer every request frame on one channel until the peer disconnects.
@@ -867,9 +913,9 @@ async fn answer(
 ///
 /// A build that pins no usable console key refuses to arm the link at all: every frame would be
 /// unverifiable, and serving them would be a worse failure than not serving.
-pub(crate) fn spawn(link: MeshLink, server: DeviceServer) -> JoinHandle<()> {
+pub(crate) fn spawn(link: MeshLink, server: DeviceServer, dial_slot: DialSlot) -> JoinHandle<()> {
     match console::pinned_console_key() {
-        Ok(key) => tokio::spawn(run(link, server, key)),
+        Ok(key) => tokio::spawn(run(link, server, key, dial_slot)),
         Err(error) => {
             eprintln!("summrise-device: the mesh link is disabled: {error}");
             tokio::spawn(async {})
@@ -878,8 +924,9 @@ pub(crate) fn spawn(link: MeshLink, server: DeviceServer) -> JoinHandle<()> {
 }
 
 /// Join and serve forever, with the console link's backoff between attempts.
-async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey) {
+async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey, dial_slot: DialSlot) {
     let mut attempt: u8 = 1;
+    let mut generation: u64 = 0;
     loop {
         match link.join().await {
             Ok(session) => {
@@ -887,9 +934,21 @@ async fn run(link: MeshLink, server: DeviceServer, key: VerifyingKey) {
                 // rather than resuming where an earlier outage left it.
                 attempt = 1;
                 let device_id = link.peer_id();
-                if let Err(error) = serve(session, server.clone(), key, device_id, link.route).await
-                {
-                    eprintln!("summrise-device: the mesh link is down: {error}");
+                // The serve half must be taken before the session moves into the dial
+                // handle; publishing that handle is what lets this same session dial out.
+                let half = session.serve_half();
+                let serving = tokio::spawn(serve(half, server.clone(), key, device_id, link.route));
+                let handle = DialHandle::new(session);
+                generation = generation.saturating_add(1);
+                dial_slot.publish(generation, handle);
+                match serving.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        eprintln!("summrise-device: the mesh link is down: {error}");
+                    }
+                    Err(error) => {
+                        eprintln!("summrise-device: the mesh link is down: {error}");
+                    }
                 }
             }
             Err(error) => eprintln!(
@@ -1100,7 +1159,7 @@ mod tests {
     ) -> (MeshSession, Channel, JoinHandle<Result<(), MeshError>>) {
         let target_session = target.link.join().await.expect("the target joins the mesh");
         let serving = tokio::spawn(serve(
-            target_session,
+            target_session.serve_half(),
             target.server.clone(),
             signing().verifying_key(),
             target.peer_id(),
@@ -1243,7 +1302,7 @@ mod tests {
     async fn start_serving(device: &Device) -> JoinHandle<Result<(), MeshError>> {
         let session = device.link.join().await.expect("the device joins the mesh");
         tokio::spawn(serve(
-            session,
+            session.serve_half(),
             device.server.clone(),
             signing().verifying_key(),
             device.peer_id(),
@@ -2073,6 +2132,64 @@ mod tests {
         );
     }
 
+    /// A dial handle over a freshly joined session, for slot tests: joining binds and
+    /// registers with the broker, but nothing dials a peer.
+    async fn joined_handle(label: &str, broker: &str) -> (Device, DialHandle) {
+        let device = device(label, broker, None);
+        let session = device
+            .link
+            .join()
+            .await
+            .expect("the slot-test device joins");
+        (device, DialHandle::new(session))
+    }
+
+    #[test]
+    fn a_new_dial_slot_snapshots_generation_zero_and_no_handle() {
+        let (generation, handle) = DialSlot::new().snapshot();
+        assert_eq!(generation, 0, "a fresh slot has published nothing");
+        assert!(handle.is_none(), "a fresh slot holds no dial handle");
+    }
+
+    #[tokio::test]
+    async fn a_published_handle_is_visible_through_a_cloned_slot() {
+        let broker = start_broker().await;
+        let (_device, handle) = joined_handle("mesh-slot-publish", &broker).await;
+        let slot = DialSlot::new();
+        let reader = slot.clone();
+        slot.publish(1, handle);
+        let (generation, handle) = reader.snapshot();
+        assert_eq!(
+            generation, 1,
+            "a cloned slot sees the generation published through the original"
+        );
+        assert!(
+            handle.is_some(),
+            "a cloned slot sees the handle published through the original"
+        );
+    }
+
+    #[tokio::test]
+    async fn publishing_a_newer_generation_replaces_the_snapshot_handle() {
+        let broker = start_broker().await;
+        let (_first_device, first) = joined_handle("mesh-slot-gen1", &broker).await;
+        let (_second_device, second) = joined_handle("mesh-slot-gen2", &broker).await;
+        let slot = DialSlot::new();
+        slot.publish(1, first);
+        let (generation, _) = slot.snapshot();
+        assert_eq!(generation, 1, "the first publish lands at generation 1");
+        slot.publish(2, second);
+        let (generation, handle) = slot.snapshot();
+        assert_eq!(
+            generation, 2,
+            "publishing a newer generation replaces the snapshot's generation"
+        );
+        assert!(
+            handle.is_some(),
+            "the replaced snapshot still carries a dial handle"
+        );
+    }
+
     #[tokio::test]
     async fn a_build_with_no_pinned_console_key_serves_no_mesh() {
         // The placeholder build is the one CI compiles. It must refuse to arm a link whose frames
@@ -2083,10 +2200,21 @@ mod tests {
         let broker = start_broker().await;
         let target = device("mesh-no-key", &broker, None);
 
-        let handle = spawn(target.link.clone(), target.server.clone());
+        let slot = DialSlot::new();
+        let reader = slot.clone();
+        let handle = spawn(target.link.clone(), target.server.clone(), slot);
         let _ = timeout(Duration::from_secs(1), handle)
             .await
             .expect("a placeholder build starts no link and never retries one");
+        let (generation, dial_handle) = reader.snapshot();
+        assert_eq!(
+            generation, 0,
+            "a disabled mesh build publishes no generation into its slot"
+        );
+        assert!(
+            dial_handle.is_none(),
+            "a disabled mesh build holds no dial handle in its slot"
+        );
     }
 
     #[tokio::test]
@@ -2368,7 +2496,7 @@ mod tests {
 
         let target_session = target.link.join().await.expect("the target joins the mesh");
         let _serving = tokio::spawn(serve(
-            target_session,
+            target_session.serve_half(),
             target.server.clone(),
             signing().verifying_key(),
             target.peer_id(),

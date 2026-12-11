@@ -435,7 +435,9 @@ pub(crate) fn service_with_terminal_and_baselines(
     // A mesh peer reaches the same handler too, over the device's own identity instead of the
     // console's WebSocket. Both are armed only when the operator configured them.
     if let Some(link) = mesh {
-        crate::mesh::spawn(link, server.clone());
+        // The slot the serving session publishes its `DialHandle` into, by join
+        // generation; entry target forwarding (C3-5 S3) reads the same slot.
+        crate::mesh::spawn(link, server.clone(), crate::mesh::DialSlot::new());
     }
     (
         StreamableHttpService::new(
