@@ -25,13 +25,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::ws::{close_code, CloseFrame, Message};
 use axum::extract::{Extension, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ed25519_dalek::SigningKey;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream::unfold, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
@@ -190,6 +191,12 @@ impl Feed {
 }
 
 impl super::super::Inner {
+    /// The frame relay registry, for the entry stream half: `ops_frames` is this module's own
+    /// field of `Inner`, and the entry dispatch (outside the `http` module tree) cannot name it.
+    pub(crate) fn ops_frames_registry(&self) -> &Arc<FeedRegistry> {
+        &self.ops_frames
+    }
+
     /// The entry door's upstream receive arm (C3-6 N2 half-gate, ruling C2): a registered
     /// stream's `{keyframe}` asks that target's feed once through
     /// [`FeedRegistry::request_keyframe_for`]; `{pause}`/`{target}` register with zero
@@ -305,6 +312,36 @@ impl FeedSubscription {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// This subscription's hub messages as a byte stream for the entry stream half.
+    ///
+    /// One JSON text chunk per broadcast message. A receiver that fell behind first yields the
+    /// same counted `relay_lag` gap shape the viewer socket sends, then continues with what the
+    /// ring still holds. E6 (`empty_state`) is the one terminal message: it is yielded, and the
+    /// stream ends after it, exactly as the viewer socket closes after forwarding it. The
+    /// subscription lives inside the stream, so dropping the body is the whole unsubscribe path.
+    pub(crate) fn into_stream(
+        self,
+    ) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        unfold((self, false), |(mut subscription, done)| async move {
+            if done {
+                return None;
+            }
+            match subscription.receiver.recv().await {
+                Ok(value) => {
+                    let terminal = value.get("empty_state").is_some();
+                    let bytes = serde_json::to_vec(&value).ok()?;
+                    Some((Ok(Bytes::from(bytes)), (subscription, terminal)))
+                }
+                Err(broadcast::error::RecvError::Lagged(count)) => {
+                    let gap = json!({ "gap": { "count": count, "reason": "relay_lag" } });
+                    let bytes = serde_json::to_vec(&gap).ok()?;
+                    Some((Ok(Bytes::from(bytes)), (subscription, false)))
+                }
+                Err(broadcast::error::RecvError::Closed) => None,
+            }
+        })
     }
 }
 
@@ -613,6 +650,79 @@ impl FeedRegistry {
             receiver,
             generation,
         })
+    }
+
+    /// The entry stream half's subscription for the request's target, when one resolves.
+    ///
+    /// `None` when the request resolves no hub (an unbound, list-only viewer on the WS door), so
+    /// the caller keeps the route's ordinary answer; the inner `Err` is the registry's closed
+    /// refusal code. The target rule is the WS door's own [`Self::validate_request`], so a fixed
+    /// upstream binds the same way here.
+    pub(crate) fn entry_subscription(
+        self: &Arc<Self>,
+        app: &AppState,
+        requested: Option<&str>,
+    ) -> Option<Result<FeedSubscription, &'static str>> {
+        let target = match self.validate_request(requested) {
+            Ok(Some(target)) => target,
+            Ok(None) | Err(_) => return None,
+        };
+        Some(
+            match self.subscribe(&target, &GrantSigning::from_app(app)) {
+                Ok(subscription) => Ok(subscription),
+                Err(error) => Err(error.code()),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+impl FeedRegistry {
+    /// Install one hub-only feed for `target`: a test publishes frames into it and reads them back
+    /// through the entry stream half, with no device task and no network.
+    pub(crate) fn install_test_feed(self: &Arc<Self>, target: &str) {
+        let (hub, _) = broadcast::channel(FEED_QUEUE_SLOTS);
+        let (control, _control_rx) = mpsc::channel(UPSTREAM_CONTROL_SLOTS);
+        let feed = Arc::new(Feed {
+            target: target.to_owned(),
+            hub,
+            viewers: AtomicUsize::new(0),
+            control,
+            terminal: AtomicBool::new(false),
+        });
+        let task = tokio::spawn(async {});
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .feeds
+            .insert(target.to_owned(), FeedEntry { feed, task });
+    }
+
+    /// Publish one message into an installed test feed's hub, as the device feed task would.
+    pub(crate) fn publish_test(&self, target: &str, message: Value) -> usize {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .feeds
+            .get(target)
+            .map_or(0, |entry| entry.feed.publish(message))
+    }
+
+    /// Fill `target`'s hub to its per-feed viewer cap with held subscriptions, so the next
+    /// subscribe is over the cap.
+    pub(crate) fn fill_test_viewers(
+        self: &Arc<Self>,
+        app: &AppState,
+        target: &str,
+    ) -> Vec<FeedSubscription> {
+        let signing = GrantSigning::from_app(app);
+        (0..MAX_VIEWERS_PER_FEED)
+            .map(|_| self.subscribe(target, &signing).expect("under the cap"))
+            .collect()
     }
 }
 
@@ -1076,6 +1186,19 @@ pub(crate) struct GrantSigning {
     /// The workspace's grant epoch at signing time, read per grant: a revocation between two
     /// handshakes must reach the next envelope.
     pub(crate) epoch: Arc<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl GrantSigning {
+    /// The signing facts a frame subscription needs, read from the console state: the same
+    /// construction the viewer socket makes at its own call site.
+    pub(crate) fn from_app(app: &AppState) -> Self {
+        let app = app.clone();
+        Self {
+            key: Arc::new(app.grant_key.clone()),
+            now: app.now.clone(),
+            epoch: Arc::new(move || app.workspace().grant_epoch),
+        }
+    }
 }
 
 /// One attempt's grant signer: a fresh, single-use envelope for every handshake.
@@ -3715,5 +3838,52 @@ mod tests {
         );
         assert_eq!(http_base("http://127.0.0.1:1/ops/frames"), None);
         assert_eq!(http_base("not a url"), None);
+    }
+
+    #[tokio::test]
+    async fn entry_subscription_stream_reports_a_counted_lag_then_continues() {
+        let registry = FeedRegistry::new(FrameFeedSettings::new(None, None, None));
+        registry.install_test_feed("t1");
+        let subscription = registry
+            .subscribe("t1", &signing())
+            .expect("a subscription");
+        // Fill the ring past its capacity before anything reads: the loss is counted, not
+        // silently skipped (the ring's exact size is tokio's, so only "some loss" is pinned).
+        for _ in 0..20 {
+            registry.publish_test("t1", json!({ "frame": { "frame_id": "dev:1:7" } }));
+        }
+        let mut stream = Box::pin(subscription.into_stream());
+        let first = stream.next().await.expect("a chunk").expect("bytes");
+        let gap: Value = serde_json::from_slice(&first).expect("the gap is JSON");
+        assert!(
+            gap["gap"]["count"].as_u64().is_some_and(|count| count >= 1),
+            "the gap counts what was lost: {gap}"
+        );
+        assert_eq!(gap["gap"]["reason"], "relay_lag");
+        let second = stream.next().await.expect("a chunk").expect("bytes");
+        let message: Value = serde_json::from_slice(&second).expect("a message is JSON");
+        assert_eq!(message["frame"]["frame_id"], "dev:1:7");
+    }
+
+    #[tokio::test]
+    async fn entry_subscription_stream_ends_after_e6() {
+        let registry = FeedRegistry::new(FrameFeedSettings::new(None, None, None));
+        registry.install_test_feed("t1");
+        let subscription = registry
+            .subscribe("t1", &signing())
+            .expect("a subscription");
+        registry.publish_test("t1", json!({ "frame": { "frame_id": "dev:1:7" } }));
+        registry.publish_test("t1", e6_message());
+        let mut stream = Box::pin(subscription.into_stream());
+        let first = stream.next().await.expect("a chunk").expect("bytes");
+        let message: Value = serde_json::from_slice(&first).expect("a message is JSON");
+        assert_eq!(message["frame"]["frame_id"], "dev:1:7");
+        let second = stream.next().await.expect("a chunk").expect("bytes");
+        let e6: Value = serde_json::from_slice(&second).expect("E6 is JSON");
+        assert_eq!(e6, e6_message(), "E6 is relayed verbatim");
+        assert!(
+            stream.next().await.is_none(),
+            "nothing follows the terminal E6"
+        );
     }
 }
