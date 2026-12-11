@@ -1,0 +1,1 @@
+release-bundle: the signing CLI pin must be given as a pair: --expected-cli-sha256 and --expected-cli-bytes are both required, or both omitted

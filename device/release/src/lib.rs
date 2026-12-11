@@ -12,6 +12,7 @@
 
 pub mod document;
 pub mod pe_version;
+pub mod release_bundle;
 pub mod revocations;
 pub mod sign;
 pub mod url;
@@ -24,6 +25,11 @@ pub use document::{
     MAX_ISSUED_FUTURE_MS,
 };
 pub use pe_version::{check_pe_file, read_version_info, PeVersionError, VersionInfo};
+pub use release_bundle::verify as verify_bundle;
+pub use release_bundle::{
+    authority, invalidate_ready, stage, write_new, AuthorityArgs, BundleArgs, Record,
+    ReleaseBundleError, StageArgs, RELEASE_SOURCE_FILES, ROLES as RELEASE_BUNDLE_ROLES,
+};
 pub use revocations::{
     canonical_message as revocations_message, revoke_file, RevocationError, Revocations,
     RevokeError, RevokeRequest, RevokedRelease, MAX_REVOCATIONS_AGE_MS,
