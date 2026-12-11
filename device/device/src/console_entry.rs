@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use summrise_protocol::{EntryCall, EntryReply};
+use summrise_protocol::{
+    EntryCall, EntryReply, ENTRY_OP_HTTP_REQUEST, MAX_ENTRY_BODY_BYTES, MAX_ENTRY_HTTP_REPLY_BYTES,
+};
 
 use crate::console::Outbound;
 use crate::entry::upstream::{ControlPlane, UpstreamError, UpstreamFuture};
@@ -30,7 +32,17 @@ pub(crate) const MAX_IN_FLIGHT: usize = 16;
 /// How long one entry call waits for the console's answer.
 pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
-type Pending = Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<EntryReply>>>>;
+/// One registered waiter, with the operation it asked for.
+///
+/// The operation travels with the registration so [`deliver_reply`] can apply the reply cap that
+/// belongs to the call the correlation id names (per-op gate: bootstrap 64KiB, http reply 8MiB) -
+/// the cap is decided from the registered op, never guessed from a reply length.
+struct PendingWaiter {
+    op: String,
+    sender: tokio::sync::oneshot::Sender<EntryReply>,
+}
+
+type Pending = Arc<Mutex<HashMap<u64, PendingWaiter>>>;
 
 /// The write half and the in-flight map of one live console socket.
 #[derive(Clone)]
@@ -63,12 +75,17 @@ impl EntryLink {
     /// Register one waiter if the in-flight cap still has room, checking the bound and
     /// inserting under the same lock so a concurrent burst can never admit more than
     /// [`MAX_IN_FLIGHT`] waiters however threads interleave.
-    fn try_insert(&self, id: u64, sender: tokio::sync::oneshot::Sender<EntryReply>) -> bool {
+    fn try_insert(
+        &self,
+        id: u64,
+        op: String,
+        sender: tokio::sync::oneshot::Sender<EntryReply>,
+    ) -> bool {
         let mut pending = self.pending.lock().expect("the entry pending map");
         if pending.len() >= MAX_IN_FLIGHT {
             return false;
         }
-        pending.insert(id, sender);
+        pending.insert(id, PendingWaiter { op, sender });
         true
     }
 
@@ -76,7 +93,7 @@ impl EntryLink {
     async fn call(&self, call: EntryCall) -> Result<EntryReply, UpstreamError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (sender, answer) = tokio::sync::oneshot::channel();
-        if !self.try_insert(id, sender) {
+        if !self.try_insert(id, call.op.clone(), sender) {
             return Err(UpstreamError::Unavailable);
         }
         let frame = summrise_protocol::Frame::entry(id, call);
@@ -127,25 +144,33 @@ pub(crate) fn deliver_reply(text: &str) -> bool {
     let Some(id) = value.get("id").and_then(serde_json::Value::as_u64) else {
         return true;
     };
-    let mut reply = serde_json::from_value::<EntryReply>(reply.clone())
-        .unwrap_or_else(|_| EntryReply::refused("malformed"));
-    // A reply is bounded like a request: a body over the wire's cap is refused whole rather than
-    // buffered into the entry's small state.
-    if serde_json::to_vec(&reply.body).map_or(true, |body| {
-        body.len() > summrise_protocol::MAX_ENTRY_BODY_BYTES
-    }) {
-        reply = EntryReply::refused("malformed");
-    }
-    if let Some(link) = cell().as_ref() {
-        if let Some(sender) = link
-            .pending
+    // The waiter this id names carries its operation (registered in `call` under the same id),
+    // so the reply cap below is chosen by that op. An id nobody waits for is dropped whole: with
+    // no waiter there is no op to identify and nobody to deliver to.
+    let waiter = cell().as_ref().and_then(|link| {
+        link.pending
             .lock()
             .expect("the entry pending map")
             .remove(&id)
-        {
-            let _ = sender.send(reply);
-        }
+    });
+    let Some(waiter) = waiter else {
+        return true;
+    };
+    let mut reply = serde_json::from_value::<EntryReply>(reply.clone())
+        .unwrap_or_else(|_| EntryReply::refused("malformed"));
+    // Per-op reply bound (Lead R2 / B2): bootstrap replies keep the 64KiB wire cap, an
+    // `http.request` reply may carry up to the 8MiB http reply cap. A body over its op's cap is
+    // refused whole rather than buffered into the entry's small state. The op is the registered
+    // one above - never inferred from the reply length.
+    let cap = if waiter.op == ENTRY_OP_HTTP_REQUEST {
+        MAX_ENTRY_HTTP_REPLY_BYTES
+    } else {
+        MAX_ENTRY_BODY_BYTES
+    };
+    if serde_json::to_vec(&reply.body).map_or(true, |body| body.len() > cap) {
+        reply = EntryReply::refused("malformed");
     }
+    let _ = waiter.sender.send(reply);
     true
 }
 
@@ -180,7 +205,11 @@ mod tests {
                 let admitted = Arc::clone(&admitted);
                 scope.spawn(move || {
                     let (sender, _answer) = tokio::sync::oneshot::channel();
-                    if link.try_insert(index + 1, sender) {
+                    if link.try_insert(
+                        index + 1,
+                        summrise_protocol::ENTRY_OP_EXCHANGE.to_owned(),
+                        sender,
+                    ) {
                         admitted.fetch_add(1, Ordering::SeqCst);
                     }
                 });
@@ -230,7 +259,8 @@ mod tests {
         let reply = asking.await.expect("the task joins").expect("an answer");
         assert_eq!(reply.body["assertion"], "right");
 
-        // An oversized reply is refused whole, never handed to the caller.
+        // The 64KiB cap is now per-op: it still refuses a bootstrap (`auth.refresh`) reply whole,
+        // never handed to the caller.
         let asking = tokio::spawn(async move {
             entry_call(EntryCall::new(
                 summrise_protocol::ENTRY_OP_REFRESH,
@@ -243,6 +273,59 @@ mod tests {
         };
         let id = frame["id"].as_u64().expect("a correlation id");
         let huge = "a".repeat(summrise_protocol::MAX_ENTRY_BODY_BYTES + 1);
+        assert!(deliver_reply(
+            &json!({ "id": id, "entry_reply": EntryReply::ok(json!({ "x": huge })) }).to_string()
+        ));
+        let reply = asking
+            .await
+            .expect("the task joins")
+            .expect("a correlated answer");
+        assert!(!reply.ok);
+        assert_eq!(reply.body["error"], "malformed");
+
+        // The other per-op arm (B2): an `http.request` reply over 64KiB but under the 8MiB http
+        // reply cap is delivered whole - the bootstrap cap must not refuse it.
+        let asking = tokio::spawn(async move {
+            entry_call(EntryCall::new(
+                summrise_protocol::ENTRY_OP_HTTP_REQUEST,
+                json!({}),
+            ))
+            .await
+        });
+        let Outbound::Answer(frame) = written.recv().await.expect("a frame") else {
+            panic!("the entry writes a text frame");
+        };
+        let id = frame["id"].as_u64().expect("a correlation id");
+        let large = "a".repeat(128 * 1024);
+        assert!(deliver_reply(
+            &json!({ "id": id, "entry_reply": EntryReply::ok(json!({ "x": large })) }).to_string()
+        ));
+        let reply = asking
+            .await
+            .expect("the task joins")
+            .expect("a correlated answer");
+        assert!(
+            reply.ok,
+            "an http reply over 64KiB is under its own 8MiB cap"
+        );
+        assert_eq!(
+            reply.body["x"].as_str().expect("the carried text").len(),
+            128 * 1024
+        );
+
+        // And an http reply over the 8MiB cap is refused whole, by its own op's cap.
+        let asking = tokio::spawn(async move {
+            entry_call(EntryCall::new(
+                summrise_protocol::ENTRY_OP_HTTP_REQUEST,
+                json!({}),
+            ))
+            .await
+        });
+        let Outbound::Answer(frame) = written.recv().await.expect("a frame") else {
+            panic!("the entry writes a text frame");
+        };
+        let id = frame["id"].as_u64().expect("a correlation id");
+        let huge = "a".repeat(summrise_protocol::MAX_ENTRY_HTTP_REPLY_BYTES + 1);
         assert!(deliver_reply(
             &json!({ "id": id, "entry_reply": EntryReply::ok(json!({ "x": huge })) }).to_string()
         ));
