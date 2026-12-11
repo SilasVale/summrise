@@ -587,7 +587,10 @@ describe("RunsPage", () => {
     const opener = await screen.findByRole("button", { name: "echo hello" });
     fireEvent.click(opener);
     const detail = await screen.findByRole("region", { name: "Run record" });
-    expect(detail).toHaveFocus();
+    // The record takes focus in a passive effect, which React flushes on a scheduler task after
+    // the commit; `findByRole` resolves as soon as the element is in the DOM. Wait for the focus
+    // instead of racing that task - a real focus regression still fails here on timeout.
+    await waitFor(() => expect(detail).toHaveFocus());
     fireEvent.keyDown(detail, { key: "Escape" });
     expect(screen.queryByRole("region", { name: "Run record" })).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
