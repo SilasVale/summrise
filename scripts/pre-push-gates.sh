@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.." || exit 1
 
 # The tools CI installs are not on every developer's PATH. Match CI's versions.
 export PATH="$HOME/.cargo/bin:$PATH"
-CHROME="${CHROME:-$HOME/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome}"
+CHROME="${CHROME:-$(node scripts/chrome-path.mjs 2>/dev/null || true)}"
 FINAL_VIEW_FILTER="${FINAL_VIEW_FILTER:-final_view_tests}"
 HTTP_TESTS_FILTER="${HTTP_TESTS_FILTER:-http::tests}"
 BASE="${BASE:-origin/main}"
@@ -70,7 +70,7 @@ Environment:
   FINAL_VIEW_FILTER   cargo test filter (default: final_view_tests)
   HTTP_TESTS_FILTER   cargo test filter (default: http::tests)
   BASE                base ref for --changed (default: origin/main, fallback HEAD)
-  CHROME              Chromium for the step 8 tests (default: ms-playwright 1255 path)
+  CHROME              Chromium for the step 8 tests (default: resolved by scripts/chrome-path.mjs)
   PRE_PUSH_LOG_DIR    where per-gate output is kept (default: /tmp/pre-push-gates-<ts>-<pid>)
 
 A cargo filter that matches zero tests is a FAIL, not a green: rename the filter
@@ -107,7 +107,7 @@ fi
 cmd_for() {
   case "$1" in
     js-syntax)
-      printf 'for f in %s; do node --check "$f" || exit 1; done' "${JS_TESTS[*]}"
+      printf 'for f in %s; do node --check "$f" || exit 1; done && ! grep -rnE "chromium-[0-9]+" scripts landing --include="*.mjs" --include="*.sh"' "${JS_TESTS[*]}"
       ;;
     js-behavior)
       printf 'CHROME=%q node --test %s' "$CHROME" "${JS_TESTS[*]}"
@@ -147,7 +147,7 @@ cmd_for() {
 
 desc_for() {
   case "$1" in
-    js-syntax) printf 'node --check on the four CI gate scripts' ;;
+    js-syntax) printf 'node --check on the four CI gate scripts + chromium-rev literal guard' ;;
     js-behavior) printf 'CI step 8: device UI behavior regressions' ;;
     fmt) printf 'CI step: device workspace formats' ;;
     clippy) printf 'CI step: 15-crate clippy -D warnings (offline)' ;;
