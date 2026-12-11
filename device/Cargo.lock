@@ -5002,6 +5002,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "jsonwebtoken",
+ "maud",
  "rand_core 0.6.4",
  "reqwest 0.12.28",
  "serde",
