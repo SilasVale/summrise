@@ -518,6 +518,7 @@ pub(crate) struct RouteDoor<'a> {
 /// which service, and the one `authorize` in the MCP handler still decides what may run. The
 /// binding is checked in this same pass, so a refusal here is one refusal audit pair and no
 /// second decision function.
+#[allow(clippy::too_many_arguments)] // one argument per admission fact checked in this one pass: frame, device, key, time, nonces, principal, route, peer
 pub(crate) fn admit_mesh<'a>(
     frame: &'a RemoteFrame,
     device_id: &str,

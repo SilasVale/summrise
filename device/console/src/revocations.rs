@@ -117,23 +117,21 @@ impl Revocations {
     /// The control-only frame carrying the current snapshot, when there is one.
     pub(crate) fn frame(&self) -> Option<String> {
         let snapshot = self.lock().snapshot.clone()?;
-        Some(
-            serde_json::to_string(&summrise_protocol::Frame {
-                id: 0,
-                mcp: None,
-                subscribe: None,
-                events: None,
-                unsubscribe: None,
-                grant: None,
-                token: None,
-                principal: None,
-                trace: None,
-                control: None,
-                entry: None,
-                revocations: Some(snapshot),
-            })
-            .ok()?,
-        )
+        serde_json::to_string(&summrise_protocol::Frame {
+            id: 0,
+            mcp: None,
+            subscribe: None,
+            events: None,
+            unsubscribe: None,
+            grant: None,
+            token: None,
+            principal: None,
+            trace: None,
+            control: None,
+            entry: None,
+            revocations: Some(snapshot),
+        })
+        .ok()
     }
 
     /// Append `peer` and bump the epoch, or answer `Ok(None)` when it is already revoked.

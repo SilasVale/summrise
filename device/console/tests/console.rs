@@ -5075,7 +5075,7 @@ async fn pinned_device(
 /// The three revocation tests below flip the process-wide `SUMMRISE_NODE` flag around a
 /// removal; serialized so one test's cleanup cannot pull the flag out from under another's
 /// removal running beside it in the same binary.
-static NODE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static NODE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn revocation_device(
     fixture: &Fixture,
@@ -5109,9 +5109,7 @@ fn stored_revocations(fixture: &Fixture) -> Value {
 /// a live device that advertised it, and a second removal (404) appends nothing.
 #[tokio::test]
 async fn removing_a_device_revokes_its_peer_id_once() {
-    let _node_guard = NODE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _node_guard = NODE_ENV_LOCK.lock().await;
     let fixture = Fixture::new("revocation-remove");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, mut device) = revocation_device(&fixture, &server, &signing_key(0x93)).await;
@@ -5175,9 +5173,7 @@ async fn removing_a_device_revokes_its_peer_id_once() {
 /// unknown control member is never sent to it: its next message after a removal is the close.
 #[tokio::test]
 async fn an_old_device_gets_no_revocation_frame() {
-    let _node_guard = NODE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _node_guard = NODE_ENV_LOCK.lock().await;
     let fixture = Fixture::new("revocation-old-device");
     let server = TestServer::start(&fixture.console).await;
     let (device_id, _token, mut device) =
@@ -5214,9 +5210,7 @@ async fn an_old_device_gets_no_revocation_frame() {
 /// new key registers under a new id and its channel opens.
 #[tokio::test]
 async fn a_revoked_identity_rotates_to_a_new_key_and_re_enrols() {
-    let _node_guard = NODE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _node_guard = NODE_ENV_LOCK.lock().await;
     let fixture = Fixture::new("revocation-rotate");
     let server = TestServer::start(&fixture.console).await;
     let old_id = fixture.register(&signing_key(0x95)).await.0;
@@ -5253,9 +5247,7 @@ async fn a_revoked_identity_rotates_to_a_new_key_and_re_enrols() {
 /// enrollment code is refused before the code is spent.
 #[tokio::test]
 async fn a_revoked_identity_cannot_re_register_under_the_same_key() {
-    let _node_guard = NODE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _node_guard = NODE_ENV_LOCK.lock().await;
     let fixture = Fixture::new("revocation-reregister");
     let key = signing_key(0x98);
     let (old_id, _token) = fixture.register(&key).await;

@@ -3212,7 +3212,7 @@ mod tests {
             device("mesh-revoked-entry-a", &broker, Some(relay)),
             device("mesh-revoked-entry-b", &broker, Some(relay)),
         );
-        revoke(&target.server.revocations(), &[&dialer.peer_id()]);
+        revoke(target.server.revocations(), &[&dialer.peer_id()]);
         let (_session, mut channel, _serving) = connect(&dialer, &target).await;
         let read = timeout(PATIENCE, channel.recv_frame())
             .await
@@ -3235,10 +3235,7 @@ mod tests {
             warmup.get("error").is_some(),
             "a grantless frame is refused, not run: {warmup}"
         );
-        revoke(
-            &pair.target.server.revocations(),
-            &[&pair._dialer.peer_id()],
-        );
+        revoke(pair.target.server.revocations(), &[&pair._dialer.peer_id()]);
         crate::mcp::reset_authorize_calls();
         let before = audit_lines(&pair.target.config).len();
         let reply = pair
@@ -3309,7 +3306,7 @@ mod tests {
     #[tokio::test]
     async fn a_non_revoked_peer_is_unaffected() {
         let mut pair = pair("mesh-revoked-other").await;
-        revoke(&pair.target.server.revocations(), &[&"ef".repeat(32)]);
+        revoke(pair.target.server.revocations(), &[&"ef".repeat(32)]);
         let reply = pair
             .ask(
                 state_call(403),
@@ -3331,7 +3328,7 @@ mod tests {
             device("mesh-revoked-self-a", &broker, Some(relay)),
             device("mesh-revoked-self-b", &broker, Some(relay)),
         );
-        revoke(&target.server.revocations(), &[&target.peer_id()]);
+        revoke(target.server.revocations(), &[&target.peer_id()]);
         let (_session, mut channel, _serving) = connect(&dialer, &target).await;
         let read = timeout(PATIENCE, channel.recv_frame())
             .await
