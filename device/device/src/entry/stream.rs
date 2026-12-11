@@ -10,10 +10,8 @@
 //! control-plane channel or a real WebSocket. C3-4's proxy implements [`StreamSource`]; the SSE
 //! and WebSocket handlers implement the viewer side.
 //!
-//! Until those handlers exist (C3-4 is the dependency: the entry has no upstream to relay from
-//! yet), nothing outside this module's tests calls it, so the module allows dead code rather than
-//! pretending to be wired.
-#![allow(dead_code)]
+//! The SSE handlers (N6, N8) are the callers now: the relay, its limits and its terminal codes
+//! are all reached from production code, so the module carries no blanket dead-code allowance.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -130,6 +128,8 @@ impl ViewerCaps {
     }
 
     /// How many viewers are open right now.
+    // 定点豁免 (N8 摘模块 allow 后): 冻结的观察面, 本树只有测试读它.
+    #[allow(dead_code)]
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::SeqCst)
     }
@@ -253,6 +253,8 @@ impl Feed {
     }
 
     /// The limits this feed runs under.
+    // 定点豁免 (N8 摘模块 allow 后): 冻结的观察面, 本树只有测试读它.
+    #[allow(dead_code)]
     pub(crate) fn limits(&self) -> RelayLimits {
         self.limits
     }

@@ -255,7 +255,7 @@ fn local_router(state: DoorState) -> Router {
 /// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
 /// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
 /// 一片只翻一行且同片替换该行 true 分支 handler.
-const C36_MOUNTED: [bool; 4] = [true, false, false, false];
+const C36_MOUNTED: [bool; 4] = [true, false, true, false];
 
 /// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
 pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
@@ -306,14 +306,13 @@ fn stream_router(state: DoorState) -> Router {
         )
     };
     // 索引 2 terminal.stream (Target): GET /terminal/:device/:session/stream.
-    // 路径参数行: 占位闭包不提取参数, 真 handler 落码时各自提取 (Path).
+    // 路径参数行: 真 handler 以 Path 提取两个实例段.
     let id = c36_route_id("terminal.stream");
     router = if C36_MOUNTED[2] {
+        // N8: the real handler; the placeholder arm below stays as the rollback face.
         router.route(
             "/terminal/:device/:session/stream",
-            get(move |_: axum::extract::State<DoorState>| async move {
-                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
-            }),
+            get(super::terminal::terminal_stream_handler),
         )
     } else {
         router.route(
@@ -1094,6 +1093,8 @@ mod tests {
                 // this placeholder sweep (its 501 with `auth=None` is still asserted by
                 // `c36_placeholders_still_answer_501`, its non-501 faces by `entry::events`).
                 && route.id.as_str() != "events.stream"
+                // N8 mounted `GET /terminal/:device/:session/stream` for the same reason.
+                && route.id.as_str() != "terminal.stream"
         }) {
             let path = concrete(route.path);
             let answer = ask(&door, route.method.as_str(), &path, "").await;
@@ -1307,7 +1308,7 @@ mod tests {
     #[tokio::test]
     async fn c36_wrong_method_stays_closed_404() {
         let door = test_support::start().await;
-        for path in ["/events", "/ops/frames"] {
+        for path in ["/events", "/ops/frames", "/terminal/dev1/sess1/stream"] {
             let answer = ask(&door, "POST", path, "").await;
             assert_eq!(status_code(&answer), 404, "{path}");
             let body = json_body(&answer);
