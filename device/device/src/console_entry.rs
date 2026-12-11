@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use summrise_protocol::{
-    EntryCall, EntryReply, EntryStreamFrame, StreamKind, ENTRY_OP_HTTP_REQUEST,
+    EntryCall, EntryReply, EntryStreamFrame, EntryStreamUp, StreamKind, ENTRY_OP_HTTP_REQUEST,
     MAX_ENTRY_BODY_BYTES, MAX_ENTRY_HTTP_REPLY_BYTES,
 };
 
@@ -267,6 +267,11 @@ async fn stream_open_over(
         .unwrap_or_default()
         .to_owned();
     let (id, rx) = link.open_stream_registered(call).await?;
+    let up = StreamUp {
+        id,
+        outbound: link.outbound.clone(),
+        tables: Arc::clone(&link.pending),
+    };
     let tables = Arc::clone(&link.pending);
     Ok(ConsoleStreamSource::with_cleanup(route, rx, move || {
         tables
@@ -274,7 +279,8 @@ async fn stream_open_over(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .streams
             .remove(&id);
-    }))
+    })
+    .with_up(up))
 }
 
 /// Forget one open stream by id over the process's current link; with no link there is nothing
@@ -284,6 +290,84 @@ pub(crate) fn stream_forget(id: u64) {
     if let Some(link) = cell().clone() {
         link.forget_stream(id);
     }
+}
+
+/// The uplink write half of one open stream: the same frame id the downstream source reads, and
+/// the link's one writer.
+///
+/// It is [`Clone`] and carries no id the caller can choose: every frame it writes names the id the
+/// open allocated, so one stream can never write into another's id space and there is no second
+/// id space to keep in step. A write is refused once the stream is deregistered (a terminal
+/// downstream frame, [`stream_forget`], or the source's drop) or the console socket closes - never
+/// a silent success into a dead stream.
+#[derive(Clone)]
+// The N7 frames handler is the production caller; this lane only tests the seam.
+#[allow(dead_code)]
+pub(crate) struct StreamUp {
+    /// The id the open allocated, shared with the downstream source.
+    id: u64,
+    /// The link's one writer; the serve loop drains it onto the socket.
+    outbound: tokio::sync::mpsc::Sender<Outbound>,
+    /// The registry this stream lives in, so a write can tell a closed stream from a live one.
+    tables: Tables,
+}
+
+impl StreamUp {
+    /// The frame id shared with the downstream source.
+    // The N7 frames handler reads it for its records; this lane only tests it.
+    #[allow(dead_code)]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Write one upstream frame over the link's writer.
+    ///
+    /// The N1 shape judges itself (version and serialized cap) before anything is written; a
+    /// stream no longer registered, or a socket that closed, is [`UpstreamError::Unavailable`].
+    // The N7 frames handler is the production caller; this lane only tests the seam.
+    #[allow(dead_code)]
+    pub(crate) async fn write(&self, up: EntryStreamUp) -> Result<(), UpstreamError> {
+        up.validate().map_err(|_| UpstreamError::Malformed)?;
+        let live = self
+            .tables
+            .lock()
+            .expect("the entry tables")
+            .streams
+            .contains_key(&self.id);
+        if !live {
+            return Err(UpstreamError::Unavailable);
+        }
+        let value = up_frame_value(self.id, up).ok_or(UpstreamError::Malformed)?;
+        self.outbound
+            .send(Outbound::Answer(value))
+            .await
+            .map_err(|_| UpstreamError::Unavailable)
+    }
+}
+
+/// The wire value of one upstream frame: `{"id": N, "entry_stream_up": {...}}`.
+///
+/// Built through the N1 [`summrise_protocol::Frame`] shape - never by hand - so the member names
+/// and their omission stay the protocol's, not this seam's.
+#[allow(dead_code)]
+fn up_frame_value(id: u64, up: EntryStreamUp) -> Option<serde_json::Value> {
+    let frame = summrise_protocol::Frame {
+        id,
+        mcp: None,
+        subscribe: None,
+        events: None,
+        unsubscribe: None,
+        grant: None,
+        token: None,
+        principal: None,
+        trace: None,
+        control: None,
+        entry: None,
+        revocations: None,
+        entry_stream: None,
+        entry_stream_up: Some(up),
+    };
+    serde_json::to_value(frame).ok()
 }
 
 /// Route one inbound text as an entry reply; `true` when it was one.
@@ -565,8 +649,8 @@ mod tests {
     use base64::Engine as _;
     use std::time::Duration;
     use summrise_protocol::{
-        EntryCallError, EntryStreamFrame, StreamKind, ENTRY_CALL_VERSION, ENTRY_OP_STREAM_REQUEST,
-        MAX_ENTRY_STREAM_CHUNK_BYTES,
+        EntryCallError, EntryStreamFrame, EntryStreamUp, StreamKind, ENTRY_CALL_VERSION,
+        ENTRY_OP_STREAM_REQUEST, MAX_ENTRY_STREAM_CHUNK_BYTES, MAX_ENTRY_STREAM_UP_BYTES,
     };
 
     /// One valid `stream.request` body: the N1 closed shape with the route this stream targets.
@@ -1195,5 +1279,233 @@ mod tests {
             assert!(matches!(source.next_chunk().await, Some(Ok(_))));
         }
         assert_eq!(source.next_chunk().await, Some(Err(())));
+    }
+
+    // ---- N7-S1: the uplink write half ----
+
+    /// One written frame, as the serve loop would receive it.
+    async fn written_frame(
+        written: &mut tokio::sync::mpsc::Receiver<Outbound>,
+    ) -> serde_json::Value {
+        match written.recv().await.expect("a written frame") {
+            Outbound::Answer(value) => value,
+            Outbound::Push { .. } => panic!("the entry writes a text frame"),
+        }
+    }
+
+    /// Open one stream and keep the id the wire frame allocated.
+    async fn open_stream_with_up(
+        link: &EntryLink,
+        written: &mut tokio::sync::mpsc::Receiver<Outbound>,
+        route: &str,
+    ) -> (u64, ConsoleStreamSource) {
+        let (frame, source) = open_stream(link, written, route).await;
+        let id = frame["id"].as_u64().expect("an id");
+        (id, source)
+    }
+
+    /// The write half rides the same id the downstream source reads, and only one id exists.
+    #[tokio::test]
+    async fn an_opened_stream_carries_the_uplink_writer_on_its_own_id() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source
+            .up()
+            .expect("the link's seam attaches the write half");
+        assert_eq!(up.id(), id);
+        assert_eq!(stream_count(&link), 1);
+    }
+
+    /// R6 shape at the seam: every browser body is forwarded verbatim as `EntryStreamUp`, on the
+    /// open id, through the same writer the open frame used.
+    #[tokio::test]
+    async fn the_uplink_writer_forwards_each_body_verbatim_on_the_same_id() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source.up().expect("a write half");
+        for body in [
+            json!({ "target": "dev1" }),
+            json!({ "keyframe": true }),
+            json!({ "pause": true }),
+            json!({ "list_targets": true }),
+        ] {
+            let frame = EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: body.clone(),
+            };
+            up.write(frame.clone()).await.expect("the up frame writes");
+            let value = written_frame(&mut written).await;
+            let read: summrise_protocol::Frame =
+                serde_json::from_value(value.clone()).expect("the N1 frame reads");
+            assert_eq!(read.id, id);
+            assert_eq!(read.entry_stream_up, Some(frame));
+            assert!(read.entry.is_none(), "no call member rides the up frame");
+            assert_eq!(
+                value["entry_stream_up"]["body"], body,
+                "the body is verbatim"
+            );
+        }
+    }
+
+    /// Two streams have two ids, and a clone of one writer keeps writing only its own id.
+    #[tokio::test]
+    async fn a_cloned_uplink_writer_keeps_the_one_id_and_streams_do_not_share_it() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (first_id, first) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let (second_id, second) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        assert_ne!(first_id, second_id);
+        let first_up = first.up().expect("a write half");
+        let clone = first_up.clone();
+        for up in [first_up, clone] {
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: json!({ "target": "dev1" }),
+            })
+            .await
+            .expect("the up frame writes");
+            let value = written_frame(&mut written).await;
+            assert_eq!(value["id"].as_u64(), Some(first_id));
+        }
+        assert_eq!(second.up().expect("a write half").id(), second_id);
+    }
+
+    /// A forgotten stream is closed: the write is refused and nothing reaches the socket.
+    #[tokio::test]
+    async fn the_uplink_writer_is_refused_after_the_stream_is_forgotten() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source.up().expect("a write half");
+        link.forget_stream(id);
+        assert_eq!(
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: json!({}),
+            })
+            .await,
+            Err(UpstreamError::Unavailable)
+        );
+        assert!(written.try_recv().is_err(), "nothing is written");
+    }
+
+    /// Dropping the source runs its deregistration, so a surviving writer clone is refused too.
+    #[tokio::test]
+    async fn the_uplink_writer_is_refused_after_the_source_drops() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (_, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source.up().expect("a write half");
+        drop(source);
+        assert_eq!(stream_count(&link), 0);
+        assert_eq!(
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: json!({}),
+            })
+            .await,
+            Err(UpstreamError::Unavailable)
+        );
+    }
+
+    /// The downstream terminal frame deregisters the stream: the up half closes with it.
+    #[tokio::test]
+    async fn the_uplink_writer_is_refused_after_a_downstream_terminal() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (id, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source.up().expect("a write half");
+        assert!(route_stream(Some(&link), &wire(id, &end(0))));
+        assert_eq!(
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: json!({}),
+            })
+            .await,
+            Err(UpstreamError::Unavailable)
+        );
+    }
+
+    /// The socket closing is an error, never a silent success.
+    #[tokio::test]
+    async fn the_uplink_writer_is_refused_when_the_socket_closes() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (_, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source.up().expect("a write half");
+        drop(written);
+        assert_eq!(
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: json!({}),
+            })
+            .await,
+            Err(UpstreamError::Unavailable)
+        );
+    }
+
+    /// The N1 shape's own gates run before a write: a wrong version or an over-cap body is
+    /// refused with nothing written.
+    #[tokio::test]
+    async fn the_uplink_writer_refuses_a_malformed_or_over_cap_frame() {
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        let link = EntryLink::new(outbound);
+        let (_, source) = open_stream_with_up(&link, &mut written, "ops.frames").await;
+        let up = source.up().expect("a write half");
+        assert_eq!(
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION + 1,
+                body: json!({}),
+            })
+            .await,
+            Err(UpstreamError::Malformed)
+        );
+        assert!(written.try_recv().is_err(), "nothing is written");
+        assert_eq!(
+            up.write(EntryStreamUp {
+                v: ENTRY_CALL_VERSION,
+                body: json!({ "x": "a".repeat(MAX_ENTRY_STREAM_UP_BYTES) }),
+            })
+            .await,
+            Err(UpstreamError::Malformed)
+        );
+        assert!(written.try_recv().is_err(), "nothing is written");
+    }
+
+    /// A source built without the link has no write half: the seam belongs to the link.
+    #[tokio::test]
+    async fn a_source_built_without_the_link_has_no_uplink_writer() {
+        let (_tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_SLOTS);
+        let source = ConsoleStreamSource::new("cdp-1".to_owned(), rx);
+        assert!(source.up().is_none());
+    }
+
+    /// The production `stream_open` attaches the write half too, on the id it wrote.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_production_stream_open_attaches_the_uplink_writer() {
+        let _process_link = process_link();
+        *cell() = None;
+        let (outbound, mut written) = tokio::sync::mpsc::channel(8);
+        install(EntryLink::new(outbound));
+        let source = stream_open(EntryCall::new(
+            ENTRY_OP_STREAM_REQUEST,
+            stream_body("ops.frames"),
+        ))
+        .await
+        .expect("a stream opens");
+        let frame = written_frame(&mut written).await;
+        let id = frame["id"].as_u64().expect("an id");
+        let up = source.up().expect("the write half");
+        assert_eq!(up.id(), id);
+        up.write(EntryStreamUp {
+            v: ENTRY_CALL_VERSION,
+            body: json!({ "target": "dev1" }),
+        })
+        .await
+        .expect("the up frame writes");
+        assert_eq!(written_frame(&mut written).await["id"].as_u64(), Some(id));
     }
 }

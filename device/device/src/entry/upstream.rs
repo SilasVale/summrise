@@ -194,6 +194,8 @@ pub(crate) struct ConsoleStreamSource {
     /// Deregisters this stream when the source is dropped, so a relay that ends by idle leaves
     /// no registry row behind (R5). `None` for a source built without a registry.
     cleanup: Option<Box<dyn FnOnce() + Send + 'static>>,
+    /// The uplink write half of this same stream, when the console link's seam opened it.
+    up: Option<crate::console_entry::StreamUp>,
 }
 
 impl ConsoleStreamSource {
@@ -208,6 +210,7 @@ impl ConsoleStreamSource {
             route,
             rx,
             cleanup: None,
+            up: None,
         }
     }
 
@@ -222,7 +225,21 @@ impl ConsoleStreamSource {
             route,
             rx,
             cleanup: Some(Box::new(cleanup)),
+            up: None,
         }
+    }
+
+    /// Attach the uplink write half of this same stream (the console link's seam does).
+    pub(crate) fn with_up(mut self, up: crate::console_entry::StreamUp) -> Self {
+        self.up = Some(up);
+        self
+    }
+
+    /// The uplink write half, when this source has one: a clone shares the stream's one id.
+    // The N7 frames handler takes the write half from the source; this lane only tests it.
+    #[allow(dead_code)]
+    pub(crate) fn up(&self) -> Option<crate::console_entry::StreamUp> {
+        self.up.clone()
     }
 
     /// The route label, for tests of the production seam.
