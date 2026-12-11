@@ -4718,6 +4718,8 @@ mod tests {
             control: Some(body),
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         }
     }
 
@@ -4843,6 +4845,8 @@ mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         }
     }
 
@@ -4938,6 +4942,8 @@ mod tests {
             control: None,
             entry: None,
             revocations: Some(body),
+            entry_stream: None,
+            entry_stream_up: None,
         }
     }
 
