@@ -109,6 +109,35 @@ pub(crate) struct StartedDoor {
     _door: EntryDoor,
 }
 
+/// A served door that also has a real [`EntryAuth`]: the fixture's cookies verify, so a test
+/// can drive the gate of a WS route over a real TLS connection (GU-N7-5).
+pub(crate) struct ServedAuthDoor {
+    pub(crate) address: SocketAddr,
+    pub(crate) auth_door: AuthDoor,
+    /// Kept alive for the test's duration; dropping it stops the listener.
+    _door: EntryDoor,
+}
+
+/// Start the real public door over [`auth_door`]'s state (auth present, host `localhost`).
+pub(crate) async fn served_auth_door() -> ServedAuthDoor {
+    let auth_door = auth_door();
+    let dir = temp_dir("served-auth");
+    let (cert, key) = write_fixtures(&dir);
+    let tls = tls::load(&cert, &key).expect("the fixture TLS");
+    let door = door::serve(
+        "127.0.0.1:0".parse().expect("an address"),
+        tls.config,
+        door::public_router(auth_door.state.clone()),
+    )
+    .await
+    .expect("the door binds");
+    ServedAuthDoor {
+        address: door.address,
+        auth_door,
+        _door: door,
+    }
+}
+
 /// Start the real public door with the fixture certificate.
 pub(crate) async fn start() -> StartedDoor {
     let dir = temp_dir("door");
@@ -351,19 +380,26 @@ fn client_config() -> rustls::ClientConfig {
         .with_no_client_auth()
 }
 
-/// One raw HTTPS exchange: send `request`, read until the server closes, as bytes.
-///
-/// Every request the tests send carries `connection: close`, so the read ends with the response.
-pub(crate) async fn https_raw(address: SocketAddr, request: &str) -> Vec<u8> {
+/// One TLS client connection to the fixture door, trusting only the fixture chain.
+pub(crate) async fn tls_connect(
+    address: SocketAddr,
+) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
     let connector = TlsConnector::from(Arc::new(client_config()));
     let tcp = tokio::net::TcpStream::connect(address)
         .await
         .expect("the door accepts");
     let server_name = ServerName::try_from("localhost").expect("a DNS name");
-    let mut tls = connector
+    connector
         .connect(server_name, tcp)
         .await
-        .expect("the fixture certificate verifies");
+        .expect("the fixture certificate verifies")
+}
+
+/// One raw HTTPS exchange: send `request`, read until the server closes, as bytes.
+///
+/// Every request the tests send carries `connection: close`, so the read ends with the response.
+pub(crate) async fn https_raw(address: SocketAddr, request: &str) -> Vec<u8> {
+    let mut tls = tls_connect(address).await;
     tls.write_all(request.as_bytes())
         .await
         .expect("the request is written");
@@ -372,6 +408,29 @@ pub(crate) async fn https_raw(address: SocketAddr, request: &str) -> Vec<u8> {
         .await
         .expect("the answer is read");
     answer
+}
+
+/// One raw HTTPS exchange whose answer is read until the server closes or goes quiet.
+///
+/// An upgrade attempt keeps the connection alive even when it is refused (the request asked to
+/// upgrade), so the answer's end is the server's silence, not a close.
+pub(crate) async fn https_answer(address: SocketAddr, request: &str) -> String {
+    let mut tls = tls_connect(address).await;
+    tls.write_all(request.as_bytes())
+        .await
+        .expect("the request is written");
+    let mut answer = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_millis(500), tls.read(&mut buffer))
+            .await
+        {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(read)) => answer.extend_from_slice(&buffer[..read]),
+            Ok(Err(_)) => break,
+        }
+    }
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
 /// One raw HTTPS exchange, as text. The binary asset routes need [`https_raw`].

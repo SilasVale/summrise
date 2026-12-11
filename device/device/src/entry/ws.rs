@@ -5,7 +5,6 @@
 //! it never interprets the page's JSON beyond these bounds. Everything here is a pure decision so
 //! the upgrade path can be tested without a socket. The relay loop itself is C3-6's `stream`
 //! module's shape over the WS message queue, and is wired when C3-4's upstream exists.
-#![allow(dead_code)]
 
 use std::time::{Duration, Instant};
 

@@ -255,7 +255,7 @@ fn local_router(state: DoorState) -> Router {
 /// 逐路由编译期开关: true=已挂真 handler (N6-N9 切片逐行翻转并同步摘其 501 测试行),
 /// false=占位 501. 实际读取点在 [`stream_router`] 逐行 if; 常量本身不切分支.
 /// 一片只翻一行且同片替换该行 true 分支 handler.
-const C36_MOUNTED: [bool; 4] = [true, false, true, false];
+const C36_MOUNTED: [bool; 4] = [true, true, true, false];
 
 /// 矩阵行 id 取值口: `RouteId::new` 仅 routes 模块可见, door 侧禁自造字面 id, 以 MATRIX 行为准.
 pub(crate) fn c36_route_id(name: &'static str) -> RouteId {
@@ -291,12 +291,8 @@ fn stream_router(state: DoorState) -> Router {
     // 索引 1 ops.frames (Target): GET /ops/frames.
     let id = c36_route_id("ops.frames");
     router = if C36_MOUNTED[1] {
-        router.route(
-            "/ops/frames",
-            get(move |_: axum::extract::State<DoorState>| async move {
-                entry_error(StatusCode::NOT_IMPLEMENTED, "entry_not_routed", Some(id))
-            }),
-        )
+        // N7: the real WebSocket handler; the placeholder arm below stays as the rollback face.
+        router.route("/ops/frames", get(super::frames::ops_frames_ws))
     } else {
         router.route(
             "/ops/frames",
@@ -860,10 +856,9 @@ mod tests {
                 "{path}"
             );
         }
-        for (method, path, route) in [
-            ("POST", "/mcp", "mcp.proxy"),
-            ("GET", "/ops/frames", "ops.frames"),
-        ] {
+        // N7 mounted `GET /ops/frames`: its 501 with `auth=None` is still asserted by
+        // `c36_placeholders_still_answer_501`, its gate faces by `entry::frames`.
+        for (method, path, route) in [("POST", "/mcp", "mcp.proxy")] {
             let answer = ask(&door, method, path, "").await;
             assert_eq!(status_code(&answer), 501, "{path}");
             assert_eq!(json_body(&answer)["route"], route, "{path}");
@@ -1095,6 +1090,8 @@ mod tests {
                 && route.id.as_str() != "events.stream"
                 // N8 mounted `GET /terminal/:device/:session/stream` for the same reason.
                 && route.id.as_str() != "terminal.stream"
+                // N7 mounted `GET /ops/frames` for the same reason.
+                && route.id.as_str() != "ops.frames"
         }) {
             let path = concrete(route.path);
             let answer = ask(&door, route.method.as_str(), &path, "").await;
