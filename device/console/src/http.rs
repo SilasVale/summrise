@@ -179,7 +179,7 @@ pub(crate) struct Inner {
     /// changes cannot interleave their read-modify-write.
     workspace_write: tokio::sync::Mutex<()>,
     pub(crate) sessions: Mutex<Vec<Session>>,
-    devices: Mutex<DeviceRegistry>,
+    pub(crate) devices: Mutex<DeviceRegistry>,
     /// The operator's permanent API tokens: a credential the console exchanges for a short grant.
     tokens: Mutex<Tokens>,
     /// Saved terminal presets, keyed by device inside the file. Operator convenience, not device state.
@@ -204,7 +204,7 @@ pub(crate) struct Inner {
     /// Whether the session cookie carries `Secure`
     /// (`SUMMRISE_CONSOLE_SECURE_COOKIE`, CSRF-1 §8).
     secure_cookie: SecureCookieMode,
-    channels: ChannelRegistry,
+    pub(crate) channels: ChannelRegistry,
     pub(crate) audit: Audit,
     denials: Denials,
     /// The calls the proxy is still waiting on, for the live stream's running line. Memory only:
@@ -238,10 +238,10 @@ pub(crate) struct Inner {
     ///
     /// `None` means the console has no mesh view; the readiness route reports that rather than a fake
     /// "unreachable". No operator frame moves over the mesh yet.
-    mesh_broker: Option<String>,
+    pub(crate) mesh_broker: Option<String>,
     /// What this console trusts about the broker when it asks about a device: the pinned keys
     /// (current and rotation) and whether public plaintext was explicitly allowed.
-    mesh_broker_trust: summrise_mesh::BrokerTrust,
+    pub(crate) mesh_broker_trust: summrise_mesh::BrokerTrust,
     /// The console's own transactions: one device-scope per machine and one per session a person is
     /// using, begun lazily and cached here. Memory only, like the sessions and the device's own book:
     /// a restart forgets them, and a device says `txn_unknown` if the record died with it.
@@ -938,7 +938,7 @@ impl Inner {
     }
 
     /// The workspace's signed peer-revocation snapshot.
-    fn revocations(&self) -> &crate::revocations::Revocations {
+    pub(crate) fn revocations(&self) -> &crate::revocations::Revocations {
         &self.revocations
     }
 

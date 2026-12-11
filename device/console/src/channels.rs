@@ -547,7 +547,9 @@ impl ChannelRegistry {
     ///
     /// The handler is cloned out of the lock before it is awaited: a slow exchange must not hold
     /// the registry's lock, and a later install must still be visible to the next frame.
-    async fn entry_answer(&self, text: &str) -> Option<String> {
+    /// `device_id` is this channel's authenticated peer: it rides along as the call's caller
+    /// candidate, because it is the one caller fact the body itself can never claim.
+    async fn entry_answer(&self, device_id: &str, text: &str) -> Option<String> {
         let value: Value = serde_json::from_str(text).ok()?;
         let id = value.get("id").and_then(Value::as_u64)?;
         let call = value.get("entry")?.clone();
@@ -556,7 +558,7 @@ impl ChannelRegistry {
             handler,
             serde_json::from_value::<summrise_protocol::EntryCall>(call),
         ) {
-            (Some(handler), Ok(call)) => handler(call).await,
+            (Some(handler), Ok(call)) => handler(device_id.to_owned(), call).await,
             (Some(_), Err(_)) => summrise_protocol::EntryReply::refused("malformed"),
             (None, _) => summrise_protocol::EntryReply::refused("entry_not_enabled"),
         };
@@ -1331,7 +1333,7 @@ impl ChannelRegistry {
                             // An entry call is the device asking this console a question, not an
                             // answer to one: reply on the same socket, correlated by the frame id,
                             // and never hand it to the answer parser.
-                            if let Some(reply) = self.entry_answer(&text).await {
+                            if let Some(reply) = self.entry_answer(&device_id, &text).await {
                                 if socket.send(Message::Text(reply)).await.is_err() {
                                     break;
                                 }
