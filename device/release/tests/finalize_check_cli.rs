@@ -119,13 +119,19 @@ fn run_bin(args: &[&str], stdin: &str) -> Outcome {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the stage bin spawns");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(stdin.as_bytes())
-        .expect("stdin is written");
+    // Write stdin from its own thread: the argv-error paths exit before they
+    // read stdin, so the read end can already be closed and `write_all` can
+    // legitimately fail with EPIPE. That is a scheduling race, not a failure;
+    // every other write error keeps its original meaning.
+    let mut pipe = child.stdin.take().expect("stdin is piped");
+    let input = stdin.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || pipe.write_all(&input));
     let output = child.wait_with_output().expect("the stage bin exits");
+    match writer.join().expect("the stdin writer finishes") {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("stdin is written: {error}"),
+    }
     Outcome {
         code: output.status.code().expect("the bin exits with a code"),
         stdout: String::from_utf8(output.stdout).expect("stdout is UTF-8"),
