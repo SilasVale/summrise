@@ -1063,6 +1063,13 @@ where
                                 continue;
                             }
                         }
+                        // An entry stream frame is the downstream half of a call this device
+                        // made: route it to its registered stream by id and nothing else. The
+                        // stream route goes first so a malformed frame carrying both members is
+                        // delivered exactly once.
+                        if crate::console_entry::deliver_stream(&text) {
+                            continue;
+                        }
                         // An entry reply is the answer to a call this device made, not a frame to
                         // serve: route it to its waiter by id and nothing else.
                         if crate::console_entry::deliver_reply(&text) {
