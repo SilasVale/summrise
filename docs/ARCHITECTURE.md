@@ -347,8 +347,21 @@ dropped at relay-note intake before a serve slot, `remote::admit` refuses it as 
 `refused: revoked_peer` and opens nothing, and the router issues no `RouteGrant` to a revoked
 target (the caller sees the existing `Unknown` collapse, the console writes one denial row with
 detail `revoked_peer`). Brokers and relays never enforce it: they hold no trust root. The device
-rollback is `SUMMRISE_C2_REVOCATIONS=0` (frames ignored, file retained); the stale offline window
-is C4's bounded credential age, not this snapshot.
+rollback is `SUMMRISE_C2_REVOCATIONS=0` (frames ignored, file retained): inside that window an
+unreadable pin opens, while a pin that verifies on load still refuses exactly its list; with no
+key to verify with, no list is ever installed, so the same window reads open even over a healthy
+file and must not be read as enforcement. The flag
+is read on every call, so switching it takes a restart, and dropping it restores enforcement from
+the retained file with no residue. Revocations issued inside the window are dropped unpersisted
+and take effect only after the flag is removed, the device restarts and a snapshot is re-offered.
+Fail-closed holds whenever a pin file is on disk: a boot that cannot verify it — no pinned key, no
+workspace pin, or no console link — marks it unreadable at startup and refuses every peer until a
+verified load clears the mark; only a build that has never pinned, with no file on disk, keeps the
+unpinned fail-open semantics. Deleting `peer-revocations.json` while running clears nothing in
+memory; the last-resort recovery is stop, delete, restart. The flag reaches only the device side's
+gates: the console's own snapshot is a separate store with no such env, so its router, aggregate,
+peer and register refusals are unaffected. The stale offline window is C4's bounded credential
+age, not this snapshot.
 
 ## Looking at the page without a live console
 

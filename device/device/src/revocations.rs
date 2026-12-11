@@ -29,7 +29,8 @@ pub(crate) const REVOCATIONS_FILE: &str = "peer-revocations.json";
 /// The wrapper's own version. An unknown one is refused whole, like every other versioned shape.
 const STORE_VERSION: u8 = 1;
 
-/// The documented rollback. `0` makes the device ignore revocation frames; the file is kept.
+/// The documented rollback. `0` makes the device ignore revocation frames and lets an
+/// unreadable pin open; a healthy verified pin still refuses its list. The file is kept.
 const ROLLBACK_ENV: &str = "SUMMRISE_C2_REVOCATIONS";
 
 /// Whether this build applies revocation frames: on unless the operator sets `0`.
@@ -147,6 +148,30 @@ impl RevocationPin {
         &self.path
     }
 
+    /// Fail closed on a pin file this boot cannot verify: mark unreadable when a file is
+    /// present on disk, whatever its contents.
+    ///
+    /// The unconditional startup order calls this before any spawn, so a device that pinned
+    /// once and then lost its key or workspace pin (or its console link) refuses every peer
+    /// instead of silently reading the stored snapshot as an empty set. A verified `load`
+    /// afterwards still installs the snapshot and clears the mark. Presence is decided by
+    /// `fs::metadata`, never `Path::exists()`: a permission error must mark, not read as
+    /// absent. NotFound alone leaves the pin untouched, so a device that never pinned keeps
+    /// today's semantics. Contents are never parsed or trusted here.
+    pub(crate) fn mark_unreadable_if_file_present(&self) {
+        match fs::metadata(&self.path) {
+            Ok(_) => {
+                self.unreadable
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                self.unreadable
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
     /// Re-read and re-verify the stored snapshot. `None` means no file (today's state).
     ///
     /// A corrupt, unverifiable or foreign-workspace file is an error and the pin stays as it was:
@@ -156,11 +181,30 @@ impl RevocationPin {
         key: &VerifyingKey,
         workspace: &str,
     ) -> Result<Option<u64>, StoreError> {
+        self.load_with(key, workspace, enabled())
+    }
+
+    /// [`RevocationPin::load`] with the rollback decision injected, so a test never reads
+    /// the process environment (which is read fresh on every call and has no snapshot).
+    ///
+    /// Under rollback (`enabled == false`) the file is still read and verified exactly as
+    /// enabled: a verified snapshot installs and clears unreadable, an unverifiable one
+    /// returns the same error but does not set unreadable. That is the whole of the
+    /// rollback's reach on the load side: it opens an unreadable pin, it never un-installs
+    /// a healthy list.
+    pub(crate) fn load_with(
+        &self,
+        key: &VerifyingKey,
+        workspace: &str,
+        enabled: bool,
+    ) -> Result<Option<u64>, StoreError> {
         let stored = match read_stored(&self.path) {
             Ok(stored) => stored,
             Err(error) => {
-                self.unreadable
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                if enabled {
+                    self.unreadable
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 return Err(error);
             }
         };
@@ -168,8 +212,10 @@ impl RevocationPin {
             return Ok(None);
         };
         if let Err(error) = verify(&stored.revocations, key, workspace) {
-            self.unreadable
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if enabled {
+                self.unreadable
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             return Err(error);
         }
         self.unreadable
@@ -199,7 +245,23 @@ impl RevocationPin {
         workspace: &str,
         now_ms: u64,
     ) -> Result<Applied, StoreError> {
-        if !enabled() {
+        self.apply_with(snapshot, key, workspace, now_ms, enabled())
+    }
+
+    /// [`RevocationPin::apply`] with the rollback decision injected.
+    ///
+    /// Disabled stays an early return under every ruling: the frame is not verified, not
+    /// written and does not clear unreadable. Rollback therefore rescues an unreadable pin
+    /// at the read side only; it is never a channel for new snapshots to land.
+    pub(crate) fn apply_with(
+        &self,
+        snapshot: &PeerRevocationsV1,
+        key: &VerifyingKey,
+        workspace: &str,
+        now_ms: u64,
+        enabled: bool,
+    ) -> Result<Applied, StoreError> {
+        if !enabled {
             return Ok(Applied::Disabled);
         }
         verify(snapshot, key, workspace)?;
@@ -236,7 +298,17 @@ impl RevocationPin {
     /// An unreadable stored file refuses every peer: the snapshot's contents are unknown, and
     /// trusting an empty reading of them would un-revoke everyone after a corrupt restart.
     pub(crate) fn is_revoked(&self, peer: &str) -> bool {
-        if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+        self.is_revoked_with(peer, enabled())
+    }
+
+    /// [`RevocationPin::is_revoked`] with the rollback decision injected.
+    ///
+    /// Under rollback the unreadable branch is skipped and the installed list is still
+    /// consulted: only the unreadable cell opens, a healthy pin refuses exactly its list.
+    /// With no key ever loaded the list is empty, so a marked pin under rollback reads
+    /// open through this branch rather than through any signature check.
+    pub(crate) fn is_revoked_with(&self, peer: &str, enabled: bool) -> bool {
+        if enabled && self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
             return true;
         }
         self.lock()
@@ -599,5 +671,246 @@ mod tests {
         assert!(enabled_from(None));
         assert!(enabled_from(Some("1")));
         assert!(!enabled_from(Some("0")), "only the literal 0 is off");
+    }
+
+    /// Seeded on disk through a first pin, then read back through a fresh one: the file the
+    /// unconditional startup mark sees.
+    fn seeded_dir(label: &str) -> TempDir {
+        let (dir, pin) = pin(label);
+        let key = signing();
+        let snapshot = signed(3, &[&peer(0x11)], WORKSPACE, &key);
+        pin.apply(&snapshot, &key.verifying_key(), WORKSPACE, 1)
+            .expect("the seed snapshot applies");
+        dir
+    }
+
+    #[test]
+    fn pin_file_present_without_key_fails_closed() {
+        let dir = seeded_dir("present-no-key");
+        let restarted = RevocationPin::new(&dir.join("data"));
+        restarted.mark_unreadable_if_file_present();
+        assert!(
+            restarted.is_revoked(&peer(0x11)),
+            "a present pin file with no key to verify it refuses every peer"
+        );
+        assert!(restarted.is_revoked(&peer(0x99)), "any peer, listed or not");
+        assert_eq!(restarted.epoch(), None, "nothing was trusted or installed");
+
+        // A directory at the pin path is present, not absent: metadata Ok still marks.
+        let (dir2, pin2) = pin("present-dir");
+        std::fs::create_dir_all(dir2.join("data").join(REVOCATIONS_FILE))
+            .expect("the directory at the pin path");
+        pin2.mark_unreadable_if_file_present();
+        assert!(
+            pin2.is_revoked(&peer(0x11)),
+            "a directory at the pin path marks unreadable, it does not read as absent"
+        );
+    }
+
+    #[test]
+    fn pin_file_present_without_workspace_fails_closed() {
+        let dir = seeded_dir("present-no-workspace");
+        let restarted = RevocationPin::new(&dir.join("data"));
+        // No workspace pin means the verified load never runs; the startup mark is the same path.
+        restarted.mark_unreadable_if_file_present();
+        assert!(restarted.is_revoked(&peer(0x22)), "every peer is refused");
+        assert_eq!(restarted.epoch(), None);
+    }
+
+    #[test]
+    fn no_pin_file_without_key_keeps_today_semantics() {
+        let (_dir, pin) = pin("absent-no-key");
+        pin.mark_unreadable_if_file_present();
+        assert!(
+            !pin.is_revoked(&peer(0x11)),
+            "a device that never pinned is not stranded by the startup mark"
+        );
+        assert_eq!(pin.epoch(), None);
+    }
+
+    fn corrupt_file(dir: &TempDir) -> std::path::PathBuf {
+        std::fs::create_dir_all(dir.join("data")).expect("the data directory");
+        let path = dir.join("data").join(REVOCATIONS_FILE);
+        std::fs::write(&path, b"{ this is not json").expect("the corrupt file");
+        path
+    }
+
+    #[test]
+    fn disabled_rollback_opens_an_unreadable_pin() {
+        let (dir, pin) = pin("disabled-corrupt-load");
+        let key = signing();
+        let path = corrupt_file(&dir);
+        let before = std::fs::read(&path).expect("the corrupt bytes");
+        assert!(
+            pin.load_with(&key.verifying_key(), WORKSPACE, false)
+                .is_err(),
+            "the load error still surfaces under rollback"
+        );
+        assert!(
+            !pin.is_revoked_with(&peer(0x11), false),
+            "rollback opens the unreadable pin"
+        );
+        assert!(
+            !pin.is_revoked_with(&peer(0x11), true),
+            "and it never set unreadable: even an enabled check reads the empty pin"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file after load"),
+            before,
+            "the file is retained byte for byte"
+        );
+    }
+
+    #[test]
+    fn disabled_rollback_opens_an_unreadable_pin_at_is_revoked() {
+        let (dir, pin) = pin("disabled-corrupt-is-revoked");
+        let key = signing();
+        corrupt_file(&dir);
+        assert!(
+            pin.load_with(&key.verifying_key(), WORKSPACE, true)
+                .is_err(),
+            "the enabled load refuses the corrupt file"
+        );
+        assert!(
+            pin.is_revoked_with(&peer(0x11), true),
+            "unreadable refuses every peer while enabled"
+        );
+        assert!(
+            !pin.is_revoked_with(&peer(0x11), false),
+            "disabled skips only the unreadable branch; no pin is installed, so nothing refuses"
+        );
+        assert_eq!(pin.epoch(), None, "the setup carries no installed pin");
+    }
+
+    #[test]
+    fn disabled_rollback_still_rejects_a_valid_revoked_file() {
+        let (_dir, pin) = pin("disabled-valid");
+        let key = signing();
+        let snapshot = signed(4, &[&peer(0x11)], WORKSPACE, &key);
+        pin.apply(&snapshot, &key.verifying_key(), WORKSPACE, 1)
+            .expect("the seed applies");
+        drop(pin);
+
+        let restarted = RevocationPin::new(&_dir.join("data"));
+        assert_eq!(
+            restarted.load_with(&key.verifying_key(), WORKSPACE, false),
+            Ok(Some(4)),
+            "rollback still reads and verifies a healthy file"
+        );
+        assert!(
+            restarted.is_revoked_with(&peer(0x11), false),
+            "a healthy pin still rejects its list under rollback"
+        );
+        assert!(!restarted.is_revoked_with(&peer(0x22), false));
+    }
+
+    #[test]
+    fn disabled_and_missing_key_rollback_wins() {
+        let key = signing();
+        // (i) Corrupt file + no key + disabled: the startup mark sets unreadable, rollback
+        // skips that branch, and no list was ever installed.
+        let (dir_i, pin_i) = pin("missing-key-corrupt");
+        corrupt_file(&dir_i);
+        pin_i.mark_unreadable_if_file_present();
+        assert!(
+            pin_i.is_revoked_with(&peer(0x11), true),
+            "(i) setup: the mark made the pin unreadable while enabled"
+        );
+        assert!(
+            !pin_i.is_revoked_with(&peer(0x11), false),
+            "(i) corrupt file, no key, disabled: rollback wins over the mark"
+        );
+
+        // (ii) Healthy signed file + no key + disabled: without the key no load can install
+        // the list, so even a listed peer reads false. The main assertion.
+        let dir_ii = seeded_dir("missing-key-healthy");
+        let pin_ii = RevocationPin::new(&dir_ii.join("data"));
+        pin_ii.mark_unreadable_if_file_present();
+        assert!(
+            !pin_ii.is_revoked_with(&peer(0x11), false),
+            "(ii) healthy file, no key, disabled: the list was never installed, so it cannot refuse"
+        );
+
+        // (iii) Healthy file + key + disabled: the verified load installs the list and
+        // rollback still refuses exactly its members.
+        let pin_iii = RevocationPin::new(&dir_ii.join("data"));
+        assert_eq!(
+            pin_iii.load_with(&key.verifying_key(), WORKSPACE, false),
+            Ok(Some(3))
+        );
+        assert!(
+            pin_iii.is_revoked_with(&peer(0x11), false),
+            "(iii) with the key, rollback load installs the healthy list"
+        );
+        assert!(!pin_iii.is_revoked_with(&peer(0x22), false));
+    }
+
+    #[test]
+    fn re_enabled_restart_reenforces_the_retained_file() {
+        let (dir, pin) = pin("rollback-of-rollback");
+        let key = signing();
+        let path = corrupt_file(&dir);
+        let before = std::fs::read(&path).expect("the corrupt bytes");
+        assert!(pin
+            .load_with(&key.verifying_key(), WORKSPACE, false)
+            .is_err());
+        assert!(
+            !pin.is_revoked_with(&peer(0x11), false),
+            "the rollback opened it"
+        );
+        drop(pin);
+
+        let restarted = RevocationPin::new(&dir.join("data"));
+        assert_eq!(
+            restarted.load_with(&key.verifying_key(), WORKSPACE, true),
+            Err(StoreError::MalformedFile),
+            "the retained corrupt file refuses again once re-enabled"
+        );
+        assert!(
+            restarted.is_revoked_with(&peer(0x11), true),
+            "the rollback of the rollback leaves no residue"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file after re-enable"),
+            before,
+            "the file survived the whole rollback round trip"
+        );
+    }
+
+    #[test]
+    fn disabled_apply_writes_nothing() {
+        let (dir, pin) = pin("disabled-apply");
+        let key = signing();
+        let path = corrupt_file(&dir);
+        pin.mark_unreadable_if_file_present();
+        assert!(
+            pin.is_revoked_with(&peer(0x11), true),
+            "setup: the present corrupt file is unreadable"
+        );
+        let before = std::fs::read(&path).expect("the corrupt bytes");
+        let modified_before = std::fs::metadata(&path)
+            .expect("the file metadata")
+            .modified()
+            .expect("the mtime");
+        let higher = signed(9, &[&peer(0x22)], WORKSPACE, &key);
+        assert_eq!(
+            pin.apply_with(&higher, &key.verifying_key(), WORKSPACE, 2, false),
+            Ok(Applied::Disabled),
+            "a disabled apply ignores the frame: no write, no verify, no clear"
+        );
+        assert_eq!(std::fs::read(&path).expect("the file after apply"), before);
+        assert_eq!(
+            std::fs::metadata(&path)
+                .expect("the file metadata after apply")
+                .modified()
+                .expect("the mtime after apply"),
+            modified_before,
+            "the file was not touched"
+        );
+        assert!(
+            pin.is_revoked_with(&peer(0x22), true),
+            "unreadable survives a disabled apply: it must not clear the pin as a side effect"
+        );
+        assert_eq!(pin.epoch(), None);
     }
 }

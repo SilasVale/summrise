@@ -5269,6 +5269,149 @@ async fn a_revoked_identity_cannot_re_register_under_the_same_key() {
     assert_eq!(body["error"], json!("revoked_peer"));
 }
 
+/// Seed a signed snapshot naming `peers` into the fixture's data directory and reload the
+/// console over it: after the reload the snapshot is the console's own loaded fact, while the
+/// registrations and tokens written before the reload are still on disk.
+fn seed_revoked_snapshot(fixture: &mut Fixture, peers: &[String]) {
+    let stored: Value = serde_json::from_slice(
+        &fs::read(fixture.config.data.join("workspace.json")).expect("the workspace file"),
+    )
+    .expect("the workspace is JSON");
+    let workspace = stored["id"].as_str().expect("the workspace id").to_owned();
+    let key = SigningKey::from_bytes(&GRANT_SEED);
+    let mut snapshot = summrise_protocol::revocations::PeerRevocationsV1::new(
+        &workspace,
+        1,
+        fixture.now_ms(),
+        peers.to_vec(),
+        &"00".repeat(64),
+    )
+    .expect("a valid revocation body");
+    snapshot.signature = hex(&key.sign(snapshot.canonical_message().as_bytes()).to_bytes());
+    fs::write(
+        fixture.config.data.join("peer-revocations.json"),
+        serde_json::to_string(&snapshot).expect("the snapshot serializes"),
+    )
+    .expect("the snapshot is seeded");
+    fixture.console = fixture.restart();
+}
+
+/// Any audit or denial row reporting a `revoked_peer` refusal.
+fn revoked_refusal_rows(fixture: &Fixture) -> Vec<Value> {
+    audit_lines(fixture)
+        .into_iter()
+        .chain(denial_lines(fixture))
+        .filter(|line| line["detail"] == json!("revoked_peer"))
+        .collect()
+}
+
+/// **THE LEGACY AGGREGATE DOOR IS NOT A REVOCATION BYPASS.** A revoked peer named through an
+/// aggregate token's legacy resolution gets the unknown-device wire answer, one denial row
+/// saying `revoked_peer`, and no forwarded call.
+#[tokio::test]
+async fn a_revoked_peer_is_unknown_at_the_legacy_aggregate_door() {
+    let mut fixture = Fixture::new("revoked-aggregate-door");
+    let session = fixture.authenticate().await;
+    let (victim, _) = fixture.register(&signing_key(0xa1)).await;
+    let (_other, _other_token) = fixture.register(&signing_key(0xa2)).await;
+    let (token_id, token) = aggregate_token_for(
+        &fixture,
+        &session,
+        std::slice::from_ref(&victim),
+        &["files.read"],
+    )
+    .await;
+
+    seed_revoked_snapshot(&mut fixture, std::slice::from_ref(&victim));
+    assert_eq!(
+        stored_revocations(&fixture)["peers"],
+        json!([victim]),
+        "the seeded snapshot is the console's list"
+    );
+
+    let (status, body) = send(fixture.app(), aggregate_call(&token, 21, &victim)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let message = body["error"]["message"].as_str().expect("a reason");
+    assert!(
+        message.contains("unknown device"),
+        "the wire answer is the unknown-device one, never a revocation oracle: {message}"
+    );
+    let rows = revoked_refusal_rows(&fixture);
+    assert!(
+        rows.iter()
+            .any(|line| line["device_id"] == json!(victim) && line["token_id"] == json!(token_id)),
+        "one denial row says revoked_peer for the named machine: {rows:?}"
+    );
+    assert!(
+        !audit_lines(&fixture)
+            .iter()
+            .any(|line| line["kind"] == json!("mcp")),
+        "no call was forwarded to the revoked peer"
+    );
+}
+
+/// **THE PEER DOOR GRANTS NO ROUTE TO A REVOKED PEER.** A service name that resolves to a
+/// revoked peer is the bare `workspace_policy_denied` answer with a `revoked_peer` denial row,
+/// and no device id or `RouteGrant` leaves the door.
+#[tokio::test]
+async fn a_revoked_peer_is_denied_at_the_peer_resolve_door() {
+    let mut fixture = Fixture::new("revoked-peer-resolve-door");
+    let (victim, victim_token) = fixture.register(&signing_key(0xb1)).await;
+    let (caller_id, _) = fixture.register(&signing_key(0xb2)).await;
+    let session = fixture.authenticate().await;
+    let (_, created) = fixture
+        .create_token(
+            &session,
+            &caller_id,
+            "node",
+            &["terminal.read", "terminal.write"],
+            false,
+        )
+        .await;
+    let caller = created["token"].as_str().expect("the secret").to_owned();
+
+    seed_revoked_snapshot(&mut fixture, std::slice::from_ref(&victim));
+    let server = TestServer::start(&fixture.console).await;
+    let mut device = open_channel(&server, &victim, &victim_token)
+        .await
+        .expect("the revoked peer's already-registered channel still opens");
+    register_services(&mut device, &["terminal.read"]).await;
+
+    let ask = json!({ "service": "terminal.read" });
+    // The service registration must reach the directory before the door can resolve the name.
+    for _ in 0..100 {
+        let _ = send(
+            fixture.app(),
+            post_json_bearer("/peer/resolve", &caller, ask.clone()),
+        )
+        .await;
+        if !revoked_refusal_rows(&fixture).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let (status, body) = send(
+        fixture.app(),
+        post_json_bearer("/peer/resolve", &caller, ask),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body,
+        json!({ "error": "workspace_policy_denied" }),
+        "the wire answer is the bare refusal: no device id, no RouteGrant"
+    );
+    assert!(body.get("device").is_none(), "no device id leaves the door");
+    assert!(body.get("route").is_none(), "no RouteGrant is minted");
+    let rows = revoked_refusal_rows(&fixture);
+    assert!(
+        rows.iter()
+            .any(|line| line["tool"] == json!("terminal.read")),
+        "the denial row says revoked_peer for the asked service: {rows:?}"
+    );
+}
+
 /// The `services` field `/fleet` serves for `device_id`, or `None` when the row omits it.
 async fn fleet_services(fixture: &Fixture, session: &str, device_id: &str) -> Option<Vec<String>> {
     let row = fleet_row(fixture.app(), session, device_id).await;
