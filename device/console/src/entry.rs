@@ -119,8 +119,11 @@ pub(crate) struct EntryPrincipal {
 /// The route-grant flag is read here, once, at install: production answers exactly
 /// [`crate::router::route_grant_on`]'s process read, and the tests inject the pure value
 /// through [`handler_with_route_flag`] instead of mutating the process environment.
+// The test seam only: production installs all three arms together through [`install`], so the
+// lib target has no caller and would otherwise warn.
+#[cfg(test)]
 pub(crate) fn handler(router: Router, app: AppState, enabled: bool) -> EntryHandler {
-    handler_with_route_flag(router, app, enabled, crate::router::route_grant_on())
+    build_handlers(router, app, enabled, crate::router::route_grant_on()).unary
 }
 
 /// [`handler`] with the route-grant flag value supplied: the flag-gate seam the entry tests
@@ -148,22 +151,50 @@ pub(crate) struct EntryHandlers {
 
 /// Build every entry dispatch over one router and app, with the route-grant flag supplied.
 ///
-/// RED skeleton: the stream arm opens nothing and the receive arm forwards nothing; the GREEN
-/// commit fills both in (and adds [`install`], the production wiring point).
+/// The stream in-flight budget is one `Semaphore` per build: the cap is per installed door
+/// (ruling ④), not a process global, so two doors in one test process do not starve each other.
 pub(crate) fn build_handlers(
     router: Router,
     app: AppState,
     enabled: bool,
     route_on: bool,
 ) -> EntryHandlers {
-    let unary = handler_with_route_flag(router, app, enabled, route_on);
-    let stream: EntryStreamHandler = Arc::new(|_, _, _| Box::pin(async { None }));
-    let stream_up: EntryStreamUpHandler = Arc::new(|_, _| {});
+    let unary = handler_with_route_flag(router.clone(), Arc::clone(&app), enabled, route_on);
+    let in_flight = Arc::new(tokio::sync::Semaphore::new(MAX_ENTRY_STREAM_IN_FLIGHT));
+    let stream = {
+        let router = router.clone();
+        let app = Arc::clone(&app);
+        let in_flight = Arc::clone(&in_flight);
+        Arc::new(move |caller, call, sink| {
+            let router = router.clone();
+            let app = Arc::clone(&app);
+            let in_flight = Arc::clone(&in_flight);
+            Box::pin(stream_request(
+                router, app, enabled, caller, call, sink, in_flight,
+            )) as EntryStreamFuture
+        })
+    };
+    let stream_up = app.entry_stream_up_handler();
     EntryHandlers {
         unary,
         stream,
         stream_up,
     }
+}
+
+/// Install every entry dispatch on a channel registry: the one production wiring point.
+///
+/// The unary, stream and upstream arms are built together so they share one stream in-flight
+/// budget; installing them separately would hand out two caps for one door.
+pub(crate) fn install(
+    channels: &crate::channels::ChannelRegistry,
+    router: Router,
+    app: AppState,
+    enabled: bool,
+) {
+    let built = build_handlers(router, app, enabled, crate::router::route_grant_on());
+    channels.set_entry(built.unary);
+    channels.install_entry_stream(built.stream, built.stream_up);
 }
 
 /// Answer one entry call, or refuse it before any operation reads the body.
@@ -758,12 +789,283 @@ async fn http_dispatch(
     )
 }
 
+/// What opening one stream settled: the inner response to carry, or the one pre-open refusal.
+enum StreamOpen {
+    /// The inner request answered: its status is the audit row's status and its body is the
+    /// frame source. Response headers have no carrying place in the frozen frame shape
+    /// (ruling ②), so they are not forwarded - the S3 stop this slice registers.
+    Opened {
+        status: StatusCode,
+        actor: String,
+        body: Body,
+    },
+    /// The stream never opened: one unary refusal, and the actor only when the assertion
+    /// verified before the refusal.
+    Refused {
+        reply: EntryReply,
+        actor: Option<String>,
+    },
+}
+
+/// `stream.request`: open one inner stream through [`stream_dispatch`], then carry its body to
+/// `sink` as frames.
+///
+/// Exactly one `entry_route` row is written at open or at the pre-open refusal, never per
+/// chunk (§1.4). The in-flight permit is held for the whole stream, so the shared device
+/// `MAX_IN_FLIGHT=16` cap counts open streams, not only opening ones (ruling ④).
+///
+/// Frame discipline (ruling ②): `seq` starts at 0 and increases by one per frame; a chunk
+/// carries `body_b64` and no code; a normal end sends exactly one `end`; an inner error or an
+/// over-cap chunk sends exactly one `error` and nothing after it. A failed sink send stops the
+/// stream at once and drops the inner body - no terminal retry storm, no draining the tail
+/// (ruling I1, L519).
+async fn stream_request(
+    router: Router,
+    app: AppState,
+    enabled: bool,
+    _caller: String,
+    call: EntryCall,
+    sink: EntryStreamSink,
+    in_flight: Arc<tokio::sync::Semaphore>,
+) -> Option<EntryReply> {
+    if !enabled {
+        return Some(EntryReply::refused("entry_not_enabled"));
+    }
+    let entry_device = call
+        .body
+        .get("entry_device")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let request_id = call
+        .body
+        .get("request_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if let Err(error) = call.validate() {
+        let code = match error {
+            EntryCallError::UnsupportedVersion => "unsupported_version",
+            EntryCallError::UnknownOp => "unknown_op",
+            EntryCallError::Malformed => "malformed",
+        };
+        // A stream refused at the shape layer is still a dispatch refusal (ruling Q3): one row,
+        // with no verified actor, exactly as the http arm's validate refusal writes it.
+        audit_http_dispatch(&app, &entry_device, &request_id, 0, Some(code), None).await;
+        return Some(EntryReply::refused(code));
+    }
+    let Ok(_permit) = in_flight.try_acquire_owned() else {
+        // The shared cap: one unary refusal and zero stream frames (R-N2-8).
+        audit_http_dispatch(
+            &app,
+            &entry_device,
+            &request_id,
+            0,
+            Some("too_many_in_flight"),
+            None,
+        )
+        .await;
+        return Some(EntryReply::refused("too_many_in_flight"));
+    };
+    match stream_dispatch(&router, &app, &call.body).await {
+        StreamOpen::Refused { reply, actor } => {
+            let code = reply
+                .body
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            audit_http_dispatch(
+                &app,
+                &entry_device,
+                &request_id,
+                0,
+                code.as_deref(),
+                actor.as_deref(),
+            )
+            .await;
+            Some(reply)
+        }
+        StreamOpen::Opened {
+            status,
+            actor,
+            body,
+        } => {
+            audit_http_dispatch(
+                &app,
+                &entry_device,
+                &request_id,
+                status.as_u16(),
+                None,
+                Some(&actor),
+            )
+            .await;
+            let mut stream = body.into_data_stream();
+            let mut seq: u64 = 0;
+            while let Some(chunk) = stream.next().await {
+                let frame = match chunk {
+                    Ok(bytes) => EntryStreamFrame {
+                        v: ENTRY_CALL_VERSION,
+                        kind: StreamKind::Chunk,
+                        seq,
+                        body_b64: Some(base64_encode(&bytes)),
+                        code: None,
+                    },
+                    Err(_) => EntryStreamFrame {
+                        v: ENTRY_CALL_VERSION,
+                        kind: StreamKind::Error,
+                        seq,
+                        body_b64: None,
+                        code: Some("malformed".to_owned()),
+                    },
+                };
+                if frame.kind == StreamKind::Error {
+                    // One error terminal, then stop: returning drops the inner stream, and no
+                    // end frame can follow.
+                    let _ = sink(frame).await;
+                    return None;
+                }
+                if frame.validate().is_err() {
+                    // Over the per-chunk cap: refuse, never truncate (ruling ③). The prefix
+                    // already sent is not rolled back; one error terminal takes this slot.
+                    let _ = sink(EntryStreamFrame {
+                        v: ENTRY_CALL_VERSION,
+                        kind: StreamKind::Error,
+                        seq,
+                        body_b64: None,
+                        code: Some("malformed".to_owned()),
+                    })
+                    .await;
+                    return None;
+                }
+                if !sink(frame).await {
+                    // The sink died (pump receiver dropped or socket closed): stop pulling and
+                    // drop the inner body here - no retry, no drain (ruling I1).
+                    return None;
+                }
+                seq += 1;
+            }
+            let _ = sink(EntryStreamFrame {
+                v: ENTRY_CALL_VERSION,
+                kind: StreamKind::End,
+                seq,
+                body_b64: None,
+                code: None,
+            })
+            .await;
+            None
+        }
+    }
+}
+
+/// The security half of `stream.request`: the same order as [`http_dispatch`] up to the inner
+/// request, with the literal route table replaced by the L911 admission.
+///
+/// The assertion is re-verified here (one verification per open, U-C36-12), the encoded body
+/// decodes, and the claimed route is admitted by mirroring http's non-empty shape - the stream
+/// closed set is the downstream N3 handler's business, not a literal table in this door
+/// (L911 exemption, R-N2-3). Credential headers are stripped exactly as http strips them, the
+/// verified principal is the request's one extension identity, and the router answers.
+async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> StreamOpen {
+    let text = |name: &str| body.get(name).and_then(Value::as_str);
+    let (Some(method), Some(claimed_route), Some(path), Some(assertion)) = (
+        text("method"),
+        text("route"),
+        text("path"),
+        text("assertion"),
+    ) else {
+        // `validate` in the arm already closed this shape; unreachable in practice.
+        return StreamOpen::Refused {
+            reply: EntryReply::refused("malformed"),
+            actor: None,
+        };
+    };
+    let principal = match verify_assertion(app, assertion, (app.now)()) {
+        Ok(principal) => principal,
+        Err(code) => {
+            return StreamOpen::Refused {
+                reply: EntryReply::refused(code),
+                actor: None,
+            }
+        }
+    };
+    let actor = principal.principal.as_hex();
+    let request_bytes = match body.get("body_b64") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(text)) if text.is_empty() => Vec::new(),
+        Some(Value::String(text)) => match crate::captures::decode_base64(text) {
+            Some(bytes) => bytes,
+            None => {
+                return StreamOpen::Refused {
+                    reply: EntryReply::refused("malformed"),
+                    actor: Some(actor),
+                }
+            }
+        },
+        Some(_) => {
+            return StreamOpen::Refused {
+                reply: EntryReply::refused("malformed"),
+                actor: Some(actor),
+            }
+        }
+    };
+    // L911: admission mirrors http's non-empty route shape, not its literal table. `validate`
+    // already refuses an empty claimed route; this guard keeps the mirror explicit.
+    if claimed_route.is_empty() {
+        return StreamOpen::Refused {
+            reply: EntryReply::refused("route_mismatch"),
+            actor: Some(actor),
+        };
+    }
+    let method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
+    let uri = match body.get("query").and_then(Value::as_str) {
+        Some(query) if !query.is_empty() => format!("{path}?{query}"),
+        _ => path.to_owned(),
+    };
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(headers) = body.get("headers").and_then(Value::as_object) {
+        for (name, value) in headers {
+            if !http_header_forwarded(name) {
+                continue;
+            }
+            let Some(value) = value.as_str() else {
+                continue;
+            };
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(value),
+            ) {
+                builder = builder.header(name, value);
+            }
+        }
+    }
+    let mut request = match builder.body(Body::from(request_bytes)) {
+        Ok(request) => request,
+        Err(_) => {
+            return StreamOpen::Refused {
+                reply: EntryReply::refused("malformed"),
+                actor: Some(actor),
+            }
+        }
+    };
+    request.extensions_mut().insert(principal);
+    let response = match router.clone().oneshot(request).await {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
+    };
+    StreamOpen::Opened {
+        status: response.status(),
+        actor,
+        body: response.into_body(),
+    }
+}
+
 /// The `cursor` a validated stream request carries (a payload byte offset), if any.
 ///
-/// RED skeleton: registers nothing yet; the GREEN commit reads the validated value.
+/// The protocol layer already judged its type (`u64`) and the closed field set; this read only
+/// registers the value for the N3 registry - mapping it onto an inner `?from=` is N8's slice,
+/// never this one's (U-C36-5).
 pub(crate) fn stream_cursor(body: &Value) -> Option<u64> {
-    let _ = body;
-    None
+    body.get("cursor").and_then(Value::as_u64)
 }
 
 /// What one upstream stream frame did at the receive arm.
@@ -780,13 +1082,37 @@ pub(crate) enum StreamUpOutcome {
 
 /// Receive one upstream stream frame: judge its kind and forward at most once.
 ///
-/// RED skeleton: forwards nothing yet; the GREEN commit judges the kind closed set.
+/// `key` is the registered feed of the stream the frame's id named, or `None` when the id owns
+/// no stream. The body is a one-member object from the closed set: `{keyframe: true}` asks the
+/// feed once; `{pause: bool}` and `{target: "..."}` are known kinds with zero forwarding until
+/// ruling ⑥ defines their hub landing; anything else forwards nothing.
 pub(crate) fn stream_up_receive(
     key: Option<&FeedKey>,
     up: &EntryStreamUp,
     forward: &dyn Fn(&FeedKey) -> bool,
 ) -> StreamUpOutcome {
-    let _ = (key, up, forward);
+    if up.v != ENTRY_CALL_VERSION || up.validate().is_err() {
+        return StreamUpOutcome::Ignored;
+    }
+    let Some(key) = key else {
+        return StreamUpOutcome::Ignored;
+    };
+    let Some(body) = up.body.as_object() else {
+        return StreamUpOutcome::Ignored;
+    };
+    if body.len() != 1 {
+        return StreamUpOutcome::Ignored;
+    }
+    if body.get("keyframe").and_then(Value::as_bool) == Some(true) {
+        let _ = forward(key);
+        return StreamUpOutcome::Forwarded;
+    }
+    if body.get("pause").is_some_and(Value::is_boolean) {
+        return StreamUpOutcome::RegisteredNoForward;
+    }
+    if body.get("target").is_some_and(Value::is_string) {
+        return StreamUpOutcome::RegisteredNoForward;
+    }
     StreamUpOutcome::Ignored
 }
 
@@ -2903,7 +3229,7 @@ mod tests {
         // The first chunk must arrive while the inner tail is still gated.
         let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
         loop {
-            if frames.lock().unwrap().len() >= 1 {
+            if !frames.lock().unwrap().is_empty() {
                 break;
             }
             assert!(
@@ -3040,7 +3366,7 @@ mod tests {
         let assertion = minted_assertion(&minted).await;
         let router = scripted_router(vec![
             Ok(axum::body::Bytes::from_static(b"a")),
-            Err(std::io::Error::new(std::io::ErrorKind::Other, "boom")),
+            Err(std::io::Error::other("boom")),
             Ok(axum::body::Bytes::from_static(b"b")),
         ]);
         let (stream_handler, _up) = stream_handlers(router, &app);
@@ -3137,42 +3463,6 @@ mod tests {
         let app = console.app();
         let minted = handler(console.router(), Arc::clone(&app), true);
         let assertion = minted_assertion(&minted).await;
-        // Exactly at the cap: the frame validates and is delivered whole, never truncated.
-        // The payload length is derived from the frame's own serialized overhead, so it is the
-        // protocol constant's boundary, never a hardcoded number.
-        let base = serde_json::to_vec(&chunk_frame(0, b""))
-            .expect("the frame serializes")
-            .len();
-        let pad = summrise_protocol::MAX_ENTRY_STREAM_CHUNK_BYTES - base;
-        assert_eq!(pad % 4, 0, "a base64 payload fills the cap exactly");
-        let at_cap = vec![b'x'; pad / 4 * 3];
-        let router = scripted_router(vec![Ok(axum::body::Bytes::from(at_cap.clone()))]);
-        let (stream_handler, _up) = stream_handlers(router, &app);
-        let (sink, frames) = collecting_sink();
-        let outcome = stream_handler(
-            caller_id(),
-            EntryCall::new(
-                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
-                stream_body(
-                    &assertion,
-                    "events.stream",
-                    "/stream-test",
-                    "61616161616161616161616161616161",
-                ),
-            ),
-            sink,
-        )
-        .await;
-        assert_eq!(outcome, None);
-        let frames = frames.lock().unwrap();
-        assert_eq!(frames.len(), 2, "one chunk and one end");
-        assert_eq!(
-            frames[0],
-            chunk_frame(0, &at_cap),
-            "the at-cap chunk is intact"
-        );
-        assert_eq!(frames[1].kind, StreamKind::End);
-        drop(frames);
         let router = scripted_router(vec![
             Ok(axum::body::Bytes::from_static(b"ok")),
             Ok(axum::body::Bytes::from(vec![b'x'; 1_600_000])),

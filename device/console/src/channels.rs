@@ -44,7 +44,9 @@ use crate::audit::{self, parse_channel_gap_ms, Audit, Caller, DeviceGapClaim};
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
-use summrise_protocol::{EntryStreamFrame, PrincipalCredential, ServiceName, ServiceRegistration};
+use summrise_protocol::{
+    EntryStreamFrame, EntryStreamUp, PrincipalCredential, ServiceName, ServiceRegistration,
+};
 
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
@@ -621,10 +623,61 @@ impl ChannelRegistry {
         registrations: &mut HashMap<u64, StreamRegistration>,
         tasks: &mut Vec<tokio::task::JoinHandle<()>>,
     ) -> EntryIngress {
-        // RED skeleton: nothing is intercepted yet; the GREEN commit routes the stream
-        // request into the pump and the upstream frame to the receive arm.
-        let _ = (device_id, text, pump, registrations, tasks);
-        EntryIngress::PassThrough
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return EntryIngress::PassThrough;
+        };
+        let Some(id) = value.get("id").and_then(Value::as_u64) else {
+            return EntryIngress::PassThrough;
+        };
+        if let Some(up) = value.get("entry_stream_up") {
+            // A shape the frozen frame type rejects (version, closed fields, cap) is intercepted
+            // with zero forwarding: the receive arm only ever sees a valid frame.
+            let handler = lock(&self.entry_stream_up).clone();
+            let up = serde_json::from_value::<EntryStreamUp>(up.clone())
+                .ok()
+                .filter(|up| up.validate().is_ok());
+            if let (Some(handler), Some(up)) = (handler, up) {
+                let feed = registrations.get(&id).and_then(|row| row.feed_key.clone());
+                handler(feed.as_ref(), &up);
+            }
+            return EntryIngress::Handled;
+        }
+        let Some(entry) = value.get("entry") else {
+            return EntryIngress::PassThrough;
+        };
+        let Ok(call) = serde_json::from_value::<summrise_protocol::EntryCall>(entry.clone()) else {
+            return EntryIngress::PassThrough;
+        };
+        if call.op != summrise_protocol::ENTRY_OP_STREAM_REQUEST {
+            return EntryIngress::PassThrough;
+        }
+        let Some(handler) = lock(&self.entry_stream).clone() else {
+            // No stream dispatch installed: the unary arm answers this op as it always did.
+            return EntryIngress::PassThrough;
+        };
+        registrations.insert(
+            id,
+            StreamRegistration {
+                feed_key: query_target(&call.body)
+                    .map(|target| crate::entry::FeedKey::new(&target)),
+                cursor: crate::entry::stream_cursor(&call.body),
+            },
+        );
+        let sink: crate::entry::EntryStreamSink = {
+            let pump = pump.clone();
+            Arc::new(move |frame| {
+                let pump = pump.clone();
+                Box::pin(async move { pump.send((id, PumpItem::Stream(frame))).await.is_ok() })
+            })
+        };
+        let reply_pump = pump.clone();
+        let device_id = device_id.to_owned();
+        tasks.push(tokio::spawn(async move {
+            if let Some(reply) = handler(device_id, call, sink).await {
+                let _ = reply_pump.send((id, PumpItem::Reply(reply))).await;
+            }
+        }));
+        EntryIngress::Handled
     }
 
     /// The `trace.call` for one proxied exchange: this process's prefix, a counter, and nothing that
@@ -1344,6 +1397,16 @@ impl ChannelRegistry {
             return;
         }
 
+        // Stream frames do not fit the unary command queue: a spawned stream task sends each
+        // frame into this pump, and the select below writes it on the same socket. Capacity is
+        // the channel capacity (ruling C1(A): 64), so a fast inner stream is bounded by backpressure
+        // rather than by an unbounded buffer.
+        let (pump_tx, mut pump_rx) = mpsc::channel::<(u64, PumpItem)>(CHANNEL_CAPACITY);
+        // One registration per open stream: the feed its upstream frames ask and its cursor.
+        let mut registrations: HashMap<u64, StreamRegistration> = HashMap::new();
+        // Stream tasks spawned by this channel, aborted when the socket ends.
+        let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+
         loop {
             tokio::select! {
                 command = open.commands.recv() => match command {
@@ -1385,6 +1448,32 @@ impl ChannelRegistry {
                     }
                     None => break,
                 },
+                pumped = pump_rx.recv() => match pumped {
+                    Some((id, PumpItem::Stream(frame))) => {
+                        // A terminal frame closes its registration; the id is not reused by
+                        // this stream after it.
+                        let terminal = frame.kind != summrise_protocol::StreamKind::Chunk;
+                        let text = serde_json::to_string(&summrise_protocol::Frame::entry_stream(id, frame))
+                            .expect("the frame serializes");
+                        if socket.send(Message::Text(text)).await.is_err() {
+                            break;
+                        }
+                        if terminal {
+                            registrations.remove(&id);
+                        }
+                    }
+                    Some((id, PumpItem::Reply(reply))) => {
+                        registrations.remove(&id);
+                        let text = json!({ "id": id, "entry_reply": reply }).to_string();
+                        if socket.send(Message::Text(text)).await.is_err() {
+                            break;
+                        }
+                    }
+                    // All senders gone would mean this channel's stream tasks ended; the
+                    // channel's own sender is still held here, so this ends the loop only if
+                    // that changes.
+                    None => break,
+                },
                 incoming = socket.recv() => match incoming {
                     Some(Ok(message)) => {
                         // Every inbound frame is evidence the device is there: the host report, an
@@ -1392,6 +1481,22 @@ impl ChannelRegistry {
                         // frame still proves the socket is alive.
                         self.record_frame(&device_id, open.generation);
                         if let Message::Text(text) = message {
+                            // The entry stream half is intercepted first: a stream call is
+                            // spawned into the pump, an upstream frame goes to the receive arm,
+                            // and neither is handed to the unary answer parser.
+                            match self
+                                .entry_ingress(
+                                    &device_id,
+                                    &text,
+                                    &pump_tx,
+                                    &mut registrations,
+                                    &mut tasks,
+                                )
+                                .await
+                            {
+                                EntryIngress::Handled => continue,
+                                EntryIngress::PassThrough => {}
+                            }
                             // An entry call is the device asking this console a question, not an
                             // answer to one: reply on the same socket, correlated by the frame id,
                             // and never hand it to the answer parser.
@@ -1495,6 +1600,12 @@ impl ChannelRegistry {
                     Some(Err(_)) | None => break,
                 },
             }
+        }
+
+        // The socket is gone: no stream frame can be delivered any more, so the stream tasks
+        // are aborted (dropping their inner responses) rather than left to hold the pump.
+        for task in tasks {
+            task.abort();
         }
 
         // Close first, then fail whatever this channel was waiting for. Removing the channel from
@@ -2048,6 +2159,18 @@ struct Unsolicited {
 /// Two kinds arrive on this socket: answers to the console's requests (keyed by envelope id), and the
 /// device's own status reports, which have no id and are what the console shows without asking. A
 /// status frame comes back to the caller to store; an answer is delivered to its waiter.
+/// The `target` query parameter a stream request named, if any: the hub key the upstream
+/// receive arm asks. The value is registered exactly as sent; the N3 registry owns its meaning.
+fn query_target(body: &Value) -> Option<String> {
+    body.get("query")
+        .and_then(Value::as_str)?
+        .split('&')
+        .find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == "target" && !value.is_empty()).then(|| value.to_owned())
+        })
+}
+
 fn deliver(
     pending: &Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
     streams: &Mutex<HashMap<u64, mpsc::Sender<Value>>>,

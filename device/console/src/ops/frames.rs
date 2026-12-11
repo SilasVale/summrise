@@ -181,11 +181,28 @@ impl Feed {
     /// Ask the device for one keyframe. `true` means queued or already pending - a coalesced
     /// request is satisfied by the pending one, so this is not a count of requests that reached
     /// the device. `false` means the feed is closed.
-    fn request_keyframe(&self) -> bool {
+    pub(crate) fn request_keyframe(&self) -> bool {
         match self.control.try_send(UpstreamControl::Keyframe) {
             Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
+    }
+}
+
+impl super::super::Inner {
+    /// The entry door's upstream receive arm (C3-6 N2 half-gate, ruling C2): a registered
+    /// stream's `{keyframe}` asks that target's feed once through
+    /// [`FeedRegistry::request_keyframe_for`]; `{pause}`/`{target}` register with zero
+    /// forwarding - no hub state is invented here, and an unregistered stream forwards nothing.
+    /// The arm lives on `Inner` here because `ops_frames` is this module's own field; the entry
+    /// dispatch installs it whole.
+    pub(crate) fn entry_stream_up_handler(&self) -> crate::entry::EntryStreamUpHandler {
+        let registry = Arc::clone(&self.ops_frames);
+        Arc::new(move |key, up| {
+            let forward =
+                |feed: &crate::entry::FeedKey| registry.request_keyframe_for(feed.target());
+            crate::entry::stream_up_receive(key, up, &forward);
+        })
     }
 }
 
@@ -353,6 +370,21 @@ impl FeedRegistry {
             },
             None => Ok(requested.map(str::to_owned)),
         }
+    }
+
+    /// Ask one target's feed for a keyframe, once. `false` when no feed is registered for the
+    /// target or it is closed: the entry stream-up arm's one forwarding edge (C3-6 N2, ruling
+    /// C2), never a feed creation - an unregistered target stays unregistered.
+    pub(crate) fn request_keyframe_for(&self, target: &str) -> bool {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .feeds
+            .get(target)
+            .map(|entry| entry.feed.request_keyframe())
+            .unwrap_or(false)
     }
 
     pub(crate) fn counts(&self) -> FeedCounts {

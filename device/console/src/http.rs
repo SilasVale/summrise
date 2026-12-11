@@ -713,11 +713,12 @@ impl Console {
         // The one place both roles meet: the entry dispatch runs the same router through
         // `oneshot`, so an entry call meets exactly the handlers, extractors and layers a direct
         // request would - never a parallel copy of them.
-        self.inner.channels.set_entry(crate::entry::handler(
+        crate::entry::install(
+            &self.inner.channels,
             router.clone(),
             Arc::clone(&self.inner),
             self.inner.entry_listener,
-        ));
+        );
         router
     }
 }
