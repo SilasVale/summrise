@@ -1613,10 +1613,24 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
           else { if (color !== null) throw new Error(`contrast: unsupported shadow syntax ${part}`); color = rgba(token); }
         }
         if (color === null || lengths.length < 2 || lengths.length > 4 || (lengths[2] ?? 0) < 0) throw new Error(`contrast: unsupported shadow syntax ${part}`);
-        return { inset, x: lengths[0], y: lengths[1], blur: lengths[2] ?? 0, spread: lengths[3] ?? 0 };
+        return { inset, x: lengths[0], y: lengths[1], blur: lengths[2] ?? 0, spread: lengths[3] ?? 0, color };
       });
       if (!shadows.length) throw new Error('contrast: empty shadow syntax');
       parsedShadows.set(value, shadows); return shadows;
+    };
+    // Bounded single inset-bottom shadow: exactly one hard inset bottom-edge shadow
+    // (x=0, y<0, blur=0, spread=0, opaque colour). compositePixels adds its colour as an
+    // extra background candidate held to the same thresholds; not a whole-node waiver.
+    // Approximation (registered, stricter side): ancestor shadow colours merge into ONE
+    // candidate (an opaque colour occludes farther ancestors, so effectively the nearest
+    // shadow ancestor wins) and the whole element must pass against every candidate
+    // (min ratio), rather than a regional bottom-strip split.
+    const singleInsetBottomShadow = (value) => {
+      let shadows;
+      try { shadows = parseShadows(value); } catch { return null; }
+      if (shadows.length !== 1) return null;
+      const [shadow] = shadows;
+      return shadow.inset && shadow.x === 0 && shadow.y < 0 && shadow.blur === 0 && shadow.spread === 0 && shadow.color?.a === 1 ? shadow.color : null;
     };
     const diagnosticRect = (value) => Object.fromEntries(['left', 'top', 'right', 'bottom', 'width', 'height'].map((key) => [key, Number.isFinite(value[key]) ? value[key] : String(value[key])]));
     const diagnosticNode = (node) => {
@@ -1802,7 +1816,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
           if (shadow.blur !== 0 || shadow.spread !== 0 || (shadow.x !== 0 && shadow.y !== 0)) throw new Error('contrast: unsupported inset shadow geometry');
           const x = shadow.x * shape.zoom, y = shadow.y * shape.zoom;
           const hole = { box: { left: shape.padding.box.left + x, top: shape.padding.box.top + y, right: shape.padding.box.right + x, bottom: shape.padding.box.bottom + y }, radii: shape.padding.radii };
-          if (!regions.every((region) => !intersectsRect(region, shape.padding.box) || roundedContains(hole, region))) throw new Error(`contrast: unsupported overlapping inset shadow on ${node.tagName}.${node.className}`);
+          if (!regions.every((region) => !intersectsRect(region, shape.padding.box) || roundedContains(hole, region)) && !singleInsetBottomShadow(own.shadow)) throw new Error(`contrast: unsupported overlapping inset shadow on ${node.tagName}.${node.className}`);
         }
       }
     };
@@ -1821,7 +1835,8 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       if (cs.webkitTextFillColor && cs.webkitTextFillColor !== cs.color && !provenForcedCurrentColor(node, cs)) throw new Error(`contrast: unsupported paint webkitTextFillColor=${cs.webkitTextFillColor}`);
       const opacity = Number(cs.opacity);
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error(`contrast: unsupported paint opacity=${cs.opacity}`);
-      const value = { bg: rgba(cs.backgroundColor), opacity, shadow: cs.boxShadow || 'none' };
+      const shadow = cs.boxShadow || 'none';
+      const value = { bg: rgba(cs.backgroundColor), opacity, shadow, shadowBg: shadow !== 'none' ? singleInsetBottomShadow(shadow) : null };
       paints.set(node, value);
       return value;
     };
@@ -1833,30 +1848,36 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       if (htmlPaint.shadow !== 'none' || bodyPaint.shadow !== 'none') throw new Error('contrast: unsupported root canvas shadow');
       const propagated = htmlPaint.bg.a === 0;
       const canvas = over(propagated ? bodyPaint.bg : htmlPaint.bg, { r: 255, g: 255, b: 255, a: 1 });
-      let front = foreground, back = clear, regions = null;
+      let front = foreground, back = clear, shadowBack = clear, hasShadow = false, regions = null;
       for (let current = node; current; current = current.parentElement) {
         const own = paint(current);
         if (own.shadow !== 'none') { regions ??= measuredShadowRegions(node, kind); proveShadowNonEffect(current, own, regions, node, kind); }
-        const bg = (outside && current === node) || current === html || (propagated && current === body) ? clear : own.bg;
+        const excluded = (outside && current === node) || current === html || (propagated && current === body);
+        const bg = excluded ? clear : own.bg;
+        const shadowContribution = !excluded && own.shadowBg ? over(own.shadowBg, own.bg) : bg;
+        if (!excluded && own.shadowBg) hasShadow = true;
         front = over(front, bg);
         back = over(back, bg);
+        shadowBack = over(shadowBack, shadowContribution);
         // CSS opacity is applied to the composited group, including its own background, before
         // that group is placed over its parent's background.
         front = { ...front, a: front.a * own.opacity };
         back = { ...back, a: back.a * own.opacity };
+        shadowBack = { ...shadowBack, a: shadowBack.a * own.opacity };
       }
       const finish = (pixel) => {
         const result = over(pixel, canvas);
         return { r: Math.round(result.r), g: Math.round(result.g), b: Math.round(result.b), a: 1 };
       };
-      return { foreground: finish(front), background: finish(back) };
+      const background = finish(back);
+      return { foreground: finish(front), background, backgrounds: hasShadow ? [background, finish(shadowBack)] : [background] };
     };
     const lum = (c) => [c.r, c.g, c.b].map((v) => v / 255).map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
     const contrast = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
     const requiredTextPaint = [];
     const lowContrast = text.flatMap((el) => {
       const cs = style(el), pixels = compositePixels(el, rgba(cs.color));
-      const ratio = contrast(pixels.foreground, pixels.background);
+      const ratio = Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background)));
       const minimum = parseFloat(cs.fontSize) >= 24 || (parseFloat(cs.fontSize) >= 18.6667 && Number(cs.fontWeight) >= 700) ? 3 : 4.5;
       const sample = { text: el.textContent.trim().slice(0, 50), ratio, minimum };
       if (requiredText && el.matches(requiredText.selector) && measuredShadowRegions(el, 'text').length) {
@@ -1907,7 +1928,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
         if (primary && forced) {
           for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
             const pixels = compositePixels(el, rgba(cs[`border${side}Color`]), true, 'control');
-            const ratio = contrast(pixels.foreground, pixels.background);
+            const ratio = Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background)));
             if (parseFloat(cs[`border${side}Width`]) < 1 || cs[`border${side}Style`] !== 'solid' || ratio + .005 < 3) {
               nonTextContrast.push({ name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 50), side, ratio, minimum: 3, kind: 'primary control boundary' });
             }
@@ -1915,7 +1936,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
         } else {
           const color = field ? cs.borderTopColor : cs.backgroundColor;
           const pixels = compositePixels(el, rgba(color), true, 'control');
-          const ratio = contrast(pixels.foreground, pixels.background);
+          const ratio = Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background)));
           if ((field && (parseFloat(cs.borderTopWidth) < 1 || cs.borderTopStyle !== 'solid')) || ratio + .005 < 3) {
             nonTextContrast.push({ name: (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 50), ratio, minimum: 3, kind: field ? 'input boundary' : 'primary control fill' });
           }
@@ -2195,10 +2216,24 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
           else { if (color !== null) throw new Error(`contrast: unsupported shadow syntax ${part}`); color = rgba(token); }
         }
         if (color === null || lengths.length < 2 || lengths.length > 4 || (lengths[2] ?? 0) < 0) throw new Error(`contrast: unsupported shadow syntax ${part}`);
-        return { inset, x: lengths[0], y: lengths[1], blur: lengths[2] ?? 0, spread: lengths[3] ?? 0 };
+        return { inset, x: lengths[0], y: lengths[1], blur: lengths[2] ?? 0, spread: lengths[3] ?? 0, color };
       });
       if (!shadows.length) throw new Error('contrast: empty shadow syntax');
       parsedShadows.set(value, shadows); return shadows;
+    };
+    // Bounded single inset-bottom shadow: exactly one hard inset bottom-edge shadow
+    // (x=0, y<0, blur=0, spread=0, opaque colour). compositePixels adds its colour as an
+    // extra background candidate held to the same thresholds; not a whole-node waiver.
+    // Approximation (registered, stricter side): ancestor shadow colours merge into ONE
+    // candidate (an opaque colour occludes farther ancestors, so effectively the nearest
+    // shadow ancestor wins) and the whole element must pass against every candidate
+    // (min ratio), rather than a regional bottom-strip split.
+    const singleInsetBottomShadow = (value) => {
+      let shadows;
+      try { shadows = parseShadows(value); } catch { return null; }
+      if (shadows.length !== 1) return null;
+      const [shadow] = shadows;
+      return shadow.inset && shadow.x === 0 && shadow.y < 0 && shadow.blur === 0 && shadow.spread === 0 && shadow.color?.a === 1 ? shadow.color : null;
     };
     const diagnosticRect = (value) => Object.fromEntries(['left', 'top', 'right', 'bottom', 'width', 'height'].map((key) => [key, Number.isFinite(value[key]) ? value[key] : String(value[key])]));
     const diagnosticNode = (node) => {
@@ -2384,7 +2419,7 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
           if (shadow.blur !== 0 || shadow.spread !== 0 || (shadow.x !== 0 && shadow.y !== 0)) throw new Error('contrast: unsupported inset shadow geometry');
           const x = shadow.x * shape.zoom, y = shadow.y * shape.zoom;
           const hole = { box: { left: shape.padding.box.left + x, top: shape.padding.box.top + y, right: shape.padding.box.right + x, bottom: shape.padding.box.bottom + y }, radii: shape.padding.radii };
-          if (!regions.every((region) => !intersectsRect(region, shape.padding.box) || roundedContains(hole, region))) throw new Error(`contrast: unsupported overlapping inset shadow on ${node.tagName}.${node.className}`);
+          if (!regions.every((region) => !intersectsRect(region, shape.padding.box) || roundedContains(hole, region)) && !singleInsetBottomShadow(own.shadow)) throw new Error(`contrast: unsupported overlapping inset shadow on ${node.tagName}.${node.className}`);
         }
       }
     };
@@ -2403,7 +2438,8 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       if (cs.webkitTextFillColor && cs.webkitTextFillColor !== cs.color && !provenForcedCurrentColor(node, cs)) throw new Error(`contrast: unsupported paint webkitTextFillColor=${cs.webkitTextFillColor}`);
       const opacity = Number(cs.opacity);
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error(`contrast: unsupported paint opacity=${cs.opacity}`);
-      const value = { bg: rgba(cs.backgroundColor), opacity, shadow: cs.boxShadow || 'none' };
+      const shadow = cs.boxShadow || 'none';
+      const value = { bg: rgba(cs.backgroundColor), opacity, shadow, shadowBg: shadow !== 'none' ? singleInsetBottomShadow(shadow) : null };
       paints.set(node, value);
       return value;
     };
@@ -2415,29 +2451,35 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       if (htmlPaint.shadow !== 'none' || bodyPaint.shadow !== 'none') throw new Error('contrast: unsupported root canvas shadow');
       const propagated = htmlPaint.bg.a === 0;
       const canvas = over(propagated ? bodyPaint.bg : htmlPaint.bg, { r: 255, g: 255, b: 255, a: 1 });
-      let front = foreground, back = clear, regions = null;
+      let front = foreground, back = clear, shadowBack = clear, hasShadow = false, regions = null;
       for (let current = node; current; current = current.parentElement) {
         const own = paint(current);
         if (own.shadow !== 'none') { regions ??= measuredShadowRegions(node, kind); proveShadowNonEffect(current, own, regions, node, kind); }
-        const bg = (outside && current === node) || current === html || (propagated && current === body) ? clear : own.bg;
+        const excluded = (outside && current === node) || current === html || (propagated && current === body);
+        const bg = excluded ? clear : own.bg;
+        const shadowContribution = !excluded && own.shadowBg ? over(own.shadowBg, own.bg) : bg;
+        if (!excluded && own.shadowBg) hasShadow = true;
         front = over(front, bg);
         back = over(back, bg);
+        shadowBack = over(shadowBack, shadowContribution);
         // CSS opacity is applied to the composited group, including its own background, before
         // that group is placed over its parent's background.
         front = { ...front, a: front.a * own.opacity };
         back = { ...back, a: back.a * own.opacity };
+        shadowBack = { ...shadowBack, a: shadowBack.a * own.opacity };
       }
       const finish = (pixel) => {
         const result = over(pixel, canvas);
         return { r: Math.round(result.r), g: Math.round(result.g), b: Math.round(result.b), a: 1 };
       };
-      return { foreground: finish(front), background: finish(back) };
+      const background = finish(back);
+      return { foreground: finish(front), background, backgrounds: hasShadow ? [background, finish(shadowBack)] : [background] };
     };
     const lum = (c) => [c.r, c.g, c.b].map((v) => v / 255).map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
     const contrast = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
     if (parseFloat(cs.outlineOffset) < 0) throw new Error(`contrast: unsupported paint negative outlineOffset=${cs.outlineOffset}`);
     const pixels = compositePixels(el, rgba(cs.outlineColor), true, 'focus');
-    return { name: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 40), visible: el.matches(':focus-visible'), width: cs.outlineWidth, style: cs.outlineStyle, color: cs.outlineColor, contrast: contrast(pixels.foreground, pixels.background) };
+    return { name: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 40), visible: el.matches(':focus-visible'), width: cs.outlineWidth, style: cs.outlineStyle, color: cs.outlineColor, contrast: Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background))) };
   }, { authorPaintScope }));
   facts.focus = focusRead.value;
   facts.authorPaintScope = { text: textPaintScope, focus: focusRead.evidence };
