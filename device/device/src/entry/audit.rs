@@ -5,11 +5,8 @@
 //! This row is what lets a reader join the two records: it carries the same request id (`trace`)
 //! as the control plane's row, and nothing that could be mistaken for a verdict.
 //!
-//! The proxy half that calls [`record`] in production is C3-4's other half and lands with C3-3's
-//! upstream client; until then the writer is exercised by its tests only, so the binary build
-//! parks it instead of warning about it.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! The proxy half that calls [`record`] in production is C3-4's relay ([`super::proxy`]): every
+//! attempt that reached upstream writes exactly one row here.
 
 use serde::Serialize;
 
