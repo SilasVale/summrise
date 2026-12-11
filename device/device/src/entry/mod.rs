@@ -15,6 +15,7 @@ pub(crate) mod browser;
 pub(crate) mod door;
 pub(crate) mod headers;
 pub(crate) mod identity;
+pub(crate) mod proxy;
 pub(crate) mod routes;
 pub(crate) mod sessions;
 #[cfg(test)]
@@ -230,6 +231,9 @@ pub(crate) async fn serve_entry(config: &Config) -> Result<Option<door::EntryDoo
         // and the identity document only, exactly as before.
         browser: browser::from_config(config),
         auth,
+        // The relay's one ingress row goes to the same audit log as every other door row: the
+        // data directory `browser.rs`'s ingress row is built from (`entry.data` is the config's).
+        audit: std::sync::Arc::new(crate::mcp::Audit::new(&config.data)),
     };
     let router = door::public_router(state);
     door::serve(public_bind, tls.config, router).await.map(Some)

@@ -17,7 +17,8 @@ pub(crate) enum RouteClass {
     /// The entry serves it itself: the secret-free page, its assets, the identity document and the
     /// entry-local probes.
     Local,
-    /// The control-plane class: relayed over the device channel in a later slice. 501 today.
+    /// The control-plane class: the C3-4 rows are relayed over the device channel by the proxy;
+    /// later-slice rows still answer 501.
     Control,
     /// A device-addressed class: dialed over the mesh in a later slice. 501 today.
     Target,
@@ -78,8 +79,8 @@ pub(crate) struct Route {
     pub(crate) path: &'static str,
     /// The closed disposition.
     pub(crate) class: RouteClass,
-    /// The v1 slice that makes it work. Only the tests read it (the runtime decides by `class`).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The v1 slice that makes it work. The door reads it (via [`classify`]) to tell the C3-4
+    /// control rows it relays now from the later slices it still answers 501.
     pub(crate) slice: Slice,
 }
 
@@ -215,6 +216,8 @@ pub(crate) struct Classified {
     pub(crate) id: RouteId,
     /// Its closed disposition.
     pub(crate) class: RouteClass,
+    /// The v1 slice that makes the row work, read off the same matrix row (never a second table).
+    pub(crate) slice: Slice,
 }
 
 /// Why a request produced no row.
@@ -298,6 +301,7 @@ pub(crate) fn classify(method: &Method, path: &str) -> Result<Classified, RouteE
     best.map(|(route, _)| Classified {
         id: route.id,
         class: route.class,
+        slice: route.slice,
     })
     .ok_or(RouteError::Unknown)
 }

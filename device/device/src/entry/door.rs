@@ -62,6 +62,8 @@ pub struct DoorState {
     /// `None` is C3-2's door: the page is served, the sign-in routes are not mounted, and
     /// `/session` answers the signed-out shape without reading a cookie.
     pub auth: Option<Arc<EntryAuth>>,
+    /// The audit log the C3-4 relay writes its one ingress row per upstream attempt to.
+    pub audit: Arc<crate::mcp::Audit>,
 }
 
 /// The public router: the page, the identity document, the entry-local probes, the matrix
@@ -72,7 +74,17 @@ pub(crate) fn public_router(state: DoorState) -> Router {
         .with_state(state.clone());
     // One demultiplexer for every answer no mounted handler produced, including a known path
     // with the wrong method: axum's own 405 would be an answer outside the closed vocabulary.
-    let dispatch = |request: Request<axum::body::Body>| async move { dispatch(request).await };
+    // The demultiplexer is stateful (C3-4): it needs the auth state and the audit log to relay.
+    let dispatch_state = state.clone();
+    let dispatch = move |request: Request<axum::body::Body>| {
+        let state = dispatch_state.clone();
+        async move { dispatch_with(state, request).await }
+    };
+    let dispatch_state = state.clone();
+    let dispatch_method_not_allowed = move |request: Request<axum::body::Body>| {
+        let state = dispatch_state.clone();
+        async move { dispatch_with(state, request).await }
+    };
     let mut router = static_router(Arc::clone(&state.page))
         .merge(identity)
         .merge(local_router(state.clone()));
@@ -85,7 +97,7 @@ pub(crate) fn public_router(state: DoorState) -> Router {
         router = router.merge(auth::auth_router(Arc::clone(auth)));
     }
     router
-        .method_not_allowed_fallback(dispatch)
+        .method_not_allowed_fallback(dispatch_method_not_allowed)
         .fallback(dispatch)
         // Outermost first: every answer, including a refusal, carries the store policy; the host
         // gate runs before a handler; the hygiene layer runs before the handler too, so nothing
@@ -149,7 +161,13 @@ async fn session() -> Response {
 }
 
 /// The matrix's one demultiplexer: classify, then answer the row's closed disposition.
-async fn dispatch(request: Request<axum::body::Body>) -> Response {
+///
+/// Control rows in slice C3-4 relay through [`super::proxy`] when this door has an auth state -
+/// the classification gate, with the auth gate right behind it (`auth=None` keeps the closed 501,
+/// so no unauthenticated relay is ever possible; T6). Every other row answers byte-identically to
+/// before C3-4: Target and later-slice Control rows 501, the refused row 403, a local row that
+/// reaches the fallback (mount and matrix disagreeing) 501.
+async fn dispatch_with(state: DoorState, request: Request<axum::body::Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     match routes::classify(&method, &path) {
@@ -157,6 +175,23 @@ async fn dispatch(request: Request<axum::body::Body>) -> Response {
             entry_error(StatusCode::BAD_REQUEST, "entry_path_invalid", None)
         }
         Err(RouteError::Unknown) => entry_error(StatusCode::NOT_FOUND, "entry_route_unknown", None),
+        Ok(classified)
+            if classified.class == RouteClass::Control
+                && classified.slice == routes::Slice::C3_4 =>
+        {
+            match &state.auth {
+                Some(auth) => {
+                    let entry_device = state.identity.public_hex();
+                    super::proxy::handle(auth, &state.audit, &entry_device, classified.id, request)
+                        .await
+                }
+                None => entry_error(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "entry_not_routed",
+                    Some(classified.id),
+                ),
+            }
+        }
         Ok(classified) => match classified.class {
             RouteClass::Control | RouteClass::Target => entry_error(
                 StatusCode::NOT_IMPLEMENTED,
@@ -835,8 +870,12 @@ mod tests {
         }
     }
 
-    /// **EVERY KNOWN NON-LOCAL ROW ANSWERS ONE CLOSED CODE.** Control and target rows are 501
-    /// (a later slice relays them), the refused row is 403, and each carries its matrix id.
+    /// **EVERY KNOWN NON-LOCAL ROW ANSWERS ONE CLOSED CODE ON THIS DOOR.** This door is started
+    /// without an auth state (`test_support::start`), so the C3-4 relay never engages: Control
+    /// rows - the C3-4 ones included - and target rows answer 501 `entry_not_routed`, the refused
+    /// row 403, each carrying its matrix id. The C3-4 rows keep 501 here precisely because
+    /// `auth=None` must never relay unauthenticated; with auth present their relay is covered by
+    /// `entry::proxy`'s T1-T18 tests through this same router.
     #[tokio::test]
     async fn known_unrouted_routes_answer_one_closed_code() {
         use crate::entry::routes::{RouteClass, MATRIX};
@@ -981,7 +1020,9 @@ mod tests {
     }
 
     /// **THE MCP PATH AT THE ENTRY IS THE TARGET ROUTE, NOT THE LOOPBACK MCP SERVICE.** It answers
-    /// the closed 501 with its matrix id, no MCP session header and no JSON-RPC result.
+    /// the closed 501 with its matrix id, no MCP session header and no JSON-RPC result. (Target
+    /// rows are C3-5's and stay unrelayed by S3 on every door, auth or not; the auth-present
+    /// relay of the C3-4 control rows is `entry::proxy`'s T1-T18.)
     #[tokio::test]
     async fn the_mcp_path_is_the_entry_target_route_not_the_loopback_mcp_service() {
         let door = test_support::start().await;
