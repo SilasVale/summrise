@@ -12,7 +12,8 @@
 // AI-activity section at 2x, so its small text stays readable in the page.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, existsSync } from "node:fs";
+import { resolveChrome } from "../scripts/chrome-path.mjs";
 import http from "node:http";
 import path from "node:path";
 import { dirname, resolve } from "node:path";
@@ -27,10 +28,35 @@ const served = resolve(fixtures, "panel");
 const out = resolve(root, "public/assets/activity-redacted.b8776750c3.png");
 
 const cargo = process.env.CARGO || resolve(process.env.HOME || "", ".cargo/bin/cargo");
-const chrome = process.env.CHROME || "/home/zss/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome";
 const pwPath = process.env.PLAYWRIGHT_CORE
   || resolve(worktree, "tools/playwright/node_modules/playwright-core");
 const pw = require(pwPath);
+
+// The browser is resolved only after `pw` loads, and checked now rather
+// than at launch below: the cargo render in step 1 takes minutes, so a
+// missing browser must fail fast here instead of after that work. Env
+// overrides win (same order as the shared resolver); a custom
+// PLAYWRIGHT_CORE's own executablePath() wins next -- existsSync-filtered,
+// since that API returns a dead path instead of throwing when its browser
+// is missing -- and the shared resolver (locked tools/playwright, then the
+// cache glob) is the fallback.
+const envChrome = [
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  process.env.CHROME,
+  process.env.PERF_GATE_CHROME,
+].find((candidate) => candidate && existsSync(candidate));
+let chrome = envChrome;
+if (!chrome && process.env.PLAYWRIGHT_CORE) {
+  try {
+    const custom = pw.chromium.executablePath();
+    if (custom && existsSync(custom)) chrome = custom;
+  } catch {}
+}
+chrome ??= resolveChrome();
+if (!chrome || !existsSync(chrome)) {
+  console.error("capture-activity: no usable Chromium found (set CHROME=... or install the locked Playwright browser)");
+  process.exit(1);
+}
 
 // 1. Render the real panel fixtures with the product's own test hook.
 rmSync(work, { recursive: true, force: true });

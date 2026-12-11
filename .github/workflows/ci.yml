@@ -58,8 +58,9 @@ jobs:
         timeout-minutes: 5
         run: node --test scripts/device-ui-semantic.test.mjs scripts/device-terminal.test.mjs scripts/device-activity.test.mjs scripts/device-ui-browser.test.mjs
       # THE EXTENDED a11y GATE RUNS HERE WITH A REAL BROWSER, MATCHING THE VERIFIED LOCAL COMMAND
-      # `CHROME=$HOME/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome node --test
-      # scripts/device-ui-a11y.test.mjs` (25/25 locally). Its 25 cases include the extension checks
+      # `CHROME=$(node scripts/chrome-path.mjs) node --test scripts/device-ui-a11y.test.mjs`
+      # (25/25 locally; or via the pre-push step 8 shim, which puts that binary on PATH as
+      # google-chrome, the name the a11y test itself resolves). Its 25 cases include the extension checks
       # (ANSI light/dark contrast >=4.5:1, disabled text, card-radius parity, >=32px hit areas) and
       # three CDP capture cases that need a launched Chromium. CHROME is pinned to the runner's own
       # preinstalled browser - the same binary the PATH candidates resolve - so the gate runs with
