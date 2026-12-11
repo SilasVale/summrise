@@ -57,18 +57,22 @@
 //!   `Number::toString`; that divergence is registered here as D-S5-4
 //!   risk and no number-formatting subsystem is written in this slice.
 //!   T-V1 pins only the integer face of enum/const.
-//! - C-S5-5=A: the `checkImports` method face is a hand-written scan of
-//!   the literal sequence `.` + full method name + `(` (full-name
-//!   comparison): `x.read_to_string(` has full name `read_to_string` !=
-//!   `read` and does not hit the `.read(` face (its rejection comes from
-//!   the reader/writer identifier table, asserted at the error-string
-//!   layer); the `x .read(` space face (whitespace immediately before
-//!   the dot) does not hit, per the ruling. T-V3 pins `.read(`/`.write(`
-//!   positive and near-name/spaced negative examples plus masking and
-//!   `#[cfg(test)]` exclusion. NOTE recorded for the Lead: the source
-//!   regex is `/\.\s*(?:read|...)\s*\(/`, which also admits whitespace
-//!   after the dot and before `(`; the ruling's literal face is narrower
-//!   and is what is implemented here.
+//! - C-S5-5=A (aligned to the source regex, Lead R2 ruling): the
+//!   `checkImports` method face implements the source regex
+//!   `/\.\s*(?:read|read_exact|write|write_all|flush)\s*\(/` verbatim
+//!   in caliber: the dot anchors the match (whitespace before the dot
+//!   is irrelevant, so `x .read(` hits), JS `\s*` after the dot is
+//!   skipped (`x. read(` hits), and `\s*` before `(` is skipped
+//!   (`x.read (` hits); the method name is still compared in full, so
+//!   `x.read_to_string(` does not hit the method face (its rejection
+//!   comes from the reader/writer identifier table, asserted at the
+//!   error-string layer). T-V3 pins the three spaced forms positive
+//!   and near-name/no-paren forms negative, plus masking and
+//!   `#[cfg(test)]` exclusion. Regression note: the pre-alignment
+//!   narrowing (pre-dot break + tight `(`) pinned those spaced forms
+//!   negative — a false-negative face vs the source regex; the
+//!   near-name negatives stay pinned so the aligned scan does not
+//!   over-broaden into false positives.
 //! - C-S5-6=A (fragility register): `rustToolVerbMap` copies the naive
 //!   brace counting on the *unstripped* source starting at `fn tool_verb(`
 //!   (braces inside strings count, so a `"}"` inside the function closes
@@ -2715,12 +2719,14 @@ fn reader_writer_methods_hit(code: &str) -> bool {
         if chars[i] != '.' {
             continue;
         }
-        // C-S5-5 space face: whitespace immediately before the dot breaks
-        // the literal `.`+name+`(` sequence (see the module register).
-        if i > 0 && chars[i - 1].is_whitespace() {
-            continue;
+        // Source regex `/\.\s*(?:read|...)\s*\(/` (mjs:40): the dot
+        // anchors the match (pre-dot whitespace is irrelevant), JS
+        // `\s*` after the dot and before `(` are skipped, and the
+        // method name is compared in full (see the module register).
+        let mut name_start = i + 1;
+        while name_start < chars.len() && is_js_space(chars[name_start]) {
+            name_start += 1;
         }
-        let name_start = i + 1;
         if name_start >= chars.len() || !is_ident_start(chars[name_start]) {
             continue;
         }
@@ -2729,7 +2735,11 @@ fn reader_writer_methods_hit(code: &str) -> bool {
             end += 1;
         }
         let name: String = chars[name_start..end].iter().collect();
-        if READER_WRITER_METHODS.contains(&name.as_str()) && chars.get(end) == Some(&'(') {
+        let mut paren = end;
+        while paren < chars.len() && is_js_space(chars[paren]) {
+            paren += 1;
+        }
+        if READER_WRITER_METHODS.contains(&name.as_str()) && chars.get(paren) == Some(&'(') {
             return true;
         }
     }
@@ -3741,8 +3751,14 @@ mod tests {
             imports_err("use std::io::BufReader;"),
             "activity_contract.rs: denied: std module 'io' is not allowlisted"
         );
-        // C-S5-5 boundary at the predicate layer: full-name comparison
-        // on the literal `.`+name+`(` sequence.
+        // C-S5-5 boundary at the predicate layer, aligned to the source
+        // regex `/\.\s*(?:read|read_exact|write|write_all|flush)\s*\(/`
+        // (mjs:40): full-name comparison, with JS `\s*` admitted after
+        // the dot and before `(` and pre-dot whitespace irrelevant.
+        // The three spaced forms were pinned negative before the
+        // alignment (false negatives vs the source); near-name and
+        // no-paren forms stay negative so the scan cannot over-broaden
+        // into false positives.
         for (code, expected) in [
             (".read(x)", true),
             ("value.read(x)", true),
@@ -3750,21 +3766,23 @@ mod tests {
             ("foo().write_all(x)", true),
             ("foo().read_exact(x)", true),
             ("value.flush()", true),
+            ("x .read(", true),
+            ("x. read(", true),
+            ("x.read (", true),
+            ("x\t.\nread\t(", true),
+            ("x . read\t(", true),
+            ("value.flush (", true),
             ("x.read_to_string(", false),
             ("x.read_to_end(", false),
-            ("x .read(", false),
-            ("x. read(", false),
-            ("x.read (", false),
             ("x.write_to(", false),
+            ("x.readx(", false),
+            ("x.read", false),
         ] {
             assert_eq!(reader_writer_methods_hit(code), expected, "{code}");
         }
-        // The spaced faces therefore pass the whole guard (ruling face).
-        check_imports(
-            "x .read(1); y. write(2); z.read (3);",
-            "activity_contract.rs",
-        )
-        .unwrap();
+        // The spaced faces hit the whole guard, exactly as the source
+        // regex rejects them.
+        assert_eq!(imports_err("x .read(1); y. write(2); z.read (3);"), denied);
     }
 
     #[test]
