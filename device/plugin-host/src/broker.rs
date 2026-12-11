@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -337,8 +338,8 @@ impl BrokerServer {
         let server = Arc::new(server);
         #[cfg(unix)]
         let task = {
-            let listener =
-                tokio::net::UnixListener::bind(&endpoint).map_err(|_| BrokerBindError)?;
+            let listener = tokio::net::UnixListener::bind(&endpoint)
+                .map_err(|error| BrokerBindError::new(&endpoint, error))?;
             tokio::spawn(async move {
                 let mut connections = JoinSet::new();
                 loop {
@@ -364,7 +365,7 @@ impl BrokerServer {
             let first = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&endpoint)
-                .map_err(|_| BrokerBindError)?;
+                .map_err(|error| BrokerBindError::new(&endpoint, error))?;
             // The spawned listener re-creates pipe instances for the life of the broker, so it
             // owns its own copy of the endpoint; the handle returned below keeps the original.
             let listener_endpoint = endpoint.clone();
@@ -442,16 +443,38 @@ impl Drop for BrokerHandle {
     }
 }
 
+/// The broker's listening endpoint could not be created, with the endpoint and the OS reason kept:
+/// "could not bind" alone hides the actionable cases (a socket path over `sun_path`, a stale file).
 #[derive(Debug)]
-pub struct BrokerBindError;
+pub struct BrokerBindError {
+    endpoint: String,
+    source: io::Error,
+}
 
-impl fmt::Display for BrokerBindError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("the plugin capability broker could not bind")
+impl BrokerBindError {
+    fn new(endpoint: &str, source: io::Error) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            source,
+        }
     }
 }
 
-impl std::error::Error for BrokerBindError {}
+impl fmt::Display for BrokerBindError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the plugin capability broker could not bind {}: {}",
+            self.endpoint, self.source
+        )
+    }
+}
+
+impl std::error::Error for BrokerBindError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
 
 fn refused(message: &str) -> BrokerResponse {
     BrokerResponse::Refused(SafeBrokerError::new(message))
