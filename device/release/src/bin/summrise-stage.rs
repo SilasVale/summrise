@@ -17,6 +17,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "summrise-stage/finalize_check.rs"]
+mod finalize_check;
 #[path = "summrise-stage/release_bundle.rs"]
 mod release_bundle;
 
@@ -29,10 +31,10 @@ use summrise_release::{
 };
 
 const USAGE: &str =
-    "usage: summrise-stage <check-versioninfo|lockstep|render|stage|verify|authority> [options]";
+    "usage: summrise-stage <check-versioninfo|lockstep|render|stage|verify|authority|finalize-check> [options]";
 
 const HELP: &str = "\
-usage: summrise-stage <check-versioninfo|lockstep|render|stage|verify|authority> [options]
+usage: summrise-stage <check-versioninfo|lockstep|render|stage|verify|authority|finalize-check> [options]
 
 Staging-side ports of the scripts/*.py release helpers.
 
@@ -44,6 +46,7 @@ render              fill __TOKEN__ placeholders and refuse a leftover
 stage               stage a signed release bundle
 verify              verify a staged release bundle
 authority           validate release authority receipts
+finalize-check      run one offline finalize validator on a JSON envelope
 -h, --help          show this help and exit
 ";
 
@@ -371,6 +374,10 @@ fn main() -> ExitCode {
             let rest: Vec<String> = args[1..].iter().map(lossy).collect();
             release_bundle::run("authority", &rest)
         }
+        Some(first) if first == "finalize-check" => {
+            let rest: Vec<String> = args[1..].iter().map(lossy).collect();
+            finalize_check::run(&rest)
+        }
         Some(first) if first == "-h" || first == "--help" => {
             print!("{HELP}");
             ExitCode::SUCCESS
@@ -378,7 +385,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("{USAGE}");
             eprintln!(
-                "summrise-stage: error: expected subcommand check-versioninfo, lockstep, render, stage, verify, or authority"
+                "summrise-stage: error: expected subcommand check-versioninfo, lockstep, render, stage, verify, authority, or finalize-check"
             );
             ExitCode::from(2)
         }
