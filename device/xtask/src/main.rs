@@ -1,5 +1,6 @@
 mod c6;
 mod console_logic;
+mod run_limits;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,8 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
     match subcommand.as_str() {
         "console-logic" => console_logic::run(&root, args, stdout, stderr),
         "c6-contract" => c6::run(&root, args, stdout, stderr),
-        "architecture" | "activity-contract" | "run-limits" => {
+        "run-limits" => run_limits::run(&root, args, stdout, stderr),
+        "architecture" | "activity-contract" => {
             let _ = writeln!(
                 stderr,
                 "summrise-xtask: '{subcommand}' is not migrated yet \
@@ -182,7 +184,7 @@ mod tests {
 
     #[test]
     fn unmigrated_subcommands_are_exit_2_stubs_naming_their_script() {
-        for name in ["architecture", "activity-contract", "run-limits"] {
+        for name in ["architecture", "activity-contract"] {
             let (code, stdout, stderr) = run(&[name]);
             assert_eq!(code, 2, "{name}");
             assert!(stdout.is_empty(), "{name}");
