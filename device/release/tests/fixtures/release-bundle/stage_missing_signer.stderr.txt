@@ -1,0 +1,1 @@
+release-bundle: the trusted CLI is not a regular file: no-such-signer
