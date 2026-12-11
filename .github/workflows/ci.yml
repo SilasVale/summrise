@@ -140,6 +140,8 @@ jobs:
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- console-logic
       - name: the c6 channel-gap contract matches its fixture
         run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- c6-contract
+      - name: the run-limits contract matches its surfaces
+        run: cargo run --quiet --manifest-path device/Cargo.toml -p summrise-xtask -- run-limits
       - name: the device workspace formats
         run: cargo fmt --manifest-path device/Cargo.toml --all -- --check
       - name: the device workspace is clippy-clean
