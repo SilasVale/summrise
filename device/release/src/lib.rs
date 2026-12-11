@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod document;
+pub mod finalize_validate;
 pub mod pe_version;
 pub mod release_bundle;
 pub mod revocations;
@@ -23,6 +24,11 @@ pub use document::{
     artifact_message, canonical_message, select, verify, verify_at, version_is_plain, Channel,
     ReleaseDocument, ReleaseError, Selection, VersionField, MAX_ISSUED_AGE_MS,
     MAX_ISSUED_FUTURE_MS,
+};
+pub use finalize_validate::{
+    authority_shas, names as finalize_asset_names, pin as finalize_pin, precheck_authority,
+    validate_authority, validate_config, validate_mapping, AuthorityShas, FinalizeValidateError,
+    TrustedPins, GENERIC_MESSAGE as FINALIZE_GENERIC_MESSAGE,
 };
 pub use pe_version::{check_pe_file, read_version_info, PeVersionError, VersionInfo};
 pub use release_bundle::verify as verify_bundle;

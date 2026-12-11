@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "summrise-stage/finalize_check.rs"]
+mod finalize_check;
 #[path = "summrise-stage/release_bundle.rs"]
 mod release_bundle;
 
@@ -110,14 +112,15 @@ fn main() -> ExitCode {
         Some("stage") => release_bundle::run("stage", &args[1..]),
         Some("verify") => release_bundle::run("verify", &args[1..]),
         Some("authority") => release_bundle::run("authority", &args[1..]),
+        Some("finalize-check") => finalize_check::run(&args[1..]),
         Some("-h") | Some("--help") => {
             print!("{HELP}");
-            println!("Additional subcommands: stage, verify, authority (run `summrise-stage <subcommand> --help` for details).");
+            println!("Additional subcommands: stage, verify, authority, finalize-check (run `summrise-stage <subcommand> --help` for details).");
             ExitCode::SUCCESS
         }
         _ => {
             eprintln!("{USAGE}");
-            eprintln!("summrise-stage: error: expected subcommand check-versioninfo, stage, verify, or authority");
+            eprintln!("summrise-stage: error: expected subcommand check-versioninfo, stage, verify, authority, or finalize-check");
             ExitCode::from(2)
         }
     }
