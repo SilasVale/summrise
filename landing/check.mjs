@@ -212,8 +212,8 @@ if (ogPath) {
   const png = readFileSync(ogPath);
   const isPng = png.length > 24 && png.toString("ascii", 1, 4) === "PNG";
   const w = png.readUInt32BE(16), h = png.readUInt32BE(20);
-  if (!isPng) fail("assets/og.173f8498af.png is not a PNG");
-  else if (w !== 1200 || h !== 630) fail(`assets/og.173f8498af.png is ${w}x${h}, expected 1200x630`);
+  if (!isPng) fail("assets/og.e72552478f.png is not a PNG");
+  else if (w !== 1200 || h !== 630) fail(`assets/og.e72552478f.png is ${w}x${h}, expected 1200x630`);
 }
 
 /* ---------- report ---------- */
