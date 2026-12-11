@@ -188,7 +188,7 @@ pub(crate) struct Inner {
     /// [`assertion::MINT_PATH`]. Off registers no route at all, so the surface is exactly today's.
     c1_assertions: bool,
     channels: ChannelRegistry,
-    audit: Audit,
+    pub(crate) audit: Audit,
     denials: Denials,
     /// The calls the proxy is still waiting on, for the live stream's running line. Memory only:
     /// it is not the audit and nothing here is written to a file.
