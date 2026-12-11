@@ -257,6 +257,45 @@ impl Feed {
         self.limits
     }
 
+    /// Whether this feed has reached its terminal state.
+    ///
+    /// True exactly once [`Feed::end`] has published a terminal event, whatever the reason: the
+    /// upstream ended, failed, idled, ran out of budget, or every viewer left. It is not a viewer
+    /// count and not the upstream channel's state: a feed with no viewers is not ended until
+    /// `fanout` ends it, and a closed upstream channel is only ended once `fanout` has observed it
+    /// (GU-N3-2/GU-N3-3). Once true it never becomes false.
+    ///
+    /// This is a branch probe, not a synchronisation point: it may read false just before a
+    /// concurrent [`Feed::end`]. Callers must not poll it to wait for the end.
+    ///
+    /// # The three states behind `subscribe` returning `None`
+    ///
+    /// `subscribe` refuses for three reasons, and this probe separates the first from the rest:
+    ///
+    /// - `true`: the feed is terminal, so a caller may replace it through the registry exactly
+    ///   once.
+    /// - `false`: the feed is at its per-feed cap, or the process is at its total cap, or the feed
+    ///   is simply not terminal yet. Those are indistinguishable here, so a caller must neither
+    ///   evict the feed nor retry: an eviction would kill live viewers.
+    ///
+    /// # Locks
+    ///
+    /// This reads under the feed's own mutex only. The module's one nesting order is registry lock
+    /// → feed lock (the registry's open path); a caller may hold the registry lock across this
+    /// call, but `is_ended` never takes the registry lock and never awaits, so it cannot close a
+    /// cycle.
+    ///
+    /// # Staleness
+    ///
+    /// The two directions are asymmetric. A `false` read may be stale - the feed may end right
+    /// after - and acting on it as "not terminal" is safe: at worst one refusal too many. A `true`
+    /// read stays true: `end` is first-wins and `subscribe` re-checks `ended` under the same lock,
+    /// so no subscriber can slip in after it. The unsafe direction - treating a full feed as
+    /// ended and evicting it - is excluded because a full feed reports `false`.
+    pub(crate) fn is_ended(&self) -> bool {
+        self.inner.lock().unwrap().ended.is_some()
+    }
+
     /// Add one viewer, or refuse when this feed or the process is at its cap.
     pub(crate) fn subscribe(self: &Arc<Self>, caps: &Arc<ViewerCaps>) -> Option<Viewer> {
         let mut inner = self.inner.lock().unwrap();
@@ -478,6 +517,7 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::future::pending;
+    use std::sync::atomic::AtomicBool;
 
     fn limits() -> RelayLimits {
         RelayLimits {
@@ -1016,5 +1056,169 @@ mod tests {
         );
         assert_eq!(viewer.next().await, None);
         assert_accounting(&feed);
+    }
+
+    #[tokio::test]
+    async fn a_new_feed_is_not_ended() {
+        let feed = Feed::new(limits());
+        assert!(!feed.is_ended());
+
+        let caps = caps(16);
+        let _viewer = feed.subscribe(&caps).expect("a viewer fits");
+        assert_eq!(feed.viewers(), 1);
+        assert!(!feed.is_ended(), "a live feed with a viewer is not ended");
+    }
+
+    #[tokio::test]
+    async fn an_ended_feed_reports_ended_and_refuses_subscribers() {
+        let feed = Feed::new(RelayLimits {
+            viewer_slots: 64,
+            ..limits()
+        });
+        let caps = caps(16);
+        let mut viewer = feed.subscribe(&caps).expect("a viewer fits");
+
+        feed.end(StreamEnd::UpstreamEnd);
+        assert!(feed.is_ended());
+        assert!(
+            feed.subscribe(&caps).is_none(),
+            "a terminal feed takes no viewer"
+        );
+
+        // First end wins: a second end changes neither the probe nor the viewer's events.
+        feed.end(StreamEnd::Budget);
+        assert!(feed.is_ended());
+        assert_eq!(
+            drain(&mut viewer).await,
+            vec![FeedEvent::End(StreamEnd::UpstreamEnd)]
+        );
+        assert_eq!(viewer.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_full_feed_is_not_ended() {
+        let feed = Feed::new(RelayLimits {
+            viewers_per_feed: 1,
+            ..limits()
+        });
+        let caps = caps(2);
+        let first = feed.subscribe(&caps).expect("a viewer fits");
+
+        // The per-feed cap refuses the second viewer, but that is fullness, not an end: the
+        // probe must not let a caller evict a live feed.
+        assert!(feed.subscribe(&caps).is_none());
+        assert!(!feed.is_ended());
+        assert_eq!(feed.viewers(), 1);
+        assert_eq!(caps.used(), 1, "a refusal acquires no slot");
+
+        drop(first);
+        assert_eq!(feed.viewers(), 0);
+        assert_eq!(caps.used(), 0);
+        let _second = feed.subscribe(&caps).expect("the released slot fits again");
+        assert!(!feed.is_ended(), "dropping a viewer does not end the feed");
+    }
+
+    #[tokio::test]
+    async fn the_last_viewer_leaving_is_not_yet_an_end() {
+        let feed = Feed::new(limits());
+        let caps = caps(16);
+        let viewer = feed.subscribe(&caps).expect("a viewer fits");
+
+        drop(viewer);
+        assert_eq!(feed.viewers(), 0);
+        // Nobody is watching, but `fanout` has not ended the feed yet: an empty feed is not a
+        // terminal one.
+        assert!(!feed.is_ended());
+
+        feed.end(StreamEnd::ClientGone);
+        assert!(feed.is_ended());
+    }
+
+    #[tokio::test]
+    async fn an_upstream_failure_ends_the_feed() {
+        let feed = Feed::new(limits());
+        let caps = caps(16);
+        let mut viewer = feed.subscribe(&caps).expect("a viewer fits");
+
+        let mut source = ScriptedSource::fails();
+        assert_eq!(fanout(&feed, &mut source).await, StreamEnd::UpstreamError);
+        assert!(feed.is_ended());
+        assert!(feed.subscribe(&caps).is_none());
+        assert_eq!(
+            drain(&mut viewer).await,
+            vec![FeedEvent::End(StreamEnd::UpstreamError)]
+        );
+        assert!(
+            feed.is_ended(),
+            "the terminal state outlives the viewer's drain"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_ended_probe_is_monotonic_under_a_concurrent_end() {
+        let feed = Feed::new(limits());
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                let feed = Arc::clone(&feed);
+                let stop = Arc::clone(&stop);
+                tokio::spawn(async move {
+                    let mut saw_true = false;
+                    while !stop.load(Ordering::SeqCst) {
+                        if feed.is_ended() {
+                            saw_true = true;
+                        } else if saw_true {
+                            // The probe went back to false: `end` is not monotonic.
+                            return false;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                    // The writer ended the feed before setting `stop`, and the mutex orders
+                    // the two, so the final read must see the terminal state.
+                    feed.is_ended()
+                })
+            })
+            .collect();
+
+        // Let the readers start before the state flips, so some are inside the loop when it
+        // does.
+        tokio::task::yield_now().await;
+        feed.end(StreamEnd::UpstreamEnd);
+        assert!(feed.is_ended());
+        stop.store(true, Ordering::SeqCst);
+
+        for reader in readers {
+            assert!(
+                reader.await.unwrap(),
+                "is_ended must only ever go false -> true"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_subscribers_after_end_all_get_none() {
+        let feed = Feed::new(limits());
+        let caps = caps(16);
+        drop(feed.subscribe(&caps).expect("a viewer fits before the end"));
+        feed.end(StreamEnd::ClientGone);
+        assert!(feed.is_ended());
+        assert_eq!(caps.used(), 0);
+
+        let subscribers: Vec<_> = (0..16)
+            .map(|_| {
+                let feed = Arc::clone(&feed);
+                let caps = Arc::clone(&caps);
+                tokio::spawn(async move { feed.subscribe(&caps).is_none() })
+            })
+            .collect();
+        for subscriber in subscribers {
+            assert!(
+                subscriber.await.unwrap(),
+                "a terminal feed refuses every subscriber"
+            );
+        }
+        assert!(feed.is_ended());
+        assert_eq!(caps.used(), 0, "refusals acquire no viewer slot");
     }
 }
