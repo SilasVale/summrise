@@ -139,6 +139,40 @@ fn run_case(case: &str) {
     }
 }
 
+/// The captured Python corpus, pinned by name: a `>=` count floor let cases
+/// disappear silently (29 could shrink to 25 and the rest still passed).
+const EXPECTED_CORPUS: [&str; 29] = [
+    "lockstep_bundle_parent_missing",
+    "lockstep_exe_is_dir",
+    "lockstep_exe_missing",
+    "lockstep_icon_arg_missing",
+    "lockstep_icon_not_embedded",
+    "lockstep_index_not_embedded",
+    "lockstep_manifest_parent_missing",
+    "lockstep_missing_index",
+    "lockstep_missing_index_dotslash",
+    "lockstep_no_icon",
+    "lockstep_ok",
+    "lockstep_ok_icon_fallback",
+    "lockstep_ok_page_icon_preferred",
+    "lockstep_unicode_exe_name",
+    "lockstep_version_empty_component",
+    "lockstep_version_no_dot",
+    "lockstep_version_not_in_exe",
+    "lockstep_version_trailing_dot",
+    "render_bad_set_empty_key",
+    "render_bad_set_no_equals",
+    "render_bad_set_quote_repr",
+    "render_crlf",
+    "render_leftover_out_display_raw",
+    "render_leftover_sorted",
+    "render_missing_template",
+    "render_ok",
+    "render_ok_no_set",
+    "render_set_empty_value",
+    "render_template_is_dir",
+];
+
 #[test]
 fn corpus_matches_python_golden() {
     let mut names: Vec<String> = Vec::new();
@@ -149,7 +183,7 @@ fn corpus_matches_python_golden() {
         }
     }
     names.sort();
-    assert!(names.len() >= 25, "corpus unexpectedly small: {names:?}");
+    assert_eq!(names, EXPECTED_CORPUS, "corpus set drifted");
     for name in &names {
         run_case(name);
     }
