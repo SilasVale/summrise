@@ -1016,6 +1016,16 @@ async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> Strea
             actor: Some(actor),
         };
     }
+    // `/ops/frames` is WebSocket-only: the router answers a plain GET with 501, so the stream
+    // half reads the same frame hub a viewer socket reads. The target is the request's
+    // `?target=` query - the key the channel registration already carries - resolved through
+    // the registry's own fixed-target rule. A request the WS door would serve list-only, or
+    // refuse, keeps the route's ordinary answer (the branch falls through).
+    if claimed_route == "ops.frames" && method == "GET" && path == "/ops/frames" {
+        if let Some(opened) = frames_stream(app, body, &actor).await {
+            return opened;
+        }
+    }
     let method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
     let uri = match body.get("query").and_then(Value::as_str) {
         Some(query) if !query.is_empty() => format!("{path}?{query}"),
@@ -1056,6 +1066,35 @@ async fn stream_dispatch(router: &Router, app: &AppState, body: &Value) -> Strea
         status: response.status(),
         actor,
         body: response.into_body(),
+    }
+}
+
+/// The `/ops/frames` stream half: subscribe to the named target's frame hub and carry its
+/// broadcast messages as stream chunks.
+///
+/// `None` means no hub applies (the request names no target and no fixed target is configured),
+/// so the caller falls through to the route's ordinary answer. A subscription the registry
+/// refuses is the one unary refusal; an opened one is a body that ends after E6.
+async fn frames_stream(app: &AppState, body: &Value, actor: &str) -> Option<StreamOpen> {
+    let requested = body.get("query").and_then(Value::as_str).and_then(|query| {
+        query.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == "target" && !value.is_empty()).then(|| value.to_owned())
+        })
+    });
+    match app
+        .ops_frames_registry()
+        .entry_subscription(app, requested.as_deref())?
+    {
+        Ok(subscription) => Some(StreamOpen::Opened {
+            status: StatusCode::OK,
+            actor: actor.to_owned(),
+            body: Body::from_stream(subscription.into_stream()),
+        }),
+        Err(code) => Some(StreamOpen::Refused {
+            reply: EntryReply::refused(code),
+            actor: Some(actor.to_owned()),
+        }),
     }
 }
 
@@ -3980,5 +4019,148 @@ mod tests {
         .await;
         assert_eq!(refused, Some(EntryReply::refused("malformed")));
         assert!(frames.lock().unwrap().is_empty());
+    }
+
+    // --- S2: the `/ops/frames` stream half reads the frame hub ---
+
+    /// One `stream.request` body for the WS-only frames route, with its `?target=` query.
+    fn frames_body(assertion: &str, query: Option<&str>, request_id: &str) -> Value {
+        let mut body = stream_body(assertion, "ops.frames", "/ops/frames", request_id);
+        body["query"] = match query {
+            Some(query) => json!(query),
+            None => Value::Null,
+        };
+        body
+    }
+
+    /// The JSON one stream chunk carried, decoded from its base64 body.
+    fn chunk_json(frame: &EntryStreamFrame) -> Value {
+        let bytes = crate::captures::decode_base64(
+            frame.body_b64.as_deref().expect("a chunk carries a body"),
+        )
+        .expect("the chunk body is base64");
+        serde_json::from_slice(&bytes).expect("the chunk body is JSON")
+    }
+
+    #[tokio::test]
+    async fn frames_stream_relays_hub_messages_and_ends_after_e6() {
+        let (console, _dir) = console();
+        let app = console.app();
+        let minted = handler(console.router(), Arc::clone(&app), true);
+        let assertion = minted_assertion(&minted).await;
+        let registry = app.ops_frames_registry().clone();
+        registry.install_test_feed("t1");
+        let (stream_handler, _up) = stream_handlers(console.router(), &app);
+        let (sink, frames) = collecting_sink();
+        let task = tokio::spawn(stream_handler(
+            caller_id(),
+            EntryCall::new(
+                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
+                frames_body(
+                    &assertion,
+                    Some("target=t1"),
+                    "77777777777777777777777777777777",
+                ),
+            ),
+            sink,
+        ));
+        // The handler takes its subscription asynchronously: a broadcast with no receiver
+        // drops a message, so a publish waits for the viewer count it creates.
+        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+        while registry.counts().viewers != 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the frame subscription is taken"
+            );
+            tokio::task::yield_now().await;
+        }
+        registry.publish_test("t1", json!({ "frame": { "frame_id": "dev:1:7" } }));
+        registry.publish_test("t1", json!({ "gap": { "reason": "relay_rejected" } }));
+        registry.publish_test(
+            "t1",
+            json!({
+                "empty_state": { "code": "E6-no-managed-chrome", "key": "E6" },
+                "transport": "none",
+                "label": "no managed Chrome pack",
+            }),
+        );
+        let outcome = tokio::time::timeout(tokio::time::Duration::from_secs(5), task)
+            .await
+            .expect("E6 ends the stream")
+            .expect("the stream task joins");
+        assert_eq!(outcome, None, "an opened stream sends no unary reply");
+        let frames = frames.lock().unwrap();
+        assert_stream_frame_discipline(&frames);
+        assert_eq!(
+            frames.len(),
+            4,
+            "two hub messages, E6 and one end: {frames:?}"
+        );
+        assert_eq!(chunk_json(&frames[0])["frame"]["frame_id"], "dev:1:7");
+        assert_eq!(chunk_json(&frames[1])["gap"]["reason"], "relay_rejected");
+        assert_eq!(
+            chunk_json(&frames[2])["empty_state"]["key"],
+            "E6",
+            "E6 is relayed verbatim"
+        );
+        assert_eq!(frames[3].kind, StreamKind::End);
+        assert_eq!(
+            registry.counts().viewers,
+            0,
+            "the subscription is released with the body"
+        );
+    }
+
+    #[tokio::test]
+    async fn frames_stream_refuses_when_the_hub_is_full() {
+        let (console, _dir) = console();
+        let app = console.app();
+        let minted = handler(console.router(), Arc::clone(&app), true);
+        let assertion = minted_assertion(&minted).await;
+        let registry = app.ops_frames_registry().clone();
+        registry.install_test_feed("t1");
+        let held = registry.fill_test_viewers(&app, "t1");
+        let (stream_handler, _up) = stream_handlers(console.router(), &app);
+        let (sink, frames) = collecting_sink();
+        let refused = stream_handler(
+            caller_id(),
+            EntryCall::new(
+                summrise_protocol::ENTRY_OP_STREAM_REQUEST,
+                frames_body(
+                    &assertion,
+                    Some("target=t1"),
+                    "88888888888888888888888888888888",
+                ),
+            ),
+            sink,
+        )
+        .await;
+        assert_eq!(refused, Some(EntryReply::refused("viewer_limit")));
+        assert!(
+            frames.lock().unwrap().is_empty(),
+            "a refused stream sends no frames"
+        );
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn frames_stream_without_a_resolvable_target_keeps_the_route_answer() {
+        let (console, _dir) = console();
+        let app = console.app();
+        // No target named and no fixed target configured: the WS door would be list-only, and
+        // the stream half has no hub to read, so the caller keeps the route's ordinary answer.
+        assert!(
+            frames_stream(&app, &json!({ "query": null }), caller_id().as_str())
+                .await
+                .is_none()
+        );
+        // An invalid target is refused by that same route answer, not turned into a hub read.
+        assert!(frames_stream(
+            &app,
+            &json!({ "query": "target=a/b" }),
+            caller_id().as_str()
+        )
+        .await
+        .is_none());
     }
 }
