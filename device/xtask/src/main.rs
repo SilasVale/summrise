@@ -1,3 +1,4 @@
+mod architecture;
 mod c6;
 mod console_logic;
 mod run_limits;
@@ -65,7 +66,8 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
         "console-logic" => console_logic::run(&root, args, stdout, stderr),
         "c6-contract" => c6::run(&root, args, stdout, stderr),
         "run-limits" => run_limits::run(&root, args, stdout, stderr),
-        "architecture" | "activity-contract" => {
+        "architecture" => architecture::run(&root, args, stdout, stderr),
+        "activity-contract" => {
             let _ = writeln!(
                 stderr,
                 "summrise-xtask: '{subcommand}' is not migrated yet \
@@ -91,10 +93,14 @@ fn dispatch(argv: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
 /// Slice-2 amendment (c6 spec §1.3): once the subcommand token has been identified as
 /// `c6-contract`, a token immediately following a kept `--fixture` token is never
 /// treated as a `--root` flag — it stays verbatim as that handler's fixture value.
+///
+/// Slice-4 amendment (checks S4, design ruling G1): the same protection for
+/// `architecture`'s `--metadata` value token.
 fn extract_root(argv: &[String], stderr: &mut dyn Write) -> Result<(PathBuf, Vec<String>), i32> {
     let mut root: Option<PathBuf> = None;
     let mut rest: Vec<String> = Vec::with_capacity(argv.len());
     let mut c6_seen = false;
+    let mut architecture_seen = false;
     let mut keep_next_verbatim = false;
     let mut index = 0;
     while index < argv.len() {
@@ -127,7 +133,13 @@ fn extract_root(argv: &[String], stderr: &mut dyn Write) -> Result<(PathBuf, Vec
             if rest.is_empty() && arg == "c6-contract" {
                 c6_seen = true;
             }
+            if rest.is_empty() && arg == "architecture" {
+                architecture_seen = true;
+            }
             if c6_seen && arg == "--fixture" {
+                keep_next_verbatim = true;
+            }
+            if architecture_seen && arg == "--metadata" {
                 keep_next_verbatim = true;
             }
             rest.push(arg.clone());
@@ -184,19 +196,18 @@ mod tests {
 
     #[test]
     fn unmigrated_subcommands_are_exit_2_stubs_naming_their_script() {
-        for name in ["architecture", "activity-contract"] {
-            let (code, stdout, stderr) = run(&[name]);
-            assert_eq!(code, 2, "{name}");
-            assert!(stdout.is_empty(), "{name}");
-            assert_eq!(
-                String::from_utf8(stderr).unwrap(),
-                format!(
-                    "summrise-xtask: '{name}' is not migrated yet \
-                     (run: node scripts/check-{name}.mjs)\n"
-                ),
-                "{name}"
-            );
-        }
+        let name = "activity-contract";
+        let (code, stdout, stderr) = run(&[name]);
+        assert_eq!(code, 2, "{name}");
+        assert!(stdout.is_empty(), "{name}");
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            format!(
+                "summrise-xtask: '{name}' is not migrated yet \
+                 (run: node scripts/check-{name}.mjs)\n"
+            ),
+            "{name}"
+        );
     }
 
     #[test]
@@ -209,6 +220,21 @@ mod tests {
         let stderr = String::from_utf8(stderr).unwrap();
         assert!(
             stderr.starts_with("c6-contract: cannot read fixture --root: "),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn metadata_value_named_like_root_flag_stays_a_metadata_value() {
+        // Slice-4 amendment (G1): `--metadata --root` must reach the
+        // architecture handler as a metadata value (cannot-read exit 2),
+        // never the global root error — symmetric to the c6 case above.
+        let (code, stdout, stderr) = run(&["architecture", "--metadata", "--root"]);
+        assert_eq!(code, 2);
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(
+            stderr.starts_with("architecture: cannot read --root: "),
             "{stderr}"
         );
     }
