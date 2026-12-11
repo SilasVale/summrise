@@ -19,8 +19,9 @@
 //!   pure-Rust `zlib-rs` backend instead of the host C zlib Python used, so
 //!   for larger inputs the `.tar.gz` bytes (and therefore its sha256) may
 //!   differ from a Python run while the decompressed tar is identical and
-//!   the stream stays deterministic on every host. (For small inputs the
-//!   streams happen to agree, which the corpus pins where it holds.)
+//!   the stream stays deterministic on every host. The corpus pins only the
+//!   gzip header/trailer and the decompressed tar; that small inputs happen to
+//!   agree byte-for-byte is an observation, not a golden.
 //! - Python paths that crash with a traceback (unreadable inputs, unwritable
 //!   outputs, non-UTF-8 template) exit 1 here as well, with the exception's
 //!   last line (`[Errno N] ...`) instead of the full traceback; that text is
@@ -290,7 +291,9 @@ fn json_string(text: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            _ if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            _ if (ch as u32) < 0x20 || ch == '\u{7f}' => {
+                out.push_str(&format!("\\u{:04x}", ch as u32))
+            }
             _ if (ch as u32) < 0x80 => out.push(ch),
             _ if (ch as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", ch as u32)),
             _ => {
@@ -704,5 +707,19 @@ mod tests {
         assert_eq!(json_string("kéy\"\\"), "\"k\\u00e9y\\\"\\\\\"");
         assert_eq!(json_string("a\nb\t"), "\"a\\nb\\t\"");
         assert_eq!(json_string("\u{1f600}"), "\"\\ud83d\\ude00\"");
+    }
+
+    #[test]
+    fn json_string_escapes_del_and_other_controls() {
+        // DEL has no short escape in json.dumps(ensure_ascii=True), but it is a
+        // control character: it must leave as \u007f, never as a raw 0x7f byte.
+        assert_eq!(json_string("\u{7f}"), "\"\\u007f\"");
+        assert_eq!(json_string("a\u{0}b\u{1f}c"), "\"a\\u0000b\\u001fc\"");
+        assert_eq!(json_string("\u{80}"), "\"\\u0080\"");
+        // The reachable manifest surface: a DEL in the exe name.
+        let files = BTreeMap::from([("index.html".to_string(), b"x".to_vec())]);
+        let json = manifest_json("con\u{7f}sole.exe", b"exe", "1.2", &files);
+        assert!(json.contains("con\\u007fsole.exe"), "{json}");
+        assert!(!json.contains('\u{7f}'), "raw DEL left in manifest: {json}");
     }
 }
