@@ -255,10 +255,7 @@ impl Feed {
     }
 
     /// Add one viewer, or refuse when this feed or the process is at its cap.
-    pub(crate) fn subscribe(
-        self: &Arc<Self>,
-        caps: &Arc<ViewerCaps>,
-    ) -> Option<Viewer> {
+    pub(crate) fn subscribe(self: &Arc<Self>, caps: &Arc<ViewerCaps>) -> Option<Viewer> {
         let mut inner = self.inner.lock().unwrap();
         if inner.ended.is_some() || inner.viewers.len() >= self.limits.viewers_per_feed {
             return None;
@@ -344,6 +341,10 @@ impl Feed {
                 let mut inner = self.inner.lock().unwrap();
                 let viewer = inner.viewers.iter_mut().find(|viewer| viewer.id == id)?;
                 if let Some(event) = viewer.pop() {
+                    // Bytes a viewer has read no longer queue against the feed's budget
+                    // (saturating: one chunk is counted once at publish but may be popped by
+                    // several viewers).
+                    inner.bytes = inner.bytes.saturating_sub(event.bytes());
                     return Some(event);
                 }
                 if inner.ended.is_some() {
@@ -402,8 +403,9 @@ impl Drop for Viewer {
 /// The upstream half of one stream: where the entry's relay gets its chunks.
 pub(crate) trait StreamSource {
     /// The next chunk: `None` ended the stream, `Some(Err(()))` failed it.
-    fn next_chunk(&mut self)
-        -> impl std::future::Future<Output = Option<Result<Arc<[u8]>, ()>>> + Send;
+    fn next_chunk(
+        &mut self,
+    ) -> impl std::future::Future<Output = Option<Result<Arc<[u8]>, ()>>> + Send;
 }
 
 /// The upstream cursor for a browser reconnect: the page's `Last-Event-ID`, forwarded verbatim
@@ -525,7 +527,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_sse_stream_relays_chunks_in_order_and_ends_once() {
-        let feed = Feed::new(limits());
+        // All three chunks queue unread before the drain below, so this feed's slots must
+        // hold them; the lag path itself is covered by `a_slow_browser_drops_only_its_own_messages`.
+        let feed = Feed::new(RelayLimits {
+            viewer_slots: 64,
+            ..limits()
+        });
         let caps = caps(16);
         let mut viewer = feed.subscribe(&caps).expect("a viewer fits");
 
@@ -569,17 +576,32 @@ mod tests {
         let mut slow = feed.subscribe(&caps).expect("a viewer fits");
 
         feed.publish(Arc::from(b"one".as_slice())).unwrap();
-        assert_eq!(fast.next().await, Some(FeedEvent::Chunk(Arc::from(b"one".as_slice()))));
+        assert_eq!(
+            fast.next().await,
+            Some(FeedEvent::Chunk(Arc::from(b"one".as_slice())))
+        );
         feed.publish(Arc::from(b"two".as_slice())).unwrap();
-        assert_eq!(fast.next().await, Some(FeedEvent::Chunk(Arc::from(b"two".as_slice()))));
+        assert_eq!(
+            fast.next().await,
+            Some(FeedEvent::Chunk(Arc::from(b"two".as_slice())))
+        );
         // The slow viewer has not read anything: its third row evicts its oldest.
         feed.publish(Arc::from(b"three".as_slice())).unwrap();
 
         assert_eq!(slow.next().await, Some(FeedEvent::Lagged(1)));
-        assert_eq!(slow.next().await, Some(FeedEvent::Chunk(Arc::from(b"two".as_slice()))));
-        assert_eq!(slow.next().await, Some(FeedEvent::Chunk(Arc::from(b"three".as_slice()))));
+        assert_eq!(
+            slow.next().await,
+            Some(FeedEvent::Chunk(Arc::from(b"two".as_slice())))
+        );
+        assert_eq!(
+            slow.next().await,
+            Some(FeedEvent::Chunk(Arc::from(b"three".as_slice())))
+        );
         // The fast viewer is unaffected: the feed never dropped its rows.
-        assert_eq!(fast.next().await, Some(FeedEvent::Chunk(Arc::from(b"three".as_slice()))));
+        assert_eq!(
+            fast.next().await,
+            Some(FeedEvent::Chunk(Arc::from(b"three".as_slice())))
+        );
     }
 
     #[tokio::test]
@@ -633,7 +655,10 @@ mod tests {
 
         let mut source = SilentSource;
         assert_eq!(fanout(&feed, &mut source).await, StreamEnd::Idle);
-        assert_eq!(drain(&mut viewer).await, vec![FeedEvent::End(StreamEnd::Idle)]);
+        assert_eq!(
+            drain(&mut viewer).await,
+            vec![FeedEvent::End(StreamEnd::Idle)]
+        );
     }
 
     #[tokio::test]
@@ -644,14 +669,25 @@ mod tests {
 
         let a = first.subscribe(&caps).expect("the first viewer fits");
         let b = first.subscribe(&caps).expect("the second viewer fits");
-        assert!(first.subscribe(&caps).is_none(), "the feed's own cap is two");
-        let c = second.subscribe(&caps).expect("the process cap still has room");
-        assert!(second.subscribe(&caps).is_none(), "the process cap is three");
+        assert!(
+            first.subscribe(&caps).is_none(),
+            "the feed's own cap is two"
+        );
+        let c = second
+            .subscribe(&caps)
+            .expect("the process cap still has room");
+        assert!(
+            second.subscribe(&caps).is_none(),
+            "the process cap is three"
+        );
         assert_eq!(caps.used(), 3);
 
         drop(a);
         assert_eq!(caps.used(), 2);
-        assert!(second.subscribe(&caps).is_some(), "a dropped viewer frees a slot");
+        assert!(
+            second.subscribe(&caps).is_some(),
+            "a dropped viewer frees a slot"
+        );
         drop((b, c));
     }
 
@@ -682,7 +718,10 @@ mod tests {
     fn the_page_reconnect_forwards_the_upstream_cursor() {
         // The browser's Last-Event-ID is the upstream's cursor, forwarded verbatim: the
         // entry never invents one, and a first connect sends none at all.
-        assert_eq!(upstream_cursor(Some("events-4096")), Some("events-4096".to_owned()));
+        assert_eq!(
+            upstream_cursor(Some("events-4096")),
+            Some("events-4096".to_owned())
+        );
         assert_eq!(upstream_cursor(None), None);
     }
 }

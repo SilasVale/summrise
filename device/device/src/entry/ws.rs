@@ -116,10 +116,22 @@ mod tests {
             &hosts
         ));
         // The door's own https origin is accepted, case-insensitively on the host.
-        assert!(origin_allowed(Some("https://9vh.summrise.internal"), None, &hosts));
-        assert!(origin_allowed(Some("https://9VH.Summrise.Internal"), None, &hosts));
+        assert!(origin_allowed(
+            Some("https://9vh.summrise.internal"),
+            None,
+            &hosts
+        ));
+        assert!(origin_allowed(
+            Some("https://9VH.Summrise.Internal"),
+            None,
+            &hosts
+        ));
         // The scheme matters: the door is TLS-only.
-        assert!(!origin_allowed(Some("http://9vh.summrise.internal"), None, &hosts));
+        assert!(!origin_allowed(
+            Some("http://9vh.summrise.internal"),
+            None,
+            &hosts
+        ));
         // No Origin but a same-origin claim is the one accepted substitute.
         assert!(origin_allowed(None, Some("same-origin"), &hosts));
     }
