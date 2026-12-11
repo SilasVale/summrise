@@ -152,6 +152,31 @@ async function focusedControl(page, nativeSlotSelector = '') {
     };
     // Bounded shadow non-effect proof, not a colour/selector waiver. Unknown or intersecting paint fails.
     const paints = new WeakMap();
+    // Bounded single inset-bottom shadow proof: exactly one hard inset bottom-edge shadow
+    // (x=0, y<0, blur=0, spread=0, opaque colour) merges its colour into the background
+    // candidates and must still pass the same contrast thresholds; every other non-none
+    // boxShadow form stays rejected. No node is exempted as a whole.
+    const singleInsetBottomShadow = (value) => {
+      const parts = []; let depth = 0, current = '';
+      for (const ch of value) {
+        if (ch === '(') depth++;
+        if (ch === ')') depth--;
+        if (ch === ',' && depth === 0) { parts.push(current); current = ''; } else current += ch;
+      }
+      parts.push(current);
+      if (parts.length !== 1) return null;
+      const tokens = parts[0].match(/[a-z]+\([^)]*\)|\S+/gi) || [];
+      let inset = false, color = null; const lengths = [];
+      for (const token of tokens) {
+        if (token === 'inset') { if (inset) return null; inset = true; }
+        else if (/^[+-]?(?:\d+\.?\d*|\.\d+)px$/.test(token) || /^[+-]?0(?:\.0+)?$/.test(token)) lengths.push(parseFloat(token));
+        else { if (color) return null; try { color = rgba(token); } catch { return null; } }
+      }
+      if (!inset || !color || lengths.length < 2 || lengths.length > 4) return null;
+      const [x, y, blur = 0, spread = 0] = lengths;
+      if (x !== 0 || !(y < 0) || blur !== 0 || spread !== 0 || color.a !== 1) return null;
+      return color;
+    };
     const paint = (node) => {
       if (paints.has(node)) return paints.get(node);
       const cs = getComputedStyle(node);
@@ -159,15 +184,20 @@ async function focusedControl(page, nativeSlotSelector = '') {
       // never an omitted node or an invented opaque background.
       for (const [property, ordinary] of [['backgroundImage', 'none'], ['filter', 'none'], ['backdropFilter', 'none'],
         ['mixBlendMode', 'normal'], ['backgroundBlendMode', 'normal'], ['maskImage', 'none'],
-        ['textShadow', 'none'], ['boxShadow', 'none']]) {
+        ['textShadow', 'none']]) {
         const value = cs[property];
         if (value && value !== ordinary) throw new Error(`contrast: unsupported paint ${property}=${value} on ${node.tagName}.${node.className}`);
+      }
+      let shadowBg = null;
+      if (cs.boxShadow && cs.boxShadow !== 'none') {
+        shadowBg = singleInsetBottomShadow(cs.boxShadow);
+        if (!shadowBg) throw new Error(`contrast: unsupported paint boxShadow=${cs.boxShadow} on ${node.tagName}.${node.className}`);
       }
       if (cs.backgroundClip.includes('text')) throw new Error('contrast: unsupported paint backgroundClip=text');
       if (cs.webkitTextFillColor && cs.webkitTextFillColor !== cs.color && !provenForcedCurrentColor(node, cs)) throw new Error(`contrast: unsupported paint webkitTextFillColor=${cs.webkitTextFillColor}`);
       const opacity = Number(cs.opacity);
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error(`contrast: unsupported paint opacity=${cs.opacity}`);
-      const value = { bg: rgba(cs.backgroundColor), opacity };
+      const value = { bg: rgba(cs.backgroundColor), opacity, shadowBg };
       paints.set(node, value);
       return value;
     };
@@ -178,22 +208,28 @@ async function focusedControl(page, nativeSlotSelector = '') {
       const htmlPaint = paint(html), bodyPaint = paint(body);
       const propagated = htmlPaint.bg.a === 0;
       const canvas = over(propagated ? bodyPaint.bg : htmlPaint.bg, { r: 255, g: 255, b: 255, a: 1 });
-      let front = foreground, back = clear;
+      let front = foreground, back = clear, shadowBack = clear, hasShadow = false;
       for (let current = node; current; current = current.parentElement) {
         const own = paint(current);
-        const bg = (outside && current === node) || current === html || (propagated && current === body) ? clear : own.bg;
+        const excluded = (outside && current === node) || current === html || (propagated && current === body);
+        const bg = excluded ? clear : own.bg;
+        const shadowContribution = !excluded && own.shadowBg ? over(own.shadowBg, own.bg) : bg;
+        if (!excluded && own.shadowBg) hasShadow = true;
         front = over(front, bg);
         back = over(back, bg);
+        shadowBack = over(shadowBack, shadowContribution);
         // CSS opacity is applied to the composited group, including its own background, before
         // that group is placed over its parent's background.
         front = { ...front, a: front.a * own.opacity };
         back = { ...back, a: back.a * own.opacity };
+        shadowBack = { ...shadowBack, a: shadowBack.a * own.opacity };
       }
       const finish = (pixel) => {
         const result = over(pixel, canvas);
         return { r: Math.round(result.r), g: Math.round(result.g), b: Math.round(result.b), a: 1 };
       };
-      return { foreground: finish(front), background: finish(back) };
+      const background = finish(back);
+      return { foreground: finish(front), background, backgrounds: hasShadow ? [background, finish(shadowBack)] : [background] };
     };
     const lum = (c) => [c.r, c.g, c.b].map((v) => v / 255).map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
     const contrast = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
@@ -232,7 +268,7 @@ async function focusedControl(page, nativeSlotSelector = '') {
       return !slot || !intersects({ x, y, right, bottom }, slot);
     });
     const pixels = compositePixels(element, rgba(cs.outlineColor), true);
-    const focusRatio = contrast(pixels.foreground, pixels.background);
+    const focusRatio = Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background)));
     if (!Number.isFinite(focusRatio)) throw new Error('contrast: invalid measured focus ratio');
     return { id: element.id, name: element.getAttribute('aria-label') || element.textContent.trim().slice(0, 60), rect, clip, slot,
       hidden: cs.visibility === 'hidden' || !!element.closest('[hidden],[aria-hidden="true"]'), hit: element === hit || element.contains(hit),
@@ -703,6 +739,31 @@ async function browserGate() {
       };
       // Bounded shadow non-effect proof, not a colour/selector waiver. Unknown or intersecting paint fails.
       const paints = new WeakMap();
+      // Bounded single inset-bottom shadow proof: exactly one hard inset bottom-edge shadow
+      // (x=0, y<0, blur=0, spread=0, opaque colour) merges its colour into the background
+      // candidates and must still pass the same contrast thresholds; every other non-none
+      // boxShadow form stays rejected. No node is exempted as a whole.
+      const singleInsetBottomShadow = (value) => {
+        const parts = []; let depth = 0, current = '';
+        for (const ch of value) {
+          if (ch === '(') depth++;
+          if (ch === ')') depth--;
+          if (ch === ',' && depth === 0) { parts.push(current); current = ''; } else current += ch;
+        }
+        parts.push(current);
+        if (parts.length !== 1) return null;
+        const tokens = parts[0].match(/[a-z]+\([^)]*\)|\S+/gi) || [];
+        let inset = false, color = null; const lengths = [];
+        for (const token of tokens) {
+          if (token === 'inset') { if (inset) return null; inset = true; }
+          else if (/^[+-]?(?:\d+\.?\d*|\.\d+)px$/.test(token) || /^[+-]?0(?:\.0+)?$/.test(token)) lengths.push(parseFloat(token));
+          else { if (color) return null; try { color = rgba(token); } catch { return null; } }
+        }
+        if (!inset || !color || lengths.length < 2 || lengths.length > 4) return null;
+        const [x, y, blur = 0, spread = 0] = lengths;
+        if (x !== 0 || !(y < 0) || blur !== 0 || spread !== 0 || color.a !== 1) return null;
+        return color;
+      };
       const paint = (node) => {
         if (paints.has(node)) return paints.get(node);
         const cs = getComputedStyle(node);
@@ -710,15 +771,20 @@ async function browserGate() {
         // never an omitted node or an invented opaque background.
         for (const [property, ordinary] of [['backgroundImage', 'none'], ['filter', 'none'], ['backdropFilter', 'none'],
           ['mixBlendMode', 'normal'], ['backgroundBlendMode', 'normal'], ['maskImage', 'none'],
-          ['textShadow', 'none'], ['boxShadow', 'none']]) {
+          ['textShadow', 'none']]) {
           const value = cs[property];
           if (value && value !== ordinary) throw new Error(`contrast: unsupported paint ${property}=${value} on ${node.tagName}.${node.className}`);
+        }
+        let shadowBg = null;
+        if (cs.boxShadow && cs.boxShadow !== 'none') {
+          shadowBg = singleInsetBottomShadow(cs.boxShadow);
+          if (!shadowBg) throw new Error(`contrast: unsupported paint boxShadow=${cs.boxShadow} on ${node.tagName}.${node.className}`);
         }
         if (cs.backgroundClip.includes('text')) throw new Error('contrast: unsupported paint backgroundClip=text');
         if (cs.webkitTextFillColor && cs.webkitTextFillColor !== cs.color && !provenForcedCurrentColor(node, cs)) throw new Error(`contrast: unsupported paint webkitTextFillColor=${cs.webkitTextFillColor}`);
         const opacity = Number(cs.opacity);
         if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error(`contrast: unsupported paint opacity=${cs.opacity}`);
-        const value = { bg: rgba(cs.backgroundColor), opacity };
+        const value = { bg: rgba(cs.backgroundColor), opacity, shadowBg };
         paints.set(node, value);
         return value;
       };
@@ -729,22 +795,28 @@ async function browserGate() {
         const htmlPaint = paint(html), bodyPaint = paint(body);
         const propagated = htmlPaint.bg.a === 0;
         const canvas = over(propagated ? bodyPaint.bg : htmlPaint.bg, { r: 255, g: 255, b: 255, a: 1 });
-        let front = foreground, back = clear;
+        let front = foreground, back = clear, shadowBack = clear, hasShadow = false;
         for (let current = node; current; current = current.parentElement) {
           const own = paint(current);
-          const bg = (outside && current === node) || current === html || (propagated && current === body) ? clear : own.bg;
+          const excluded = (outside && current === node) || current === html || (propagated && current === body);
+          const bg = excluded ? clear : own.bg;
+          const shadowContribution = !excluded && own.shadowBg ? over(own.shadowBg, own.bg) : bg;
+          if (!excluded && own.shadowBg) hasShadow = true;
           front = over(front, bg);
           back = over(back, bg);
+          shadowBack = over(shadowBack, shadowContribution);
           // CSS opacity is applied to the composited group, including its own background, before
           // that group is placed over its parent's background.
           front = { ...front, a: front.a * own.opacity };
           back = { ...back, a: back.a * own.opacity };
+          shadowBack = { ...shadowBack, a: shadowBack.a * own.opacity };
         }
         const finish = (pixel) => {
           const result = over(pixel, canvas);
           return { r: Math.round(result.r), g: Math.round(result.g), b: Math.round(result.b), a: 1 };
         };
-        return { foreground: finish(front), background: finish(back) };
+        const background = finish(back);
+        return { foreground: finish(front), background, backgrounds: hasShadow ? [background, finish(shadowBack)] : [background] };
       };
       const lum = (c) => [c.r, c.g, c.b].map((v) => v / 255).map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
       const contrast = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
@@ -755,7 +827,7 @@ async function browserGate() {
       for (const node of elements) {
         if (![...node.childNodes].some((text) => text.nodeType === Node.TEXT_NODE && text.textContent.trim())) continue;
         const cs = getComputedStyle(node), pixels = compositePixels(node, rgba(cs.color));
-        const ratio = contrast(pixels.foreground, pixels.background);
+        const ratio = Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background)));
         if (!Number.isFinite(ratio)) throw new Error('contrast: invalid measured text ratio');
         minimum = Math.min(minimum, ratio); measured++;
         const size = parseFloat(cs.fontSize), bold = Number(cs.fontWeight) >= 700;
@@ -766,11 +838,11 @@ async function browserGate() {
       for (const node of elements.filter((element) => element.matches('button,.btn'))) {
         const cs = getComputedStyle(node), fill = rgba(cs.backgroundColor);
         const fillPixels = compositePixels(node, fill, true);
-        let ratio = contrast(fillPixels.foreground, fillPixels.background);
+        let ratio = Math.min(...fillPixels.backgrounds.map((background) => contrast(fillPixels.foreground, background)));
         if (parseFloat(cs.borderTopWidth) > 0 && !['none', 'hidden'].includes(cs.borderTopStyle)) {
           if (cs.backgroundClip !== 'border-box') throw new Error(`contrast: unsupported control backgroundClip=${cs.backgroundClip}`);
           const pixels = compositePixels(node, over(rgba(cs.borderTopColor), fill), true);
-          ratio = Math.max(ratio, contrast(pixels.foreground, pixels.background));
+          ratio = Math.max(ratio, Math.min(...pixels.backgrounds.map((background) => contrast(pixels.foreground, background))));
         }
         if (!Number.isFinite(ratio)) throw new Error('contrast: invalid measured control ratio');
         controlPairs++;
