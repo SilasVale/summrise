@@ -700,6 +700,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         }
     }
 
@@ -744,6 +746,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         };
         assert!(
             matches!(
@@ -782,6 +786,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         };
         assert!(admit(
             &covered,
@@ -805,6 +811,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         };
         assert_eq!(
             admit(
@@ -842,6 +850,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         };
         assert!(
             matches!(
@@ -958,6 +968,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         };
         assert_eq!(
             admit(
@@ -1399,6 +1411,8 @@ pub(crate) mod tests {
             control: None,
             entry: None,
             revocations: None,
+            entry_stream: None,
+            entry_stream_up: None,
         }
     }
 
