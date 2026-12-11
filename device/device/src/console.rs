@@ -3415,6 +3415,155 @@ mod tests {
         );
     }
 
+    /// The serve loop's stream seam, end to end.
+    ///
+    /// A stream opened by the production `console_entry::stream_open` over a real socket is fed by
+    /// inbound `entry_stream` frames through `deliver_stream`: one delivery per frame, a frame
+    /// carrying both members is still delivered once (the stream route answers first), a pure
+    /// reply never reaches it, the terminal frame ends it, and a late frame for the same id is
+    /// dropped without a panic.
+    ///
+    /// Ignored by default: `console_entry::LINK` is process-global and the serve loop installs it
+    /// as its socket opens, so another console test opening a connection would replace this one's
+    /// link mid-test. Run it alone:
+    ///   cargo test -p summrise-device console::tests::a_stream_frame_over_the_serve_loop \
+    ///       --offline -j 2 -- --ignored --test-threads=1
+    #[tokio::test]
+    #[ignore = "process-global console_entry::LINK: run with --ignored --test-threads=1"]
+    async fn a_stream_frame_over_the_serve_loop_reaches_its_source_once() {
+        use crate::entry::stream::StreamSource;
+        use summrise_protocol::{EntryCall, ENTRY_OP_STREAM_REQUEST};
+
+        let (server, _config, _dir) = fixture("console-serve-loop-stream");
+        let mut console = FakeConsole::start().await;
+        let _handle = spawn_with_key(
+            endpoint(&console.url),
+            server,
+            Some(signing().verifying_key()),
+        );
+        let mut connection = console.next().await;
+
+        // The serve loop installs the process link as its socket opens, and the connection is
+        // handed to the test just before that task runs: retry the open until the link is there.
+        // A refused open writes nothing, so a retry cannot leave a half-registered stream.
+        let call = EntryCall::new(
+            ENTRY_OP_STREAM_REQUEST,
+            json!({
+                "schema": "entry.request.v1",
+                "method": "GET",
+                "route": "events.stream",
+                "path": "/events",
+                "query": null,
+                "headers": {},
+                "body_b64": null,
+                "assertion": "a".repeat(32),
+                "entry_device": "0".repeat(64),
+                "request_id": "1".repeat(32),
+            }),
+        );
+        let mut source = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match crate::console_entry::stream_open(call.clone()).await {
+                    Ok(source) => return source,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("the serve loop installs its entry link");
+
+        // The open frame is written by the serve loop itself: read it off the socket for the id.
+        let opened = next_frame(&mut connection.socket).await;
+        assert_eq!(opened["entry"]["op"], ENTRY_OP_STREAM_REQUEST);
+        let id = opened["id"]
+            .as_u64()
+            .expect("the open frame carries its id");
+
+        // One chunk frame reaches the source as its decoded bytes.
+        send_frame(
+            &mut connection.socket,
+            json!({
+                "id": id,
+                "entry_stream": { "v": 1, "kind": "chunk", "seq": 0, "body_b64": "aGk=" },
+            }),
+        )
+        .await;
+        let chunk = tokio::time::timeout(Duration::from_secs(5), source.next_chunk())
+            .await
+            .expect("the chunk reaches its source")
+            .expect("the stream is open")
+            .expect("the chunk decodes");
+        assert_eq!(&*chunk, &b"hi"[..]);
+
+        // A frame carrying both members is delivered once: the stream route answers first, so the
+        // reply half never runs, and the source sees exactly one more chunk.
+        send_frame(
+            &mut connection.socket,
+            json!({
+                "id": id,
+                "entry_stream": { "v": 1, "kind": "chunk", "seq": 1, "body_b64": "aGk=" },
+                "entry_reply": { "v": 1, "status": 200, "body": {} },
+            }),
+        )
+        .await;
+        let chunk = tokio::time::timeout(Duration::from_secs(5), source.next_chunk())
+            .await
+            .expect("the double-member frame reaches its source once")
+            .expect("the stream is open")
+            .expect("the chunk decodes");
+        assert_eq!(&*chunk, &b"hi"[..]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), source.next_chunk())
+                .await
+                .is_err(),
+            "the reply half is never delivered a second time"
+        );
+
+        // A pure reply is consumed by `deliver_reply` and never reaches the stream.
+        send_frame(
+            &mut connection.socket,
+            json!({ "id": 9_999, "entry_reply": { "v": 1, "status": 200, "body": {} } }),
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), source.next_chunk())
+                .await
+                .is_err(),
+            "a pure reply is not a stream frame"
+        );
+
+        // The terminal frame ends the source cleanly.
+        send_frame(
+            &mut connection.socket,
+            json!({ "id": id, "entry_stream": { "v": 1, "kind": "end", "seq": 2 } }),
+        )
+        .await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), source.next_chunk())
+                .await
+                .expect("the end reaches its source"),
+            None
+        );
+
+        // A late frame for the ended id finds no registration: it is dropped and the source stays
+        // closed (never a delivered chunk) instead of panicking the serve loop.
+        send_frame(
+            &mut connection.socket,
+            json!({
+                "id": id,
+                "entry_stream": { "v": 1, "kind": "chunk", "seq": 3, "body_b64": "aGk=" },
+            }),
+        )
+        .await;
+        assert!(
+            matches!(
+                tokio::time::timeout(Duration::from_secs(5), source.next_chunk()).await,
+                Ok(Some(Err(())))
+            ),
+            "a late frame is dropped and the closed source reports the broken link"
+        );
+    }
+
     /// A grant the test signs for one frame, with a nonce of its own.
     ///
     /// The shared [`grant`] helper reuses one nonce, which the device's replay log reads as the
