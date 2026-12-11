@@ -3102,7 +3102,7 @@ mod tests {
         let (last, parents) = steps.split_last().unwrap();
         match mut_at(value, parents) {
             Value::Object(map) => {
-                map.shift_remove(*last);
+                map.remove(*last);
             }
             _ => panic!("remove parent is not an object"),
         }
