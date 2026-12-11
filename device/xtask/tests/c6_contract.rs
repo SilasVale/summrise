@@ -160,24 +160,28 @@ fn s4_m3_multi_mutant_ordering_keystone() {
     let path = write_fixture(&dir, "m3.json", &fixture);
     let (code, stdout, stderr) = spawn(&strings(&["c6-contract", "--fixture", &path]), &dir.0);
     assert_eq!(code, 1, "{stdout}{stderr}");
+    // The check walks `cases` in fixture-file order; this fixture is written by
+    // round-tripping a `serde_json::Value`, whose default Map is a BTreeMap, so
+    // the cases arrive lexicographically. The keystone is still the rule order:
+    // every r19 line, then every r23 line, each case exactly once.
     let source_cases = [
-        "valid_41m",
-        "restart_inside_gap",
-        "floor_2m",
         "exactly_30d",
-        "format_5m",
-        "format_41m",
-        "format_90m",
+        "floor_2m",
         "format_120m",
+        "format_41m",
+        "format_5m",
+        "format_90m",
+        "restart_inside_gap",
+        "valid_41m",
     ];
     let attribute_cases = [
-        "valid_41m",
-        "restart_inside_gap",
         "exactly_30d",
-        "format_5m",
-        "format_41m",
-        "format_90m",
         "format_120m",
+        "format_41m",
+        "format_5m",
+        "format_90m",
+        "restart_inside_gap",
+        "valid_41m",
     ];
     let mut expected = format!(
         "c6-contract: FAIL \u{2014} 18 error(s) in {path}\n  \

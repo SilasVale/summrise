@@ -8,6 +8,54 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+/// The fixture's `cases` keys in file order.
+///
+/// `serde_json`'s default `Map` is a `BTreeMap`, so a plain `Value` loses the
+/// order objects were written in. The 25 rules walk `cases` in file order (the
+/// JS `Object.keys` order the mjs script uses), so that order is read here
+/// explicitly instead of depending on the `preserve_order` feature: that
+/// feature is process-global and would silently change JSON key order for
+/// every other crate built in the same workspace.
+#[derive(Default)]
+struct CaseOrder(Vec<String>);
+
+impl<'de> serde::Deserialize<'de> for CaseOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OrderVisitor;
+        impl<'de> serde::de::Visitor<'de> for OrderVisitor {
+            type Value = CaseOrder;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object of cases")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<CaseOrder, A::Error> {
+                let mut keys = Vec::new();
+                while let Some((key, _)) = map.next_entry::<String, Value>()? {
+                    keys.push(key);
+                }
+                Ok(CaseOrder(keys))
+            }
+        }
+        deserializer.deserialize_map(OrderVisitor)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureOrder {
+    #[serde(default)]
+    cases: CaseOrder,
+}
+
+/// Read the `cases` key order out of the fixture text; `None` when the text is
+/// not an object (the rules then walk the parsed `Value` as before).
+fn case_order(text: &str) -> Option<Vec<String>> {
+    serde_json::from_str::<FixtureOrder>(text)
+        .ok()
+        .map(|fixture| fixture.cases.0)
+}
+
 const SCRIPT: &str = "scripts/check-c6-contract.mjs";
 const DEFAULT_REL: &str = ".superpowers/sdd/round36-release/c6-contract-fixture.json";
 const MAX_SAFE_INTEGER_F: f64 = 9_007_199_254_740_991.0;
@@ -59,7 +107,8 @@ fn run_inner(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut 
             return 2;
         }
     };
-    let (errors, cases) = validate_fixture(&value);
+    let order = case_order(&text);
+    let (errors, cases) = validate_fixture(&value, order.as_deref());
     if errors.is_empty() {
         let _ = writeln!(
             stdout,
@@ -83,6 +132,7 @@ fn run_inner(root: &Path, args: &[String], stdout: &mut dyn Write, stderr: &mut 
 
 struct Ctx<'a> {
     f: &'a Value,
+    case_order: Option<&'a [String]>,
     errors: Vec<(String, String)>,
 }
 
@@ -157,13 +207,14 @@ const RULES: [fn(&mut Ctx); 25] = [
     r25_case_restart,
 ];
 
-fn validate_fixture(f: &Value) -> (Vec<(String, String)>, usize) {
+fn validate_fixture(f: &Value, case_order: Option<&[String]>) -> (Vec<(String, String)>, usize) {
     // Non-object top level behaves as an empty object (mjs `fixture ?? {}` path
     // plus the D-C6-3 envelope for arrays/strings).
     let empty = Value::Object(serde_json::Map::new());
     let f = if f.is_object() { f } else { &empty };
     let mut ctx = Ctx {
         f,
+        case_order,
         errors: Vec::new(),
     };
     for rule in RULES {
@@ -346,10 +397,17 @@ fn array_contains(v: Option<&Value>, needle: Option<&Value>) -> bool {
     }
 }
 
-fn case_entries(f: &Value) -> Vec<(&String, &Value)> {
-    match get(Some(f), "cases") {
-        Some(Value::Object(map)) => map.iter().collect(),
-        _ => Vec::new(),
+fn case_entries<'b>(ctx: &Ctx<'b>) -> Vec<(&'b String, &'b Value)> {
+    let Some(Value::Object(map)) = get(Some(ctx.f), "cases") else {
+        return Vec::new();
+    };
+    match ctx.case_order {
+        // The order names the walk; the map still owns the key and value.
+        Some(order) => order
+            .iter()
+            .filter_map(|name| map.get_key_value(name.as_str()))
+            .collect(),
+        None => map.iter().collect(),
     }
 }
 
@@ -607,7 +665,7 @@ fn r11_required_cases(ctx: &mut Ctx) {
 
 fn r12_boundary_cases(ctx: &mut Ctx) {
     let mut gaps: Vec<Option<&Value>> = Vec::new();
-    for (_name, case) in case_entries(ctx.f) {
+    for (_name, case) in case_entries(ctx) {
         gaps.push(get(Some(case), "channel_gap_ms"));
     }
     let c = ctx.top("constants");
@@ -634,7 +692,7 @@ fn r12_boundary_cases(ctx: &mut Ctx) {
 }
 
 fn r13_case_gap_top_level(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let path = format!("case {name}.channel_gap_ms");
         if !has_own(Some(case), "channel_gap_ms") {
             ctx.err(
@@ -658,7 +716,7 @@ fn r13_case_gap_top_level(ctx: &mut Ctx) {
 }
 
 fn r14_case_accepts_flag(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let accepts = get(Some(case), "console_accepts");
         if !matches!(accepts, Some(Value::Bool(_))) {
             ctx.err(
@@ -672,7 +730,7 @@ fn r14_case_accepts_flag(ctx: &mut Ctx) {
 fn r15_case_gap_acceptance(ctx: &mut Ctx) {
     let max_raw = ctx.sub("constants", "max_channel_gap_ms");
     let max_num = num(max_raw);
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let accepts = match get(Some(case), "console_accepts") {
             Some(Value::Bool(b)) => *b,
             _ => continue,
@@ -696,7 +754,7 @@ fn r15_case_gap_acceptance(ctx: &mut Ctx) {
 }
 
 fn r16_case_reject_has_no_outage(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let rejected = matches!(get(Some(case), "console_accepts"), Some(Value::Bool(false)));
         let outage = get(Some(case), "last_outage");
         if rejected && !matches!(outage, Some(Value::Null)) {
@@ -712,7 +770,7 @@ fn r16_case_reject_has_no_outage(ctx: &mut Ctx) {
 }
 
 fn r17_case_accept_has_outage(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let accepted = matches!(get(Some(case), "console_accepts"), Some(Value::Bool(true)));
         let outage = get(Some(case), "last_outage");
         if accepted && !matches!(outage, Some(Value::Object(_))) {
@@ -729,7 +787,7 @@ fn r17_case_accept_has_outage(ctx: &mut Ctx) {
 
 fn r18_case_outage_key_set(ctx: &mut Ctx) {
     let want_raw = ctx.sub("wire", "last_outage_keys");
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let Some(Value::Object(outage)) = get(Some(case), "last_outage") else {
             continue;
         };
@@ -766,7 +824,7 @@ fn r18_case_outage_key_set(ctx: &mut Ctx) {
 }
 
 fn r19_case_outage_away(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let Some(Value::Object(outage)) = get(Some(case), "last_outage") else {
             continue;
         };
@@ -795,7 +853,7 @@ fn r19_case_outage_away(ctx: &mut Ctx) {
 }
 
 fn r20_case_outage_back_at(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let Some(Value::Object(outage)) = get(Some(case), "last_outage") else {
             continue;
         };
@@ -821,7 +879,7 @@ fn r20_case_outage_back_at(ctx: &mut Ctx) {
 fn r21_case_outage_source(ctx: &mut Ctx) {
     let allowed = ctx.sub("wire", "source_values");
     let joined = join_values(allowed, " | ");
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let Some(Value::Object(outage)) = get(Some(case), "last_outage") else {
             continue;
         };
@@ -836,7 +894,7 @@ fn r21_case_outage_source(ctx: &mut Ctx) {
 }
 
 fn r22_case_both_sources(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         if !is_integer(get(Some(case), "console_gap_ms")) {
             continue;
         }
@@ -859,7 +917,7 @@ fn r22_case_both_sources(ctx: &mut Ctx) {
 fn r23_case_web_types(ctx: &mut Ctx) {
     let allowed = ctx.sub("wire", "source_values");
     let joined = join_values(allowed, " | ");
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let case_opt = Some(case);
         if has_own(case_opt, "web_text") {
             let web_text = get(case_opt, "web_text");
@@ -906,7 +964,7 @@ fn r23_case_web_types(ctx: &mut Ctx) {
 fn r24_case_web_floor(ctx: &mut Ctx) {
     let floor_raw = ctx.sub("constants", "recovery_floor_ms");
     let floor_num = num(floor_raw);
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         let Some(Value::Object(outage)) = get(Some(case), "last_outage") else {
             continue;
         };
@@ -942,7 +1000,7 @@ fn r24_case_web_floor(ctx: &mut Ctx) {
 }
 
 fn r25_case_restart(ctx: &mut Ctx) {
-    for (name, case) in case_entries(ctx.f) {
+    for (name, case) in case_entries(ctx) {
         if name.as_str() != "restart_inside_gap" && !has_own(Some(case), "duration_shown") {
             continue;
         }
@@ -1002,7 +1060,7 @@ mod tests {
     }
 
     fn joined(f: &Value) -> String {
-        validate_fixture(f)
+        validate_fixture(f, None)
             .0
             .iter()
             .map(|(p, m)| format!("{p}: {m}"))
@@ -1094,8 +1152,12 @@ mod tests {
         assert_eq!(show(Some(&json!(["console"]))), "[\"console\"]");
         assert_eq!(format_js_number(f64::NAN), "null");
         assert_eq!(format_js_number(-0.0), "0");
+        // serde_json's default Map is a BTreeMap, so an object renders its keys
+        // lexicographically. Case iteration order is preserved explicitly
+        // (CaseOrder); the object face is the one place JS insertion order is
+        // not carried, and only error text can see it.
         let obj: Value = serde_json::from_str("{\"b\":1,\"a\":2}").unwrap();
-        assert_eq!(show(Some(&obj)), "{\"b\":1,\"a\":2}");
+        assert_eq!(show(Some(&obj)), "{\"a\":2,\"b\":1}");
     }
 
     #[test]
@@ -1119,7 +1181,7 @@ mod tests {
     #[test]
     fn canonical_fixture_passes_all_rules() {
         let fixture = canonical();
-        let (errors, cases) = validate_fixture(&fixture);
+        let (errors, cases) = validate_fixture(&fixture, None);
         assert_eq!(
             errors,
             Vec::<(String, String)>::new(),
@@ -1483,7 +1545,7 @@ mod tests {
         // fixture's own fields stay put: exactly the two derived errors fire.
         let mut fixture = canonical();
         set(&mut fixture, &["constants", "minute_ms"], json!(60001));
-        let errors = validate_fixture(&fixture).0;
+        let errors = validate_fixture(&fixture, None).0;
         assert_eq!(
             errors,
             vec![
@@ -1513,7 +1575,7 @@ mod tests {
             &["parity_gate", "script"],
             json!("scripts/nope.mjs"),
         );
-        let errors = validate_fixture(&fixture).0;
+        let errors = validate_fixture(&fixture, None).0;
         let paths: Vec<&str> = errors.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(
             paths,
@@ -1534,7 +1596,7 @@ mod tests {
             &["cases", "valid_41m", "last_outage", "source"],
             json!("journal"),
         );
-        let errors = validate_fixture(&fixture).0;
+        let errors = validate_fixture(&fixture, None).0;
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(errors[0].0, "schema");
         assert_eq!(errors[1].0, "case valid_41m.last_outage.source");
@@ -1569,7 +1631,8 @@ mod tests {
           }
         }"#;
         let fixture: Value = serde_json::from_str(raw).unwrap();
-        let errors = validate_fixture(&fixture).0;
+        let order = case_order(raw).unwrap();
+        let errors = validate_fixture(&fixture, Some(&order)).0;
         assert_eq!(
             errors,
             vec![
