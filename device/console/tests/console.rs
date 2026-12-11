@@ -6922,6 +6922,8 @@ async fn signing_out_names_the_edge_logout_only_when_the_request_carried_access(
         .method("POST")
         .uri("/logout")
         .header(header::COOKIE, &cookie)
+        .header(header::HOST, "console.test")
+        .header(header::ORIGIN, "http://console.test")
         .header(ACCESS_HEADER, access_token(60))
         .body(Body::empty())
         .expect("the request builds");
@@ -6940,6 +6942,8 @@ async fn signing_out_names_the_edge_logout_only_when_the_request_carried_access(
         .method("POST")
         .uri("/logout")
         .header(header::COOKIE, &cookie)
+        .header(header::HOST, "console.test")
+        .header(header::ORIGIN, "http://console.test")
         .body(Body::empty())
         .expect("the request builds");
     let (status, _, body) = send_text(with_edge.app(), request).await;
@@ -6953,6 +6957,8 @@ async fn signing_out_names_the_edge_logout_only_when_the_request_carried_access(
         .method("POST")
         .uri("/logout")
         .header(header::COOKIE, &cookie)
+        .header(header::HOST, "console.test")
+        .header(header::ORIGIN, "http://console.test")
         .body(Body::empty())
         .expect("the request builds");
     let (status, _, body) = send_text(plain.app(), request).await;
@@ -12393,6 +12399,8 @@ async fn the_api_sign_in_sets_the_session_cookie_and_a_cookie_alone_is_a_session
         .method("POST")
         .uri("/logout")
         .header(header::COOKIE, pair.as_str())
+        .header(header::HOST, "console.test")
+        .header(header::ORIGIN, "http://console.test")
         .body(Body::empty())
         .expect("the request builds");
     let (status, headers, _) = send_text(fixture.app(), logout).await;
@@ -12432,7 +12440,7 @@ async fn sign_in_cookie(fixture: &Fixture) -> String {
 }
 
 #[tokio::test]
-async fn the_session_cookie_is_secure_only_behind_https() {
+async fn the_session_cookie_is_secure_by_default_except_plain_loopback() {
     let fixture = Fixture::new("session-cookie-secure");
     let mut request = post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) }));
     request.headers_mut().insert(
@@ -12448,6 +12456,10 @@ async fn the_session_cookie_is_secure_only_behind_https() {
         .expect("ASCII");
     assert!(cookie.contains("Secure"), "{cookie}");
 
+    // CSRF-1 G-SEC2/G-SEC8: automatic mode is Secure by default now, even with
+    // no forwarded-proto signal and no Host to recognise as loopback. A
+    // plaintext deployment that loses the cookie sets
+    // SUMMRISE_CONSOLE_SECURE_COOKIE=0 (the startup-warned escape hatch).
     let (status, headers, _) = send_text(
         fixture.app(),
         post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) })),
@@ -12460,8 +12472,25 @@ async fn the_session_cookie_is_secure_only_behind_https() {
         .to_str()
         .expect("ASCII");
     assert!(
+        cookie.contains("Secure"),
+        "automatic mode fails closed without an https signal: {cookie}"
+    );
+
+    // The one automatic exception: plain-HTTP loopback development (G-SEC3).
+    let mut request = post_json("/auth", json!({ "token": hex(&OPERATOR_TOKEN) }));
+    request
+        .headers_mut()
+        .insert(header::HOST, "localhost:7738".parse().unwrap());
+    let (status, headers, _) = send_text(fixture.app(), request).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = headers
+        .get(header::SET_COOKIE)
+        .expect("a cookie")
+        .to_str()
+        .expect("ASCII");
+    assert!(
         !cookie.contains("Secure"),
-        "plain HTTP must not set Secure: {cookie}"
+        "plain loopback development keeps working without Secure: {cookie}"
     );
 }
 
