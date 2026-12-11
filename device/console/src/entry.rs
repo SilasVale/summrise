@@ -633,4 +633,109 @@ mod tests {
         .await;
         assert_eq!(after, EntryReply::refused("bad_refresh"));
     }
+
+    // --- C3-4 S2 RED tests (cont-c34-s2) -------------------------------------
+    // These pin only the contract the merged S1 wire format and the golden
+    // fixture decide: dispatch through the real router under the verified
+    // assertion, the `entry.reply.v1` reply shape, the closed refusal codes
+    // `verify_assertion` already returns, and undecodable `body_b64`.
+    // Open rulings (independent-reclassification table scope, the response
+    // header allowlist, the single audit row's kind/actor, truncation cut
+    // semantics) are recorded in round18/cont-971672ab/l2-c34s2-report.md
+    // and intentionally have no test here yet.
+
+    /// One inner `entry.request.v1` body, field-for-field as S1 validates it.
+    fn http_body(assertion: &str, body_b64: Option<&str>) -> Value {
+        json!({
+            "schema": "entry.request.v1",
+            "method": "GET",
+            "route": "fleet.list",
+            "path": "/fleet",
+            "query": null,
+            "headers": { "accept": "application/json" },
+            "body_b64": body_b64,
+            "assertion": assertion,
+            "entry_device": "cd".repeat(32),
+            "request_id": "0123456789abcdef0123456789abcdef",
+        })
+    }
+
+    /// A real assertion minted the way the entry mints one: by exchange.
+    async fn minted_assertion(handler: &EntryHandler) -> String {
+        let reply = handler(EntryCall::new(
+            ENTRY_OP_EXCHANGE,
+            exchange_body(&holder(), &"11".repeat(32)),
+        ))
+        .await;
+        assert!(reply.ok, "the exchange mints: {reply:?}");
+        reply.body["assertion"]
+            .as_str()
+            .expect("an assertion")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn an_http_entry_request_is_dispatched_through_the_router_with_the_verified_assertion() {
+        let (console, _dir) = console();
+        let handler = handler(console.router(), console.app(), true);
+        let assertion = minted_assertion(&handler).await;
+        let reply = handler(EntryCall::new(
+            summrise_protocol::ENTRY_OP_HTTP_REQUEST,
+            http_body(&assertion, None),
+        ))
+        .await;
+        assert!(
+            reply.ok,
+            "a valid http entry request is answered: {reply:?}"
+        );
+        assert_eq!(reply.body["schema"], "entry.reply.v1");
+        assert_eq!(reply.body["status"], 200);
+        assert_eq!(reply.body["truncated"], false);
+        let content_type = reply.body["headers"]["content-type"]
+            .as_str()
+            .expect("the fixture reply carries content-type");
+        assert!(
+            content_type.contains("application/json"),
+            "fleet.list answers JSON: {content_type}"
+        );
+        // An empty fleet answers `[]`, whose padded base64 is `W10=`.
+        assert_eq!(reply.body["body_b64"], "W10=");
+    }
+
+    #[tokio::test]
+    async fn an_http_entry_request_with_a_forged_assertion_is_refused_and_signs_nothing() {
+        let (console, _dir) = console();
+        let handler = handler(console.router(), console.app(), true);
+        let assertion = minted_assertion(&handler).await;
+        let mut forged: Value = serde_json::from_str(&assertion).expect("an envelope");
+        let signature = forged["signature"]
+            .as_str()
+            .expect("a signature")
+            .to_owned();
+        let flipped = if signature.starts_with('0') {
+            format!("1{}", &signature[1..])
+        } else {
+            format!("0{}", &signature[1..])
+        };
+        forged["signature"] = Value::String(flipped);
+        let reply = handler(EntryCall::new(
+            summrise_protocol::ENTRY_OP_HTTP_REQUEST,
+            http_body(&forged.to_string(), None),
+        ))
+        .await;
+        assert_eq!(reply, EntryReply::refused("bad_assertion"));
+    }
+
+    #[tokio::test]
+    async fn an_http_entry_request_with_undecodable_body_b64_is_malformed() {
+        let (console, _dir) = console();
+        let handler = handler(console.router(), console.app(), true);
+        let assertion = minted_assertion(&handler).await;
+        let reply = handler(EntryCall::new(
+            summrise_protocol::ENTRY_OP_HTTP_REQUEST,
+            http_body(&assertion, Some("!!not-base64!!")),
+        ))
+        .await;
+        assert_eq!(reply, EntryReply::refused("malformed"));
+    }
 }
