@@ -42,7 +42,7 @@ windows-sys = { version = "0.52", features = [
 summrise-winsec = { path = "../winsec" }
 
 [dev-dependencies]
-rmcp = { version = "2", default-features = false, features = [
+rmcp = { version = "=3.12.1", default-features = false, features = [
     "client",
     "transport-streamable-http-client-reqwest",
 ] }
