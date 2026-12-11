@@ -530,7 +530,7 @@ async function browserGate() {
       }
       if (url.origin !== origin) { external.push(url.href); await route.abort("blockedbyclient"); return; }
       const pathname = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-      const types = { "index.html": "text/html", "assets/site.d38bf2d70f.css": "text/css", "assets/site.25b34c2b05.js": "application/javascript", "assets/lang-zh.6cdb5127c3.js": "application/javascript", "assets/favicon.6de0d53539.svg": "image/svg+xml", "assets/console-home.47f21fcaba.png": "image/png",
+      const types = { "index.html": "text/html", "assets/site.d38bf2d70f.css": "text/css", "assets/site.25b34c2b05.js": "application/javascript", "assets/lang-zh.6cdb5127c3.js": "application/javascript", "assets/favicon.743ebf7365.svg": "image/svg+xml", "assets/console-home.47f21fcaba.png": "image/png",
         // The page's real captures, each served from landing/public at its published path.
         "assets/panel-hero-redacted.7e1c26301f.png": "image/png",
         "assets/console-home-720.6f6c3876b7.webp": "image/webp",
