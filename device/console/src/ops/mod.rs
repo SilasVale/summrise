@@ -896,6 +896,28 @@ pub(crate) fn ops_disabled() -> Response {
         .into_response()
 }
 
+/// The answer for a query string that does not deserialize: a named JSON 400, never axum's
+/// plain-text extractor rejection. The parameter shape is the route's contract, so a malformed
+/// value is refused like `invalid_range` rather than leaking a serde detail to the client.
+pub(crate) fn invalid_query() -> Response {
+    (
+        axum::http::StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "invalid_query" })),
+    )
+        .into_response()
+}
+
+/// The answer for a request body that is present but does not deserialize: the body twin of
+/// [`invalid_query`], and the same named 400. An absent body is not this error; each route decides
+/// whether no body is legal.
+pub(crate) fn invalid_body() -> Response {
+    (
+        axum::http::StatusCode::BAD_REQUEST,
+        Json(json!({ "error": "invalid_body" })),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

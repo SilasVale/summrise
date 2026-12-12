@@ -85,6 +85,24 @@ for step in "${script_steps[@]}"; do
     $step
 done
 
+# THE POLICY WASM FRESHNESS GATES, DELIBERATELY LOCAL-ONLY. The two Electron policy crates ship
+# committed wasm artifacts, and nothing else in this repository can see a stale one: the shell's
+# Node suite loads the committed bytes (so it passes on a stale artifact), and `cargo test` tests
+# the source. They are NOT ci.yml steps because the runner has no wasm-pack and no wasm32 target,
+# so CI could only ever print n/a; this script runs on the Linux host that has them. Exit 2 is the
+# gates' "cannot judge on this host" (the convention the gates' headers record) and is reported,
+# not failed; a real drift is exit 1 and stops the script.
+for gate in ./scripts/test/shell-policy-wasm-freshness.bash ./scripts/test/url-policy-wasm-freshness.bash; do
+    echo "== $gate"
+    rc=0
+    "$gate" || rc=$?
+    if ((rc == 2)); then
+        echo "   n/a (exit 2): this host cannot rebuild the wasm policy"
+    elif ((rc != 0)); then
+        exit "$rc"
+    fi
+done
+
 if ((windows)); then
     echo "== cargo xwin check --workspace --target x86_64-pc-windows-msvc"
     # `--manifest-path`, like the portable half: the workspace root is `device/`, not this directory.

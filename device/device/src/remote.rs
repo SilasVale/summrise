@@ -252,6 +252,24 @@ pub(crate) struct PrincipalDoor<'a> {
     pub(crate) root_key: Option<VerifyingKey>,
 }
 
+impl<'a> PrincipalDoor<'a> {
+    /// The door one request target is served by: the caller supplies the target, the shared
+    /// replay log and the root key; the pin is always this boot's, so a door cannot be built
+    /// around a stale workspace pin.
+    pub(crate) fn new(
+        target: &'a str,
+        replay: &'a crate::principal::ReplayLog,
+        root_key: Option<VerifyingKey>,
+    ) -> Self {
+        PrincipalDoor {
+            target,
+            pin: crate::node::current_pin(),
+            replay,
+            root_key,
+        }
+    }
+}
+
 /// Whether the signed role may use this door. Services are for operators and admins; the two
 /// administrative doors need an admin, and a page door is the read surface every signed role may
 /// reach, a member included.
