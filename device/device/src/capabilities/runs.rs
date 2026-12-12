@@ -109,8 +109,9 @@ pub const PREVIEW_CHARS: usize = 2_048;
 /// How often the parent checks whether the child has exited.
 const POLL_INTERVAL_MS: u64 = 10;
 
-/// The most `wait: false` workers one registry may hold at once. Ended workers are reaped on
-/// registration, so this bounds *live* threads, not the total number of runs a device can accept.
+/// The most `wait: false` workers one registry may hold at once. A slot is reserved before its
+/// thread exists and ended workers are reaped on reservation, so this bounds *live* threads, not
+/// the total number of runs a device can accept.
 const MAX_WORKERS: usize = 64;
 
 /// How often a shutdown drain checks whether a worker has finished. The whole drain is bounded by
@@ -449,49 +450,105 @@ impl std::error::Error for RunsError {
 /// `Child` at the same time.
 type ChildSlot = Arc<Mutex<Option<(u32, Child)>>>;
 
-/// The device's bounded set of `wait: false` worker threads. A clone shares the one handle map, so
+/// The device's bounded set of `wait: false` worker threads. A clone shares the one slot map, so
 /// the worker that finished and the shutdown drain see the same registrations.
 struct WorkerRegistry {
-    handles: Arc<Mutex<HashMap<String, thread::JoinHandle<()>>>>,
+    slots: Arc<Mutex<WorkerSlots>>,
     max_workers: usize,
 }
 
-/// Why a worker could not be registered. No path, pid or request fact is carried.
+/// The registry's one guarded state: registered workers plus the slots promised to workers that are
+/// being spawned right now. Both counts live under one lock, so capacity is decided exactly once.
+#[derive(Default)]
+struct WorkerSlots {
+    handles: HashMap<String, thread::JoinHandle<()>>,
+    /// Slots promised by [`WorkerRegistry::try_reserve`] before the thread that will hold them exists.
+    reserved: usize,
+}
+
+/// Why a worker could not be reserved. No path, pid or request fact is carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegisterError {
-    /// Every slot is held by a still-live worker.
+    /// Every slot is held by a still-live worker or promised to one being spawned.
     Full,
 }
 
 impl WorkerRegistry {
     fn new(max_workers: usize) -> WorkerRegistry {
         WorkerRegistry {
-            handles: Arc::new(Mutex::new(HashMap::new())),
+            slots: Arc::new(Mutex::new(WorkerSlots::default())),
             max_workers,
         }
     }
 
-    /// Register a worker, reaping ended threads first so a finished run can never hold a slot.
-    fn register(&self, id: String, handle: thread::JoinHandle<()>) -> Result<(), RegisterError> {
-        let mut handles = lock(&self.handles);
-        handles.retain(|_, handle| !handle.is_finished());
-        if handles.len() >= self.max_workers {
+    /// Promise one worker slot before any thread is created. Ended threads are reaped first so a
+    /// finished run can never hold a slot. A full registry answers `Full` without spawning
+    /// anything, so the caller can refuse with no worker that might run the command anyway.
+    fn try_reserve(&self) -> Result<Reservation<'_>, RegisterError> {
+        let mut slots = lock(&self.slots);
+        slots.handles.retain(|_, handle| !handle.is_finished());
+        if slots.handles.len() + slots.reserved >= self.max_workers {
             return Err(RegisterError::Full);
         }
-        handles.insert(id, handle);
-        Ok(())
+        slots.reserved += 1;
+        Ok(Reservation {
+            registry: self,
+            committed: false,
+        })
+    }
+
+    /// Turn one reservation into a registered worker. The reservation already proved capacity, so
+    /// this cannot be refused; a worker that ended between spawn and here is joined instead of
+    /// being stored as a finished handle.
+    fn commit(&self, id: String, handle: thread::JoinHandle<()>) {
+        let mut slots = lock(&self.slots);
+        slots.reserved -= 1;
+        if handle.is_finished() {
+            drop(slots);
+            let _ = handle.join();
+        } else {
+            slots.handles.insert(id, handle);
+        }
+    }
+
+    /// Give one promised slot back without registering a worker.
+    fn release(&self) {
+        lock(&self.slots).reserved -= 1;
     }
 
     /// Take one worker out by id, if it is still registered. A worker calls this on itself when
     /// it ends so an ended run is never held by the registry.
     fn take(&self, id: &str) -> Option<thread::JoinHandle<()>> {
-        lock(&self.handles).remove(id)
+        lock(&self.slots).handles.remove(id)
     }
 
     /// Take every registered worker, leaving the registry empty for the next boot phase.
     fn take_all(&self) -> Vec<(String, thread::JoinHandle<()>)> {
-        let mut handles = lock(&self.handles);
-        std::mem::take(&mut *handles).into_iter().collect()
+        let mut slots = lock(&self.slots);
+        std::mem::take(&mut slots.handles).into_iter().collect()
+    }
+}
+
+/// One worker slot promised by [`WorkerRegistry::try_reserve`] before its thread exists. Dropping it
+/// uncommitted gives the slot back, so every failed spawn path releases exactly one promise.
+struct Reservation<'a> {
+    registry: &'a WorkerRegistry,
+    committed: bool,
+}
+
+impl Reservation<'_> {
+    /// Register the spawned worker under the promised slot.
+    fn commit(mut self, id: String, handle: thread::JoinHandle<()>) {
+        self.registry.commit(id, handle);
+        self.committed = true;
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.registry.release();
+        }
     }
 }
 
@@ -526,8 +583,9 @@ pub struct Runs {
     /// The exit-durable acceptance ledger. `Arc`-shared so every clone writes to the same two
     /// files under one lock, including the worker that answers `wait: false`.
     pending: Arc<PendingLog>,
-    /// The bounded set of `wait: false` workers. Ended threads are reaped before a new slot is
-    /// handed out, so this holds only runs still being reaped.
+    /// The bounded set of `wait: false` workers. A slot is reserved before its thread exists and
+    /// ended threads are reaped before a new slot is handed out, so this holds only runs still
+    /// being reaped.
     workers: Arc<WorkerRegistry>,
     /// Every accepted child stays reachable here until it is reaped, so the shutdown drain can
     /// kill a still-live group without owning the worker that would otherwise reap it.
@@ -964,10 +1022,13 @@ impl Runs {
 
     /// The single `wait: false` worker spawn, behind an injectable seam. The caller supplies the
     /// prepared builder and worker body to `spawn`: production calls `thread::Builder::spawn`, a
-    /// test injects a deterministic failure. On success the worker and accepted answer are exactly
-    /// as before. On failure the child — which no worker owns — is killed, reaped and closed
+    /// test injects a deterministic failure.
+    ///
+    /// Capacity is reserved BEFORE the thread exists. A full registry therefore refuses without
+    /// ever creating a worker: the accepted child is killed, reaped and closed
     /// `worker_unavailable`, every reservation this call made is released, and the caller gets a
-    /// typed refusal: never `Completed`, never an id, never a panic.
+    /// typed refusal: never `Completed`, never an id, never a panic. On success the worker and
+    /// accepted answer are exactly as before.
     fn spawn_worker_with<F>(&self, started: StartedRun, spawn: F) -> Result<ExecOutcome, RunsError>
     where
         F: FnOnce(
@@ -976,6 +1037,18 @@ impl Runs {
         ) -> io::Result<thread::JoinHandle<()>>,
     {
         let id = started.id.clone();
+        // No worker thread may exist before the slot is promised: a worker spawned first could take
+        // the child and run the command while this caller answers `worker_unavailable` ("no run was
+        // started"). Reserve, spawn, then commit.
+        let reservation = match self.workers.try_reserve() {
+            Ok(reservation) => reservation,
+            Err(RegisterError::Full) => {
+                // No worker exists, so this caller still owns the accepted child: stop and reap it
+                // and release every reservation before refusing.
+                self.release_unstarted(&id, Some(started));
+                return Err(RunsError::WorkerUnavailable);
+            }
+        };
         // The slot keeps the child recoverable if thread creation itself fails: dropping
         // a `Child` on Linux would leave a zombie and a pipe owner behind. The worker
         // takes it; only a failed spawn returns it to this caller.
@@ -999,49 +1072,35 @@ impl Runs {
         let builder = thread::Builder::new().name(format!("runs-{id}"));
         match spawn(builder, body) {
             Ok(handle) => {
-                if self.workers.register(id.clone(), handle).is_err() {
-                    // No slot is available, so no accepted answer may exist without an
-                    // owner. The worker was already spawned and races this caller for the
-                    // shared slot: either order is possible. Take what is still ours, kill
-                    // and reap that child, then release the reservations this call still
-                    // owns and refuse with a typed error. A worker that won the race has
-                    // already reaped the child and closed its own row, so there is nothing
-                    // left to take and nothing to panic about.
-                    let run = slot
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .take();
-                    if let Some(run) = run {
-                        kill_and_reap(&run.child);
-                        let _ = lock(&run.child).take();
-                    }
-                    let _ = self.pending.close(&id, ExitDisposition::WorkerUnavailable);
-                    let _ = lock(&self.children).remove(&id);
-                    let _removed = self.live.remove(&id);
-                    return Err(RunsError::WorkerUnavailable);
-                }
+                // The reservation already proved capacity, so registering cannot be refused.
+                reservation.commit(id.clone(), handle);
                 Ok(ExecOutcome::Accepted { id })
             }
             Err(_) => {
-                // Resource pressure prevented the worker. The child is still ours: take it, kill
-                // and reap it, and release every reservation this call made. The close is attempted
-                // only for the row `accept` opened; `PendingLog::close` refuses an unknown or
-                // already closed id, so no stray close is written and its error is never allowed
-                // to replace this refusal.
+                // Resource pressure prevented the worker. The child is still ours: take it and
+                // release the reservation with it (the guard gives the slot back on drop).
                 let run = slot
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .take();
-                if let Some(run) = run {
-                    kill_and_reap(&run.child);
-                    let _ = lock(&run.child).take();
-                }
-                let _ = self.pending.close(&id, ExitDisposition::WorkerUnavailable);
-                let _ = lock(&self.children).remove(&id);
-                let _removed = self.live.remove(&id);
+                self.release_unstarted(&id, run);
                 Err(RunsError::WorkerUnavailable)
             }
         }
+    }
+
+    /// Release one accepted run that no worker owns: stop and reap its child, close the opened row
+    /// `worker_unavailable`, and drop the live and children reservations. The close is attempted
+    /// only for the row `accept` opened; `PendingLog::close` refuses an unknown or already closed
+    /// id, so no stray close is written and its error is never allowed to replace the refusal.
+    fn release_unstarted(&self, id: &str, run: Option<StartedRun>) {
+        if let Some(run) = run {
+            kill_and_reap(&run.child);
+            let _ = lock(&run.child).take();
+        }
+        let _ = self.pending.close(id, ExitDisposition::WorkerUnavailable);
+        let _ = lock(&self.children).remove(id);
+        let _removed = self.live.remove(id);
     }
 
     /// The newest `limit` history rows, across the current file and the rotated one.
@@ -3374,9 +3433,10 @@ mod tests {
             let registry_deadline = Instant::now() + Duration::from_secs(5);
             while !runs
                 .workers
-                .handles
+                .slots
                 .lock()
                 .expect("registry lock")
+                .handles
                 .is_empty()
             {
                 assert!(
@@ -3475,18 +3535,25 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             registry
-                .register("run-1-1".to_string(), ended)
-                .expect("an ended handle can be registered");
+                .try_reserve()
+                .expect("an ended handle can be registered")
+                .commit("run-1-1".to_string(), ended);
 
             // The single slot must be free despite the stale handle: an ended run is reaped.
             let live = thread::spawn(move || {
                 let _ = idle.recv();
             });
             registry
-                .register("run-1-2".to_string(), live)
-                .expect("the ended handle did not hold the only slot");
+                .try_reserve()
+                .expect("the ended handle did not hold the only slot")
+                .commit("run-1-2".to_string(), live);
             assert_eq!(
-                registry.handles.lock().expect("the registry lock").len(),
+                registry
+                    .slots
+                    .lock()
+                    .expect("the registry lock")
+                    .handles
+                    .len(),
                 1,
                 "only the live worker is held"
             );
@@ -3508,8 +3575,11 @@ mod tests {
                     let _ = idle.lock().expect("the idle lock").recv();
                     let _ = done_tx.send(());
                 });
-                match registry.register(format!("run-1-{i}"), handle) {
-                    Ok(()) => accepted += 1,
+                match registry.try_reserve() {
+                    Ok(reservation) => {
+                        reservation.commit(format!("run-1-{i}"), handle);
+                        accepted += 1;
+                    }
                     Err(RegisterError::Full) => refused += 1,
                 }
             }
@@ -3529,8 +3599,9 @@ mod tests {
             // Ended runs no longer hold slots, so a fresh worker registers.
             let replacement = thread::spawn(|| {});
             registry
-                .register("run-1-9".to_string(), replacement)
-                .expect("ended workers released their slots");
+                .try_reserve()
+                .expect("ended workers released their slots")
+                .commit("run-1-9".to_string(), replacement);
         }
 
         #[cfg(unix)]
@@ -3569,85 +3640,60 @@ mod tests {
             assert!(runs.list(100).expect("the history is readable").is_empty());
         }
 
-        /// T4-F1: a full registry must refuse with a typed error even when the worker it just
-        /// spawned wins the race for the shared `StartedRun` slot. Holding the registry lock parks
-        /// `register` until the worker has taken the slot and finished; the worker-first order is
-        /// then forced, not awaited, so this test cannot pass by luck of the scheduler.
+        /// T4-F1 (L1817): a full registry must refuse BEFORE a worker thread exists. The old order
+        /// spawned the worker and then registered it, so the worker could win the shared slot and
+        /// run the command while the caller answered `worker_unavailable` ("no run was started").
+        /// A cap of zero plus a counting spawn seam proves the thread is never created, and the
+        /// marker command proves no child survived the refusal.
         #[cfg(unix)]
         #[test]
-        fn a_registry_full_refusal_never_panics_even_when_the_worker_wins() {
+        fn a_registry_full_refusal_never_creates_a_worker() {
             let (_dir, _data, _root, mut runs, live) =
-                fixture_with_live("runs-registry-full-worker-wins");
-            // A cap of zero makes every `register` fail while the child and worker are already
-            // spawned: every `wait: false` call therefore takes the registry-full refusal path.
+                fixture_with_live("runs-registry-full-reserve");
+            // A cap of zero makes every reservation fail, so every `wait: false` call takes the
+            // registry-full refusal path.
             runs.workers = Arc::new(WorkerRegistry::new(0));
-
-            // Hold the registry's handle map: the caller cannot reach its refusal path until this
-            // guard is dropped, giving the worker an unbounded window to claim the slot first.
-            let gate = runs.workers.handles.lock().expect("the registry gate");
-            let marker = "SUMMRISE_WORKER_WINS_T4F1";
+            let marker = "SUMMRISE_WORKER_RESERVE_T4F1";
             let request = ExecRequest {
                 command: "sh".to_owned(),
-                args: vec!["-c".to_owned(), format!("echo {marker}; exit 0")],
+                args: vec!["-c".to_owned(), format!("echo {marker}; sleep 5")],
                 wait: Some(false),
+                timeout_ms: Some(10_000),
                 ..ExecRequest::default()
             };
-
-            let caller = runs.clone();
-            let exec = thread::spawn(move || {
-                // Catch the panic so the pre-fix failure is a clean assertion naming the panic,
-                // while the panic hook still prints the original `.expect` message to stderr.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    caller.exec_with_key(request)
-                }))
-            });
-
-            // Prove worker-first deterministically by waiting for the worker's DURABLE history row:
-            // only a worker that took the slot can finish the run and append it, and the row stays
-            // readable while the gate keeps the registry locked. The pending row polled here before
-            // is transient - the worker can open and close it inside one 2 ms poll - which failed
-            // this test with "accept never opened a row" in 11 of 50 isolated runs.
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let started = match runs.accept(request).expect("accept spawns the child") {
+                AcceptDecision::Started(started) => started,
+                AcceptDecision::Replayed { .. } => panic!("a fresh request was replayed"),
+            };
+            let id = started.id.clone();
+            let pid = started.pid;
             let before = now_ms();
-            let id = loop {
-                if let Some(record) = runs
-                    .list(1)
-                    .expect("the history is readable")
-                    .into_iter()
-                    .next()
-                {
-                    break record.id;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the worker never claimed the slot and finished"
-                );
-                thread::sleep(Duration::from_millis(2));
-            };
-
-            // Only now may the caller see the full registry and inspect the now-empty slot.
-            drop(gate);
-            let outcome = exec.join().expect("the caller thread did not unwind");
-            let refused = match outcome {
-                Ok(refused) => refused,
-                Err(panic) => {
-                    let message = panic
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| panic.downcast_ref::<&str>().copied())
-                        .unwrap_or("an unknown panic");
-                    panic!("registry-full refusal panicked instead of a typed refusal: {message}");
-                }
-            };
-            assert!(
-                matches!(refused, Err(RunsError::WorkerUnavailable)),
-                "a full registry refuses with the typed worker-unavailable error, got {refused:?}"
-            );
+            let spawns = std::sync::atomic::AtomicUsize::new(0);
+            let outcome = runs.spawn_worker_with(started, |builder, body| {
+                spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                builder.spawn(body)
+            });
             let after = now_ms();
 
-            // No process, no reservation and no live/status entry — for the id the worker
-            // published and for every fabricated id in the call's timestamp window.
+            assert_eq!(
+                spawns.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "a full registry created a worker thread before refusing"
+            );
+            match outcome {
+                Err(RunsError::WorkerUnavailable) => {}
+                Err(other) => panic!("a full registry needs the typed refusal: {other}"),
+                Ok(_) => panic!("a full registry accepted a run without a worker"),
+            }
+
+            // No process, no reservation and no live/status entry — for the id accept published
+            // and for every fabricated id in the call's timestamp window.
             assert!(!a_process_carrying(marker), "no child survived the refusal");
+            let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            assert!(
+                !String::from_utf8_lossy(&cmdline).contains(marker),
+                "the refused child pid {pid} is still present"
+            );
             assert!(live.page(&id, 0).is_none(), "the refused run is not live");
             assert!(
                 runs.status(&id, 0).is_none(),
@@ -3657,9 +3703,23 @@ mod tests {
                 lock(&runs.children).is_empty(),
                 "no child stayed registered"
             );
+            assert_eq!(
+                runs.pending.disposition_of(&id),
+                Some(ExitDisposition::WorkerUnavailable),
+                "the opened row closes worker_unavailable"
+            );
             assert!(
-                !runs.pending.open_ids().iter().any(|open| open == &id),
+                runs.pending.open_ids().is_empty(),
                 "the pending row is closed"
+            );
+            assert!(
+                runs.list(100).expect("the history is readable").is_empty(),
+                "a refused run wrote no history row"
+            );
+            assert_eq!(
+                lock(&runs.workers.slots).reserved,
+                0,
+                "a refused run released its reservation"
             );
             for t in before..=after {
                 let fabricated = format!("run-{t}-0");
@@ -3669,6 +3729,73 @@ mod tests {
                 );
                 assert!(runs.status(&fabricated, 0).is_none());
             }
+        }
+
+        /// T4-F1 (L1817): under concurrent accepts the registry never hands out more workers than
+        /// its cap. The accepted commands park on a gate file, so their slots stay held while the
+        /// rest are refused; only accepted runs may append their marker.
+        #[cfg(unix)]
+        #[test]
+        fn concurrent_accepts_never_exceed_the_worker_cap() {
+            let (dir, _data, _root, mut runs, _live) = fixture_with_live("runs-worker-cap-race");
+            runs.workers = Arc::new(WorkerRegistry::new(2));
+            let gate = dir.join("gate");
+            let markers = dir.join("markers");
+            let callers: Vec<_> = (0..6)
+                .map(|index| {
+                    let runs = runs.clone();
+                    let request = ExecRequest {
+                        command: "sh".to_owned(),
+                        args: vec![
+                            "-c".to_owned(),
+                            format!(
+                                "while [ ! -e {} ]; do sleep 0.02; done; echo M{index} >> {}",
+                                gate.display(),
+                                markers.display()
+                            ),
+                        ],
+                        wait: Some(false),
+                        timeout_ms: Some(20_000),
+                        ..ExecRequest::default()
+                    };
+                    thread::spawn(move || runs.exec_with_key(request))
+                })
+                .collect();
+            let outcomes: Vec<_> = callers
+                .into_iter()
+                .map(|caller| caller.join().expect("the caller thread did not unwind"))
+                .collect();
+            let accepted = outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, Ok(ExecOutcome::Accepted { .. })))
+                .count();
+            assert_eq!(accepted, 2, "the cap admits exactly two workers");
+            assert!(
+                !markers.exists(),
+                "a parked worker cannot have run the command yet"
+            );
+
+            fs::write(&gate, b"go").expect("the gate is writable");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while runs.list(10).expect("the history is readable").len() < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the accepted workers never finished"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            let text = fs::read_to_string(&markers).expect("the accepted runs appended markers");
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(
+                lines.len(),
+                2,
+                "only accepted runs executed the command: {lines:?}"
+            );
+            assert_eq!(
+                lock(&runs.workers.slots).reserved,
+                0,
+                "every reservation was either committed or released"
+            );
         }
 
         /// T6: when no worker can own a `wait: false` child, the wire refusal is typed
@@ -3704,6 +3831,11 @@ mod tests {
                 Err(_) => panic!("a worker refusal must stay a typed Declined refusal"),
                 Ok(_) => panic!("no worker was available, but the call was accepted"),
             }
+            assert_eq!(
+                lock(&runs.workers.slots).reserved,
+                0,
+                "the refused call released its reservation"
+            );
         }
 
         /// T6: force thread creation to fail at the exact production seam. The injected closure
@@ -3746,6 +3878,11 @@ mod tests {
                     panic!("a failed worker spawn was replayed")
                 }
             }
+            assert_eq!(
+                lock(&runs.workers.slots).reserved,
+                0,
+                "a failed spawn released its reservation"
+            );
             assert_eq!(
                 RunsError::WorkerUnavailable.to_string(),
                 "the run was not started: no worker is available; retry the call — no run was started",
