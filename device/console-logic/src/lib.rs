@@ -4606,6 +4606,111 @@ pub fn update_card_rows_json(
     )))
 }
 
+// ── Versions (versions.ts) ─────────────────────────────────────────────────────────────────
+
+/// Whether `left` is numerically older than `right` (`versionBelow`).
+fn version_below_value(left: Option<&Value>, right: Option<&Value>) -> bool {
+    compare_parsed(parse_version_value(left), parse_version_value(right)) == Some(-1)
+}
+
+/// Which side of the release a build is on (`versionRelation`).
+fn version_relation_value(left: Option<&Value>, right: Option<&Value>) -> Value {
+    match compare_parsed(parse_version_value(left), parse_version_value(right)) {
+        Some(0) => json!("current"),
+        Some(n) if n < 0 => json!("behind"),
+        Some(_) => json!("ahead"),
+        None => Value::Null,
+    }
+}
+
+/// The newest build any machine reports, or `null` when none reported one (`fleetNewestVersion`).
+fn fleet_newest_version(devices: &Value) -> Value {
+    let mut newest: Option<Value> = None;
+    for device in devices.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let version = device.get("version");
+        if !js_truthy(version) {
+            continue;
+        }
+        let replace = match &newest {
+            None => true,
+            Some(current) => version_below_value(Some(current), version),
+        };
+        if replace {
+            newest = version.cloned();
+        }
+    }
+    newest.unwrap_or(Value::Null)
+}
+
+/// The build machines are measured against: the newer of their own newest and the installer
+/// (`releaseTarget`).
+fn release_target(devices: &Value, installer: &Value) -> Value {
+    let newest = fleet_newest_version(devices);
+    // `installer?.available ? (installer.version ?? null) : null`
+    let staged = if js_truthy(installer.get("available")) {
+        installer.get("version").cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    if newest.is_null() {
+        return if staged.is_null() {
+            Value::Null
+        } else {
+            json!({ "version": staged, "from": "installer" })
+        };
+    }
+    if staged.is_null() {
+        return json!({ "version": newest, "from": "fleet" });
+    }
+    if version_below_value(Some(&newest), Some(&staged)) {
+        json!({ "version": staged, "from": "installer" })
+    } else {
+        json!({ "version": newest, "from": "fleet" })
+    }
+}
+
+/// `versionBelow` from two version JSON values (`null` for absent).
+#[wasm_bindgen]
+pub fn versions_below_json(left_json: &str, right_json: &str) -> bool {
+    version_below_value(
+        Some(&parse_json_or_null(left_json)),
+        Some(&parse_json_or_null(right_json)),
+    )
+}
+
+/// `versionRelation` from two version JSON values (`null` or the relation word).
+#[wasm_bindgen]
+pub fn versions_relation_json(left_json: &str, right_json: &str) -> String {
+    to_json_string(&version_relation_value(
+        Some(&parse_json_or_null(left_json)),
+        Some(&parse_json_or_null(right_json)),
+    ))
+}
+
+/// `versionEqual` from two version JSON values.
+#[wasm_bindgen]
+pub fn versions_equal_json(left_json: &str, right_json: &str) -> bool {
+    compare_parsed(
+        parse_version_value(Some(&parse_json_or_null(left_json))),
+        parse_version_value(Some(&parse_json_or_null(right_json))),
+    ) == Some(0)
+}
+
+/// `fleetNewestVersion` from the devices JSON (`null` when none reports a version).
+#[wasm_bindgen]
+pub fn versions_fleet_newest_json(devices_json: &str) -> String {
+    to_json_string(&fleet_newest_version(&parse_json_or_null(devices_json)))
+}
+
+/// `releaseTarget` from the devices JSON and the installer JSON.
+#[wasm_bindgen]
+pub fn versions_release_target_json(devices_json: &str, installer_json: &str) -> String {
+    to_json_string(&release_target(
+        &parse_json_or_null(devices_json),
+        &parse_json_or_null(installer_json),
+    ))
+}
+
 // ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
 //
 // The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
@@ -8491,5 +8596,86 @@ mod tests {
         }
         assert_eq!(rows[4]["text"], json!("not reported"));
         assert_eq!(rows[4]["absent"], json!(true));
+    }
+
+    fn version_value(text: Option<&str>) -> Value {
+        text.map_or(Value::Null, |text| json!(text))
+    }
+
+    #[test]
+    fn versions_below_orders_numerically_and_refuses_non_versions() {
+        let below = |left: Option<&str>, right: Option<&str>| {
+            version_below_value(Some(&version_value(left)), Some(&version_value(right)))
+        };
+        assert!(below(Some("0.3.9"), Some("0.3.10")));
+        assert!(!below(Some("0.3.10"), Some("0.3.9")));
+        // Missing trailing zeroes are the same release.
+        assert!(!below(Some("0.3.284"), Some("0.3.284.0")));
+        assert!(below(Some("0.3"), Some("0.3.0.1")));
+        // An unknown side draws no cue.
+        assert!(!below(None, Some("0.3.290")));
+        assert!(!below(Some("0.3.290"), None));
+        assert!(!below(Some("nightly"), Some("0.3.290")));
+        assert!(!below(Some(""), Some("0.3.290")));
+        assert!(!below(Some(" 0.3.290 "), Some("0.3.290")));
+    }
+
+    #[test]
+    fn versions_relation_names_the_side_or_nothing() {
+        let relation = |left: &str, right: &str| {
+            version_relation_value(Some(&json!(left)), Some(&json!(right)))
+        };
+        assert_eq!(relation("0.3.290", "0.3.290.0"), json!("current"));
+        assert_eq!(relation("0.3.289", "0.3.290"), json!("behind"));
+        assert_eq!(relation("0.3.291", "0.3.290"), json!("ahead"));
+        assert_eq!(relation("nightly", "0.3.290"), Value::Null);
+    }
+
+    #[test]
+    fn versions_fleet_newest_and_release_target_agree() {
+        let fleet = |devices: &str| fleet_newest_version(&parse_json_or_null(devices));
+        assert_eq!(fleet("[]"), Value::Null);
+        assert_eq!(
+            fleet(r#"[{"version":"0.3.290"},{"version":null},{"version":"0.3.292"},{}]"#),
+            json!("0.3.292")
+        );
+        assert_eq!(
+            fleet(r#"[{"version":"0.3.10"},{"version":"0.3.9"}]"#),
+            json!("0.3.10")
+        );
+        let target = |devices: &str, installer: &str| {
+            release_target(&parse_json_or_null(devices), &parse_json_or_null(installer))
+        };
+        assert_eq!(target("[]", "null"), Value::Null);
+        assert_eq!(
+            target("[]", r#"{"available":true,"version":"0.3.292"}"#),
+            json!({"version":"0.3.292","from":"installer"})
+        );
+        assert_eq!(
+            target(r#"[{"version":"0.3.290"}]"#, "null"),
+            json!({"version":"0.3.290","from":"fleet"})
+        );
+        assert_eq!(
+            target(
+                r#"[{"version":"0.3.290"}]"#,
+                r#"{"available":true,"version":"0.3.292"}"#
+            ),
+            json!({"version":"0.3.292","from":"installer"})
+        );
+        assert_eq!(
+            target(
+                r#"[{"version":"0.3.292"}]"#,
+                r#"{"available":true,"version":"0.3.290"}"#
+            ),
+            json!({"version":"0.3.292","from":"fleet"})
+        );
+        // A staged release the console cannot read is no staging.
+        assert_eq!(
+            target(
+                r#"[{"version":"0.3.290"}]"#,
+                r#"{"available":false,"version":"0.3.292"}"#
+            ),
+            json!({"version":"0.3.290","from":"fleet"})
+        );
     }
 }
