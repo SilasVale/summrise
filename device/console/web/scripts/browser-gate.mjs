@@ -8219,6 +8219,29 @@ try {
         await collectRenderedAcceptance(`${entry.name}-${mode}`, entry.surface, entry.density, { forcedColors: mode === 'forced-colors', cssZoom: mode === 'forced-colors' ? 1 : 2 });
         if (entry.name === 'activity') await inspectActivity(`activity-evidence-${mode}`, { forcedColors: mode === 'forced-colors', cssZoom: mode === 'forced-colors' ? 1 : 2 });
       }
+      // **THE BUILD SURVIVES THE DOUBLED LAYOUT; THE LABEL IS MEASURED, NOT CALLED HEALTHY.** The
+      // zero-width guard from the 390 leg applies here to the build. The machine label is 0 px in
+      // this leg, and that is the simulation's own artifact: `style.zoom` doubles every length
+      // while the containing block keeps the real viewport width, and the media queries keep
+      // matching it too (measured: matchMedia('(max-width: 720px)') is false), so the desktop
+      // topbar is over-subscribed and the label is the only shrinkable item. Asserting it > 0
+      // here would encode a layout the design never aims for; a real narrow viewport is covered
+      // by the 390 leg.
+      if (mode === 'css-zoom-200-layout-simulation') {
+        const topbar = await page.evaluate(() => {
+          const width = (selector) => {
+            const node = document.querySelector(selector);
+            return node === null ? null : Math.round(node.getBoundingClientRect().width * 100) / 100;
+          };
+          return {
+            label: width('.machine-menu-label'),
+            version: width('.machine-menu-version'),
+            narrowQuery: matchMedia('(max-width: 720px)').matches
+          };
+        });
+        if (!(topbar.version > 0)) throw new Error(`css zoom 200: .machine-menu-version is zero-width ${JSON.stringify(topbar)}`);
+        step(`css zoom 200: build ${topbar.version} px wide; machine label ${topbar.label} px (the 720 px rule matched: ${topbar.narrowQuery})`);
+      }
       await page.getByRole('button', { name: 'Connect a client', exact: true }).click();
       await page.getByRole('dialog', { name: 'Connect a client' }).waitFor({ timeout: 10_000 });
       await collectRenderedAcceptance(`connect-${mode}`, 'machine', 'overview', { overlay: true, forcedColors: mode === 'forced-colors', cssZoom: mode === 'forced-colors' ? 1 : 2 });
