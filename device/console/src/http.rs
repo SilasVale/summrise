@@ -7465,6 +7465,65 @@ mod ops_http_tests {
         }
     }
 
+    /// The refusals before any handler runs share one shape too: an unauthenticated ops call is
+    /// the bare `unauthorized`, and a signed-in operator without the server policy's grant is
+    /// refused by name and told exactly which grant is missing.
+    #[tokio::test]
+    async fn ops_refusal_bodies_share_one_wire_contract() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let request = |method: &str, uri: &str, auth: Option<HeaderValue>| {
+            let builder = Request::builder().method(method).uri(uri);
+            let builder = match auth {
+                Some(auth) => builder.header("authorization", auth),
+                None => builder,
+            };
+            builder.body(Body::empty()).unwrap()
+        };
+        let json_body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).expect("a refusal is JSON")
+        };
+
+        for (method, uri) in [
+            ("GET", "/ops/query"),
+            ("GET", "/ops/replay"),
+            ("GET", "/ops/frames/pack"),
+            ("POST", "/ops/heartbeat"),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
+            assert_eq!(
+                json_body(response).await,
+                json!({ "error": "unauthorized" }),
+                "{method} {uri}"
+            );
+        }
+
+        // Takeover is an action: the policy default grants no operator the takeover door, and the
+        // refusal names the exact grant instead of a generic forbidden.
+        let response = router
+            .oneshot(request("POST", "/ops/takeover", Some(operator)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json_body(response).await,
+            json!({ "error": "capability_refused", "required": "ops:takeover" })
+        );
+    }
+
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
     /// and the only supported value falls through to the stub's 501 (this request upgrades
     /// nothing).
