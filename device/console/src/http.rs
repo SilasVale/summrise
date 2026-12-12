@@ -69,11 +69,16 @@ use summrise_protocol::{
 
 use begin::{begin_answer, begin_refusal, BeginAnswer};
 use capture::remember_capture;
+use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
+/// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
+mod access;
+/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
+mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -3329,344 +3334,6 @@ async fn register_device(
     }))
 }
 
-#[derive(Deserialize)]
-struct CreateGrant {
-    device_id: String,
-    tools: Vec<String>,
-    expires_in_s: u64,
-    /// The operator's explicit consent to destructive tools. Absent means `false`: consent is a
-    /// deliberate `true`, never a default.
-    #[serde(default)]
-    allow_destructive: bool,
-}
-
-/// `POST /grants`: the operator asks the console to sign what a request may do on one device.
-async fn create_grant(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<CreateGrant>,
-) -> Result<Json<GrantEnvelope>, ApiError> {
-    workspace::require_operator(&app, &session.principal).await?;
-    let device_id = audit_device_id(&request.device_id);
-    if let Err(error) = app.device_for(&app.principal(), &request.device_id, WS_DEVICE_DENIED) {
-        return Err(app.deny(device_id.as_deref(), error).await);
-    }
-
-    // A device that never advertised the epoch pin in its status frame verifies only the legacy
-    // five-line message; the compatibility branch keeps that grant readable. A device that did
-    // advertise the pin keeps the workspace epoch. Both paths keep one consent and one audit row.
-    let signed = grants::sign_for_device(
-        &app.grant_key,
-        &request.device_id,
-        request.tools,
-        request.expires_in_s,
-        request.allow_destructive,
-        (app.now)(),
-        app.channels
-            .supports_control(&request.device_id)
-            .then_some(app.workspace().grant_epoch),
-    );
-    let signed = match signed {
-        Ok(signed) => signed,
-        Err(error) => {
-            let refusal = match error {
-                GrantError::EmptyTools => ApiError::bad_request("empty_tools"),
-                GrantError::UnknownTool => ApiError::bad_request("unknown_tool"),
-                GrantError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
-                GrantError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
-                GrantError::EpochLifetimeTooLong => {
-                    ApiError::bad_request("epoch_lifetime_too_long")
-                }
-            };
-            return Err(app.deny(device_id.as_deref(), refusal).await);
-        }
-    };
-
-    app.record(
-        "grant",
-        Some(signed.grant.device_id.as_str()),
-        StatusCode::OK,
-        Some(consent_detail(signed.grant.allow_destructive)),
-    )
-    .await;
-
-    Ok(Json(GrantEnvelope {
-        grant: signed.grant,
-        signature: hex::encode(&signed.signature.to_bytes()),
-    }))
-}
-
-#[derive(Deserialize)]
-struct CreateToken {
-    name: String,
-    /// One device, for the per-device endpoint. Exactly one of this and `device_ids` is required.
-    #[serde(default)]
-    device_id: Option<String>,
-    /// Several devices, for the aggregate endpoint. Exactly one of this and `device_id` is required.
-    #[serde(default)]
-    device_ids: Option<Vec<String>>,
-    tools: Vec<String>,
-    /// The operator's explicit consent to destructive tools under this token. Absent means `false`:
-    /// consent is a deliberate `true`, never a default.
-    #[serde(default)]
-    allow_destructive: bool,
-    /// The optional lifetime in seconds. Absent (or `null`) means the token never expires, which is
-    /// the default and stays so.
-    #[serde(default)]
-    expires_in_s: Option<u64>,
-}
-
-/// The create answer: the public facts, plus the one and only copy of the secret a client gets.
-#[derive(Serialize)]
-struct CreatedToken {
-    #[serde(flatten)]
-    meta: TokenMeta,
-    /// The plaintext token. Shown once; the console stores only its SHA-256.
-    token: String,
-}
-
-/// `GET /tokens`: the operator's tokens, newest first, without hashes or secrets.
-async fn list_tokens(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<TokenMeta>> {
-    Json(lock(&app.tokens).list_for(&app.principal().workspace))
-}
-
-/// `POST /tokens`: mint one token for one device and a fixed tool set, permanent unless the
-/// request gives it a lifetime.
-///
-/// The answer is the only time the plaintext exists outside the operator's client: the registry
-/// keeps its SHA-256, the list reports metadata only, and the audit line names the device and never
-/// the token.
-async fn create_token(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<CreateToken>,
-) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    let principal = workspace::admin_principal(&app, &session).await?;
-    // The failure audit names the requested device when the request named one; an aggregate token
-    // names none, so its refusal is a scope fact, not a device fact.
-    let audit_id = request.device_id.as_deref().and_then(audit_device_id);
-    let scope = match (request.device_id, request.device_ids) {
-        (Some(device_id), None) => crate::tokens::TokenScope::Device(device_id),
-        (None, Some(device_ids)) => crate::tokens::TokenScope::Devices(device_ids),
-        (Some(_), Some(_)) => {
-            return Err(app
-                .deny(
-                    audit_id.as_deref(),
-                    ApiError::bad_request("ambiguous_scope"),
-                )
-                .await)
-        }
-        (None, None) => {
-            return Err(app
-                .deny(
-                    audit_id.as_deref(),
-                    ApiError::bad_request("device_required"),
-                )
-                .await)
-        }
-    };
-    // Resolve the registry before taking the token lock: the closure must not hold a second lock.
-    // Only devices owned by the verified principal may be named in a minted token.
-    let known: std::collections::BTreeSet<String> = lock(&app.devices)
-        .list_for(&principal.workspace)
-        .into_iter()
-        .map(|device| device.id)
-        .collect();
-
-    // The static registry is accepted offline, exactly as before. A name outside it is a plugin
-    // tool, and a plugin tool is a device fact: only the device that advertises it can vouch for it.
-    let plugin_tools: Vec<String> = request
-        .tools
-        .iter()
-        .filter(|tool| summrise_core::registry::tool(tool).is_none())
-        .cloned()
-        .collect();
-    let mut advertised_tools = std::collections::BTreeSet::new();
-    if let Some(tool) = plugin_tools.first() {
-        match &scope {
-            // An aggregate token's scope is one list applied to every device, and v1 keeps it on
-            // the static registry. A plugin tool is per-device, so this refusal says so.
-            crate::tokens::TokenScope::Devices(_) => {
-                let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                    "plugin tools are per-device in v1; mint a token for the device that advertises \
-                     {tool}"
-                ));
-                return Err(app.deny(audit_id.as_deref(), refusal).await);
-            }
-            crate::tokens::TokenScope::Device(device_id) => {
-                if !known.contains(device_id) {
-                    return Err(app
-                        .deny(audit_id.as_deref(), ApiError::not_found("unknown_device"))
-                        .await);
-                }
-                // The same read the catalogue route makes: the device's own `tools/list`, with the
-                // operator's scope. No cache, so the check sees what the device advertises now.
-                let live = match read_live_tools(&app, device_id).await {
-                    Ok(live) => live,
-                    Err(LiveToolsError::Unavailable) => {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                            "the machine is not connected, so the console cannot check {tool}; \
-                             connect the machine, then mint the token"
-                        ));
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                    Err(LiveToolsError::Timeout) => {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                            "the device did not answer while the console checked {tool}; connect \
-                             the machine, then mint the token"
-                        ));
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                    Err(LiveToolsError::Malformed) => {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(
-                            "the device sent a tool list this console cannot read; update the \
-                             device, then mint the token",
-                        );
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                };
-                let advertised: std::collections::BTreeSet<&str> = live
-                    .iter()
-                    .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-                    .collect();
-                for tool in &plugin_tools {
-                    if !advertised.contains(tool.as_str()) {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                            "the device does not advertise {tool}; connect it and try again"
-                        ));
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                    advertised_tools.insert(tool.clone());
-                }
-            }
-        }
-    }
-
-    // Read the epoch before taking the token lock: one lock at a time, as every mutation here does.
-    let grant_epoch = app.workspace().grant_epoch;
-    let created = lock(&app.tokens).create_for(
-        crate::tokens::Draft {
-            name: request.name,
-            scope,
-            tools: request.tools,
-            advertised_tools,
-            allow_destructive: request.allow_destructive,
-            expires_in_s: request.expires_in_s,
-            // The record remembers the epoch it was minted under, so a later revocation can
-            // refuse it even before its own expiry.
-            grant_epoch: Some(grant_epoch),
-            // The claim is the minter's verified role, never a request field: a token cannot
-            // claim a role the session that minted it does not hold.
-            role: Some(principal.role),
-        },
-        |id| known.contains(id),
-        (app.now)(),
-        &principal.workspace,
-    );
-
-    let (meta, token) = match created {
-        Ok(created) => created,
-        Err(error) => {
-            let refusal = match error {
-                TokenError::NameEmpty => ApiError::bad_request("name_empty"),
-                TokenError::NameTooLong => ApiError::bad_request("invalid_name"),
-                TokenError::EmptyTools => ApiError::bad_request("empty_tools"),
-                TokenError::UnknownTool => ApiError::bad_request("unknown_tool").saying(
-                    "that tool is not in this build's registry; pick a tool the device advertises",
-                ),
-                TokenError::UnknownDevice => ApiError::not_found("unknown_device"),
-                TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
-                TokenError::EmptyDevices => ApiError::bad_request("empty_devices"),
-                TokenError::DuplicateDevice => ApiError::bad_request("duplicate_device"),
-                TokenError::TooManyTokens => ApiError::too_many("too_many_tokens"),
-                TokenError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
-                TokenError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
-                TokenError::Storage => ApiError::internal(),
-            };
-            return Err(app.deny(audit_id.as_deref(), refusal).await);
-        }
-    };
-
-    // The consent is an authorization fact, as it is on a grant: a later review must find it.
-    let created_device = (!meta.device_id.is_empty()).then_some(meta.device_id.as_str());
-    app.record(
-        "token",
-        created_device,
-        StatusCode::CREATED,
-        Some(consent_detail(meta.allow_destructive)),
-    )
-    .await;
-
-    Ok((StatusCode::CREATED, Json(CreatedToken { meta, token })))
-}
-
-/// `POST /tokens/:id/rotate`: replace one token's secret in one write, keeping its scope.
-///
-/// The answer is the create shape: the new record's public facts and the one and only copy of the
-/// new secret. The audit tells the replacement as two facts of the same action — a creation with the
-/// replacement's consent and a revocation of the old record (`rotated`) — both naming the device.
-async fn rotate_token(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    session: OperatorSession,
-) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    let principal = workspace::admin_principal(&app, &session).await?;
-    let rotated = lock(&app.tokens)
-        .rotate_for(&id, (app.now)(), &principal.workspace)
-        .map_err(|error| match error {
-            TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
-            _ => ApiError::internal(),
-        })?;
-    let Some((meta, token)) = rotated else {
-        return Err(ApiError::not_found("no_such_token"));
-    };
-
-    // The consent is an authorization fact, as it is on a creation: a later review must find it.
-    app.record(
-        "token",
-        Some(&meta.device_id),
-        StatusCode::CREATED,
-        Some(consent_detail(meta.allow_destructive)),
-    )
-    .await;
-    // The old record is gone from the file before this response is built: the same device's
-    // revocation is the withdrawal half of the replacement, not a second operator action.
-    app.record(
-        "token_revoke",
-        Some(&meta.device_id),
-        StatusCode::CREATED,
-        Some("rotated"),
-    )
-    .await;
-
-    Ok((StatusCode::CREATED, Json(CreatedToken { meta, token })))
-}
-
-/// `DELETE /tokens/:id`: revoke one token. The record is removed, so its next request is 401.
-async fn revoke_token(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    session: OperatorSession,
-) -> Result<StatusCode, ApiError> {
-    let principal = workspace::admin_principal(&app, &session).await?;
-    let removed = lock(&app.tokens)
-        .revoke_for_owner(&id, &principal.workspace)
-        .map_err(|error| match error {
-            TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
-            _ => ApiError::internal(),
-        })?;
-    let Some(token) = removed else {
-        return Err(ApiError::not_found("no_such_token"));
-    };
-    app.record(
-        "token_revoke",
-        Some(&token.device_id),
-        StatusCode::NO_CONTENT,
-        None,
-    )
-    .await;
-    Ok(StatusCode::NO_CONTENT)
-}
 
 /// `GET /devices/{id}/channel`: the device dials in, and this socket becomes its one live channel.
 ///
@@ -5690,7 +5357,6 @@ async fn proxy_reply(
     }
 }
 
-
 /// The 400 every malformed JSON-RPC request gets.
 fn invalid_protocol_request(id: Value, message: &str) -> Response {
     (
@@ -6166,7 +5832,6 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
         .and_then(Value::as_bool)
         .unwrap_or(true)
 }
-
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not
@@ -6983,7 +6648,10 @@ mod tests {
         }));
         assert_eq!(capture::screen_png(&nested).as_deref(), Some("QUJD"));
 
-        assert_eq!(capture::screen_png(&Reply::Error(json!({ "error": {} }))), None);
+        assert_eq!(
+            capture::screen_png(&Reply::Error(json!({ "error": {} }))),
+            None
+        );
         let failed = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD" }],
             "isError": true,
@@ -10642,6 +10310,82 @@ mod ops_http_tests {
         assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
         let reversed = body(reversed).await;
         assert_eq!(reversed["error"], "invalid_range");
+    }
+
+    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
+    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    #[tokio::test]
+    async fn malformed_slice_query_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/replay?from_seq=abc",
+            "/ops/replay?to_seq=-1",
+            "/ops/replay?limit=1.5",
+            "/ops/frames/pack?from_seq=abc",
+            "/ops/frames/pack?to_seq=-1",
+            "/ops/frames/pack?limit=1.5",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
+    }
+
+    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
+    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
+    #[tokio::test]
+    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/query?limit=abc",
+            "/ops/query?limit=-1",
+            "/ops/query?limit=1&limit=2",
+            "/ops/events?device=a&device=b",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
     }
 
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
