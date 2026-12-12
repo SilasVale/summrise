@@ -30,8 +30,8 @@ use super::reply::{error_code, error_message, tool_result, tool_text};
 use super::tools::LiveToolsError;
 use super::{
     audit_device_id, device_txn, forget_console_txn, operator_scope, owned_address,
-    request_arguments_mut, transaction_gone, unknown_device, ApiError, AppState,
-    OperatorSession, TxnUnavailable,
+    request_arguments_mut, transaction_gone, unknown_device, ApiError, AppState, OperatorSession,
+    TxnUnavailable,
 };
 
 /// How many log lines `GET /audit` and `GET /denials` return when the caller names no limit.

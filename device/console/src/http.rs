@@ -63,9 +63,7 @@ use crate::workspace::{
 use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
-use summrise_protocol::{
-    AssertionEnvelope, ServiceUri, UriScheme,
-};
+use summrise_protocol::{AssertionEnvelope, ServiceUri, UriScheme};
 
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use c4::broadcast_epoch;
@@ -75,18 +73,16 @@ use fleet::{list_connections, remove_connection, remove_device, rename_device, s
 use fleet_views::list_devices;
 use health::health;
 use login_link::login_link;
-use middleware::{no_store, not_found, ops_capability_gate};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
+use middleware::{no_store, not_found, ops_capability_gate};
 use registration::{device_channel, register_device};
-use reply::{
-    error_code, error_message, reply_detail, tool_failure,
-    TOOL_REFUSED_STATUS,
-};
+use reply::{error_code, error_message, reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{merge_run_evidence, run_detail, run_verdict, NO_ERROR_KIND};
 use session::{authenticate, logout, session_probe};
 pub(crate) use session::{
-    cookie_session, end_session, hash_of, local_workspace, new_session, AccessReport, SESSION_COOKIE,
+    cookie_session, end_session, hash_of, local_workspace, new_session, AccessReport,
+    SESSION_COOKIE,
 };
 use tools::{live_tool_catalogue, tool_catalogue};
 
@@ -139,8 +135,6 @@ mod health;
 mod installer;
 /// The one surviving `/next` route (`GET /next`): `http/login_link.rs`.
 mod login_link;
-/// The request layers and fallback: `http/middleware.rs`.
-mod middleware;
 /// The MCP transports (`/mcp`, `/mcp/all`, `/mcp/:id`): `http/mcp.rs`.
 mod mcp;
 /// The MCP request/answer plumbing and the door/token vocabulary it refuses with:
@@ -148,6 +142,8 @@ mod mcp;
 mod mcp_wire;
 /// The mesh routes (`/mesh`, `/fleet/:id/mesh`): `http/mesh.rs`.
 mod mesh;
+/// The request layers and fallback: `http/middleware.rs`.
+mod middleware;
 /// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
 mod registration;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
