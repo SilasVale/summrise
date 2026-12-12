@@ -352,6 +352,12 @@ export function retry_sentence(attempts: number, reason: string): string;
 export function session_activity_actor_json(line_json: string, names_json: string): string;
 
 /**
+ * The rail's rows for one device and session (`sessionActivity`), from lines JSON, running JSON,
+ * the two ids, the token-name map JSON and the page's write-burst bound.
+ */
+export function session_activity_derive_json(lines_json: string, running_json: string, device_id: string, session: string, names_json: string, write_burst_ms: number): string;
+
+/**
  * A holder in words a person reads (`holderLabel`), from the holder JSON and the name map JSON.
  */
 export function session_activity_holder_label_json(holder_json: string, names_json: string): string;
@@ -530,6 +536,7 @@ export interface InitOutput {
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_activity_derive_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_outcome_json: (a: number, b: number) => [number, number];
     readonly session_activity_session_of_json: (a: number, b: number) => [number, number];

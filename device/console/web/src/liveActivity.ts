@@ -322,15 +322,12 @@ export function deviceLine(device: string, event: DeviceEvent): LiveLine | null 
 }
 
 /**
- * The proxy's own cut on one call: the longest a `started` entry may stand without a `finished`.
+ * The started calls that have not outlived the proxy's cut at `now`.
  *
- * The proxy stops waiting at ninety seconds for a run and sooner for everything else. A page that
- * never hears the clear must not keep "running" forever, so it applies the same bound itself; the
- * console's snapshot applies it too, which is what keeps a reconnect from resurrecting the entry.
+ * The proxy stops waiting at ninety seconds for a run and sooner for everything else; a page that
+ * never hears the clear must not keep "running" forever, so it applies the same bound itself. The
+ * bound lives in Rust (`live_activity_running_not_outlived`), not as a second constant here.
  */
-export const RUNNING_CUT_MS = 90_000;
-
-/** The started calls that have not outlived the proxy's cut at `now`. */
 export function runningAt(calls: readonly StartedCall[], now: number): StartedCall[] {
   return calls.filter((call) => liveActivityRunningNotOutlived(call.at_ms, now));
 }
