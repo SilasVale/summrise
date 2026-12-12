@@ -99,10 +99,7 @@ mod tests {
         }));
         assert_eq!(screen_png(&nested).as_deref(), Some("QUJD"));
 
-        assert_eq!(
-            screen_png(&Reply::Error(json!({ "error": {} }))),
-            None
-        );
+        assert_eq!(screen_png(&Reply::Error(json!({ "error": {} }))), None);
         let failed = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD" }],
             "isError": true,
