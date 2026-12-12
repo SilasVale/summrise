@@ -37,7 +37,7 @@ use crate::auth::{
     bearer_secret, constant_time_eq, new_session_token, random_32, Session, SESSION_LIFETIME_MS,
 };
 use crate::channels::{
-    Answered, ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
+    ChannelRegistry, Reply, RequestAuth, RequestError, StreamDenied, MAX_PRESENCE_ROWS,
     PRESENCE_WINDOW,
 };
 use crate::codes::{
@@ -60,21 +60,26 @@ use crate::workspace::{
     WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
-use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
+use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
     AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
     ServiceUriError, UriScheme,
 };
 
-use begin::{begin_answer, begin_refusal, BeginAnswer};
 use capture::remember_capture;
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
-use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
+use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
+
+use self::forwarded::{
+    clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
+    parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
+};
+use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 
 /// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
 mod access;
@@ -90,6 +95,9 @@ mod begin;
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
+/// The forwarded-request metadata and CSRF-1 gate (`forwarded_https` .. `clear_session_cookie`):
+/// `http/forwarded.rs`.
+mod forwarded;
 mod installer;
 /// The MCP transports (`/mcp`, `/mcp/all`, `/mcp/:id`): `http/mcp.rs`.
 mod mcp;
@@ -101,6 +109,8 @@ mod mesh;
 mod ops;
 /// The page-host role's glue: the reads, the stamp and the `/events` gate.
 mod page_host;
+/// The proxy path (`proxy_operator` .. `proxy_reply`): `http/proxy.rs`.
+mod proxy;
 /// Reading a device's answer: the tool result, its text, the error detail and the refusal status.
 mod reply;
 /// The run answer's interpretation: its structured body, failure facts, audit detail, output
@@ -108,8 +118,20 @@ mod reply;
 mod runs;
 /// The terminal stream (`/terminal/:device/:session/stream`): `http/terminal_stream.rs`.
 mod terminal_stream;
+/// The console's own transaction book, its begin/commit/forget lifecycle and the terminal close
+/// path that ends a session's record: `http/txn.rs`.
+mod txn;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
+
+use txn::{
+    add_refusal_next_hint, attach_one_shot_ids, close_session_txn, device_txn, exchange_tagged,
+    forget_console_txn, forget_session_txn, request_arguments_mut, tag_request,
+    terminal_close_reports_txn_cleanup, transaction_gone, TaggedExchange, TaggedFailure, TxnBook,
+    TxnUnavailable,
+};
+#[cfg(test)]
+use txn::{bare_runs_exec, OneShot};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -1023,28 +1045,6 @@ impl Inner {
             via: "session",
             role: session.role,
             principal: session.principal,
-        })
-    }
-
-    /// The operator the reverse proxy named, when it is the proxy that is asking.
-    ///
-    /// Both facts are required: the peer address must be exactly the address `--trusted-proxy`
-    /// names, and the header must be non-empty. Without the flag this is always `None`, so a console
-    /// that was never told to trust a header cannot be talked into trusting one.
-    fn proxy_operator(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<Operator> {
-        let trusted = self.trusted_proxy?;
-        if peer != Some(trusted) {
-            return None;
-        }
-        let login = headers.get(PROXY_IDENTITY_HEADER)?.to_str().ok()?.trim();
-        if login.is_empty() {
-            return None;
-        }
-        Some(Operator {
-            email: Some(login.to_owned()),
-            via: "proxy",
-            role: Role::Admin,
-            principal: PrincipalId::OWNER,
         })
     }
 
@@ -2082,47 +2082,6 @@ async fn login_link(
     response
 }
 
-/// CSRF-1: refuse a state-changing request whose ambient credential (the
-/// session cookie, a configured Access assertion, or a configured trusted
-/// proxy's identity header) arrives without an `Origin` the console expects.
-///
-/// The full predicate is [`csrf_origin_ok`]; this middleware only reads the
-/// entry-principal extension, asks the predicate, and turns a refusal into
-/// the console's standard 403 shape plus a denial-log row. It writes no CORS
-/// header: a cross-origin page learns nothing but the refusal. Safe methods
-/// never reach the predicate's origin half, so `/next` and friends keep
-/// today's answers (the login-link source check lives in `login_link`).
-async fn origin_gate(
-    State(app): State<AppState>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    let has_entry_principal = request
-        .extensions()
-        .get::<crate::entry::EntryPrincipal>()
-        .is_some();
-    if csrf_origin_ok(
-        request.method(),
-        request.headers(),
-        has_entry_principal,
-        app.allowed_origins.as_deref(),
-        app.access.is_some(),
-        app.trusted_proxy.is_some(),
-    ) {
-        return next.run(request).await;
-    }
-    let mut response = app
-        .refuse(None, ApiError::forbidden("csrf_origin_refused"))
-        .await
-        .into_response();
-    // The gate sits outside the `no_store` layer, so say it here: a refusal is
-    // never cacheable, like every other answer this console gives.
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
 /// The capability layer over the ops namespace only.
 ///
 /// A legacy path returns through `next` before a header is read or an audit line is written, so
@@ -2317,80 +2276,6 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
             "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
         ),
     );
-    response
-}
-
-/// Sign the operator in when Cloudflare Access already identified them.
-///
-/// The React page reads the Access header on `/session` directly, but `/next` still benefits: an
-/// old bookmark arrives at the login-link shim already identified, and this mints the same cookie
-/// the shim would otherwise make the browser earn again. The answer sets the cookie for the next
-/// request; injecting it rather than redirecting keeps a browser that refuses cookies from
-/// looping between the cookie and the page.
-///
-/// GET `/next` only: a cross-site form POST that the edge happens to authenticate must not be able
-/// to mint a session, and the API's bearer tokens are not cookies.
-async fn access_sign_in(
-    State(app): State<AppState>,
-    mut request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    let path = request.uri().path();
-    let is_page = request.method() == axum::http::Method::GET && path == "/next";
-    if !is_page || cookie_session(&app, request.headers()).is_some() {
-        return next.run(request).await;
-    }
-    let (operator, access) = app.identity(request.headers());
-    if operator.map(|operator| operator.via) != Some("access") {
-        // A header that was there and did not verify is the case a person cannot see from the
-        // page: the card says "did not accept", and this line is what proves the edge delivered
-        // anything at all. A header that is absent is not an event — every signed-out visit to a
-        // console without Access would write one.
-        if access.configured && access.header && access.error.is_some() {
-            app.record(
-                "auth",
-                None,
-                StatusCode::UNAUTHORIZED,
-                Some("access refused"),
-            )
-            .await;
-        }
-        return next.run(request).await;
-    }
-
-    let Ok(workspace) = local_workspace(&app) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The sign-in could not be completed.",
-        )
-            .into_response();
-    };
-    let (_session, token) = new_session(
-        &app,
-        "access",
-        &workspace.id,
-        Role::Admin,
-        PrincipalId::OWNER,
-    )
-    .await;
-    let cookie = format!("{SESSION_COOKIE}={}", hex::encode(&token));
-    let combined = match request
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(existing) => format!("{cookie}; {existing}"),
-        None => cookie,
-    };
-    request.headers_mut().insert(
-        header::COOKIE,
-        HeaderValue::from_str(&combined).expect("a session cookie is a valid header value"),
-    );
-    let secure = secure_cookie(&app, request.headers());
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, session_cookie(&token, secure));
     response
 }
 
@@ -2793,315 +2678,6 @@ fn cookie_session(app: &Inner, headers: &HeaderMap) -> Option<Session> {
             constant_time_eq(&session.token_hash, &token_hash) && now < session.expires_at_ms
         })
         .cloned()
-}
-
-/// Whether the edge signalled HTTPS for this request. The header is
-/// unauthenticated, so it may widen nothing on its own: CSRF-1 uses it only
-/// to pick the derived expected origin's scheme and to lift the loopback
-/// exception in [`secure_cookie`].
-fn forwarded_https(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"))
-}
-
-/// How the session cookie earns its `Secure` attribute (CSRF-1 §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SecureCookieMode {
-    /// `SUMMRISE_CONSOLE_SECURE_COOKIE=1`: always `Secure`.
-    Always,
-    /// `=0`: never `Secure`, the plaintext-deployment escape hatch. Loading
-    /// this mode warns once at startup.
-    Never,
-    /// Unset: `Secure` by default, except plain-HTTP loopback development.
-    Auto,
-}
-
-/// Parse `SUMMRISE_CONSOLE_SECURE_COOKIE`: unset is automatic, `1`/`0` are
-/// the two forced modes, and anything else fails startup naming the var.
-fn parse_secure_cookie(value: Option<String>) -> Result<SecureCookieMode, StartupError> {
-    match value.as_deref().map(str::trim) {
-        None => Ok(SecureCookieMode::Auto),
-        Some("1") => Ok(SecureCookieMode::Always),
-        Some("0") => Ok(SecureCookieMode::Never),
-        Some(other) => Err(StartupError::EnvValue {
-            name: SECURE_COOKIE_ENV,
-            value: other.to_owned(),
-        }),
-    }
-}
-
-/// Parse `SUMMRISE_CONSOLE_ALLOWED_ORIGINS` into whole origins.
-///
-/// Entries are comma-separated, trimmed, and stored without a trailing
-/// slash (the scheme lowercased). An all-empty value is "unset" and derives
-/// from the request Host instead. Any malformed entry — a bare host with no
-/// scheme, a path/query/fragment, a non-http(s) scheme, a wildcard — fails
-/// startup: the error text is the only guard against an operator writing a
-/// host-only list the device door would have accepted.
-fn parse_allowed_origins(value: Option<String>) -> Result<Option<Vec<String>>, StartupError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let mut origins = Vec::new();
-    for part in value.split(',') {
-        let item = part.trim().trim_end_matches('/');
-        if item.is_empty() {
-            continue;
-        }
-        if !valid_allowed_origin(item) {
-            return Err(StartupError::EnvValue {
-                name: ALLOWED_ORIGINS_ENV,
-                value: item.to_owned(),
-            });
-        }
-        let (scheme, authority) = item.split_once("://").expect("validated above");
-        origins.push(format!("{}://{authority}", scheme.to_ascii_lowercase()));
-    }
-    if origins.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(origins))
-    }
-}
-
-/// One configured origin: `http(s)://authority`, authority non-empty and
-/// free of whitespace and the `/ \ @ ? # *` metacharacters, total length
-/// bounded. Ports ride inside the authority, literally.
-fn valid_allowed_origin(item: &str) -> bool {
-    if item.is_empty() || item.len() > 261 {
-        return false;
-    }
-    let Some((scheme, authority)) = item.split_once("://") else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return false;
-    }
-    !authority.is_empty()
-        && !authority.contains(|c: char| {
-            c.is_whitespace() || matches!(c, '/' | '\\' | '@' | '?' | '#' | '*')
-        })
-}
-
-/// The host part of a Host header value, lowercased, port and brackets
-/// removed — the device door's `normalized_host` semantics restated for the
-/// loopback test. A bare IPv6 literal keeps its colons.
-fn normalized_host_name(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    let host = if let Some(rest) = value.strip_prefix('[') {
-        let end = rest.find(']')?;
-        &rest[..end]
-    } else {
-        match value.rsplit_once(':') {
-            Some((host, port))
-                if !host.contains(':')
-                    && !port.is_empty()
-                    && port.bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                host
-            }
-            _ => value,
-        }
-    };
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_ascii_lowercase())
-    }
-}
-
-/// Whether this request's Host names loopback (`localhost`, `127.0.0.1`,
-/// `::1`), so automatic Secure mode can keep plain-HTTP local development
-/// working. A missing Host is not loopback: the default stays fail-closed.
-fn is_loopback_host(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .and_then(normalized_host_name)
-        .is_some_and(|host| matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"))
-}
-
-/// Whether the session cookie minted or cleared for this request carries
-/// `Secure` (CSRF-1 §8, replacing the old proto-only `secure_request`).
-///
-/// Auto is secure by default — an edge that forgets `x-forwarded-proto`, and
-/// any future direct-TLS deployment, get the attribute — with one exception:
-/// a loopback Host with no HTTPS signal keeps plain-HTTP local development
-/// working. A plaintext LAN deployment therefore fails closed (browsers
-/// refuse the cookie) until the operator sets `SECURE_COOKIE_ENV=0`.
-fn secure_cookie(inner: &Inner, headers: &HeaderMap) -> bool {
-    match inner.secure_cookie {
-        SecureCookieMode::Always => true,
-        SecureCookieMode::Never => false,
-        SecureCookieMode::Auto => forwarded_https(headers) || !is_loopback_host(headers),
-    }
-}
-
-/// The one expected origin derived from this request when no env list is
-/// set: `{scheme}://{host}` from the raw Host header (port included, a
-/// wildcard Host refused) and the forwarded-proto signal. A cross-site
-/// form's Origin is the attacker's full origin, so flipping the scheme can
-/// never turn a foreign origin into this derived one; production edges in
-/// front of a public name should still set the env list (§4.2).
-fn derived_origin(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?.trim();
-    if host.is_empty() || host.contains('*') || host.chars().any(|c: char| c.is_whitespace()) {
-        return None;
-    }
-    let scheme = if forwarded_https(headers) {
-        "https"
-    } else {
-        "http"
-    };
-    Some(format!("{scheme}://{host}"))
-}
-
-/// Whether this request's `Origin` is one the console expects: an exact
-/// whole-string, ASCII-case-insensitive match (trailing slash dropped,
-/// ports literal) against the env list when set, else the derived origin.
-/// `Origin: null` and an unreadable Origin header never match.
-fn origin_matches(headers: &HeaderMap, allowed: Option<&[String]>) -> bool {
-    let Some(origin) = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
-    let origin = origin.trim().trim_end_matches('/');
-    if let Some(allowed) = allowed.filter(|list| !list.is_empty()) {
-        return allowed
-            .iter()
-            .any(|expected| origin.eq_ignore_ascii_case(expected.trim_end_matches('/')));
-    }
-    derived_origin(headers).is_some_and(|expected| origin.eq_ignore_ascii_case(&expected))
-}
-
-/// Whether any ambient credential rides this request (existence only; the
-/// handler still verifies the value): the session cookie in any Cookie
-/// header segment, a configured Access assertion header, or a configured
-/// trusted proxy's identity header.
-fn has_ambient_credential(
-    headers: &HeaderMap,
-    access_configured: bool,
-    trusted_proxy_configured: bool,
-) -> bool {
-    let cookie = headers.get_all(header::COOKIE).iter().any(|value| {
-        value.to_str().is_ok_and(|text| {
-            text.split(';').any(|part| {
-                part.trim()
-                    .strip_prefix(SESSION_COOKIE)
-                    .is_some_and(|rest| rest.starts_with('='))
-            })
-        })
-    });
-    cookie
-        || (access_configured && headers.contains_key(crate::access::ACCESS_HEADER))
-        || (trusted_proxy_configured && headers.contains_key(PROXY_IDENTITY_HEADER))
-}
-
-/// The CSRF-1 predicate, in order: safe methods pass; a verified entry
-/// principal passes (L2 Q5 — the dispatch is itself the authentication); a
-/// Bearer Authorization passes (a browser cross-site request cannot forge
-/// the custom header); with no ambient credential there is nothing to ride,
-/// so the request passes; otherwise the Origin must match, and a missing
-/// or unreadable Origin refuses — deliberately stricter than the device
-/// door, which lets `Sec-Fetch-Site: same-origin` stand in (pack D1).
-///
-/// Pure: no I/O, no locks, no clock. `origin_gate` is its only caller beside
-/// the tests.
-fn csrf_origin_ok(
-    method: &axum::http::Method,
-    headers: &HeaderMap,
-    has_entry_principal: bool,
-    allowed: Option<&[String]>,
-    access_configured: bool,
-    trusted_proxy_configured: bool,
-) -> bool {
-    use axum::http::Method;
-    if matches!(
-        *method,
-        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
-    ) {
-        return true;
-    }
-    if has_entry_principal {
-        return true;
-    }
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split_whitespace()
-                .next()
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
-        });
-    if bearer {
-        return true;
-    }
-    if !has_ambient_credential(headers, access_configured, trusted_proxy_configured) {
-        return true;
-    }
-    origin_matches(headers, allowed)
-}
-
-/// CSRF-1 phase 2 for the credential-bearing sign-ins (`/auth`, `/join`):
-/// an Origin present must match the expected set; absent that, a
-/// `Sec-Fetch-Site` present must say `same-origin` (`none` does not pass —
-/// these are fetch POSTs, not navigations); with neither marker the caller
-/// is not a browser riding ambient authority and the credential in the body
-/// decides, as today (the entry exchange arrives exactly this way).
-fn sign_in_origin_refused(headers: &HeaderMap, allowed: Option<&[String]>) -> bool {
-    if headers.contains_key(header::ORIGIN) {
-        return !origin_matches(headers, allowed);
-    }
-    if let Some(site) = headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-    {
-        return !site.trim().eq_ignore_ascii_case("same-origin");
-    }
-    false
-}
-
-/// CSRF-1 phase 2 for `GET /next?code=…`: only a top-level navigation
-/// (`none`, `same-origin`, or no marker) may redeem the code. A cross-site
-/// or same-site fetch marker refuses before the code is spent.
-fn login_link_cross_site(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.trim().eq_ignore_ascii_case("cross-site")
-                || value.trim().eq_ignore_ascii_case("same-site")
-        })
-}
-
-fn session_cookie(token: &[u8; 32], secure: bool) -> HeaderValue {
-    let mut cookie = format!(
-        "{SESSION_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        hex::encode(token),
-        SESSION_LIFETIME_MS / 1000
-    );
-    if secure {
-        cookie.push_str("; Secure");
-    }
-    HeaderValue::from_str(&cookie).expect("a valid Set-Cookie")
-}
-
-/// The clear mirrors [`session_cookie`]'s attributes, `Secure` included: a clear that drops them is
-/// a different cookie in every browser that checks.
-fn clear_session_cookie(secure: bool) -> HeaderValue {
-    let mut cookie = format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    if secure {
-        cookie.push_str("; Secure");
-    }
-    HeaderValue::from_str(&cookie).expect("a valid Set-Cookie")
 }
 
 /// The refusal for a console that already holds [`crate::codes::MAX_OUTSTANDING_CODES`] pairing codes.
@@ -3750,850 +3326,6 @@ fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
     }
 }
 
-// ---- the console's own transactions -------------------------------------------------------------
-
-/// How long the console's own transaction may sit unused before the next call ends it.
-///
-/// The console keeps **one** device-scope transaction per machine and **one** session-bound
-/// transaction per session a person is using. A person who comes back after this gap starts a new
-/// record rather than extending one whose calls are already a closed stretch of work: the receipt is
-/// written by the next call that proves the gap. A console that never calls again leaves its record
-/// open, and both surfaces say "no end recorded" — the console never invents an ending.
-const CONSOLE_TXN_IDLE_MS: u64 = 15 * 60 * 1000;
-
-/// What a device has said about the transaction tools. A device absent from the book is "not asked".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TxnSupport {
-    /// The device answered `txn.begin` with an id: it has the tools.
-    Present,
-    /// The device answered as a build that does not offer them: no tag is sent to it again.
-    Absent,
-}
-
-/// One transaction the console holds open, and when it was last used.
-#[derive(Clone, Debug)]
-struct OpenTxn {
-    id: String,
-    used_ms: u64,
-}
-
-/// One device's transaction state: what it offers, and the one open record per scope.
-#[derive(Default)]
-struct DeviceTxns {
-    /// What this device said about the transaction tools; `None` is "not asked yet".
-    support: Option<TxnSupport>,
-    /// The one working device-scope transaction for this machine.
-    device: Option<OpenTxn>,
-    /// The one working session-bound transaction per session on this machine.
-    session: HashMap<String, OpenTxn>,
-}
-
-/// The console's transaction book: one entry per device, each with its **own** lock.
-///
-/// **THE OUTER MAP IS NEVER HELD ACROSS AN `await`.** It is a `std::sync::Mutex` touched only to
-/// find or insert a device's entry, and every entry is its own `tokio::sync::Mutex`. A begin or a
-/// commit waits on the device through that device's lock alone, so a connected but unresponsive
-/// machine cannot stall another machine's forwarding (review, 2026-11-17).
-#[derive(Default)]
-struct TxnBook {
-    devices: Mutex<HashMap<String, Arc<tokio::sync::Mutex<DeviceTxns>>>>,
-}
-
-impl TxnBook {
-    /// This device's entry, created on first use. The outer lock is released before it returns.
-    fn entry(&self, device_id: &str) -> Arc<tokio::sync::Mutex<DeviceTxns>> {
-        let mut devices = lock(&self.devices);
-        devices.entry(device_id.to_owned()).or_default().clone()
-    }
-}
-
-/// Why a console-owned transaction could not be attached to a call.
-enum TxnUnavailable {
-    /// The channel could not carry the frame: the same link failure any call maps.
-    Link(RequestError),
-    /// The device took the frame and did not answer inside the console's bound.
-    Timeout,
-    /// The device answered the begin with its own refusal, already rendered for the caller.
-    Refused(Box<Response>),
-}
-
-/// The one transaction a forwarded call rides, and the exchange that carried it.
-struct TaggedExchange {
-    answered: Answered,
-    trace: String,
-    txn: Option<String>,
-    /// The implicit session-bound transaction this call opened for itself, when it did.
-    one_shot: Option<OneShot>,
-}
-
-/// A tagged exchange that did not happen, with the transaction and trace the record names for it.
-struct TaggedFailure {
-    error: TxnUnavailable,
-    trace: String,
-    txn: Option<String>,
-}
-
-/// The name a device is called in the console's own purpose: the operator's name when it has one,
-/// otherwise the short id the rest of the console prints.
-fn device_txn_label(app: &AppState, device_id: &str) -> String {
-    lock(&app.devices)
-        .get(device_id)
-        .and_then(|device| device.name.clone())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| short_device_id(device_id))
-}
-
-/// The purpose of the device-scope transaction: the console's declaration, not the caller's.
-fn device_txn_purpose(app: &AppState, device_id: &str) -> String {
-    format!("your console on {}", device_txn_label(app, device_id))
-}
-
-/// The purpose of a session-bound transaction: a person typing is named as typing; any other
-/// session call is the person watching the same session. Never a client's claim.
-fn session_txn_purpose(tool: &str, session: &str) -> String {
-    if tool == "terminal.write" {
-        format!("your typing on {session}")
-    } else {
-        format!("your console on {session}")
-    }
-}
-
-/// The arguments object of a request, created when the call has none, or `None` when the request's
-/// shape cannot carry one (a malformed call the device refuses on its own).
-fn request_arguments_mut(request: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
-    let params = request.get_mut("params")?.as_object_mut()?;
-    let arguments = params
-        .entry("arguments")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    arguments.as_object_mut()
-}
-
-/// One console-origin call over the device's channel, under the operator's own scope.
-///
-/// Not [`proxy_reply`]: the console's bookkeeping is not the operator's action, so it writes no
-/// audit line and no live row. The device's journal still records the call, and the minted trace is
-/// what the console's relay uses to drop the device's copy rather than drawing it twice.
-async fn console_exchange(
-    app: &AppState,
-    device_id: &str,
-    tool: &str,
-    arguments: Value,
-) -> Result<Reply, TxnUnavailable> {
-    let scope = operator_scope(device_id);
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
-    });
-    let trace = app.channels.mint_trace();
-    let answer = tokio::time::timeout(
-        app.mcp_timeout,
-        app.channels
-            .request(device_id, request, &RequestAuth::Token(&scope), &trace),
-    )
-    .await;
-    match answer {
-        Err(_) => Err(TxnUnavailable::Timeout),
-        Ok(Err(error)) => Err(TxnUnavailable::Link(error)),
-        Ok(Ok(reply)) => Ok(reply),
-    }
-}
-
-/// Open a transaction on the device and answer its id, or say the device has no transaction tools.
-///
-/// **A RESTARTED CONSOLE RECOVERS ITS OWN SLOT, ONCE.** The console's holder is the same before and
-/// after its process restarts, so the device may answer `txn_already_open` with the record it kept.
-/// If that record declares this same purpose it is adopted — the calls continue the record the
-/// console itself opened earlier. A record with another purpose is ended once and one fresh begin
-/// is made; the second answer is either an id or the device's sentence, never another attempt.
-async fn begin_console_txn(
-    app: &AppState,
-    device_id: &str,
-    session: Option<&str>,
-    purpose: &str,
-) -> Result<Option<String>, TxnUnavailable> {
-    let arguments = match session {
-        Some(session) => json!({ "session": session, "purpose": purpose }),
-        None => json!({ "purpose": purpose }),
-    };
-    let reply = console_exchange(app, device_id, "txn.begin", arguments.clone()).await?;
-    match begin_answer(&reply) {
-        BeginAnswer::Id(id) => Ok(Some(id)),
-        BeginAnswer::NoTool => Ok(None),
-        BeginAnswer::AlreadyOpen {
-            txn, purpose: open, ..
-        } if open == purpose => Ok(Some(txn)),
-        BeginAnswer::AlreadyOpen { txn, .. } => {
-            // The open record is this holder's own, so the console may end it as its author. One
-            // abort, then one begin: a console that could loop here would end records it cannot
-            // explain, and the device's second answer is the one the caller reads.
-            abort_console_txn(app, device_id, &txn).await;
-            let reply = console_exchange(app, device_id, "txn.begin", arguments).await?;
-            match begin_answer(&reply) {
-                BeginAnswer::Id(id) => Ok(Some(id)),
-                BeginAnswer::NoTool => Ok(None),
-                BeginAnswer::AlreadyOpen { refusal, .. } | BeginAnswer::Refused(refusal) => {
-                    Err(TxnUnavailable::Refused(refusal))
-                }
-            }
-        }
-        BeginAnswer::Refused(response) => Err(TxnUnavailable::Refused(response)),
-    }
-}
-
-/// End one console-owned transaction this console no longer knows, before it begins a new one.
-///
-/// Best effort: a device that refuses the abort leaves the record working, and the following begin
-/// surfaces the device's own sentence. The reason is the console's declaration, not a guess.
-async fn abort_console_txn(app: &AppState, device_id: &str, txn: &str) {
-    let _ = console_exchange(
-        app,
-        device_id,
-        "txn.abort",
-        json!({
-            "txn": txn,
-            "reason": "the console no longer has this record; it ends it and begins a new one",
-        }),
-    )
-    .await;
-}
-
-/// End one console-owned transaction. Best effort: a device that does not answer leaves the record
-/// open, which is the honest state a reader sees; the console never pretends it ended.
-async fn commit_console_txn(app: &AppState, device_id: &str, txn: &str) {
-    let _ = console_exchange(app, device_id, "txn.commit", json!({ "txn": txn })).await;
-}
-
-/// Forget a cached id the device no longer holds, so the next call begins a fresh one.
-async fn forget_console_txn(app: &AppState, device_id: &str, txn: &str) {
-    let entry = app.txns.entry(device_id);
-    let mut book = entry.lock().await;
-    if book.device.as_ref().is_some_and(|open| open.id == txn) {
-        book.device = None;
-    }
-    let stale: Vec<String> = book
-        .session
-        .iter()
-        .filter(|(_, open)| open.id == txn)
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in stale {
-        book.session.remove(&key);
-    }
-}
-
-/// Whether a successful `terminal.close` answer carries the new cleanup fact.
-///
-/// The field's presence is the compatibility signal: `txn_aborted: null` still means the device
-/// owns session cleanup, so the console forgets its cache without sending a redundant commit. An
-/// older device omits the field and keeps the legacy post-close commit path.
-fn terminal_close_reports_txn_cleanup(reply: &Reply) -> bool {
-    tool_text(reply)
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .is_some_and(|body| body.get("txn_aborted").is_some())
-}
-
-/// End the session-bound transaction a closed session left open.
-async fn close_session_txn(app: &AppState, device_id: &str, session: &str) {
-    let entry = app.txns.entry(device_id);
-    let open = entry.lock().await.session.remove(session);
-    if let Some(open) = open {
-        commit_console_txn(app, device_id, &open.id).await;
-    }
-}
-
-/// Forget the session-bound transaction a new device already ended during `terminal.close`.
-async fn forget_session_txn(app: &AppState, device_id: &str, session: &str) {
-    app.txns
-        .entry(device_id)
-        .lock()
-        .await
-        .session
-        .remove(session);
-}
-
-/// The one working device-scope transaction for this machine, begun lazily.
-///
-/// Only this device's entry is locked while the begin/commit is in flight; another device's
-/// forwarding takes its own entry and never waits here.
-async fn device_txn(app: &AppState, device_id: &str) -> Result<Option<String>, TxnUnavailable> {
-    let now = (app.now)();
-    let entry = app.txns.entry(device_id);
-    let mut book = entry.lock().await;
-    if book.support == Some(TxnSupport::Absent) {
-        return Ok(None);
-    }
-    if let Some(open) = book.device.as_mut() {
-        if now.saturating_sub(open.used_ms) < CONSOLE_TXN_IDLE_MS {
-            open.used_ms = now;
-            return Ok(Some(open.id.clone()));
-        }
-    }
-    // The record was idle: end it before opening the next one, so a reader never sees two working
-    // records for one machine. A commit that fails leaves the old record open; the begin below then
-    // says what the device thinks of that slot.
-    if let Some(stale) = book.device.take() {
-        commit_console_txn(app, device_id, &stale.id).await;
-    }
-    let purpose = device_txn_purpose(app, device_id);
-    match begin_console_txn(app, device_id, None, &purpose).await? {
-        Some(id) => {
-            book.device = Some(OpenTxn {
-                id: id.clone(),
-                used_ms: now,
-            });
-            book.support = Some(TxnSupport::Present);
-            Ok(Some(id))
-        }
-        None => {
-            book.support = Some(TxnSupport::Absent);
-            Ok(None)
-        }
-    }
-}
-
-/// The one working session-bound transaction for this session, begun lazily.
-async fn session_txn(
-    app: &AppState,
-    device_id: &str,
-    session: &str,
-    tool: &str,
-) -> Result<Option<String>, TxnUnavailable> {
-    let now = (app.now)();
-    let entry = app.txns.entry(device_id);
-    let mut book = entry.lock().await;
-    if book.support == Some(TxnSupport::Absent) {
-        return Ok(None);
-    }
-    if let Some(open) = book.session.get_mut(session) {
-        if now.saturating_sub(open.used_ms) < CONSOLE_TXN_IDLE_MS {
-            open.used_ms = now;
-            return Ok(Some(open.id.clone()));
-        }
-    }
-    if let Some(stale) = book.session.remove(session) {
-        commit_console_txn(app, device_id, &stale.id).await;
-    }
-    let purpose = session_txn_purpose(tool, session);
-    match begin_console_txn(app, device_id, Some(session), &purpose).await? {
-        Some(id) => {
-            book.session.insert(
-                session.to_owned(),
-                OpenTxn {
-                    id: id.clone(),
-                    used_ms: now,
-                },
-            );
-            book.support = Some(TxnSupport::Present);
-            Ok(Some(id))
-        }
-        None => {
-            book.support = Some(TxnSupport::Absent);
-            Ok(None)
-        }
-    }
-}
-
-/// The implicit session-bound transaction a client's bare `runs.exec` rides (MCP P2).
-///
-/// A client credential may not begin a device-scope transaction and a session-less machine call
-/// without one is refused `session_required`, so the console opens both on the caller's behalf:
-/// one terminal session, one transaction bound to it, the call tagged with the transaction, and the
-/// transaction ended when the call returns. The ids are handed back in the result.
-struct OneShot {
-    session: String,
-    txn: String,
-}
-
-/// Whether an argument is absent: missing, or JSON null. An empty `txn` string is absent too, the
-/// same rule [`tag_request`] applies.
-fn absent_argument(arguments: &Value, key: &str) -> bool {
-    match arguments.get(key) {
-        None | Some(Value::Null) => true,
-        Some(value) if key == WORKING_TXN_ARG => value.as_str() == Some(""),
-        Some(_) => false,
-    }
-}
-
-/// Whether this request is a bare `runs.exec`: the tool, with neither a session nor a transaction
-/// the caller named. Any explicit value keeps the caller's behavior exactly.
-fn bare_runs_exec(request: &Value) -> bool {
-    if requested_tool(request).ok().flatten() != Some("runs.exec") {
-        return false;
-    }
-    let arguments = requested_arguments(request);
-    absent_argument(arguments, "session") && absent_argument(arguments, WORKING_TXN_ARG)
-}
-
-/// The session id a `terminal.create` answer minted: its text JSON body, else its structured one.
-fn created_session(reply: &Reply) -> Option<String> {
-    let body: Value = serde_json::from_str(tool_text(reply)?).ok()?;
-    if let Some(id) = body.get("id").and_then(Value::as_str) {
-        return Some(id.to_owned());
-    }
-    tool_result(reply)?
-        .get("structuredContent")?
-        .get("id")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// One console-orchestrated call on the caller's behalf, under the caller's own credential.
-///
-/// Not [`console_exchange`]: the implicit session and transaction are the caller's work, so they
-/// ride the caller's grant, and a grant that does not reach them is refused by the device exactly
-/// as the caller's own call would be.
-async fn granted_exchange(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    tool: &str,
-    arguments: Value,
-) -> Result<Reply, TxnUnavailable> {
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
-    });
-    let trace = app.channels.mint_trace();
-    let answer = tokio::time::timeout(
-        app.mcp_timeout,
-        app.channels.request(device_id, request, auth, &trace),
-    )
-    .await;
-    match answer {
-        Err(_) => Err(TxnUnavailable::Timeout),
-        Ok(Err(error)) => Err(TxnUnavailable::Link(error)),
-        Ok(Ok(reply)) => Ok(reply),
-    }
-}
-
-/// Close the implicit session a one-shot call opened. Best effort: a device that does not answer
-/// leaves it open, which is the honest state a reader sees.
-async fn close_one_shot_session(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    session: &str,
-) {
-    let _ = granted_exchange(
-        app,
-        device_id,
-        auth,
-        "terminal.close",
-        json!({ "id": session }),
-    )
-    .await;
-}
-
-/// End the implicit transaction: commit the work, or abort it and close its session when the call
-/// did not succeed. Never both, and exactly once.
-async fn end_one_shot(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    one: &OneShot,
-    failed: bool,
-) {
-    if failed {
-        let _ = granted_exchange(
-            app,
-            device_id,
-            auth,
-            "txn.abort",
-            json!({
-                "txn": one.txn,
-                "reason": "the one-shot call did not succeed; the console ends its own record",
-            }),
-        )
-        .await;
-        close_one_shot_session(app, device_id, auth, &one.session).await;
-    } else {
-        let _ = granted_exchange(
-            app,
-            device_id,
-            auth,
-            "txn.commit",
-            json!({ "txn": one.txn }),
-        )
-        .await;
-    }
-}
-
-/// Open the implicit session and transaction for a bare `runs.exec`, when the caller's grant can
-/// reach `terminal.create`; tag the request with the transaction it minted.
-///
-/// A grant that cannot create a session gets today's behavior unchanged: the call is forwarded
-/// untagged and the device's own gate answers it. A device without the transaction tools is the
-/// same: the one session is closed and the call goes untagged, as an old device expects.
-async fn begin_one_shot(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    request: &mut Value,
-) -> Result<Option<OneShot>, TxnUnavailable> {
-    if !bare_runs_exec(request) || !summrise_core::auth::permits(auth.tools(), "terminal.create") {
-        return Ok(None);
-    }
-    let created = granted_exchange(
-        app,
-        device_id,
-        auth,
-        "terminal.create",
-        json!({ "kind": "pty" }),
-    )
-    .await?;
-    let session = match created_session(&created) {
-        Some(session) => session,
-        None => {
-            let sentence = begin_refusal(&created).unwrap_or_else(|| {
-                "the device answered terminal.create without a session id".to_owned()
-            });
-            return Err(TxnUnavailable::Refused(Box::new(
-                ApiError::bad_gateway("session_unavailable")
-                    .saying(sentence)
-                    .into_response(),
-            )));
-        }
-    };
-    let purpose = format!("one runs.exec on {}", device_txn_label(app, device_id));
-    let begun = match granted_exchange(
-        app,
-        device_id,
-        auth,
-        "txn.begin",
-        json!({ "session": session, "purpose": purpose }),
-    )
-    .await
-    {
-        Ok(begun) => begun,
-        Err(error) => {
-            close_one_shot_session(app, device_id, auth, &session).await;
-            return Err(error);
-        }
-    };
-    match begin_answer(&begun) {
-        BeginAnswer::Id(txn) => {
-            if let Some(arguments) = request_arguments_mut(request) {
-                arguments.insert(WORKING_TXN_ARG.to_owned(), json!(txn));
-            }
-            Ok(Some(OneShot { session, txn }))
-        }
-        BeginAnswer::NoTool => {
-            close_one_shot_session(app, device_id, auth, &session).await;
-            Ok(None)
-        }
-        // A record already holds the caller's slot. It is not the console's to end: the device's
-        // own refusal is the answer, and the session this call opened is closed again.
-        BeginAnswer::AlreadyOpen { refusal, .. } | BeginAnswer::Refused(refusal) => {
-            close_one_shot_session(app, device_id, auth, &session).await;
-            Err(TxnUnavailable::Refused(refusal))
-        }
-    }
-}
-
-/// Copy the implicit session and transaction ids into the call's own result, beside the run's
-/// facts, so the caller can group or continue the work it did not open itself.
-fn attach_one_shot_ids(reply: &mut Reply, one: &OneShot) {
-    let Reply::Result(response) = reply else {
-        return;
-    };
-    let result = match response.get_mut("result") {
-        Some(result) => result,
-        None => response,
-    };
-    if let Some(structured) = result
-        .get_mut("structuredContent")
-        .and_then(Value::as_object_mut)
-    {
-        structured.insert("txn".to_owned(), json!(one.txn));
-        structured.insert("session".to_owned(), json!(one.session));
-        structured.insert("auto".to_owned(), json!(true));
-    }
-    let Some(text) = result
-        .get_mut("content")
-        .and_then(|content| content.get_mut(0))
-        .and_then(|item| item.get_mut("text"))
-    else {
-        return;
-    };
-    let Some(mut body) = text
-        .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-    else {
-        return;
-    };
-    let Some(object) = body.as_object_mut() else {
-        return;
-    };
-    object.insert("txn".to_owned(), json!(one.txn));
-    object.insert("session".to_owned(), json!(one.session));
-    object.insert("auto".to_owned(), json!(true));
-    *text = json!(body.to_string());
-}
-
-/// **THE ONE PLACE A CONSOLE-FORWARDED FRAME IS TAGGED.**
-///
-/// The policy is read from `summrise_core::registry` — the same table the device's gate reads — so
-/// the exempt and bootstrap sets are never copied into the console. A transaction is attached only
-/// when the call is `Required`, the console made it on a human's behalf (`auto`), and the device
-/// still has the tools. An explicit `txn` the caller wrote is the caller's own declaration and is
-/// left alone. A client token's call never reaches here with `auto`.
-async fn tag_request(
-    app: &AppState,
-    device_id: &str,
-    request: &mut Value,
-    auto: bool,
-) -> Result<Option<String>, TxnUnavailable> {
-    if !auto {
-        return Ok(None);
-    }
-    let Some(tool) = requested_tool(request).ok().flatten().map(str::to_owned) else {
-        return Ok(None);
-    };
-    // A name this console does not know is the device's to refuse; the device's own default is
-    // `Required`, so an unknown tool (a plugin's) is tagged rather than let through untagged.
-    let policy = txn_policy(&tool).unwrap_or(TxnPolicy::Required);
-    if policy != TxnPolicy::Required {
-        return Ok(None);
-    }
-    let Some(arguments) = request_arguments_mut(request) else {
-        return Ok(None);
-    };
-    if arguments
-        .get(WORKING_TXN_ARG)
-        .and_then(Value::as_str)
-        .is_some_and(|txn| !txn.is_empty())
-    {
-        return Ok(None);
-    }
-    let session = session_arg(&tool)
-        .and_then(|argument| arguments.get(argument))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let txn = match &session {
-        Some(session) => session_txn(app, device_id, session, &tool).await?,
-        None => device_txn(app, device_id).await?,
-    };
-    if let Some(txn) = &txn {
-        arguments.insert(WORKING_TXN_ARG.to_owned(), json!(txn));
-    }
-    Ok(txn)
-}
-
-/// Whether an answer says the transaction a call rode is no longer open on the device.
-///
-/// Only `txn_unknown` and `txn_ended` are retried: the device restarted or the record was ended
-/// elsewhere, and the call never ran. A scope or session mismatch is a bug in the console's own
-/// resolution and must be read, not papered over.
-fn transaction_gone(reply: &Reply) -> bool {
-    let Some(sentence) = begin_refusal(reply) else {
-        return false;
-    };
-    sentence.contains("txn_unknown") || sentence.contains("txn_ended")
-}
-
-/// Give a refusal a machine-readable next step beside its sentence.
-///
-/// The refusal names a fix the client cannot read off the code alone: the transaction the call
-/// rode has ended (`txn_ended`), or the call must ride a session (`session_required`). The prose
-/// already says what to do; this adds the same fact as data a client can act on without parsing
-/// English: `error.data.next` on a JSON-RPC error, `result.structuredContent.next` on a tool-level
-/// `isError` answer. The object is [`crate::mcp::next_step`]'s bounded shape. Any other answer is
-/// left byte-identical, and an existing `next`/`structuredContent` field is never overwritten.
-///
-/// For `session_required` the step also carries the exact first call — `next.call` with the tool,
-/// the device that refused, and the arguments — so an agent does not have to guess the device or
-/// turn prose into a call. The hint remains a declaration of what the caller must do: the caller
-/// still makes that call under its own credential and the device still gates it. Nothing here
-/// creates a session, opens a transaction, or admits a call the device would refuse.
-fn add_refusal_next_hint(reply: &mut Reply, device_id: &str) {
-    let Some(sentence) = begin_refusal(reply) else {
-        return;
-    };
-    let mut next = if sentence.contains("txn_ended") {
-        let mut next = crate::mcp::next_step(
-            "begin_txn",
-            "the transaction this call rode has ended; begin a new one with txn.begin, then retry the call",
-        );
-        next["tool"] = json!("txn.begin");
-        next["reason"] = json!("txn_ended");
-        next
-    } else if sentence.contains("session_required") {
-        let mut next = crate::mcp::next_step(
-            "create_session",
-            &format!(
-                "call terminal.create {{device: {device_id}, kind: pty}}; \
-                 then txn.begin {{session, purpose}}; pass txn on this call"
-            ),
-        );
-        next["tool"] = json!("terminal.create");
-        next["reason"] = json!("session_required");
-        next["call"] = json!({
-            "tool": "terminal.create",
-            "device": device_id,
-            "arguments": { "kind": "pty" },
-        });
-        next
-    } else {
-        return;
-    };
-    match reply {
-        Reply::Error(error) => {
-            let Some(inner) = error.get_mut("error") else {
-                return;
-            };
-            match inner.get_mut("data") {
-                Some(Value::Object(data)) => {
-                    data.entry("next").or_insert(next.take());
-                }
-                Some(data) => *data = json!({ "next": next }),
-                None => inner["data"] = json!({ "next": next }),
-            }
-        }
-        Reply::Result(result) => {
-            let Some(object) = result.as_object_mut() else {
-                return;
-            };
-            if object.get("isError").and_then(Value::as_bool) != Some(true) {
-                return;
-            }
-            match object.get_mut("structuredContent") {
-                Some(Value::Object(structured)) => {
-                    structured.entry("next").or_insert(next.take());
-                }
-                Some(structured) => *structured = json!({ "next": next }),
-                None => {
-                    object.insert("structuredContent".to_owned(), json!({ "next": next }));
-                }
-            }
-        }
-    }
-}
-
-/// Send one exchange and keep the machine's position for it.
-async fn send_once(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    request: &Value,
-    trace: &str,
-    wait: Option<Duration>,
-) -> Result<Answered, TxnUnavailable> {
-    let answer = match wait {
-        Some(wait) => {
-            tokio::time::timeout(
-                wait + WAIT_BACKSTOP_GRACE,
-                app.channels.request_within_acknowledged(
-                    device_id,
-                    request.clone(),
-                    auth,
-                    trace,
-                    wait,
-                ),
-            )
-            .await
-        }
-        None => {
-            tokio::time::timeout(
-                app.mcp_timeout,
-                app.channels
-                    .request_acknowledged(device_id, request.clone(), auth, trace),
-            )
-            .await
-        }
-    };
-    match answer {
-        Err(_) => Err(TxnUnavailable::Timeout),
-        Ok(Err(error)) => Err(TxnUnavailable::Link(error)),
-        Ok(Ok(answered)) => Ok(answered),
-    }
-}
-
-/// Tag one exchange and send it, re-beginning **once** when the device says the cached transaction
-/// is gone. More than one re-begin would be a loop against a device whose answer the console has
-/// already read; the second refusal is the caller's to see.
-async fn exchange_tagged(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    mut request: Value,
-    wait: Option<Duration>,
-    auto: bool,
-) -> Result<TaggedExchange, TaggedFailure> {
-    let mut trace = app.channels.mint_trace();
-    // **MCP P2: A CLIENT'S BARE `runs.exec` RIDES AN IMPLICIT SESSION-BOUND TRANSACTION.** The
-    // console opens a session and its transaction under the caller's grant, tags the call, and
-    // ends the transaction when the call returns. Any explicit session or txn keeps the old path.
-    let one_shot = if auto {
-        None
-    } else {
-        match begin_one_shot(app, device_id, auth, &mut request).await {
-            Ok(one_shot) => one_shot,
-            Err(error) => {
-                return Err(TaggedFailure {
-                    error,
-                    trace,
-                    txn: None,
-                })
-            }
-        }
-    };
-    let mut txn = match tag_request(app, device_id, &mut request, auto).await {
-        Ok(txn) => txn.or_else(|| one_shot.as_ref().map(|one| one.txn.clone())),
-        Err(error) => {
-            if let Some(one) = &one_shot {
-                end_one_shot(app, device_id, auth, one, true).await;
-            }
-            return Err(TaggedFailure {
-                error,
-                trace,
-                txn: None,
-            });
-        }
-    };
-    let mut answer = send_once(app, device_id, auth, &request, &trace, wait).await;
-    // A one-shot record is used once: a re-begin would be a second transaction for the same call.
-    if one_shot.is_none() {
-        if let Ok(answered) = &answer {
-            if let Some(stale) = txn.as_deref().filter(|_| transaction_gone(&answered.reply)) {
-                forget_console_txn(app, device_id, stale).await;
-                if let Some(arguments) = request_arguments_mut(&mut request) {
-                    arguments.remove(WORKING_TXN_ARG);
-                }
-                trace = app.channels.mint_trace();
-                txn = match tag_request(app, device_id, &mut request, auto).await {
-                    Ok(txn) => txn,
-                    Err(error) => return Err(TaggedFailure { error, trace, txn }),
-                };
-                answer = send_once(app, device_id, auth, &request, &trace, wait).await;
-            }
-        }
-    }
-    match answer {
-        Ok(answered) => {
-            if let Some(one) = &one_shot {
-                let failed = tool_failure(&answered.reply, Some("runs.exec")).is_some();
-                end_one_shot(app, device_id, auth, one, failed).await;
-            }
-            Ok(TaggedExchange {
-                answered,
-                trace,
-                txn,
-                one_shot,
-            })
-        }
-        Err(error) => {
-            if let Some(one) = &one_shot {
-                end_one_shot(app, device_id, auth, one, true).await;
-            }
-            Err(TaggedFailure { error, trace, txn })
-        }
-    }
-}
-
 /// Copy the fields only a transaction's own answer knows into the row the page draws: the id a
 /// `txn.begin` minted, and the receipt a `commit`/`abort` answered. Returns the id the row joins.
 fn copy_transaction_answer(
@@ -4892,473 +3624,6 @@ fn error_message(reply: &Reply) -> Option<&str> {
 fn bounded_detail(message: &str) -> String {
     message.chars().take(64).collect()
 }
-
-/// Forward one MCP exchange to a device and record the authenticated outcome.
-///
-/// The caller has already checked the device and verified the grant. `invalid_params_status` is the
-/// HTTP status a malformed `tools/call` gets: the custom route answers 400, the standard route
-/// answers 200 with a JSON-RPC error, and both are the same authorization decision. `filter` is the
-/// grant's tool list when the request is `tools/list` on the standard route; the custom route passes
-/// `None` and keeps its unfiltered answer. `identity` names whose call it is — the page's own `/mcp`
-/// or the terminal stream, against an AI client on `/mcp/:id` or `/mcp/all` — and the permanent
-/// token's record id when one authenticated the exchange. Both facts are written on every line and
-/// event this function records, except a successful poll: a `poll` read of a screen tool is the
-/// console redrawing what it already shows and writes neither, while a failed one writes a `poll`
-/// line (no live event) so the table keeps the machine's silence visible without counting it as the
-/// AI's failure.
-async fn proxy_reply(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    identity: CallIdentity<'_>,
-    mut request: Value,
-    invalid_params_status: StatusCode,
-    filter: Option<&[String]>,
-) -> Result<Reply, Box<Response>> {
-    let audit_id = audit_device_id(device_id);
-    let poll = identity.poll;
-    // The one `trace.call` this exchange is known by: the frame carries it to the device, the audit
-    // line carries it to the record, and the device journal's pair carries it on the machine. A
-    // refused or timed-out exchange keeps it too, so a reader can still join the pair that exists.
-    let trace = app.channels.mint_trace();
-    let started = Instant::now();
-    let request_id = request.get("id").cloned().unwrap_or(Value::Null);
-    // A stable alias (`runs_exec`) is the same device tool as its dotted name (`runs.exec`).
-    // Rewrite it before the permission check, so a grant that names the device tool covers it and
-    // the device is asked for a name it declares. An exact name is never rewritten.
-    crate::mcp::resolve_tool_alias(&mut request, auth.tools());
-    let tool = match requested_tool(&request) {
-        Ok(tool) => tool.map(str::to_owned),
-        Err(()) => {
-            app.record_facts(AuditFacts {
-                kind: if poll { "poll" } else { "denied" },
-                device_id: audit_id.as_deref(),
-                status: invalid_params_status,
-                detail: Some("invalid_tool_call"),
-                tool: None,
-                token_id: identity.token_id,
-                caller: Some(identity.caller),
-                trace: Some(&trace),
-                txn: None,
-                machine_seq: None,
-            })
-            .await;
-            return Err(Box::new(jsonrpc_error(
-                invalid_params_status,
-                request_id,
-                -32602,
-                "invalid params: tools/call requires params.name",
-                None,
-            )));
-        }
-    };
-    let is_tools_list = request.get("method").and_then(Value::as_str) == Some("tools/list");
-    // The optional capability filter on a `tools/list` is an extension this console answers
-    // itself, so it is read and removed here rather than forwarded to a device that does not
-    // know it. A malformed filter is the client's error and is answered before the exchange.
-    let requested_groups = if is_tools_list {
-        match crate::mcp::take_tool_groups(&mut request) {
-            Ok(groups) => groups,
-            Err(message) => {
-                return Err(Box::new(jsonrpc_error(
-                    invalid_params_status,
-                    request_id,
-                    -32602,
-                    &message,
-                    None,
-                )))
-            }
-        }
-    } else {
-        None
-    };
-    // The session this call acts on, read before the frame is tagged and sent. The close's own
-    // commit needs it after the request has moved into the exchange.
-    let call_session = tool
-        .as_deref()
-        .and_then(session_arg)
-        .and_then(|argument| requested_arguments(&request).get(argument))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    // The sentence a person reads, built from the call's own arguments — never a guess. It is made
-    // once, before the wait, so every outcome publishes the same description of the same call.
-    let sentence = match tool.as_deref() {
-        Some(tool) => crate::activity::describe(tool, requested_arguments(&request)),
-        None => "Listed the machine's tools".to_owned(),
-    };
-    let publish_sentence = sentence.clone();
-    // What the page shows when the row is opened: the call's own arguments, bounded, plus the run's
-    // output tail when there is one. Built once, before the wait, like the sentence.
-    let mut evidence = tool
-        .as_deref()
-        .and_then(|tool| crate::activity::detail(tool, requested_arguments(&request)));
-
-    if let Some(tool) = tool.as_deref() {
-        // The one allowlist rule: `*` is a wildcard, as it is on the device, and the control plane
-        // is never withheld — a credential that predates `txn.*` must still be able to group work.
-        if !summrise_core::auth::permits(auth.tools(), tool) {
-            app.record_facts(AuditFacts {
-                kind: if poll { "poll" } else { "denied" },
-                device_id: audit_id.as_deref(),
-                status: StatusCode::FORBIDDEN,
-                detail: Some("tool_not_permitted"),
-                tool: Some(tool),
-                token_id: identity.token_id,
-                caller: Some(identity.caller),
-                trace: Some(&trace),
-                txn: None,
-                machine_seq: None,
-            })
-            .await;
-            return Err(Box::new(jsonrpc_error(
-                StatusCode::FORBIDDEN,
-                request_id,
-                -32001,
-                &format!(
-                    "tool {tool} is not permitted by the presented credential; include it in \
-                     the token or grant, then try again"
-                ),
-                Some(json!({ "tool": tool })),
-            )));
-        }
-    }
-
-    // **ANNOUNCE THE CALL BEFORE THE WAIT.** A run can keep the device five minutes while the proxy
-    // gives up at ninety seconds; without this frame the band reads "Quiet" for exactly the call a
-    // person most needs to see. The guard clears it on every exit.
-    let _running = match tool.as_deref() {
-        Some(tool) if !poll => Some(app.start_call(
-            identity.caller,
-            audit_id.as_deref(),
-            tool,
-            evidence.as_ref(),
-            identity.token_id,
-        )),
-        _ => None,
-    };
-
-    // **A CALL THAT PARKS IS WAITED FOR.** A run blocks on the device for its own timeout (the
-    // device's cap is ten minutes) and a read long-polls for its `wait_ms` (capped at thirty
-    // seconds), so both bounds follow the argument the client sent: the channel's wait for the
-    // answer and the proxy's backstop around it. Without this the console's own thirty-second bound
-    // would cut a legal read at exactly the wait the device was allowed to spend. Every other tool
-    // keeps `mcp_timeout`, and a device that has not answered in it is one to give up on.
-    let wait = call_wait(&request);
-    let TaggedExchange {
-        answered,
-        trace,
-        txn: mut row_txn,
-        one_shot,
-    } = match exchange_tagged(app, device_id, auth, request, wait, identity.auto_txn).await {
-        Ok(tagged) => tagged,
-        Err(TaggedFailure {
-            error: TxnUnavailable::Refused(response),
-            ..
-        }) => return Err(response),
-        Err(TaggedFailure {
-            error,
-            trace: failed_trace,
-            txn: failed_txn,
-        }) => match error {
-            TxnUnavailable::Timeout => {
-                app.publish_work(
-                    poll,
-                    LiveCall {
-                        device_id: audit_id.as_deref(),
-                        tool: tool.as_deref(),
-                        sentence: &publish_sentence,
-                        status: StatusCode::GATEWAY_TIMEOUT,
-                        ok: false,
-                        detail: "device timeout",
-                        ms: started.elapsed().as_millis() as u64,
-                        evidence: evidence.clone(),
-                        caller: identity.caller,
-                        token_id: identity.token_id,
-                        trace: Some(&failed_trace),
-                        txn: failed_txn.as_deref(),
-                        machine_seq: None,
-                        error_kind: None,
-                        outcome: None,
-                    },
-                );
-                app.record_facts(AuditFacts {
-                    kind: if poll { "poll" } else { "denied" },
-                    device_id: audit_id.as_deref(),
-                    status: StatusCode::GATEWAY_TIMEOUT,
-                    detail: Some("device timeout"),
-                    tool: tool.as_deref(),
-                    token_id: identity.token_id,
-                    caller: Some(identity.caller),
-                    trace: Some(&failed_trace),
-                    txn: failed_txn.as_deref(),
-                    machine_seq: None,
-                })
-                .await;
-                return Err(Box::new(
-                    ApiError::gateway_timeout("device timeout").into_response(),
-                ));
-            }
-            TxnUnavailable::Link(error) => {
-                let now = (app.now)();
-                let failure = failure_for(error, app.link_state(device_id, now), now);
-                app.publish_work(
-                    poll,
-                    LiveCall {
-                        device_id: audit_id.as_deref(),
-                        tool: tool.as_deref(),
-                        sentence: &publish_sentence,
-                        status: failure.status(),
-                        ok: false,
-                        detail: failure.detail,
-                        ms: started.elapsed().as_millis() as u64,
-                        evidence: evidence.clone(),
-                        caller: identity.caller,
-                        token_id: identity.token_id,
-                        trace: Some(&failed_trace),
-                        txn: failed_txn.as_deref(),
-                        machine_seq: None,
-                        error_kind: None,
-                        outcome: None,
-                    },
-                );
-                app.record_facts(AuditFacts {
-                    kind: if poll { "poll" } else { "denied" },
-                    device_id: audit_id.as_deref(),
-                    status: failure.status(),
-                    detail: Some(failure.detail),
-                    tool: tool.as_deref(),
-                    token_id: identity.token_id,
-                    caller: Some(identity.caller),
-                    trace: Some(&failed_trace),
-                    txn: failed_txn.as_deref(),
-                    machine_seq: None,
-                })
-                .await;
-                return Err(Box::new(failure.into_response()));
-            }
-            TxnUnavailable::Refused(_) => {
-                unreachable!("a refused exchange returned before its trace was used")
-            }
-        },
-    };
-
-    {
-        // **THE MACHINE'S OWN POSITION FOR THIS CALL (round 9).** The frame named the outcome
-        // half's journal `seq`; the audit line below records it, so the row can be read back
-        // from the machine by its own sequence rather than guessed from two clocks.
-        let machine_seq = answered.journal_seq;
-        let mut reply = answered.reply;
-        add_refusal_next_hint(&mut reply, device_id);
-        // The implicit session and transaction are the caller's to read back: the result carries
-        // their ids beside the run's own facts.
-        if let Some(one) = &one_shot {
-            attach_one_shot_ids(&mut reply, one);
-        }
-        // A device answers -32002 when a destructive call's credential did not consent to it.
-        // There is no ninety-second hold: the token's consent was the decision, and a call it
-        // did not authorize is refused now, with a sentence that says how to authorize it.
-        if error_code(&reply) == Some(-32002) {
-            if let Reply::Error(error) = &mut reply {
-                if let Some(inner) = error.get_mut("error") {
-                    inner["message"] = json!(
-                            "this token does not allow destructive calls; mint one with destructive consent to run it"
-                        );
-                }
-            }
-            app.publish_work(
-                poll,
-                LiveCall {
-                    device_id: audit_id.as_deref(),
-                    tool: tool.as_deref(),
-                    sentence: &publish_sentence,
-                    status: StatusCode::FORBIDDEN,
-                    ok: false,
-                    detail: "destructive_without_consent",
-                    ms: started.elapsed().as_millis() as u64,
-                    evidence: evidence.clone(),
-                    caller: identity.caller,
-                    token_id: identity.token_id,
-                    trace: Some(&trace),
-                    txn: row_txn.as_deref(),
-                    machine_seq,
-                    error_kind: None,
-                    outcome: None,
-                },
-            );
-            app.record_facts(AuditFacts {
-                kind: if poll { "poll" } else { "denied" },
-                device_id: audit_id.as_deref(),
-                status: StatusCode::FORBIDDEN,
-                detail: Some("destructive_without_consent"),
-                tool: tool.as_deref(),
-                token_id: identity.token_id,
-                caller: Some(identity.caller),
-                trace: Some(&trace),
-                txn: row_txn.as_deref(),
-                machine_seq,
-            })
-            .await;
-            return Ok(reply);
-        }
-        if let (Some(groups), Reply::Result(result)) = (requested_groups.as_deref(), &mut reply) {
-            if let Err(message) = crate::mcp::filter_tools_by_groups(result, groups) {
-                // A group no tool names is answered in the protocol's own error shape, as the
-                // device would answer it, rather than as an empty list the client cannot tell
-                // from "this family has no tools".
-                reply = Reply::Error(crate::mcp::jsonrpc_error_body(
-                    request_id.clone(),
-                    -32602,
-                    &message,
-                ));
-            }
-        }
-        if let (Some(allowed), true) = (filter, is_tools_list) {
-            if let Reply::Result(result) = &mut reply {
-                // `filter_tools_for` runs the global allow-list filter first and then removes any
-                // tool bound to a foreign workspace; calling both would do the first pass twice.
-                crate::mcp::filter_tools_for(result, allowed, &app.principal().workspace);
-            }
-        }
-        // **THE ROW'S FIELDS THE ANSWER MINTED.** A `txn.begin` learns its id only from its own
-        // answer, and a `commit`/`abort` answers the receipt; both are copied onto the row so the
-        // page groups by the record instead of drawing an unknown, purpose-less begin.
-        if let Some(answer_txn) = copy_transaction_answer(tool.as_deref(), &reply, &mut evidence) {
-            row_txn = Some(answer_txn);
-        }
-        // The audit keeps the outcome as a code; the live event also carries the device's own
-        // sentence, because the panel is where a person reads why a call was refused.
-        let detail = if tool.as_deref() == Some("runs.exec") {
-            run_detail(&reply)
-        } else {
-            reply_detail(&reply)
-        };
-        // **A TOOL THAT ANSWERED IS NOT NECESSARILY A SUCCESS.** MCP puts the failure in the
-        // result (`isError: true` with its reason), and a run says so with its exit code. A
-        // device older than that rule refuses a `tools/call` with a JSON-RPC error envelope.
-        // All three become a non-200 audit line; the HTTP answer to the caller is untouched,
-        // and a protocol error on ping/initialize/tools/list stays a 200 answer.
-        let tool_failure = tool_failure(&reply, tool.as_deref());
-        let (ok, status, audit_detail, live_detail) = match &reply {
-            Reply::Result(_) => match tool_failure {
-                Some(reason) => (false, TOOL_REFUSED_STATUS, Some(reason.clone()), reason),
-                None => (
-                    true,
-                    StatusCode::OK,
-                    detail.clone(),
-                    detail.clone().unwrap_or_default(),
-                ),
-            },
-            Reply::Error(_) => match tool_failure {
-                Some(reason) => (false, TOOL_REFUSED_STATUS, Some(reason.clone()), reason),
-                None => (
-                    false,
-                    StatusCode::OK,
-                    detail.clone(),
-                    error_message(&reply)
-                        .map(bounded_detail)
-                        .unwrap_or_else(|| detail.clone().unwrap_or_default()),
-                ),
-            },
-        };
-        // A session that closed successfully ends its transaction. New devices abort the
-        // session-bound record themselves and say so in the first text JSON; old devices omit that
-        // fact and retain the legacy post-close commit.
-        if ok && tool.as_deref() == Some("terminal.close") {
-            if let Some(session) = call_session.as_deref() {
-                if terminal_close_reports_txn_cleanup(&reply) {
-                    forget_session_txn(app, device_id, session).await;
-                } else {
-                    close_session_txn(app, device_id, session).await;
-                }
-            }
-        }
-        // The row's words match the form's for the one failure a person causes by typing a
-        // command: "Could not run the command", with the device's reason one click away.
-        let publish_sentence = if tool.as_deref() == Some("runs.exec") && !ok {
-            "Could not run the command".to_owned()
-        } else {
-            publish_sentence
-        };
-        if tool.as_deref() == Some("runs.exec") {
-            // The evidence object is the page's, not the audit's: a run with no arguments still
-            // gets one so its exit facts have somewhere to live.
-            if let Some(run) = run_evidence(&reply) {
-                let evidence = evidence.get_or_insert_with(|| json!({}));
-                if let Some(object) = evidence.as_object_mut() {
-                    if let Some(output) = run.tail {
-                        object.insert("output".to_owned(), json!(output));
-                    }
-                    if let Some(exit_code) = run.exit_code {
-                        object.insert("exit_code".to_owned(), json!(exit_code));
-                    }
-                    if let Some(timed_out) = run.timed_out {
-                        object.insert("timed_out".to_owned(), json!(timed_out));
-                    }
-                }
-            }
-        }
-        // A screenshot is evidence a row can open, not a data URL in an event: the image stays
-        // in the console's memory, and the event names the path and the moment. A device answer
-        // that is not a PNG is still the device's result, but it gets no `shot` it cannot serve.
-        if ok && tool.as_deref() == Some("screen.capture") {
-            if let Some(device) = audit_id.as_deref() {
-                remember_capture(app, device, &reply, &mut evidence);
-            }
-        }
-        // **THE DEVICE'S VERDICT IS NOT THE TRANSPORT'S `ok`.** An `unknown` replay still answered,
-        // so `ok` stays true while these additive fields say the result was not confirmed. Only a
-        // `runs.exec` answer carries them; the web decides which of the two draws the row.
-        let (error_kind, outcome) = if tool.as_deref() == Some("runs.exec") {
-            match run_verdict(&reply) {
-                Some((kind, phrase)) => ((kind != NO_ERROR_KIND).then_some(kind), Some(phrase)),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
-        // A successful poll of a screen read is the console redrawing what it already has.
-        // It is neither an audit line nor a live event; a failed poll still writes its `poll`
-        // line below, so the operator can find the machine's silence in the Activity Table.
-        let silent_poll = poll && ok && is_poll_read(tool.as_deref());
-        if !silent_poll {
-            app.publish_work(
-                poll,
-                LiveCall {
-                    device_id: audit_id.as_deref(),
-                    tool: tool.as_deref(),
-                    sentence: &publish_sentence,
-                    status,
-                    ok,
-                    detail: &live_detail,
-                    ms: started.elapsed().as_millis() as u64,
-                    evidence,
-                    caller: identity.caller,
-                    token_id: identity.token_id,
-                    trace: Some(&trace),
-                    txn: row_txn.as_deref(),
-                    machine_seq,
-                    error_kind,
-                    outcome,
-                },
-            );
-            app.record_facts(AuditFacts {
-                kind: if poll { "poll" } else { "mcp" },
-                device_id: audit_id.as_deref(),
-                status,
-                detail: audit_detail.as_deref(),
-                tool: tool.as_deref(),
-                token_id: identity.token_id,
-                caller: Some(identity.caller),
-                trace: Some(&trace),
-                txn: row_txn.as_deref(),
-                machine_seq,
-            })
-            .await;
-        }
-        Ok(reply)
-    }
-}
-
 
 /// The 400 every malformed JSON-RPC request gets.
 fn invalid_protocol_request(id: Value, message: &str) -> Response {
@@ -5695,7 +3960,6 @@ fn plugin_tool_destructive(tool: &Value) -> bool {
         .and_then(Value::as_bool)
         .unwrap_or(true)
 }
-
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not
@@ -6512,7 +4776,10 @@ mod tests {
         }));
         assert_eq!(capture::screen_png(&nested).as_deref(), Some("QUJD"));
 
-        assert_eq!(capture::screen_png(&Reply::Error(json!({ "error": {} }))), None);
+        assert_eq!(
+            capture::screen_png(&Reply::Error(json!({ "error": {} }))),
+            None
+        );
         let failed = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD" }],
             "isError": true,
@@ -10171,6 +8438,82 @@ mod ops_http_tests {
         assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
         let reversed = body(reversed).await;
         assert_eq!(reversed["error"], "invalid_range");
+    }
+
+    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
+    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    #[tokio::test]
+    async fn malformed_slice_query_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/replay?from_seq=abc",
+            "/ops/replay?to_seq=-1",
+            "/ops/replay?limit=1.5",
+            "/ops/frames/pack?from_seq=abc",
+            "/ops/frames/pack?to_seq=-1",
+            "/ops/frames/pack?limit=1.5",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
+    }
+
+    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
+    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
+    #[tokio::test]
+    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/query?limit=abc",
+            "/ops/query?limit=-1",
+            "/ops/query?limit=1&limit=2",
+            "/ops/events?device=a&device=b",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
     }
 
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,

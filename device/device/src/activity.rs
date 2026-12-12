@@ -24,9 +24,9 @@ use crate::panel;
 mod page;
 mod rows;
 
-pub(crate) use page::{page_of, parse_cursor, DEFAULT_LIMIT, MAX_ROWS};
 #[cfg(test)]
 pub(crate) use page::cursor_string;
+pub(crate) use page::{page_of, parse_cursor, DEFAULT_LIMIT, MAX_ROWS};
 // `group_counts` is used inside `page` only; keeping the re-export preserves the old
 // `crate::activity::group_counts` path.
 #[allow(unused_imports)]
