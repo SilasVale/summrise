@@ -1065,6 +1065,33 @@ export function merge_activity_window_json(audit_json, live_json, limit) {
 }
 
 /**
+ * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
+ * the assertion must name it, and it must not already be expired.
+ * @param {boolean} holder_ready
+ * @param {string} holder_public_hex
+ * @param {string | null | undefined} envelope_holder
+ * @param {number | null | undefined} expires_at_ms
+ * @param {number} now
+ * @returns {string}
+ */
+export function principal_accept_assertion_json(holder_ready, holder_public_hex, envelope_holder, expires_at_ms, now) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(holder_public_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(envelope_holder) ? 0 : passStringToWasm0(envelope_holder, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_accept_assertion_json(holder_ready, ptr0, len0, ptr1, len1, !isLikeNone(expires_at_ms), isLikeNone(expires_at_ms) ? 0 : expires_at_ms, now);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
  * JSON text): one field per line, no trailing newline.
  * @param {string} claims_json
@@ -1086,6 +1113,19 @@ export function principal_assertion_message_json(claims_json) {
 }
 
 /**
+ * Whether the held assertion is close enough to expiry to be re-minted first:
+ * only an absent expiry is never stale (`expires !== undefined && now >= expires - skew`).
+ * @param {number | null | undefined} expires_at_ms
+ * @param {number} now
+ * @param {number} skew_ms
+ * @returns {boolean}
+ */
+export function principal_assertion_stale(expires_at_ms, now, skew_ms) {
+    const ret = wasm.principal_assertion_stale(!isLikeNone(expires_at_ms), isLikeNone(expires_at_ms) ? 0 : expires_at_ms, now, skew_ms);
+    return ret !== 0;
+}
+
+/**
  * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
  * (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
  * Object keys sort, arrays keep their order, no whitespace is written.
@@ -1099,6 +1139,32 @@ export function principal_canonical_json(value_json) {
         const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.principal_canonical_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The per-request credential gate: what the holder/assertion state allows right now.
+ * `holder_refused` and `none` are returned to the caller as its own typed states; a
+ * `refused` answer carries the code and sentence, and `clear` says the expired assertion
+ * must be dropped.
+ * @param {string} holder_kind
+ * @param {boolean} assertion_present
+ * @param {number | null | undefined} expires_at_ms
+ * @param {number} now
+ * @returns {string}
+ */
+export function principal_credential_gate_json(holder_kind, assertion_present, expires_at_ms, now) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(holder_kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_credential_gate_json(ptr0, len0, assertion_present, !isLikeNone(expires_at_ms), isLikeNone(expires_at_ms) ? 0 : expires_at_ms, now);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
