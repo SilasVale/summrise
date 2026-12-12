@@ -86,11 +86,11 @@ use self::forwarded::{
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
 };
 use self::mcp_wire::{
-    bearer_unauthorized, bounded_detail, device_door, ensure_registered, error_code, error_message,
-    invalid_bearer, invalid_protocol_request, is_poll_read, jsonrpc_error, live_token,
-    mint_aggregate_scope_from, mint_token_scope_from, operator_scope, owned_address, refuse_token,
-    requested_arguments, requested_tool, resolve_device, short_device_id, token_door,
-    unknown_device, verify_presented, TokenRefusal,
+    bearer_unauthorized, bounded_detail, device_door, ensure_registered, invalid_bearer,
+    invalid_protocol_request, jsonrpc_error, live_token, mint_aggregate_scope_from,
+    mint_token_scope_from, operator_scope, owned_address, refuse_token, requested_arguments,
+    requested_tool, resolve_device, short_device_id, token_door, unknown_device, verify_presented,
+    TokenRefusal,
 };
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
 use self::transport::{failure_for, LinkRefusal};

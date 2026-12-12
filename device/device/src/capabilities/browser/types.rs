@@ -228,3 +228,28 @@ impl std::error::Error for BrowserError {
         }
     }
 }
+
+/// One target as `/json/list` spells it.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct TargetEntry {
+    pub(super) id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(rename = "type", default)]
+    pub(super) kind: String,
+    #[serde(rename = "webSocketDebuggerUrl", default)]
+    pub(super) web_socket_url: String,
+}
+
+impl From<TargetEntry> for TargetInfo {
+    fn from(entry: TargetEntry) -> TargetInfo {
+        TargetInfo {
+            id: entry.id,
+            title: entry.title,
+            url: entry.url,
+            kind: entry.kind,
+        }
+    }
+}

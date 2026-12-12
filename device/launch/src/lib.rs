@@ -25,7 +25,9 @@ mod paths;
 mod pointer;
 mod probe;
 mod repair_task;
+mod rollback;
 mod self_check;
+mod swap;
 mod update_validation;
 mod version;
 
@@ -58,7 +60,12 @@ pub use probe::{
 pub use repair_task::{
     ensure as ensure_repair_task, Outcome as RepairTaskOutcome, ToolRun as RepairTaskToolRun,
 };
+pub use rollback::{roll_back_pointer, PointerRollback, StartWatch};
 pub use self_check::{inspect, Check, Report};
+pub use swap::{
+    now_ms, parse_swap_request, read_swap_request, write_swap_result, ReasonKind, SwapOutcome,
+    SwapRequest, SwapRequestState, SwapResult,
+};
 pub use update_validation::{
     parse_health_response, probe_health, validate_install_version, validate_install_version_with,
     validate_staged_pair, validate_staged_update, wait_healthy, HealthDocument, HealthError,
@@ -81,7 +88,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -1432,344 +1439,6 @@ pub fn next_action(attempts: u8, child_exited: bool) -> Action {
         .get(attempts as usize)
         .map(|backoff| Action::RetryAfterMs(*backoff))
         .unwrap_or(Action::GiveUp)
-}
-
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// Pointer rollback and the consecutive-failure start watch
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// The pointer move a rollback performed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PointerRollback {
-    /// What `current.txt` named before the rollback, when it named anything.
-    pub from: Option<String>,
-    /// The version directory the pointer now names.
-    pub to: String,
-}
-
-/// Write `current.txt` back to the version `previous.txt` recorded.
-///
-/// The rollback is verified before it is written: a previous pointer that names a missing or
-/// inconsistent directory is refused, so a bad rollback cannot replace a bad current. On success
-/// `previous.txt` is consumed, so the next failure has no target and cannot bounce between two
-/// versions forever.
-pub fn roll_back_pointer(install: &Path) -> Result<Option<PointerRollback>, String> {
-    let previous = match read_previous_pointer(install) {
-        Pointer::Version(name) => name,
-        Pointer::Missing => return Ok(None),
-        Pointer::Invalid(reason) => {
-            return Err(format!(
-                "{} is unusable: {reason}",
-                previous_pointer(install).display()
-            ));
-        }
-    };
-    let current = match read_current_pointer(install) {
-        Pointer::Version(name) => Some(name),
-        Pointer::Missing | Pointer::Invalid(_) => None,
-    };
-    if current.as_deref() == Some(previous.as_str()) {
-        // A crash after the rollback's pointer write but before its cleanup. Nothing to move.
-        remove_pointer(&previous_pointer(install)).map_err(|error| {
-            format!(
-                "cannot remove the consumed {}: {error}",
-                previous_pointer(install).display()
-            )
-        })?;
-        return Ok(None);
-    }
-    inspect_version(install, &previous)
-        .map_err(|error| format!("cannot roll back to version {previous:?}: {error}"))?;
-    write_current_pointer(install, &previous).map_err(|error| {
-        format!(
-            "cannot roll back to version {previous:?}: writing {} failed: {error}",
-            current_pointer(install).display()
-        )
-    })?;
-    remove_pointer(&previous_pointer(install)).map_err(|error| {
-        format!(
-            "the rollback is in place, but {} cannot be removed: {error}",
-            previous_pointer(install).display()
-        )
-    })?;
-    Ok(Some(PointerRollback {
-        from: current,
-        to: previous,
-    }))
-}
-
-/// Counts consecutive failed starts of the version `current.txt` names.
-///
-/// The supervisor feeds it every start that failed (spawn error, or a child that died before it was
-/// stable) and every child that stayed up ([`StartWatch::on_stable`] resets). At
-/// [`ROLLBACK_AFTER_FAILED_STARTS`] it performs the pointer rollback and resets, so the previous
-/// version gets a fresh restart budget instead of inheriting the failed one's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StartWatch {
-    failed_starts: u8,
-}
-
-impl StartWatch {
-    /// A watch with no failures yet.
-    pub fn new() -> StartWatch {
-        StartWatch::default()
-    }
-
-    /// How many consecutive failed starts have been recorded.
-    pub fn failed_starts(&self) -> u8 {
-        self.failed_starts
-    }
-
-    /// A child stayed up long enough to count as a successful start.
-    pub fn on_stable(&mut self) {
-        self.failed_starts = 0;
-    }
-
-    /// Record one failed start, and roll the pointer back when the rule says so.
-    ///
-    /// A pre-versioned install has no pointer to write, so failures there stay with the existing
-    /// restart budget.
-    pub fn on_failed_start(&mut self, install: &Path) -> Result<Option<PointerRollback>, String> {
-        if matches!(read_current_pointer(install), Pointer::Missing) {
-            return Ok(None);
-        }
-        self.failed_starts = self.failed_starts.saturating_add(1);
-        if self.failed_starts < ROLLBACK_AFTER_FAILED_STARTS {
-            return Ok(None);
-        }
-        self.failed_starts = 0;
-        roll_back_pointer(install)
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// The swap request and its result
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// The app's request that the supervisor perform one swap (fix design F1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SwapRequest {
-    /// Millisecond Unix time the app wrote the request.
-    pub requested_at_ms: u64,
-    /// The release version the app staged; must equal the sidecar's.
-    pub version: String,
-    /// The binary digest the app staged; must equal the sidecar's.
-    pub sha256: String,
-}
-
-/// The parser's answer for a request file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SwapRequestState {
-    /// No request file.
-    Missing,
-    /// A fresh, well-formed request.
-    Valid(SwapRequest),
-    /// A request past [`SWAP_REQUEST_TIMEOUT_MS`]; never retried forever.
-    TooOld { request: SwapRequest, age_ms: u64 },
-    /// Torn, unparsable or structurally invalid; discarded with `outcome:"refused"`.
-    Invalid(String),
-}
-
-/// Parse a request from bytes and judge its age against `now_ms`.
-pub fn parse_swap_request(bytes: &[u8], now_ms: u64) -> SwapRequestState {
-    let request: SwapRequest = match serde_json::from_slice(bytes) {
-        Ok(request) => request,
-        Err(error) => return SwapRequestState::Invalid(format!("cannot parse: {error}")),
-    };
-    if request.version.is_empty()
-        || request.version.contains('\n')
-        || request.version.contains('\r')
-    {
-        return SwapRequestState::Invalid(format!(
-            "the request's version is empty or contains a newline: {:?}",
-            request.version
-        ));
-    }
-    if !is_sha256_hex(&request.sha256) {
-        return SwapRequestState::Invalid(format!(
-            "the request's sha256 is not 64 hex characters: {:?}",
-            request.sha256
-        ));
-    }
-    let age_ms = now_ms.saturating_sub(request.requested_at_ms);
-    if age_ms > SWAP_REQUEST_TIMEOUT_MS {
-        SwapRequestState::TooOld { request, age_ms }
-    } else {
-        SwapRequestState::Valid(request)
-    }
-}
-
-/// Read a request file and judge its age. Only "not found" means missing; any other read error is a
-/// malformed request, because pretending it is absent would retry it forever.
-pub fn read_swap_request(path: &Path, now_ms: u64) -> SwapRequestState {
-    match read_capped(path, MAX_SWAP_REQUEST_BYTES) {
-        CappedRead::Bytes(bytes) => parse_swap_request(&bytes, now_ms),
-        CappedRead::Missing => SwapRequestState::Missing,
-        CappedRead::Failed(message) => SwapRequestState::Invalid(message),
-    }
-}
-
-/// What the supervisor did with a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SwapOutcome {
-    /// The new build passed both probes and is now `current`.
-    Applied,
-    /// The new build failed; the previous generation is `current` and is serving again.
-    RolledBack,
-    /// The request or its staged pair was not usable; nothing was stopped.
-    Refused,
-}
-
-/// The closed set of machine-readable reasons a supervisor result may carry.
-///
-/// The free-text `reason` stays operator-facing; this classifier is the stable fact the device can
-/// write to its audit without guessing from prose. Every spelling is fixed here, so a new launcher
-/// code can be added to the vocabulary deliberately rather than leaking free text into the log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReasonKind {
-    None,
-    Request,
-    Signature,
-    Digest,
-    Version,
-    Health,
-    Policy,
-    Rollback,
-    Unspecified,
-}
-
-impl ReasonKind {
-    /// The whole vocabulary, in one place, for readers that validate the closed set.
-    pub const ALL: [Self; 9] = [
-        Self::None,
-        Self::Request,
-        Self::Signature,
-        Self::Digest,
-        Self::Version,
-        Self::Health,
-        Self::Policy,
-        Self::Rollback,
-        Self::Unspecified,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Request => "request",
-            Self::Signature => "signature",
-            Self::Digest => "digest",
-            Self::Version => "version",
-            Self::Health => "health",
-            Self::Policy => "policy",
-            Self::Rollback => "rollback",
-            Self::Unspecified => "unspecified",
-        }
-    }
-}
-
-/// The supervisor's answer, written atomically to `<install>/swap.result.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SwapResult {
-    /// What happened.
-    pub outcome: SwapOutcome,
-    /// The release version the request named, for `applied` and `rolled_back`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    /// The artifact's digest, when the supervisor verified one.
-    ///
-    /// Written for `applied` and `rolled_back` — the staged pair is verified before the swap — and
-    /// for a `refused` result when validation had a verified pair to name. Absent when the request
-    /// was unusable before any artifact was read. The app keys its rollback memory on this digest,
-    /// so a rollback via `--apply` is recorded like any other.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// Millisecond Unix time the result was written.
-    pub at_ms: u64,
-    /// Why a request was refused, or why a rollback happened.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// The stable classifier for the reason, written beside the free text for the device's audit.
-    /// Absent means an older result; the device then records `none` for applied and `unspecified`
-    /// for a refusal or rollback, never guessing a class from the free text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason_kind: Option<ReasonKind>,
-}
-
-impl SwapResult {
-    pub fn applied(
-        version: impl Into<String>,
-        sha256: impl Into<String>,
-        at_ms: u64,
-    ) -> SwapResult {
-        SwapResult {
-            outcome: SwapOutcome::Applied,
-            version: Some(version.into()),
-            sha256: Some(sha256.into()),
-            at_ms,
-            reason: None,
-            reason_kind: Some(ReasonKind::None),
-        }
-    }
-
-    pub fn rolled_back(
-        version: impl Into<String>,
-        sha256: impl Into<String>,
-        at_ms: u64,
-        reason: impl Into<String>,
-    ) -> SwapResult {
-        SwapResult {
-            outcome: SwapOutcome::RolledBack,
-            version: Some(version.into()),
-            sha256: Some(sha256.into()),
-            at_ms,
-            reason: Some(reason.into()),
-            reason_kind: Some(ReasonKind::Rollback),
-        }
-    }
-
-    pub fn refused(at_ms: u64, reason: impl Into<String>) -> SwapResult {
-        SwapResult {
-            outcome: SwapOutcome::Refused,
-            version: None,
-            sha256: None,
-            at_ms,
-            reason: Some(reason.into()),
-            reason_kind: Some(ReasonKind::Unspecified),
-        }
-    }
-
-    /// A refusal after a staged pair verified: the digest names the artifact that was not installed.
-    pub fn refused_verified(
-        sha256: impl Into<String>,
-        at_ms: u64,
-        reason: impl Into<String>,
-    ) -> SwapResult {
-        SwapResult {
-            outcome: SwapOutcome::Refused,
-            version: None,
-            sha256: Some(sha256.into()),
-            at_ms,
-            reason: Some(reason.into()),
-            reason_kind: Some(ReasonKind::Unspecified),
-        }
-    }
-}
-
-/// Write a result with the same atomic discipline as every other launcher file.
-pub fn write_swap_result(path: &Path, result: &SwapResult) -> io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(result).map_err(io::Error::other)?;
-    write_atomic_bytes(path, &bytes)
-}
-
-/// Millisecond Unix time, saturating at zero for a clock before the epoch.
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
