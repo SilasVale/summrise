@@ -1,4 +1,10 @@
 import { HttpError, type AuditLine, type JoinAnswer } from "./api";
+import {
+  joinCountsDecision,
+  joinKindDecision,
+  joinSentenceDecision,
+  joinTracesDecision
+} from "./logic";
 
 /**
  * **THE JOIN, DRAWN (the ledger's third item).** A proxied call is written twice: the console's audit
@@ -54,15 +60,7 @@ export const JOINED_TITLE = "The machine's journal holds this call too.";
  * none either, and is left unasked rather than guessed at.
  */
 export function joinTraces(lines: readonly AuditLine[]): string[] {
-  const seen = new Set<string>();
-  for (const line of lines) {
-    if (line.kind !== "mcp") continue;
-    const trace = typeof line.trace === "string" ? line.trace : "";
-    if (trace === "") continue;
-    seen.add(trace);
-    if (seen.size >= JOIN_TRACES) break;
-  }
-  return [...seen];
+  return joinTracesDecision(lines, JOIN_TRACES);
 }
 
 /**
@@ -73,11 +71,7 @@ export function joinTraces(lines: readonly AuditLine[]): string[] {
  * why the bound only downgrades the negative.
  */
 export function joinKind(answer: JoinAnswer | null, trace: string): JoinKind {
-  if (answer === null) return "unknown";
-  if (answer.unknown || !answer.journal) return "unknown";
-  if (answer.joined.includes(trace)) return "one";
-  if (answer.missing.includes(trace)) return answer.bounded ? "unknown" : "console";
-  return "unknown";
+  return joinKindDecision(answer, trace);
 }
 
 /** The three counts a window's join adds up to. */
@@ -97,12 +91,7 @@ export function joinCounts(
   traces: readonly string[],
   kinds: ReadonlyMap<string, JoinKind>
 ): JoinCounts {
-  const counts: JoinCounts = { one: 0, console: 0, unknown: 0, asked: traces.length };
-  for (const trace of traces) {
-    const kind = kinds.get(trace) ?? "unknown";
-    counts[kind] += 1;
-  }
-  return counts;
+  return joinCountsDecision(traces, kinds);
 }
 
 /**
@@ -122,33 +111,7 @@ export function joinCounts(
  * line stays one line; without it, "not checked" leaves the operator to guess which failure it was.
  */
 export function joinSentence(counts: JoinCounts, error: string | null = null): string | null {
-  if (counts.asked === 0) return null;
-  if (counts.console === 0 && counts.unknown === 0) return null;
-  if (counts.asked === 1) {
-    return counts.console === 1
-      ? "This call is in this console's record only — the machine's journal no longer holds it."
-      : `This call was not checked against the machine's journal${error === null ? "" : `: ${error}`}.`;
-  }
-  const clauses: string[] = [];
-  if (counts.console > 0) {
-    const verb = counts.console === 1 ? "is" : "are";
-    const them = counts.console === 1 ? "it" : "them";
-    clauses.push(
-      `${counts.console} of these ${counts.asked} calls ${verb} in this console's record only ` +
-        `— the machine's journal no longer holds ${them}`
-    );
-  }
-  if (counts.unknown > 0) {
-    // **WHY IT WAS NOT CHECKED IS PART OF THE FACT.** "Not checked" alone leaves the operator to
-    // guess between an older machine, an offline one and a console that did not answer; the console's
-    // own sentence says which, and it is the same sentence every other failed read on the page shows.
-    const why = error === null ? "" : `: ${error}`;
-    clauses.push(
-      `${counts.unknown} ${counts.unknown === 1 ? "was" : "were"} not checked against the ` +
-        `machine's journal${why}`
-    );
-  }
-  return `${clauses.join("; ")}.`;
+  return joinSentenceDecision(counts, error);
 }
 
 /** What one window's join is: the answer about each trace, the counts it adds up to, and a failure. */

@@ -73,12 +73,14 @@ use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
+use tools::{live_tool_catalogue, tool_catalogue};
 
 use self::forwarded::{
     clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
 };
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
+use self::transport::{failure_for, LinkRefusal};
 
 /// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
 mod access;
@@ -119,9 +121,16 @@ mod reply;
 mod runs;
 /// The terminal stream (`/terminal/:device/:session/stream`): `http/terminal_stream.rs`.
 mod terminal_stream;
+/// The tool catalogue routes (`/tools`, `/fleet/:id/tools`): `http/tools.rs`.
+mod tools;
+/// The transport-failure mapping (status, sentence, audit detail): `http/transport.rs`.
+mod transport;
 /// The console's own transaction book, its begin/commit/forget lifecycle and the terminal close
 /// path that ends a session's record: `http/txn.rs`.
 mod txn;
+/// How long a parked call may take: the wait bounds for `runs.exec` and `terminal.read`:
+/// `http/wait.rs`.
+mod wait;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
 
@@ -132,6 +141,7 @@ use txn::{
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
+use wait::{call_wait, RUNS_MAX_PROXY_WAIT};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -3177,78 +3187,6 @@ fn jsonrpc_error(
         .into_response()
 }
 
-/// How long a call that legitimately parks on the device may take, above the general `/mcp` bound.
-///
-/// Two tools park by design. `runs.exec` runs the command, and the console's own 30-second bound
-/// would turn every run longer than that into a 504 while the command kept running and its history
-/// row was still written. `terminal.read` waits `wait_ms` for output, and the device's own cap on
-/// that wait is 30 seconds — exactly the console's general bound, so a legal long poll would race
-/// the device's deadline and be cut by the console instead of returning its wait. In both cases the
-/// bound follows the argument the client sent, plus a grace for the frame and the answer, so a
-/// client sees the answer it asked to wait for. Every other tool answers in milliseconds, and
-/// `None` leaves the general bound in charge.
-fn call_wait(request: &Value) -> Option<Duration> {
-    let name = request
-        .get("params")
-        .and_then(|params| params.get("name"))
-        .and_then(|name| name.as_str())?;
-    let arguments = request
-        .get("params")
-        .and_then(|params| params.get("arguments"));
-    match name {
-        "runs.exec" => {
-            let requested = arguments
-                .and_then(|arguments| arguments.get("timeout_ms"))
-                .and_then(|timeout| timeout.as_u64())
-                .unwrap_or(60_000);
-            let clamped = requested.clamp(1, RUNS_MAX_TIMEOUT_MS);
-            // **THE CONSOLE MUST ANSWER BEFORE THE PROXY IN FRONT OF IT GIVES UP.** The operator's
-            // console is reached through Cloudflare Access, whose origin timeout is about a hundred
-            // seconds: a run that is proxied for ten minutes is cut there and the operator sees
-            // Cloudflare's HTML error instead of this console's answer (measured 2026-10-28: two
-            // `browser.eval`/`runs.exec` calls, CF 504 pages with ray ids). Ninety seconds leaves
-            // room for the frame's round trip and the answer's write; a run that needs longer keeps
-            // running on the device and is collected through `runs.list`.
-            Some((Duration::from_millis(clamped) + RUNS_WAIT_GRACE).min(RUNS_MAX_PROXY_WAIT))
-        }
-        "terminal.read" => {
-            // **THE DEVICE CAPS THE WAIT, SO THE CONSOLE MUST MIRROR THE CAP.** A `wait_ms` larger
-            // than the device honours would otherwise make the console wait longer than any answer
-            // can take; clamping keeps the console's bound tied to the wait that can actually
-            // happen. Zero (or an absent/other-typed field) is not a long poll and keeps the
-            // general bound.
-            let requested = arguments
-                .and_then(|arguments| arguments.get("wait_ms"))
-                .and_then(|wait| wait.as_u64())
-                .unwrap_or(0);
-            let wait = requested.min(TERMINAL_MAX_WAIT_MS);
-            (wait > 0).then(|| Duration::from_millis(wait) + TERMINAL_WAIT_GRACE)
-        }
-        _ => None,
-    }
-}
-
-/// The device's own cap on `runs.exec`, mirrored so the wait cannot exceed it.
-const RUNS_MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
-
-/// The longest a proxied call may hold the operator's HTTP request open.
-const RUNS_MAX_PROXY_WAIT: Duration = Duration::from_secs(90);
-
-/// The round-trip grace added to a run's wait: the channel gets this much longer than the run itself.
-const RUNS_WAIT_GRACE: Duration = Duration::from_secs(5);
-
-/// The device's own cap on `terminal.read`'s `wait_ms`, mirrored so the bound cannot exceed the
-/// wait the device will ever honour (device/device/src/mcp.rs clamps `wait_ms` to 30 s).
-const TERMINAL_MAX_WAIT_MS: u64 = 30_000;
-
-/// The round-trip grace added to a read's wait: the ring copy and the answer's return must fit
-/// inside the channel's bound as well as the proxy's.
-const TERMINAL_WAIT_GRACE: Duration = Duration::from_secs(10);
-
-/// The proxy's backstop around a call that parks: the channel's bound plus room for the frame's
-/// round trip and the answer's write.
-const WAIT_BACKSTOP_GRACE: Duration = Duration::from_secs(10);
-
 /// Verify a presented grant: its signature, the device it names and its expiry.
 ///
 /// It records nothing on purpose. The custom route's caller has already proved an operator session,
@@ -3745,221 +3683,7 @@ fn is_canonical_peer_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-/// `POST /devices/:id/name`: the operator's label for a machine, or `null` to clear it.
 
-/// `GET /devices`: the registry, for the operator.
-/// `GET /tools`: the registry, as the grant form reads it.
-async fn tool_catalogue(_: OperatorSession) -> Json<Vec<ToolView>> {
-    let tools = summrise_core::registry::CAPABILITIES
-        .iter()
-        .flat_map(|capability| capability.tools)
-        .map(|tool| ToolView {
-            name: tool.name,
-            destructive: tool.destructive,
-            description: tool.description,
-        })
-        .collect();
-    Json(tools)
-}
-
-/// One tool as `/tools` serves it.
-#[derive(serde::Serialize)]
-struct ToolView {
-    name: &'static str,
-    destructive: bool,
-    description: &'static str,
-}
-
-/// `GET /fleet/:id/tools`: the selected device's live `tools/list`, classified by the console.
-///
-/// The device is the authority on what it advertises. The console adds only the two facts a page
-/// cannot derive: where the tool comes from (`builtin`, or the plugin namespace) and, for a
-/// built-in, the capability group the registry declares it under. A read never falls back to the
-/// static registry: an offline device is an offline state, not a shorter list. The refusal's
-/// sentence is the MCP door's own [`LinkState`] sentence, so one silence reads one way everywhere.
-async fn live_tool_catalogue(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-) -> Response {
-    if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
-        return error.into_response();
-    }
-    match read_live_tools(&app, &device_id).await {
-        Ok(tools) => match catalogue_from_tools(&tools) {
-            Ok(tools) => (StatusCode::OK, Json(json!({ "tools": tools }))).into_response(),
-            Err(()) => LiveToolsError::Malformed
-                .refusal(&app, &device_id)
-                .into_response(),
-        },
-        Err(error) => error.refusal(&app, &device_id).into_response(),
-    }
-}
-
-/// One tool as `GET /fleet/:id/tools` serves it: the device's advertisement, plus the console's
-/// source/capability classification. Field names are the fixed wire contract the page reads.
-#[derive(Debug, PartialEq, serde::Serialize)]
-struct LiveToolView {
-    name: String,
-    description: String,
-    #[serde(rename = "inputSchema")]
-    input_schema: Value,
-    source: String,
-    capability: String,
-    destructive: bool,
-}
-
-/// Why a live `tools/list` read produced no list.
-#[derive(Debug, PartialEq, Eq)]
-enum LiveToolsError {
-    /// No channel, a queue at its cap, or a channel that closed: nothing was read.
-    Unavailable,
-    /// The device took the frame and did not answer inside the console's bound.
-    Timeout,
-    /// The device answered with something that is not a tool list.
-    Malformed,
-}
-
-impl LiveToolsError {
-    /// The catalogue route's answer: 503 offline, 504 timeout, 500 malformed, each with a sentence.
-    ///
-    /// The offline sentence comes from the same [`LinkState`] the MCP door uses, so the operator's
-    /// read and an AI client's refused call never describe one silence two ways.
-    fn refusal(self, app: &AppState, device_id: &str) -> ApiError {
-        match self {
-            LiveToolsError::Unavailable => {
-                let now = (app.now)();
-                LinkRefusal::from_state(app.link_state(device_id, now), now).into_api_error()
-            }
-            LiveToolsError::Timeout => ApiError::gateway_timeout("device timeout")
-                .saying("the device did not answer; it may still be working, so try again"),
-            LiveToolsError::Malformed => ApiError::internal_code("malformed_tools").saying(
-                "the device sent a tool list this console cannot read; update the device, then try again",
-            ),
-        }
-    }
-}
-
-/// Send `tools/list` over the device's channel with the operator's own scope and return the raw
-/// tool objects. The same helper answers the token form's plugin-tool check, so both read the one
-/// list the device actually advertises.
-async fn read_live_tools(app: &AppState, device_id: &str) -> Result<Vec<Value>, LiveToolsError> {
-    // A registered but disconnected device is offline now; asking the channel would wait out the
-    // reconnect bound before saying the same thing.
-    if !app
-        .channels
-        .online_for(&app.principal().workspace, device_id)
-    {
-        return Err(LiveToolsError::Unavailable);
-    }
-
-    let scope = operator_scope(device_id);
-    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
-    // `tools/list` is not a call: no capability runs, and no journal pair is written for it. The
-    // frame still carries a trace, so every frame this console sends has one shape.
-    let trace = app.channels.mint_trace();
-    let answer = tokio::time::timeout(
-        app.mcp_timeout,
-        app.channels
-            .request(device_id, request, &RequestAuth::Token(&scope), &trace),
-    )
-    .await;
-
-    let reply = match answer {
-        Err(_) => return Err(LiveToolsError::Timeout),
-        Ok(Err(RequestError::Offline | RequestError::Busy | RequestError::Disconnected)) => {
-            return Err(LiveToolsError::Unavailable)
-        }
-        Ok(Err(RequestError::SendTimeout | RequestError::ReplyTimeout)) => {
-            return Err(LiveToolsError::Timeout)
-        }
-        Ok(Ok(reply)) => reply,
-    };
-
-    let Reply::Result(response) = reply else {
-        // A JSON-RPC error envelope for `tools/list` is not a list. It is the device's answer, so
-        // it is malformed upstream rather than a transport failure.
-        return Err(LiveToolsError::Malformed);
-    };
-    response
-        .get("result")
-        .and_then(|result| result.get("tools"))
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or(LiveToolsError::Malformed)
-}
-
-/// Map the device's advertised tools onto the catalogue contract, or `Err(())` when one entry is
-/// not a tool object with a non-empty name.
-fn catalogue_from_tools(tools: &[Value]) -> Result<Vec<LiveToolView>, ()> {
-    tools
-        .iter()
-        .map(|tool| live_tool_view(tool).ok_or(()))
-        .collect()
-}
-
-/// One advertised tool, classified. `None` when the entry cannot be a tool.
-fn live_tool_view(tool: &Value) -> Option<LiveToolView> {
-    let name = tool.get("name")?.as_str()?;
-    if name.is_empty() {
-        return None;
-    }
-    let description = tool
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    // MCP requires `inputSchema`; a device that omits it still advertises a callable object, so
-    // the contract's field gets the empty object schema rather than disappearing.
-    let input_schema = tool
-        .get("inputSchema")
-        .cloned()
-        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-    let (source, capability, destructive) = match summrise_core::registry::tool(name) {
-        Some(definition) => (
-            "builtin".to_owned(),
-            registry_capability(name).unwrap_or_default().to_owned(),
-            definition.destructive,
-        ),
-        None => {
-            // A plugin tool is `<namespace>.<X>` (spec §8.2). The first segment is the capability
-            // the page groups it under and the source the row carries.
-            let namespace = name.split('.').next().unwrap_or(name);
-            (
-                format!("plugin:{namespace}"),
-                namespace.to_owned(),
-                plugin_tool_destructive(tool),
-            )
-        }
-    };
-    Some(LiveToolView {
-        name: name.to_owned(),
-        description,
-        input_schema,
-        source,
-        capability,
-        destructive,
-    })
-}
-
-/// The capability whose registry entry declares `name`.
-fn registry_capability(name: &str) -> Option<&'static str> {
-    summrise_core::registry::CAPABILITIES
-        .iter()
-        .find(|capability| capability.tools.iter().any(|tool| tool.name == name))
-        .map(|capability| capability.name)
-}
-
-/// A plugin tool's destructive flag: the plugin's `destructiveHint`, and MCP's destructive default
-/// when the plugin says nothing. A self-reported `readOnlyHint` never downgrades it — a plugin that
-/// claims both hints is asking for the destructive path, not avoiding it. This is the device's rule,
-/// restated here because the console classifies the row the device advertises.
-fn plugin_tool_destructive(tool: &Value) -> bool {
-    tool.get("annotations")
-        .and_then(|annotations| annotations.get("destructiveHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not
@@ -4239,184 +3963,6 @@ fn channel_activity_view(
     })
 }
 
-/// How a transport failure is answered, and whether the operator may retry.
-struct TransportFailure {
-    error: ApiError,
-    /// The audit detail: the same fact the wire error names.
-    detail: &'static str,
-}
-
-/// What the console can prove about a device it could not reach, from the device's last frame.
-///
-/// This is the ONE derivation both the operator's tool read and the MCP door use, so the two
-/// never tell different stories about the same silence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LinkState {
-    /// The device was heard inside [`crate::channels::PRESENCE_WINDOW`]: its channel is between
-    /// connections, and the next reconnect attempt is still recent. Nothing is known to be lost.
-    Reconnecting,
-    /// The last frame (or, after a console restart, the last accepted channel) is older than that
-    /// window. The silence is the fact, and an age can be stated. `None` is a device the console
-    /// has never heard: there is no moment to age.
-    NotConnected { since_ms: Option<u64> },
-}
-
-/// How long after its last frame the console still calls a missing device "reconnecting".
-///
-/// It is the presence window itself: that is the moment the fleet stops counting the device as
-/// online, so it is also the longest the console can say "it was just here" without inventing a
-/// recovery it cannot observe. Past it, the sentence is the age of the silence.
-const RECONNECT_GRACE_MS: u64 = crate::channels::PRESENCE_WINDOW.as_millis() as u64;
-
-impl Inner {
-    /// What the console can say about this device's link now, from its last frame.
-    ///
-    /// The frame is the evidence. A console restarted mid-outage has none, so the registry's last
-    /// accepted channel is the fallback: the device's first frame arrives on the channel it opened,
-    /// and the open is a known moment. A device the console has never seen has no moment; it reads
-    /// as not connected since the console started rather than inventing a frame time.
-    fn link_state(&self, device_id: &str, now_ms: u64) -> LinkState {
-        let since_ms = self.channels.last_frame(device_id).or_else(|| {
-            lock(&self.devices)
-                .get(device_id)
-                .map(|device| device.last_seen_ms)
-        });
-        match since_ms {
-            Some(since_ms) if now_ms.saturating_sub(since_ms) <= RECONNECT_GRACE_MS => {
-                LinkState::Reconnecting
-            }
-            since_ms => LinkState::NotConnected { since_ms },
-        }
-    }
-}
-
-/// One refusal for a missing device, as both doors render it.
-struct LinkRefusal {
-    error: &'static str,
-    message: String,
-    retry_after_ms: Option<u64>,
-    /// The audit detail: the same fact the wire error names.
-    detail: &'static str,
-}
-
-impl LinkRefusal {
-    fn from_state(state: LinkState, now_ms: u64) -> Self {
-        match state {
-            LinkState::Reconnecting => LinkRefusal {
-                error: "device reconnecting",
-                message: "this machine is reconnecting; try again in a moment".to_owned(),
-                retry_after_ms: Some(RETRY_AFTER_MS),
-                detail: "device reconnecting",
-            },
-            LinkState::NotConnected { since_ms: None } => LinkRefusal {
-                error: "device not connected",
-                message: "this machine is not connected; the console has not heard from it since \
-                          it started. Connect it, then try again"
-                    .to_owned(),
-                retry_after_ms: None,
-                detail: "device not connected",
-            },
-            LinkState::NotConnected {
-                since_ms: Some(since_ms),
-            } => LinkRefusal {
-                error: "device not connected",
-                message: format!(
-                    "this machine is not connected since {} ago; connect it, then try again",
-                    age_sentence(now_ms.saturating_sub(since_ms))
-                ),
-                retry_after_ms: None,
-                detail: "device not connected",
-            },
-        }
-    }
-
-    fn into_api_error(self) -> ApiError {
-        let error = ApiError::unavailable(self.error).saying(self.message);
-        match self.retry_after_ms {
-            Some(retry_after_ms) => error.retrying(retry_after_ms),
-            None => error,
-        }
-    }
-}
-
-/// A silence in the fleet's own units: seconds, minutes, then hours and minutes, then days.
-///
-/// The page's `seenAgo` uses the same units; a console sentence and the row above it must not
-/// disagree about how long five hours is.
-fn age_sentence(elapsed_ms: u64) -> String {
-    let seconds = (elapsed_ms + 500) / 1_000;
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let minutes = (elapsed_ms + 30_000) / 60_000;
-    if minutes < 60 {
-        return format!("{minutes}m");
-    }
-    let hours = minutes / 60;
-    let rest = minutes % 60;
-    if hours < 24 {
-        return if rest == 0 {
-            format!("{hours}h")
-        } else {
-            format!("{hours}h {rest:02}m")
-        };
-    }
-    let days = hours / 24;
-    let rest = hours % 24;
-    if rest == 0 {
-        format!("{days}d")
-    } else {
-        format!("{days}d {rest}h")
-    }
-}
-
-/// Map the channel's failure onto the proxy's status contract.
-///
-/// `503` is reserved for "nothing was written": a device between channels, or a full queue. A
-/// disconnect after send is `502`; a send or reply timeout is `504`. These unknown outcomes carry
-/// no retry hint, because the device may have executed the request.
-///
-/// `link` is read only for [`RequestError::Offline`]; every other failure has its own state.
-fn failure_for(error: RequestError, link: LinkState, now_ms: u64) -> TransportFailure {
-    let (error, detail) = match error {
-        RequestError::Offline => {
-            let refusal = LinkRefusal::from_state(link, now_ms);
-            let detail = refusal.detail;
-            (refusal.into_api_error().not_sent(), detail)
-        }
-        RequestError::Disconnected => (
-            ApiError::bad_gateway("device disconnected"),
-            "device disconnected",
-        ),
-        RequestError::Busy => (
-            ApiError::unavailable("device busy")
-                .retrying(BUSY_RETRY_AFTER_MS)
-                .not_sent(),
-            "device busy",
-        ),
-        RequestError::SendTimeout => (
-            ApiError::gateway_timeout("device timeout"),
-            "device timeout",
-        ),
-        RequestError::ReplyTimeout => (
-            ApiError::gateway_timeout("device did not answer"),
-            "the device accepted the request and did not answer inside the console's bound; \
-             it may still be working on it",
-        ),
-    };
-    TransportFailure { error, detail }
-}
-
-impl TransportFailure {
-    fn status(&self) -> StatusCode {
-        self.error.status
-    }
-
-    fn into_response(self) -> Response {
-        self.error.into_response()
-    }
-}
-
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -4435,6 +3981,8 @@ fn system_now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::runs::run_body;
+    use super::tools::catalogue_from_tools;
+    use super::transport::{age_sentence, LinkState};
     use super::*;
 
     /// The workspace write guard is a role AND a workspace check, driven through the real guard

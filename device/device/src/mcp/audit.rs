@@ -9,9 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde_json::{json, Value};
+use summrise_core::{RowKind, TxnId};
 use tokio::io::AsyncWriteExt;
 
-use super::{audit_tool, Arrival};
+use super::{audit_tool, row_kind_name, Arrival, DeviceServer};
 
 /// The largest the audit file may become before it is rotated to `events.1.jsonl`.
 const AUDIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -329,5 +331,191 @@ impl Audit {
             Err(error) => return Err(error),
         }
         tokio::fs::rename(&self.path, &self.rotated).await
+    }
+}
+
+impl DeviceServer {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit_begin(
+        &self,
+        id: u64,
+        ts_ms: i64,
+        tool: &str,
+        decision: &str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        args: Option<&str>,
+        txn: Option<&TxnId>,
+        call: Option<&str>,
+        bootstrap: bool,
+    ) -> bool {
+        self.audit
+            .begin_traced(
+                id,
+                ts_ms,
+                tool,
+                decision,
+                arrival,
+                peer,
+                token_id,
+                args,
+                txn.map(TxnId::as_str),
+                call,
+                bootstrap,
+            )
+            .await
+    }
+
+    /// Publish one half of a call's journal pair, when this process has a journal.
+    ///
+    /// §4.2 of the architecture: a call is exactly two events, `call.started` and then
+    /// `call.finished` or `call.denied`, both carrying the same `trace.call`, so a reader can always
+    /// pair them. The pair is the device journal's record of what ran here; the console's audit line
+    /// for the same proxied call carries the same trace, which is what lets a reader join the two
+    /// records instead of guessing from timestamps. `subject` names the device when the caller knows
+    /// it, and `payload` is the facts the row needs: the tool, and the outcome when it has one.
+    pub(super) fn publish_call_event(
+        &self,
+        kind: &str,
+        call: &str,
+        subject: Option<Value>,
+        payload: Value,
+    ) -> Option<u64> {
+        let bus = self.bus.as_ref()?;
+        let envelope = bus
+            .publish_traced(
+                summrise_bus::Plane::Control,
+                kind,
+                subject,
+                Some(call),
+                payload,
+            )
+            .ok()?;
+        Some(envelope.seq)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit_end(
+        &self,
+        id: u64,
+        ok: bool,
+        error_kind: Option<&'static str>,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        outcome: Option<&str>,
+        run_id: Option<&str>,
+        txn: Option<&TxnId>,
+    ) {
+        self.audit
+            .end(
+                id,
+                crate::http::now_ms(),
+                ok,
+                error_kind,
+                arrival,
+                peer,
+                token_id,
+                outcome,
+                run_id,
+                txn.map(TxnId::as_str),
+            )
+            .await;
+    }
+
+    pub(super) fn next_call_id(&self) -> u64 {
+        self.audit.next_id()
+    }
+
+    pub(crate) async fn audit_refused(
+        &self,
+        tool: &str,
+        error_kind: &'static str,
+        arrival: Arrival,
+        peer: Option<&str>,
+    ) {
+        let id = self.next_call_id();
+        let now_ms = crate::http::now_ms();
+        self.audit_begin(
+            id, now_ms, tool, "deny", arrival, peer, None, None, None, None, false,
+        )
+        .await;
+        self.audit_end(
+            id,
+            false,
+            Some(error_kind),
+            arrival,
+            peer,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    }
+
+    /// Write the refusal pair, count it against the resolved transaction, and publish the denied
+    /// half. One path for every denial before dispatch, so no branch can lose the transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn audit_denial(
+        &self,
+        id: u64,
+        tool: &str,
+        decision: &str,
+        kind: &'static str,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        args: Option<&str>,
+        counted: Option<&TxnId>,
+        audit_txn: Option<&TxnId>,
+        trace: &str,
+        subject: Option<Value>,
+    ) -> Option<u64> {
+        let now_ms = crate::http::now_ms();
+        if let Some(txn) = counted {
+            self.txns.touch(txn, now_ms);
+            self.txns.record_refusal(txn);
+        }
+        self.audit_begin(
+            id,
+            now_ms,
+            tool,
+            decision,
+            arrival,
+            peer,
+            token_id,
+            args,
+            audit_txn,
+            Some(trace),
+            false,
+        )
+        .await;
+        self.audit_end(
+            id,
+            false,
+            Some(kind),
+            arrival,
+            peer,
+            token_id,
+            None,
+            None,
+            audit_txn,
+        )
+        .await;
+        self.publish_call_event(
+            "call.denied",
+            trace,
+            subject,
+            json!({
+                "tool": tool,
+                "door": arrival.as_str(),
+                "ok": false,
+                "reason": kind,
+                "txn": audit_txn.map(TxnId::as_str),
+                "row_kind": row_kind_name(RowKind::of_row(tool, None, "call.denied")),
+            }),
+        )
     }
 }

@@ -14,9 +14,8 @@ use serde_json::Value;
 
 use summrise_protocol::enrollment::{Enrollment, EnrollmentEnvelope, EnrollmentError};
 
-use super::{
-    node_check_enabled, truncate_reason, ConsoleError, KeyError, RetryNote, CONSOLE_GRANT_KEY_HEX,
-};
+use super::attempt::{truncate_reason, RetryNote};
+use super::{host_name, node_check_enabled, ConsoleError, KeyError, CONSOLE_GRANT_KEY_HEX};
 use crate::config::Config;
 use crate::identity;
 use crate::node::{Node, WorkspacePin};
@@ -308,22 +307,6 @@ pub(super) fn channel_url(
         "{scheme}://{rest}/devices/{device_id}/channel?v={}{name}{retry}",
         percent_encode(version)
     ))
-}
-
-/// The machine's own name, as the operator would recognise it in a list.
-///
-/// Windows names a machine with `COMPUTERNAME` (`desktop-9vh92bj`); the variable may also be unset in
-/// a service that inherited nothing, in which case the console shows no name rather than a guess.
-pub(crate) fn host_name() -> Option<String> {
-    for key in ["COMPUTERNAME", "HOSTNAME"] {
-        if let Ok(value) = std::env::var(key) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
 }
 
 /// Percent-encode the characters a query string cannot carry, so a name with a space or `&` survives.
