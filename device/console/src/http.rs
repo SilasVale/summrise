@@ -73,7 +73,7 @@ use fleet::{list_connections, remove_connection, rename_device, save_connection}
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use registration::{device_channel, register_device};
-use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
+use reply::{reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 use tools::{live_tool_catalogue, tool_catalogue};
 
@@ -141,9 +141,9 @@ mod wait;
 mod workspace;
 
 use txn::{
-    add_refusal_next_hint, attach_one_shot_ids, device_txn, exchange_tagged, finish_closed_session,
-    forget_console_txn, request_arguments_mut, tag_request, transaction_gone, TaggedExchange,
-    TaggedFailure, TxnBook, TxnUnavailable,
+    add_refusal_next_hint, attach_one_shot_ids, copy_transaction_answer, device_txn,
+    exchange_tagged, finish_closed_session, forget_console_txn, request_arguments_mut, tag_request,
+    transaction_gone, TaggedExchange, TaggedFailure, TxnBook, TxnUnavailable,
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
@@ -2881,32 +2881,6 @@ fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
         expires_at_ms: None,
         claims: None,
     }
-}
-
-/// Copy the fields only a transaction's own answer knows into the row the page draws: the id a
-/// `txn.begin` minted, and the receipt a `commit`/`abort` answered. Returns the id the row joins.
-fn copy_transaction_answer(
-    tool: Option<&str>,
-    reply: &Reply,
-    evidence: &mut Option<Value>,
-) -> Option<String> {
-    let tool = tool?;
-    if !tool.starts_with("txn.") {
-        return None;
-    }
-    let answer: Value = serde_json::from_str(tool_text(reply)?).ok()?;
-    let txn = answer
-        .get("txn")
-        .and_then(Value::as_str)
-        .map(str::to_owned)?;
-    let evidence = evidence.get_or_insert_with(|| json!({}));
-    if let Some(object) = evidence.as_object_mut() {
-        object.insert("txn".to_owned(), json!(txn));
-        if matches!(tool, "txn.commit" | "txn.abort") {
-            object.insert("receipt".to_owned(), answer);
-        }
-    }
-    Some(txn)
 }
 
 /// Mint the grant one token authorizes for this request.
