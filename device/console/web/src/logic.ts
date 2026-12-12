@@ -20,6 +20,12 @@ import init, {
   age as wasmAge,
   cap_activity_json,
   entry_identity_canonical_message,
+  epoch_aggregate_control_json,
+  epoch_confirmed_text,
+  epoch_control_pending_json,
+  epoch_duration_text,
+  epoch_line,
+  epoch_number,
   live_activity_as_device_event_json,
   live_activity_as_line_json,
   live_activity_as_reset_json,
@@ -1379,3 +1385,45 @@ export function updateCardRows(
   return json<UpdateRowData[]>(
     update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
   );}
+
+// ── Epoch facts ─────────────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`epoch_*` in device/console-logic) decides what an optional epoch member means:
+// nothing for an absent one, never a zero or an invented moment, and the bounded age sentence.
+// The shell keeps the React that draws it. The shapes below are structural copies of
+// epochFacts.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** A whole, non-negative epoch, or null. */
+export function epochNumber(epoch: number | null | undefined): number | null {
+  return epoch_number(epoch ?? null) ?? null;
+}
+
+/** A positive duration in the page's one age spelling, or null. */
+export function epochDurationText(ms: number | null | undefined): string | null {
+  return epoch_duration_text(ms ?? null) ?? null;
+}
+
+/** How long ago an epoch was confirmed, bounded by the credential's life when one is given. */
+export function epochConfirmedText(
+  atMs: number | null | undefined,
+  nowMs: number,
+  boundMs?: number | null,
+): string | null {
+  return epoch_confirmed_text(atMs ?? null, nowMs, boundMs ?? null) ?? null;
+}
+
+/** `#12 · confirmed 8s ago`, `#12`, or null when no epoch was reported. */
+export function epochLine(view: unknown, nowMs: number, boundMs?: number | null): string | null {
+  return epoch_line(JSON.stringify(view) ?? "null", nowMs, boundMs ?? null) ?? null;
+}
+
+/** Whether the console still owes this machine an epoch fact: only `true` is owed. */
+export function epochControlPending(view: unknown): boolean {
+  return epoch_control_pending_json(JSON.stringify(view) ?? "null");
+}
+
+/** The aggregate control counts as one sentence each; zero and absent draw nothing. */
+export function epochAggregateControl(counts: unknown): string[] {
+  const text = counts === null || counts === undefined ? null : JSON.stringify(counts);
+  return json(epoch_aggregate_control_json(text));
+}
