@@ -651,9 +651,8 @@ impl Console {
             // log holds what probing looks like, and it is surfaced read-only.
             .route("/denials", get(audit::list_denials))
             // **THE AI OPS SURFACE — REGISTERED ONCE, OWNED HERE.** The whole table is in
-            // `ops::OPS_ROUTES`; M0 gave real query/events/capability/heartbeat/health handlers, the
-            // replay door is implemented in its own module, and only the indexed frame-pack door
-            // still answers explicit `not_implemented`. The
+            // `ops::OPS_ROUTES`; M0 gave real query/events/capability/heartbeat/health handlers, and
+            // the replay and indexed frame-pack doors are implemented in their own modules. The
             // capability layer below gates only `/ops/*`, so `/events` and every legacy route keep
             // their exact bytes and 1.5 s poll. Never reopen this table in a later stage: add or
             // replace the module under `ops/` instead.
@@ -13355,6 +13354,87 @@ mod ops_http_tests {
 
         let reversed = router
             .oneshot(get("/ops/replay?from_seq=3&to_seq=2".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
+        let reversed = body(reversed).await;
+        assert_eq!(reversed["error"], "invalid_range");
+    }
+
+    /// `/ops/frames/pack` through the real router sits behind the same ops gate as query/replay:
+    /// anonymous is 401 before any packing runs, an operator session packs exactly the requested
+    /// seq slice as frames, and a reversed range is an explicit 400.
+    #[tokio::test]
+    async fn real_router_packs_a_seq_slice_behind_the_ops_gate() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        {
+            let mut buffer = console.inner.ops.buffer.lock().unwrap();
+            for seq in 1..=4 {
+                buffer.push(&json!({
+                    "source":"device_journal","boot":"b1","device":"dev-a","seq":seq,
+                    "kind":"agent.step","args":"srm_secret"
+                }));
+            }
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: String| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        let anonymous = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/ops/frames/pack?device=dev-a&from_seq=2&to_seq=3")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let pack = router
+            .clone()
+            .oneshot(get(
+                "/ops/frames/pack?device=dev-a&from_seq=2&to_seq=3".to_owned()
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pack.status(), StatusCode::OK);
+        let pack = body(pack).await;
+        let seqs: Vec<u64> = pack["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|frame| frame["event"]["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![2, 3]);
+        assert_eq!(pack["count"], 2);
+        assert_eq!(pack["last_cursor"], "ops:device_journal:-:b1:dev-a:3");
+        assert_eq!(
+            pack["frames"][0]["cursor"],
+            "ops:device_journal:-:b1:dev-a:2"
+        );
+
+        let reversed = router
+            .oneshot(get("/ops/frames/pack?from_seq=3&to_seq=2".to_owned()))
             .await
             .unwrap();
         assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
