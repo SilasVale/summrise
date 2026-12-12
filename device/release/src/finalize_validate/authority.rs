@@ -7,11 +7,12 @@
 use serde_json::Value;
 
 use super::config::{asset_map, asset_maps_equal};
+use super::core::{need, refusal};
 use super::fullmatch::fullmatch_hex;
 use super::py_value::{
     get, null_value, py_eq, py_or3, py_str, py_truthy, require_key, require_object,
 };
-use super::{need, refusal, FinalizeValidateError};
+use super::FinalizeValidateError;
 
 /// The four authority SHAs (`authority_shas` return shape). Missing values
 /// are JSON `null`, mirroring Python `None` from `.get`.
