@@ -147,6 +147,98 @@ export function age(ms, now_ms) {
 }
 
 /**
+ * `/audit/day`'s guard: a 200 whose body carries no `client_calls` number is not an answer.
+ * @param {string} day_json
+ * @returns {string}
+ */
+export function api_audit_day_guard_json(day_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(day_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.api_audit_day_guard_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * `/audit/export`'s error split: the console's code and additive sentence when the refusal body is
+ * JSON, the status text alone when it is not. A JSON `null` body is the catch branch too, because
+ * the TS read `failure.error` on null and threw inside its own try.
+ * @param {string} status_text
+ * @param {string} body
+ * @returns {string}
+ */
+export function api_audit_export_error_json(status_text, body) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(status_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(body, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.api_audit_export_error_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * `/audit/export`'s filename: the first `filename="…"` with a non-empty value, else the default.
+ * @param {string} disposition
+ * @returns {string}
+ */
+export function api_audit_export_filename(disposition) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(disposition, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.api_audit_export_filename(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Classify one `call` answer: `ok` (the shell parses the body for `T`), `no_answer` (the body was
+ * not JSON; the shell raises `NoAnswer` with this sentence), or `http_error` (the shell raises
+ * `HttpError` with this status, code and additive message).
+ * @param {number} status
+ * @param {boolean} ok
+ * @param {string} status_text
+ * @param {string} text
+ * @returns {string}
+ */
+export function api_call_decision_json(status, ok, status_text, text) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(status_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.api_call_decision_json(status, ok, ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
  * @param {string} lines_json
  * @param {number} limit
@@ -973,6 +1065,69 @@ export function merge_activity_window_json(audit_json, live_json, limit) {
 }
 
 /**
+ * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
+ * JSON text): one field per line, no trailing newline.
+ * @param {string} claims_json
+ * @returns {string}
+ */
+export function principal_assertion_message_json(claims_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(claims_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_assertion_message_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
+ * (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
+ * Object keys sort, arrays keep their order, no whitespace is written.
+ * @param {string} value_json
+ * @returns {string}
+ */
+export function principal_canonical_json(value_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_canonical_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
+ * @param {string} proof_json
+ * @returns {string}
+ */
+export function principal_holder_proof_message_json(proof_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(proof_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.principal_holder_proof_message_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The moment the running process started as JSON (`null` when the journal has no entry).
  * @param {string} device_json
  * @returns {string}
@@ -1197,6 +1352,108 @@ export function started_story_json(update_json, context_json) {
         const ptr1 = passStringToWasm0(context_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.started_story_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
+ * `"null"` for an empty body) at one HTTP status. Answers one of:
+ * `result` (the text to return, or null), `device_error` (the machine's own refusal
+ * sentence), `string_error` (a console stable code: recovery sentence + delivery),
+ * `object_error` (JSON-RPC code + string message or null for the shell's
+ * `JSON.stringify(error)` fallback + delivery), or `http_error` (`"{status} {statusText}"`).
+ *
+ * The shell has already `JSON.parse`d the same text successfully (a parse failure is the
+ * non-JSON branch, decided by `terminal_not_json`); a text serde rejects here — a
+ * lone-surrogate escape JS accepted — classifies as a null body rather than proceeding.
+ * @param {number} status
+ * @param {string} status_text
+ * @param {string} body_json
+ * @returns {string}
+ */
+export function terminal_classify_body_json(status, status_text, body_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(status_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(body_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_classify_body_json(status, ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * `ToolError`'s default delivery: the device's own refusal, or any 4xx answer, is
+ * definitive; anything else may still be in flight.
+ * @param {boolean} from_device
+ * @param {number} status
+ * @returns {string}
+ */
+export function terminal_default_delivery(from_device, status) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.terminal_default_delivery(from_device, status);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The sentence for a non-JSON answer: a web page names who answered and the status (the
+ * page is never quoted); one short line of text is the proxy's own sentence, kept;
+ * anything else is bounded to the status.
+ * @param {string} text
+ * @param {number} status
+ * @returns {string}
+ */
+export function terminal_not_json(text, status) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_not_json(ptr0, len0, status);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
+ * an unknown-outcome call each get their prefix; a device refusal (or anything already
+ * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
+ * @param {boolean} from_device
+ * @param {string} delivery
+ * @param {string} sentence
+ * @returns {string}
+ */
+export function terminal_tool_failure(from_device, delivery, sentence) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(delivery, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_tool_failure(from_device, ptr0, len0, ptr1, len1);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

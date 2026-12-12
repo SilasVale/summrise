@@ -1,6 +1,7 @@
 // A terminal through the same channel as everything else: the page calls /mcp, the console proxies to
 // the device, the device runs the shell. Nothing here has a second credential, and every keystroke is
 // a line in the device's audit.
+import { terminalClassifyBody, terminalDefaultDelivery, terminalNotJson, terminalToolFailure } from "./logic";
 
 /**
  * What a page needs to call a device.
@@ -24,7 +25,7 @@ export class ToolError extends Error {
     readonly code: number | null = null,
     /** True when the sentence is the device's own tool refusal. */
     readonly fromDevice = false,
-    readonly delivery: ToolDelivery = fromDevice || (status >= 400 && status < 500) ? "answered" : "outcome_unknown",
+    readonly delivery: ToolDelivery = terminalDefaultDelivery(fromDevice, status),
     /** Only a domain reader may validate and consume these structured device facts. */
     readonly resultData: unknown = undefined
   ) {
@@ -36,30 +37,11 @@ export class ToolError extends Error {
 /** A missing response never proves that a side effect did not run. */
 export function toolFailure(cause: unknown): string {
   const sentence = cause instanceof Error ? cause.message : String(cause);
-  if (cause instanceof ToolError && !cause.fromDevice) {
-    if (cause.delivery === "not_sent") {
-      return "the console did not send this call to the machine: " + sentence;
-    }
-    if (cause.delivery === "outcome_unknown") {
-      return "the call's outcome is unknown; the machine may still be working. Check the record before trying again. " + sentence;
-    }
+  // The `instanceof` gate stays here; the sentence decision is the wasm's.
+  if (cause instanceof ToolError) {
+    return terminalToolFailure(cause.fromDevice, cause.delivery, sentence);
   }
   return sentence;
-}
-
-const PRE_SEND_CODES = new Set(["device not connected", "device reconnecting", "device busy"]);
-
-/** Safe recovery sentences are owned here; an arbitrary additive message is never echoed. */
-function consoleFailure(code: string): string {
-  switch (code) {
-    case "device not connected": return "this machine is not connected; connect it, then try again";
-    case "device reconnecting": return "this machine is reconnecting; try again in a moment";
-    case "device busy": return "this machine is busy; try again in a moment";
-    case "device disconnected": return "the machine disconnected before the console heard the result";
-    case "device timeout": return "the console stopped waiting for the machine";
-    case "device did not answer": return "the machine accepted the request but did not answer before the console stopped waiting";
-    default: return code;
-  }
 }
 
 /**
@@ -72,31 +54,6 @@ function consoleFailure(code: string): string {
  * marker; an AI client's `/mcp/:id` body is its own JSON-RPC request and never carries it.
  */
 export type CallOptions = { poll?: boolean };
-
-/**
- * **THE EDGE'S ANSWER IS NOT A SENTENCE WE PRINT (the hundred-and-thirty-fifth list).** A non-JSON
- * answer used to be sliced to 200 characters and put straight into the operator's sentence: an
- * Access login page (or any proxy error page) made the Terminal read
- * `Could not read this device's sessions: <!doctype html> <html lang="en"> <head> <meta charset="utf-8"> …`.
- * The sixty-third list settled this for the console's own routes — a failure's sentence names the
- * subject, not the transport — and `api.call` already answers a non-JSON 200 with `NoAnswer`. This
- * route kept the body. Three shapes, three sentences:
- *
- *   - a web page (starts with `<`): who answered, and the status. The page is NOT quoted; nobody
- *     reads markup as a sentence, and the console's job is not to show the proxy's HTML.
- *   - one short line of text (<= 80 characters, no second line): the proxy's own sentence, kept —
- *     it is the only text that names what the proxy objects to.
- *   - anything else: the status, and that the answer was not JSON.
- */
-function notJson(text: string, status: number): string {
-  const trimmed = text.trim();
-  if (trimmed.startsWith("<")) {
-    return `the edge answered this call with a web page, not the console (HTTP ${status})`;
-  }
-  const firstLine = trimmed.split("\n")[0].trim();
-  if (firstLine !== "" && trimmed.length <= 80) return firstLine;
-  return `the answer was not JSON (HTTP ${status})`;
-}
 
 export async function callTool(
   grant: Grant,
@@ -124,31 +81,40 @@ export async function callTool(
     throw new ToolError(cause instanceof Error ? cause.message : String(cause), 0);
   }
   const text = await response.text();
-  // A proxy failure comes back as text, not JSON.
+  // A proxy failure comes back as text, not JSON. The shell keeps the parsed body (below) because
+  // the device's structured facts cross to `ToolError.resultData` unrespelled.
   let body: any = null;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {
-    throw new ToolError(notJson(text, response.status), response.status);
+    throw new ToolError(terminalNotJson(text, response.status), response.status);
   }
-  const content = body?.result?.content;
-  const first = typeof content?.[0]?.text === "string" ? content[0].text : undefined;
-  if (body?.result?.isError) {
-    throw new ToolError(first ?? "the machine refused", response.status, null, true, "answered", body.result.structuredContent);
+  // Every sentence and delivery certainty is the wasm's decision over (status, parsed body).
+  const decision = terminalClassifyBody(response.status, response.statusText, text || "null");
+  switch (decision.kind) {
+    case "device_error":
+      throw new ToolError(
+        decision.message ?? "the machine refused",
+        response.status,
+        null,
+        true,
+        "answered",
+        body?.result?.structuredContent
+      );
+    case "string_error":
+      throw new ToolError(decision.message ?? "", response.status, null, false, decision.delivery);
+    case "object_error":
+      throw new ToolError(
+        // A non-string message is the shell's fallback: the whole error, spelled by JSON.stringify.
+        decision.message ?? JSON.stringify(body?.error),
+        response.status,
+        decision.code,
+        false,
+        decision.delivery
+      );
+    case "http_error":
+      throw new ToolError(decision.message ?? `${response.status} ${response.statusText}`, response.status);
+    case "result":
+      return decision.text ?? "";
   }
-  if (body?.error) {
-    // String errors are the Console's stable codes. Delivery needs an explicit pre-send fact as
-    // well: a status (or a familiar sentence from an edge) cannot establish whether a call ran.
-    if (typeof body.error === "string") {
-      const delivery: ToolDelivery = response.status === 503 && body.delivery === "not_sent" && PRE_SEND_CODES.has(body.error)
-        ? "not_sent"
-        : response.status >= 400 && response.status < 500 ? "answered" : "outcome_unknown";
-      throw new ToolError(consoleFailure(body.error), response.status, null, false, delivery);
-    }
-    const code = typeof body.error.code === "number" ? body.error.code : null;
-    const message = typeof body.error.message === "string" ? body.error.message : JSON.stringify(body.error);
-    throw new ToolError(message, response.status, code, false, response.status < 500 ? "answered" : "outcome_unknown");
-  }
-  if (!response.ok) throw new ToolError(`${response.status} ${response.statusText}`, response.status);
-  return first ?? "";
 }

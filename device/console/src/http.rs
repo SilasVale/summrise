@@ -66,12 +66,14 @@ use summrise_protocol::{
     AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
 };
 
-use capture::remember_capture;
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use capture::remember_capture;
+use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
-use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
+use registration::{device_channel, register_device};
+use reply::{reply_detail, tool_failure, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 use tools::{live_tool_catalogue, tool_catalogue};
 
@@ -89,14 +91,16 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
-/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
-/// `http/fleet.rs`.
-mod fleet;
+/// The operator's device pairing routes (`/enroll`, `/enroll/status`): `http/enrollment.rs`.
+mod enrollment;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
+/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
+/// `http/fleet.rs`.
+mod fleet;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 /// The forwarded-request metadata and CSRF-1 gate (`forwarded_https` .. `clear_session_cookie`):
 /// `http/forwarded.rs`.
@@ -106,6 +110,8 @@ mod installer;
 mod mcp;
 /// The mesh routes (`/mesh`, `/fleet/:id/mesh`): `http/mesh.rs`.
 mod mesh;
+/// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
+mod registration;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
@@ -135,9 +141,9 @@ mod wait;
 mod workspace;
 
 use txn::{
-    add_refusal_next_hint, attach_one_shot_ids, device_txn, exchange_tagged, finish_closed_session,
-    forget_console_txn, request_arguments_mut, tag_request, transaction_gone, TaggedExchange,
-    TaggedFailure, TxnBook, TxnUnavailable,
+    add_refusal_next_hint, attach_one_shot_ids, copy_transaction_answer, device_txn,
+    exchange_tagged, finish_closed_session, forget_console_txn, request_arguments_mut, tag_request,
+    transaction_gone, TaggedExchange, TaggedFailure, TxnBook, TxnUnavailable,
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
@@ -2690,393 +2696,6 @@ fn cookie_session(app: &Inner, headers: &HeaderMap) -> Option<Session> {
         .cloned()
 }
 
-/// The refusal for a console that already holds [`crate::codes::MAX_OUTSTANDING_CODES`] pairing codes.
-///
-/// The machine code stays `too_many_codes`; what changes is that a person reading the answer is
-/// told **when a slot frees**. The wait is the earliest live code's expiry, rounded up to whole
-/// minutes in the sentence and carried exactly in `retry_after_ms` / `Retry-After`.
-///
-/// The expiry is the fact the codes module found when it refused to mint: there is always a live
-/// code at that point, so the sentence always names a real moment rather than a fallback.
-fn too_many_codes(now_ms: u64, status: EnrollmentStatus) -> ApiError {
-    let wait_ms = status
-        .earliest_expires_at_ms
-        .map_or(ENROLLMENT_TTL_MS, |earliest| {
-            earliest.saturating_sub(now_ms).max(1)
-        });
-    let minutes = wait_ms.div_ceil(60_000).max(1);
-    let unit = if minutes == 1 { "minute" } else { "minutes" };
-    ApiError::too_many("too_many_codes")
-        .saying(format!(
-            "the console already holds {} pairing codes that no machine has spent; it keeps only their hashes, so a reloaded page cannot list or release them; the next one frees in about {minutes} {unit}, or sooner if a machine spends one",
-            status.outstanding_codes
-        ))
-        .with_enrollment_status(status)
-        // Nothing was issued, so waiting and asking again is safe.
-        .retrying(wait_ms)
-}
-
-/// `POST /enroll`: the operator mints one one-time code for a device.
-async fn enroll(
-    State(app): State<AppState>,
-    _: OperatorSession,
-) -> Result<Json<EnrollResponse>, ApiError> {
-    // The code carries the verified principal's issuer workspace, never anything from the request.
-    let principal = app.principal();
-    let now = (app.now)();
-    let (issued, status) = {
-        let mut codes = lock(&app.codes);
-        let issued = codes.issue_for(now, &principal.workspace);
-        let status = codes.status(now);
-        (issued, status)
-    };
-    let (code, expires_at_ms) = match issued {
-        Ok(issued) => issued,
-        Err(IssueError::TooMany) => {
-            // The cap is not a fault the operator can fix by pressing again; the sentence says when
-            // a slot frees, so the page can offer a wait instead of a dead end.
-            return Err(app.deny(None, too_many_codes(now, status)).await);
-        }
-        Err(IssueError::Storage) => return Err(app.deny(None, ApiError::internal()).await),
-    };
-
-    app.record("enroll", None, StatusCode::OK, None).await;
-
-    Ok(Json(EnrollResponse {
-        code,
-        expires_at_ms,
-        status,
-    }))
-}
-
-/// `GET /enroll/status`: the live, non-secret capacity facts for an authenticated operator.
-async fn enroll_status(State(app): State<AppState>, _: OperatorSession) -> Json<EnrollmentStatus> {
-    let now = (app.now)();
-    Json(lock(&app.codes).status(now))
-}
-
-/// `POST /devices`: a device proves possession of a key and a one-time code, then receives the token
-/// its channel uses.
-///
-/// The checks run in this order, and the code is spent only after the signature verifies:
-///
-/// 1. `public_key` is a valid Ed25519 point and `id` decodes to the same 32 bytes (400);
-/// 2. `ts_ms` is within five minutes of the console's clock (403 `stale_timestamp`);
-/// 3. the signature verifies over exactly `register\n{id}\n{code}\n{ts_ms}` (403 `bad_signature`);
-/// 4. the code exists and has not expired (403 `unknown_code`), and is consumed atomically.
-///
-/// The id is canonicalised to lowercase hex, but the signed message uses the id exactly as the
-/// device presented it, so a device that signs its canonical id always matches.
-async fn register_device(
-    State(app): State<AppState>,
-    Json(request): Json<RegisterDevice>,
-) -> Result<Json<RegisterResponse>, ApiError> {
-    let now = (app.now)();
-    let presented_id = audit_device_id(&request.id);
-
-    let verifying = match devices::verifying_key(&request.public_key) {
-        Some(verifying) => verifying,
-        None => {
-            return Err(app
-                .refuse(
-                    presented_id.as_deref(),
-                    ApiError::bad_request("invalid_public_key"),
-                )
-                .await)
-        }
-    };
-    let key_bytes = verifying.to_bytes();
-    if hex::decode_32(&request.id) != Some(key_bytes) {
-        return Err(app
-            .refuse(
-                presented_id.as_deref(),
-                ApiError::bad_request("id_mismatch"),
-            )
-            .await);
-    }
-
-    if request.ts_ms.abs_diff(now) > REGISTRATION_SKEW_MS {
-        return Err(app
-            .refuse(
-                presented_id.as_deref(),
-                ApiError::forbidden("stale_timestamp"),
-            )
-            .await);
-    }
-
-    let signature =
-        match hex::decode_64(&request.signature).map(|bytes| Signature::from_bytes(&bytes)) {
-            Some(signature) => signature,
-            None => {
-                return Err(app
-                    .refuse(
-                        presented_id.as_deref(),
-                        ApiError::bad_request("invalid_signature"),
-                    )
-                    .await)
-            }
-        };
-    let message = format!(
-        "register\n{}\n{}\n{}",
-        request.id, request.code, request.ts_ms
-    );
-    if verifying
-        .verify_strict(message.as_bytes(), &signature)
-        .is_err()
-    {
-        return Err(app
-            .refuse(
-                presented_id.as_deref(),
-                ApiError::forbidden("bad_signature"),
-            )
-            .await);
-    }
-
-    // A revoked identity cannot re-register under the same key: re-enrolling a removed device
-    // needs a new identity key (the F3 rotation rule), so a peer id in the signed snapshot is
-    // refused here, after the key's signature proved the holder and before its code is spent.
-    // The caller proved possession of the key above, so naming the refusal costs no oracle.
-    if app.revocations().is_revoked(&request.id) {
-        return Err(app
-            .refuse(presented_id.as_deref(), ApiError::forbidden("revoked_peer"))
-            .await);
-    }
-
-    // Device enrollment is unauthenticated: the one-time code IS the issuer's proof. Spend it in
-    // the verified local workspace only, so a code minted by another workspace stays pending there.
-    let consumed = lock(&app.codes).consume_for(&request.code, now, &app.principal().workspace);
-    match consumed {
-        Ok(()) => {}
-        Err(ConsumeError::Unknown) => {
-            return Err(app
-                .refuse(presented_id.as_deref(), ApiError::forbidden("unknown_code"))
-                .await)
-        }
-        // A code from another workspace is refused by wire code alone: no workspace id enters the
-        // answer, the audit or the device, and the code is left pending for its real issuer.
-        Err(ConsumeError::WorkspaceDenied(code)) => {
-            return Err(app
-                .refuse(presented_id.as_deref(), ApiError::forbidden(code))
-                .await)
-        }
-        Err(ConsumeError::Storage) => {
-            return Err(app
-                .refuse(presented_id.as_deref(), ApiError::internal())
-                .await)
-        }
-    }
-
-    let token = random_32();
-    // `register` stamps the registry's load-time workspace, which is the same persisted id the
-    // principal carries, and is the only path that stores the channel token hash (Task 3 M3).
-    // The ownership decision already happened at the code spend above; no request data names an
-    // owner here.
-    let registered =
-        lock(&app.devices).register(&request.id, &request.public_key, request.name, &token, now);
-    let device = match registered {
-        Ok(device) => device,
-        Err(error) => {
-            let refusal = match error {
-                RegisterError::InvalidPublicKey => ApiError::bad_request("invalid_public_key"),
-                RegisterError::IdMismatch => ApiError::bad_request("id_mismatch"),
-                RegisterError::Conflict => ApiError::bad_request("device_conflict"),
-                RegisterError::Storage => ApiError::internal(),
-                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
-            };
-            return Err(app.refuse(presented_id.as_deref(), refusal).await);
-        }
-    };
-
-    app.record("register", Some(&device.id), StatusCode::OK, None)
-        .await;
-
-    let enrollment = if control_plane::claims_enabled() {
-        let workspace = app.principal().workspace.as_hex();
-        let epoch = app.workspace().grant_epoch;
-        match control_plane::mint(
-            &app.grant_key,
-            &workspace,
-            &device.id,
-            &device.id,
-            epoch,
-            now,
-        ) {
-            Ok(envelope) => Some(envelope),
-            // The id was proved to be this key above and the workspace id is internally minted;
-            // a mint failure can only be a local fault, never a caller-facing reason.
-            Err(_) => {
-                return Err(app
-                    .refuse(presented_id.as_deref(), ApiError::internal())
-                    .await)
-            }
-        }
-    } else {
-        None
-    };
-
-    Ok(Json(RegisterResponse {
-        device,
-        token: hex::encode(&token),
-        enrollment,
-        mesh: app.workspace().mesh.as_ref().map(MeshTrust::stored),
-    }))
-}
-
-
-/// `GET /devices/{id}/channel`: the device dials in, and this socket becomes its one live channel.
-///
-/// Authentication is the token registration returned. An unregistered id and a wrong token are the
-/// same 401 on purpose: the route does not confirm which devices exist to someone without a token.
-/// A second channel for the same device replaces this one; `channels` owns that rule.
-async fn device_channel(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    if !app.device_authorized(&device_id, &headers) {
-        let audited = audit_device_id(&device_id);
-        return app
-            .refuse_as(
-                audited.as_deref(),
-                ApiError::unauthorized(),
-                "bad_device_token",
-            )
-            .await
-            .into_response();
-    }
-
-    // Record the verified owner at connect, from the registry row only — never from the URL or a
-    // query parameter. Both the stream registry and the journal replay gate use this one fact; a
-    // later cursor or subscribe from another workspace is then refused before any bytes are moved.
-    let owner = lock(&app.devices)
-        .get_for(&device_id, &app.principal().workspace)
-        .map(|device| device.owner);
-    if let Some(owner) = owner {
-        app.channels.admit_for(&device_id, &owner);
-        app.audit.admit_for(&device_id, &owner);
-    }
-
-    lock(&app.devices).touch(&device_id, (app.now)());
-
-    // `?v=` is the device volunteering its version, so the operator's device list can name it
-    // without asking the device for a grant first. Bounded and character-checked: it is displayed.
-    if let Some(version) = params.get("v") {
-        let plausible = !version.is_empty()
-            && version.len() <= 32
-            && version
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
-        if plausible {
-            app.channels.announce_version(&device_id, version);
-            // The channel is live memory; the registry is what survives a restart, and an offline
-            // device is read from the registry.
-            let _ = lock(&app.devices).record_version(&device_id, version);
-        }
-    }
-    // How the attempt before this one ended. A device cannot report a failure over the connection that
-    // failed, so it tells the console on the next success — the note is one attempt behind by nature.
-    let attempts = params
-        .get("a")
-        .and_then(|value| value.parse::<u8>().ok())
-        .unwrap_or(0);
-    let reason = params
-        .get("e")
-        .filter(|value| value.len() <= 200 && !value.chars().any(|c| c.is_control()))
-        .cloned()
-        .unwrap_or_default();
-    if attempts > 0 || !reason.is_empty() {
-        app.channels
-            .announce_retry(&device_id, crate::channels::RetryNote { attempts, reason });
-    }
-
-    if let Some(name) = params.get("n") {
-        let plausible =
-            !name.is_empty() && name.len() <= 64 && !name.chars().any(|c| c.is_control());
-        if plausible {
-            app.channels.announce_name(&device_id, name);
-            // A machine that has never been renamed should be called what it calls itself, not by a
-            // digest the operator cannot read. An operator's rename always wins: the announcement
-            // only fills a name that is absent.
-            let has_name = lock(&app.devices)
-                .get_for(&device_id, &app.principal().workspace)
-                .map(|device| device.name.is_some())
-                .unwrap_or(true);
-            if !has_name {
-                let _ = lock(&app.devices).rename_for(
-                    &device_id,
-                    Some(name.to_owned()),
-                    &app.principal().workspace,
-                );
-            }
-        }
-    }
-
-    // Owe this join the current epoch. It is written as soon as the device's status frame
-    // advertises `features.control_state`; an old device never receives the unknown frame.
-    let workspace = app.workspace();
-    if let Some(frame) =
-        signed_control_frame(&app, &workspace.id.to_string(), workspace.grant_epoch)
-    {
-        app.channels
-            .offer_epoch(&device_id, workspace.grant_epoch, frame);
-    }
-    // Owe this join the current revocation snapshot too. It is written once the device's status
-    // frame advertises `features.revocations`; an old device never receives the unknown frame.
-    if let Some(frame) = app.revocations().frame() {
-        app.channels
-            .offer_revocation(&device_id, app.revocations().epoch(), frame);
-    }
-    start_control_retry(&app);
-
-    upgrade.on_upgrade(move |socket| async move {
-        app.channels.serve(device_id, socket).await;
-    })
-}
-
-/// Start this process's one control-retry task, if it is not running.
-///
-/// The task is the delivery obligation's clock: it ticks once a second and
-/// [`ChannelRegistry::retry_pending_control`] decides per device whether ten seconds have passed.
-/// One task per process is enough because the ledger lives in the one registry; the first device
-/// join starts it and it lives as long as the process.
-fn start_control_retry(app: &AppState) {
-    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
-    let app = app.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut last_stuck = 0;
-        let mut last_revocation_stuck = 0;
-        loop {
-            tick.tick().await;
-            let now = (app.now)();
-            app.channels.retry_pending_control(now);
-            app.channels.retry_pending_revocations(now);
-            // Until the observability slice serves these on /health, the console's own log is
-            // where a stuck fact is visible: one line when the count changes, not one a second.
-            let stuck = app.channels.control_stuck(now);
-            if stuck != last_stuck {
-                eprintln!(
-                    "summrise-console: control delivery: {} pending, {stuck} stuck past the gate",
-                    app.channels.control_pending()
-                );
-                last_stuck = stuck;
-            }
-            let revocation_stuck = app.channels.revocation_stuck(now);
-            if revocation_stuck != last_revocation_stuck {
-                eprintln!(
-                    "summrise-console: revocation delivery: {} pending, {revocation_stuck} stuck past the gate",
-                    app.channels.revocation_pending()
-                );
-                last_revocation_stuck = revocation_stuck;
-            }
-        }
-    });
-}
 
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
 ///
@@ -3262,32 +2881,6 @@ fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
         expires_at_ms: None,
         claims: None,
     }
-}
-
-/// Copy the fields only a transaction's own answer knows into the row the page draws: the id a
-/// `txn.begin` minted, and the receipt a `commit`/`abort` answered. Returns the id the row joins.
-fn copy_transaction_answer(
-    tool: Option<&str>,
-    reply: &Reply,
-    evidence: &mut Option<Value>,
-) -> Option<String> {
-    let tool = tool?;
-    if !tool.starts_with("txn.") {
-        return None;
-    }
-    let answer: Value = serde_json::from_str(tool_text(reply)?).ok()?;
-    let txn = answer
-        .get("txn")
-        .and_then(Value::as_str)
-        .map(str::to_owned)?;
-    let evidence = evidence.get_or_insert_with(|| json!({}));
-    if let Some(object) = evidence.as_object_mut() {
-        object.insert("txn".to_owned(), json!(txn));
-        if matches!(tool, "txn.commit" | "txn.abort") {
-            object.insert("receipt".to_owned(), answer);
-        }
-    }
-    Some(txn)
 }
 
 /// Mint the grant one token authorizes for this request.
@@ -3682,8 +3275,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
-
-
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not
@@ -7725,114 +7316,152 @@ mod ops_http_tests {
         assert_eq!(reversed["error"], "invalid_range");
     }
 
-    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
-    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    /// Every ops door refuses a malformed input with one wire shape: a 400 JSON object carrying a
+    /// named `error`. The exact body is the contract per door — a plain refusal is only the name,
+    /// `invalid_range` is the one that echoes the bounds it rejected, and no serde detail leaks.
+    /// A present body is never silently read as an absent one.
     #[tokio::test]
-    async fn malformed_slice_query_params_are_an_explicit_json_400() {
-        let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Relay;
-        let router = console.router();
-        let operator = session_bearer(&console).await;
-        let get = |uri: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(uri)
-                .header("authorization", operator.clone())
-                .body(Body::empty())
-                .unwrap()
-        };
-
-        for uri in [
-            "/ops/replay?from_seq=abc",
-            "/ops/replay?to_seq=-1",
-            "/ops/replay?limit=1.5",
-            "/ops/frames/pack?from_seq=abc",
-            "/ops/frames/pack?to_seq=-1",
-            "/ops/frames/pack?limit=1.5",
-        ] {
-            let response = router.clone().oneshot(get(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_query", "{uri}");
-        }
-    }
-
-    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
-    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
-    #[tokio::test]
-    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
-        let mut console = real_console();
-        Arc::get_mut(&mut console.inner)
-            .expect("the test owns the only console handle")
-            .ops
-            .mode = ops::OpsMode::Relay;
-        let router = console.router();
-        let operator = session_bearer(&console).await;
-        let get = |uri: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(uri)
-                .header("authorization", operator.clone())
-                .body(Body::empty())
-                .unwrap()
-        };
-
-        for uri in [
-            "/ops/query?limit=abc",
-            "/ops/query?limit=-1",
-            "/ops/query?limit=1&limit=2",
-            "/ops/events?device=a&device=b",
-        ] {
-            let response = router.clone().oneshot(get(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_query", "{uri}");
-        }
-    }
-
-    /// A present body that does not deserialize is the same named JSON 400 on the three POST
-    /// doors, never axum's plain text and never a silent read-only report.
-    #[tokio::test]
-    async fn malformed_post_bodies_are_an_explicit_json_400() {
+    async fn ops_error_bodies_share_one_wire_contract() {
         let mut console = real_console();
         {
             let inner =
                 Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            // Local enables every stream door; the takeover policy grants the action it gates.
             inner.ops.mode = ops::OpsMode::Local;
             inner.ops_policy.takeover = true;
         }
         let router = console.router();
         let operator = session_bearer(&console).await;
-        let post = |uri: &str| {
-            Request::builder()
-                .method("POST")
+        let request = |method: &str, uri: &str, payload: Option<&str>| {
+            let builder = Request::builder()
+                .method(method)
                 .uri(uri)
-                .header("authorization", operator.clone())
-                .header("content-type", "application/json")
-                .body(Body::from("not-json"))
-                .unwrap()
+                .header("authorization", operator.clone());
+            match payload {
+                Some(payload) => builder
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_owned()))
+                    .unwrap(),
+                None => builder.body(Body::empty()).unwrap(),
+            }
         };
 
-        for uri in ["/ops/capability", "/ops/heartbeat", "/ops/takeover"] {
-            let response = router.clone().oneshot(post(uri)).await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        for (method, uri, payload, expected) in [
+            (
+                "GET",
+                "/ops/query?limit=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=1&limit=2",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/events?device=a&device=b",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "POST",
+                "/ops/capability",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/heartbeat",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/takeover",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, payload))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok()),
+                Some("application/json"),
+                "{method} {uri}"
+            );
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await
                 .unwrap();
             let body: Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(body["error"], "invalid_body", "{uri}");
+                .unwrap_or_else(|_| panic!("{method} {uri}: a JSON refusal, not axum's plain text"));
+            assert!(
+                body["error"].as_str().is_some_and(|error| !error.is_empty()),
+                "{method} {uri}: the refusal is named"
+            );
+            assert_eq!(body, expected, "{method} {uri}: the exact contract body");
         }
     }
 
