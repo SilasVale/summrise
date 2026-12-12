@@ -69,6 +69,7 @@ use summrise_protocol::{
 
 use capture::remember_capture;
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
@@ -85,6 +86,9 @@ mod access;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
+/// `http/fleet.rs`.
+mod fleet;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
@@ -3742,146 +3746,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
 }
 
 /// `POST /devices/:id/name`: the operator's label for a machine, or `null` to clear it.
-#[derive(Deserialize)]
-struct RenameDevice {
-    name: Option<String>,
-}
-
-/// `GET /fleet/:id/connections`: this device's saved terminal presets.
-async fn list_connections(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-) -> Result<Json<Vec<connections::Connection>>, ApiError> {
-    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
-    Ok(Json(lock(&app.connections).list(&device_id)))
-}
-
-/// `POST /fleet/:id/connections`: save one preset.
-async fn save_connection(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-    Json(draft): Json<connections::Draft>,
-) -> Result<(StatusCode, Json<connections::Connection>), ApiError> {
-    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
-    let saved = lock(&app.connections)
-        .add(&device_id, draft)
-        .map_err(ApiError::bad_request)?;
-    Ok((StatusCode::CREATED, Json(saved)))
-}
-
-/// `DELETE /fleet/:id/connections/:connection`: forget one preset.
-async fn remove_connection(
-    State(app): State<AppState>,
-    Path((device_id, connection_id)): Path<(String, String)>,
-    _: OperatorSession,
-) -> Result<StatusCode, ApiError> {
-    app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED)?;
-    let removed = lock(&app.connections)
-        .remove(&device_id, &connection_id)
-        .map_err(ApiError::bad_request)?;
-    if removed {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found("no_such_connection"))
-    }
-}
-
-async fn rename_device(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    session: OperatorSession,
-    Json(body): Json<RenameDevice>,
-) -> Result<Json<DeviceView>, ApiError> {
-    let name = match body.name {
-        Some(name) => {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.len() > 64 || trimmed.chars().any(|c| c.is_control()) {
-                return Err(ApiError::bad_request("invalid_name"));
-            } else {
-                Some(trimmed.to_owned())
-            }
-        }
-        None => None,
-    };
-
-    let renamed = {
-        let mut devices = lock(&app.devices);
-        devices
-            .rename_for(&device_id, name, &app.principal().workspace)
-            .map_err(|error| match error {
-                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
-                _ => ApiError::bad_request("registry_unwritable"),
-            })?
-    };
-    let Some(device) = renamed else {
-        return Err(ApiError::not_found("no_such_device"));
-    };
-
-    // Not a device action: the label lives in this console's registry, so it is not written to the
-    // device audit. `session` is what proves the caller is the operator.
-    let _ = session;
-
-    // The rename answers with the row the page replaces, so it carries the same day the list
-    // serves: the local calendar day, the same rule, and a machine with no line today still gets no
-    // `today`.
-    let window = app.audit.fleet_window().await;
-    let last_outages = last_outages_with_claims(&window.boundaries.last_outages, &app);
-    let day = app.audit.day((app.now)()).await;
-    // The same one presence read the fleet list serves: this row is the list's row, not a second
-    // derivation of the channel map.
-    let presence = app
-        .channels
-        .presence_view(&app.principal().workspace)
-        .with_last_lefts(&window.boundaries.last_lefts);
-    let row = presence.row(&device.id);
-    let epoch = app.channels.applied_epoch(&device.id);
-    let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
-    // A fact is owed until the device reports applying the epoch or a newer one: the ledger
-    // clears it on `pending.epoch <= reported`, so a reported epoch above the workspace's owes
-    // nothing either.
-    let control_pending = app.channels.supports_control(&device.id)
-        && epoch.is_none_or(|applied| applied < app.workspace().grant_epoch);
-    Ok(Json(DeviceView {
-        online: row.is_some_and(|row| row.online),
-        services: row
-            .map(|row| {
-                row.services
-                    .iter()
-                    .map(|name| name.as_str().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        version: app.channels.version(&device.id),
-        host: app.channels.host(&device.id),
-        update: app.channels.update(&device.id),
-        name: device.name.or_else(|| app.channels.name(&device.id)),
-        last_attempt: app.channels.retry(&device.id).map(|note| RetryView {
-            attempts: note.attempts,
-            reason: note.reason,
-        }),
-        today: day_view(day.devices.get(&device.id), day.since_ms, day.bounded),
-        last_outage: outage_view(last_outages.get(&device.id).copied()),
-        last_left_ms: row
-            .and_then(|row| row.last_left_ms)
-            .or_else(|| window.boundaries.last_lefts.get(&device.id).copied()),
-        channel_activity: channel_activity_view(
-            window.boundaries.activity.get(&device.id).copied(),
-            window.read,
-        ),
-        last_frame_ms: row.and_then(|row| row.last_frame_ms),
-        epoch,
-        epoch_confirmed_at_ms,
-        control_pending,
-        id: device.id,
-        public_key: device.public_key,
-        registered_at_ms: device.registered_at_ms,
-        last_seen_ms: device.last_seen_ms,
-    }))
-}
 
 /// `GET /devices`: the registry, for the operator.
 /// `GET /tools`: the registry, as the grant form reads it.
