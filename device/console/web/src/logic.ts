@@ -37,6 +37,11 @@ import init, {
   session_activity_tone_json,
   session_activity_write_actor_key_json,
   update_card_rows_json,
+  versions_below_json,
+  versions_equal_json,
+  versions_fleet_newest_json,
+  versions_release_target_json,
+  versions_relation_json,
   session_spine_build_json,
   session_spine_drift_json,
   session_spine_group_end_json,
@@ -1300,5 +1305,55 @@ export function updateCardRows(
 ): UpdateRowData[] {
   return json<UpdateRowData[]>(
     update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
+  );
+}
+
+/** Which side of a release a build is on (structural copy of versions.ts's `VersionRelation`). */
+export type VersionRelationData = "current" | "behind" | "ahead";
+
+/** `versionBelow`: whether the left dotted version is numerically older. */
+export function versionsBelow(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return versions_below_json(frameJson(left), frameJson(right));
+}
+
+/** `versionRelation`: which side of the release a running build is on, or null. */
+export function versionsRelation(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): VersionRelationData | null {
+  return json<VersionRelationData | null>(versions_relation_json(frameJson(left), frameJson(right)));
+}
+
+/** `versionEqual`: whether two dotted versions name the same release. */
+export function versionsEqual(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return versions_equal_json(frameJson(left), frameJson(right));
+}
+
+/** `fleetNewestVersion`: the newest build any machine reports, or null. */
+export function versionsFleetNewest(
+  devices: readonly { version?: string | null }[],
+): string | null {
+  return json<string | null>(versions_fleet_newest_json(frameJson(devices)));
+}
+
+/** The build machines are measured against (structural copy of versions.ts's `Release`). */
+export interface ReleaseData {
+  version: string;
+  from: "fleet" | "installer";
+}
+
+/** `releaseTarget`: the newer of the fleet's newest build and the staged installer, or null. */
+export function versionsReleaseTarget(
+  devices: readonly { version?: string | null }[],
+  installer: { available?: boolean; version?: string | null } | null,
+): ReleaseData | null {
+  return json<ReleaseData | null>(
+    versions_release_target_json(frameJson(devices), frameJson(installer)),
   );
 }

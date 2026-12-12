@@ -1,3 +1,11 @@
+import {
+  versionsBelow,
+  versionsEqual,
+  versionsFleetNewest,
+  versionsRelation,
+  versionsReleaseTarget
+} from "./logic";
+
 /**
  * Whether the running version is numerically older than the staged installer's.
  *
@@ -9,12 +17,14 @@
  *
  * Missing trailing zeroes are equal (`0.3.284` and `0.3.284.0` are the same release), so the shorter
  * side is padded before the walk.
+ *
+ * The decisions are Rust (`versions_*` in `device/console-logic`, reached through `./logic`).
  */
 export function versionBelow(
   running: string | null | undefined,
   installer: string | null | undefined
 ): boolean {
-  return compareVersions(running, installer) === -1;
+  return versionsBelow(running, installer);
 }
 
 /** Which side of the staged release a running build is on, or null when either is no version. */
@@ -32,26 +42,7 @@ export function versionRelation(
   running: string | null | undefined,
   release: string | null | undefined
 ): VersionRelation | null {
-  const comparison = compareVersions(running, release);
-  if (comparison === null) return null;
-  return comparison === 0 ? "current" : comparison < 0 ? "behind" : "ahead";
-}
-
-/** -1, 0 or 1 for two dotted versions; null when either side is not one. */
-function compareVersions(
-  left: string | null | undefined,
-  right: string | null | undefined
-): -1 | 0 | 1 | null {
-  const a = parseVersion(left);
-  const b = parseVersion(right);
-  if (a === null || b === null) return null;
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    const leftPart = a[index] ?? 0;
-    const rightPart = b[index] ?? 0;
-    if (leftPart !== rightPart) return leftPart < rightPart ? -1 : 1;
-  }
-  return 0;
+  return versionsRelation(running, release);
 }
 
 /**
@@ -66,28 +57,7 @@ export function versionEqual(
   left: string | null | undefined,
   right: string | null | undefined
 ): boolean {
-  const a = parseVersion(left);
-  const b = parseVersion(right);
-  if (a === null || b === null) return false;
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    if ((a[index] ?? 0) !== (b[index] ?? 0)) return false;
-  }
-  return true;
-}
-
-/** The numeric parts of a dotted version, or null when the value is not one. */
-function parseVersion(value: string | null | undefined): number[] | null {
-  if (typeof value !== "string" || value.trim() === "") return null;
-  const parts = value.trim().split(".");
-  const numbers: number[] = [];
-  for (const part of parts) {
-    if (!/^\d+$/.test(part)) return null;
-    const number = Number(part);
-    if (!Number.isSafeInteger(number)) return null;
-    numbers.push(number);
-  }
-  return numbers;
+  return versionsEqual(left, right);
 }
 
 /**
@@ -106,13 +76,7 @@ export type Release = { version: string; from: "fleet" | "installer" };
 export function fleetNewestVersion(
   devices: readonly { version?: string | null }[]
 ): string | null {
-  let newest: string | null = null;
-  for (const device of devices) {
-    const version = device.version;
-    if (!version) continue;
-    if (newest === null || versionBelow(newest, version)) newest = version;
-  }
-  return newest;
+  return versionsFleetNewest(devices);
 }
 
 /** The build machines are measured against: the newer of their own newest and the installer. */
@@ -120,11 +84,5 @@ export function releaseTarget(
   devices: readonly { version?: string | null }[],
   installer: { available?: boolean; version?: string | null } | null
 ): Release | null {
-  const newest = fleetNewestVersion(devices);
-  const staged = installer?.available ? (installer.version ?? null) : null;
-  if (newest === null) return staged === null ? null : { version: staged, from: "installer" };
-  if (staged === null) return { version: newest, from: "fleet" };
-  return versionBelow(newest, staged)
-    ? { version: staged, from: "installer" }
-    : { version: newest, from: "fleet" };
+  return versionsReleaseTarget(devices, installer);
 }

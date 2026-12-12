@@ -1779,6 +1779,102 @@ export function update_channel_json(device_json) {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
+
+/**
+ * `versionBelow` from two version JSON values (`null` for absent).
+ * @param {string} left_json
+ * @param {string} right_json
+ * @returns {boolean}
+ */
+export function versions_below_json(left_json, right_json) {
+    const ptr0 = passStringToWasm0(left_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(right_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.versions_below_json(ptr0, len0, ptr1, len1);
+    return ret !== 0;
+}
+
+/**
+ * `versionEqual` from two version JSON values.
+ * @param {string} left_json
+ * @param {string} right_json
+ * @returns {boolean}
+ */
+export function versions_equal_json(left_json, right_json) {
+    const ptr0 = passStringToWasm0(left_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(right_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.versions_equal_json(ptr0, len0, ptr1, len1);
+    return ret !== 0;
+}
+
+/**
+ * `fleetNewestVersion` from the devices JSON (`null` when none reports a version).
+ * @param {string} devices_json
+ * @returns {string}
+ */
+export function versions_fleet_newest_json(devices_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(devices_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.versions_fleet_newest_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * `versionRelation` from two version JSON values (`null` or the relation word).
+ * @param {string} left_json
+ * @param {string} right_json
+ * @returns {string}
+ */
+export function versions_relation_json(left_json, right_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(left_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(right_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.versions_relation_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * `releaseTarget` from the devices JSON and the installer JSON.
+ * @param {string} devices_json
+ * @param {string} installer_json
+ * @returns {string}
+ */
+export function versions_release_target_json(devices_json, installer_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(devices_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(installer_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.versions_release_target_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

@@ -90,6 +90,7 @@ pub(crate) use session::{
 };
 use tools::{live_tool_catalogue, tool_catalogue};
 
+use self::api_error::ApiError;
 use self::forwarded::{
     clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
@@ -108,6 +109,8 @@ use self::transport::{failure_for, LinkRefusal};
 mod access;
 /// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
 mod aggregate_resolution;
+/// The console's refusal shape and its HTTP rendering: `http/api_error.rs`.
+mod api_error;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -1731,223 +1734,6 @@ async fn mint_assertion(
     Ok(Json(minted.envelope))
 }
 
-/// A refusal the console renders as `{"error": "<code>"}`, plus an optional sentence a page can
-/// show verbatim. The sentence is additive: callers that switch on `error` are unchanged, and a
-/// refusal whose next step is not obvious from its code carries the action in words.
-pub(crate) struct ApiError {
-    status: StatusCode,
-    code: &'static str,
-    message: Option<String>,
-    /// Present only when nothing was written and a retry is safe: the body's `retry_after_ms`
-    /// and the HTTP `Retry-After` header carry the same fact.
-    retry_after_ms: Option<u64>,
-    /// Present only on the enrollment-cap refusal: live capacity, never a code or hash.
-    enrollment_status: Option<EnrollmentStatus>,
-    /// Set only by a transport failure that proved no frame was sent.
-    not_sent: bool,
-    /// The `WWW-Authenticate` challenge, on the 401s whose credential is a bearer.
-    challenge: Option<&'static str>,
-}
-
-/// The challenge for a door that wants a bearer and was given none.
-const BEARER_CHALLENGE: &str = "Bearer realm=\"summrise-console\"";
-
-/// The challenge for a door that was given a bearer it does not accept.
-const INVALID_BEARER_CHALLENGE: &str = "Bearer realm=\"summrise-console\", error=\"invalid_token\"";
-
-impl ApiError {
-    fn unauthorized() -> Self {
-        ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            code: "unauthorized",
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn forbidden(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::FORBIDDEN,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn bad_request(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::BAD_REQUEST,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn not_found(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::NOT_FOUND,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn too_many(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn unavailable(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn bad_gateway(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn gateway_timeout(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::GATEWAY_TIMEOUT,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn internal() -> Self {
-        ApiError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: "internal",
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn internal_code(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    /// Attach the sentence a person reads. It names the next action, never only the failure.
-    fn saying(mut self, message: impl Into<String>) -> Self {
-        self.message = Some(message.into());
-        self
-    }
-
-    /// Mark the refusal as safe to retry, and say how long the caller should wait.
-    fn retrying(mut self, retry_after_ms: u64) -> Self {
-        self.retry_after_ms = Some(retry_after_ms);
-        self
-    }
-
-    /// Attach the live code count and earliest expiry. The type has no code or hash field.
-    fn with_enrollment_status(mut self, status: EnrollmentStatus) -> Self {
-        self.enrollment_status = Some(status);
-        self
-    }
-
-    /// A channel refusal before send is proof independent of a status code or retry delay.
-    fn not_sent(mut self) -> Self {
-        self.not_sent = true;
-        self
-    }
-
-    /// The 401 for a bearer door that was given no bearer.
-    fn challenging(mut self) -> Self {
-        self.challenge = Some(BEARER_CHALLENGE);
-        self
-    }
-
-    /// The 401 for a bearer door that was given a bearer it does not accept.
-    fn with_invalid_bearer(mut self) -> Self {
-        self.challenge = Some(INVALID_BEARER_CHALLENGE);
-        self
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let mut body = json!({ "error": self.code });
-        if self.not_sent {
-            body["delivery"] = json!("not_sent");
-        }
-        if let Some(message) = self.message {
-            body["message"] = json!(message);
-        }
-        if let Some(retry_after_ms) = self.retry_after_ms {
-            body["retry_after_ms"] = json!(retry_after_ms);
-        }
-        if let Some(status) = self.enrollment_status {
-            body["outstanding_codes"] = json!(status.outstanding_codes);
-            body["earliest_expires_at_ms"] = json!(status.earliest_expires_at_ms);
-        }
-        let mut response = (self.status, Json(body)).into_response();
-        if let Some(retry_after_ms) = self.retry_after_ms {
-            // `Retry-After` is in seconds; round up so a 250 ms wait is not advertised as zero.
-            let seconds = retry_after_ms.div_ceil(1_000).max(1);
-            response.headers_mut().insert(
-                header::RETRY_AFTER,
-                HeaderValue::from_str(&seconds.to_string()).expect("a decimal Retry-After"),
-            );
-        }
-        if let Some(challenge) = self.challenge {
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static(challenge),
-            );
-        }
-        response
-    }
-}
-
 #[derive(Deserialize)]
 struct AuthRequest {
     /// The operator token, typed into the sign-in form.
@@ -2003,7 +1789,6 @@ struct RegisterResponse {
     mesh: Option<StoredMesh>,
 }
 
-
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2021,7 +1806,7 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::runs::{run_body, run_evidence};
+
     use super::middleware::not_found;
     use super::tools::catalogue_from_tools;
     use super::transport::{age_sentence, LinkState};
@@ -2334,44 +2119,6 @@ mod tests {
         assert_eq!(requested_tool(&empty), Err(()));
     }
 
-    #[test]
-    fn a_screen_capture_is_read_from_a_text_item_or_an_image_item() {
-        // The device's own tool answers a text item holding JSON; an MCP image item is the protocol's
-        // other shape. Both carry the same base64, and neither is decoded until the capture store
-        // checks the PNG signature.
-        let text = Reply::Result(json!({
-            "content": [{
-                "type": "text",
-                "text": json!({ "format": "png", "data": "QUJD", "width": 1, "height": 1 })
-                    .to_string(),
-            }],
-            "isError": false,
-        }));
-        assert_eq!(capture::screen_png(&text).as_deref(), Some("QUJD"));
-
-        let image = Reply::Result(json!({
-            "content": [{ "type": "image", "data": "QUJD", "mimeType": "image/png" }],
-        }));
-        assert_eq!(capture::screen_png(&image).as_deref(), Some("QUJD"));
-
-        let nested = Reply::Result(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": { "content": [{ "type": "image", "data": "QUJD" }] },
-        }));
-        assert_eq!(capture::screen_png(&nested).as_deref(), Some("QUJD"));
-
-        assert_eq!(
-            capture::screen_png(&Reply::Error(json!({ "error": {} }))),
-            None
-        );
-        let failed = Reply::Result(json!({
-            "content": [{ "type": "image", "data": "QUJD" }],
-            "isError": true,
-        }));
-        assert_eq!(capture::screen_png(&failed), None);
-    }
-
     #[tokio::test]
     async fn tool_outcomes_pre_send_proof_is_explicit_and_unknown_outcomes_have_none() {
         for (error, expected) in [
@@ -2392,70 +2139,6 @@ mod tests {
                 "{body}"
             );
         }
-    }
-
-    #[test]
-    fn tool_outcomes_structured_failed_run_keeps_detail_and_bounded_evidence() {
-        let run = json!({
-            "id": "run-failed", "exit_code": 7, "timed_out": false, "duration_ms": 19,
-            "stdout": "current partial output", "stderr": "current failure details",
-            "truncated": false, "history_recorded": true
-        });
-        let reply = Reply::Result(json!({ "jsonrpc": "2.0", "id": 1, "result": {
-            "isError": true,
-            "content": [{ "type": "text", "text": "runs.exec: run run-failed exited 7" }],
-            "structuredContent": run
-        }}));
-        assert_eq!(run_body(&reply), Some(run.clone()));
-        assert_eq!(
-            run_detail(&reply).as_deref(),
-            Some("run run-failed exited 7 in 19 ms")
-        );
-        assert!(tool_failure(&reply, Some("runs.exec")).is_some());
-        let evidence = run_evidence(&reply).expect("a completed failure still has output evidence");
-        assert_eq!(evidence.exit_code, Some(7));
-        assert_eq!(evidence.timed_out, Some(false));
-        assert_eq!(
-            evidence.tail.as_deref(),
-            Some("current partial output\ncurrent failure details")
-        );
-
-        let tail = format!("{}last", "界".repeat(1700));
-        let reply = Reply::Result(json!({ "result": {
-            "isError": true, "content": [{ "type": "text", "text": "the command timed out" }],
-            "structuredContent": { "stdout": tail, "stderr": "", "exit_code": null, "timed_out": true }
-        }}));
-        let evidence = run_evidence(&reply).unwrap();
-        let output = evidence.tail.unwrap();
-        assert_eq!(
-            output.chars().count(),
-            1601,
-            "ellipsis plus 1600 retained characters"
-        );
-        assert!(output.ends_with("last"));
-        assert_eq!(evidence.timed_out, Some(true));
-    }
-
-    #[test]
-    fn tool_outcomes_structured_run_wins_and_invalid_shapes_keep_legacy_compatibility() {
-        let legacy =
-            r#"{"id":"legacy","exit_code":0,"timed_out":false,"stdout":"old","stderr":""}"#;
-        let current = json!({ "id": "current", "exit_code": 9, "timed_out": false, "stdout": "new", "stderr": "" });
-        let result = |data: Value| {
-            Reply::Result(
-                json!({ "content": [{ "type": "text", "text": legacy }], "structuredContent": data }),
-            )
-        };
-        assert_eq!(run_body(&result(current.clone())), Some(current));
-        assert_eq!(
-            run_evidence(&result(json!([]))).unwrap().tail.as_deref(),
-            Some("old")
-        );
-        assert_eq!(run_body(&result(Value::Null)).unwrap()["id"], "legacy");
-        let refusal = Reply::Result(json!({ "result": { "isError": true,
-            "content": [{ "type": "text", "text": "run not started" }], "structuredContent": [1, 2] } }));
-        assert!(run_body(&refusal).is_none());
-        assert!(run_evidence(&refusal).is_none());
     }
 
     #[test]
@@ -5807,6 +5490,194 @@ mod ops_http_tests {
             serde_json::from_str::<Value>(&text).unwrap(),
             json!({ "error": "csrf_origin_refused" })
         );
+    }
+
+    /// The page's own JSON APIs keep one refusal shape too: the operator gate's 401, the named
+    /// 400 of a bad audit window or limit, and the named 404 of a capture the store never held.
+    #[tokio::test]
+    async fn page_api_refusal_bodies_keep_their_wire_shape() {
+        let console = real_console();
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str, auth: Option<HeaderValue>| {
+            let builder = Request::builder().uri(uri);
+            let builder = match auth {
+                Some(auth) => builder.header("authorization", auth),
+                None => builder,
+            };
+            builder.body(Body::empty()).unwrap()
+        };
+        let json_body = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).expect("a refusal is JSON"),
+            )
+        };
+
+        // No session: the page API is behind the operator gate, and the refusal is the bare 401.
+        let (status, body) =
+            json_body(router.clone().oneshot(get("/audit", None)).await.unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, json!({ "error": "unauthorized" }));
+
+        for (uri, expected) in [
+            ("/audit?limit=abc", json!({ "error": "invalid_limit" })),
+            ("/audit?from=1", json!({ "error": "invalid_range" })),
+            ("/audit?from=abc&to=2", json!({ "error": "invalid_range" })),
+            ("/audit?from=2&to=2", json!({ "error": "invalid_range" })),
+            ("/audit/export", json!({ "error": "invalid_range" })),
+        ] {
+            let (status, body) = json_body(
+                router
+                    .clone()
+                    .oneshot(get(uri, Some(operator.clone())))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(body, expected, "{uri}");
+        }
+
+        // A capture id in the path is a guess, not a credential: an unknown machine is a named
+        // 404, never a bare one and never a 500.
+        let (status, body) = json_body(
+            router
+                .oneshot(get("/activity/shot/not-a-device/1", Some(operator)))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "unknown_device");
+        assert!(body["message"].as_str().unwrap().contains("no machine"));
+    }
+
+    /// The journal and join doors parse their own query strings, so a malformed value is a named
+    /// JSON 400 whose sentence names the knob, never axum's plain text and never a silent default.
+    #[tokio::test]
+    async fn journal_and_join_query_refusals_keep_their_wire_shape() {
+        let console = real_console();
+        let device = test_device_id();
+        lock(&console.inner.devices)
+            .register(&device, &device, None, &[3u8; 32], 1_000)
+            .expect("the test device registers");
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str, auth: Option<HeaderValue>| {
+            let builder = Request::builder().uri(uri);
+            let builder = match auth {
+                Some(auth) => builder.header("authorization", auth),
+                None => builder,
+            };
+            builder.body(Body::empty()).unwrap()
+        };
+        let json_body = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).expect("a refusal is JSON"),
+            )
+        };
+
+        // No session: the page API is behind the operator gate.
+        let (status, body) =
+            json_body(router.clone().oneshot(get("/journal/read", None)).await.unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, json!({ "error": "unauthorized" }));
+
+        for (uri, status, error, names) in [
+            (
+                "/journal/read".to_owned(),
+                StatusCode::BAD_REQUEST,
+                "device_required",
+                "?device=",
+            ),
+            (
+                "/journal/read?device=not-a-device".to_owned(),
+                StatusCode::NOT_FOUND,
+                "unknown_device",
+                "Machines page",
+            ),
+            (
+                format!("/journal/read?device={device}&limit=0"),
+                StatusCode::BAD_REQUEST,
+                "invalid_limit",
+                "?limit=",
+            ),
+            (
+                format!("/journal/read?device={device}&limit=abc"),
+                StatusCode::BAD_REQUEST,
+                "invalid_limit",
+                "?limit=",
+            ),
+            (
+                format!("/journal/read?device={device}&before=0"),
+                StatusCode::BAD_REQUEST,
+                "invalid_before",
+                "?before=",
+            ),
+            (
+                format!("/journal/day?device={device}"),
+                StatusCode::BAD_REQUEST,
+                "invalid_day_from",
+                "?from=",
+            ),
+            (
+                format!("/journal/day?device={device}&from=1"),
+                StatusCode::BAD_REQUEST,
+                "invalid_day_to",
+                "?to=",
+            ),
+            (
+                format!("/journal/day?device={device}&from=1&to=abc"),
+                StatusCode::BAD_REQUEST,
+                "invalid_day_to",
+                "?to=",
+            ),
+            (
+                format!("/audit/join?device={device}"),
+                StatusCode::BAD_REQUEST,
+                "invalid_traces",
+                "?traces=",
+            ),
+            (
+                format!("/audit/join?device={device}&traces=a,,b"),
+                StatusCode::BAD_REQUEST,
+                "invalid_traces",
+                "empty entry",
+            ),
+        ] {
+            let (actual_status, body) = json_body(
+                router
+                    .clone()
+                    .oneshot(get(&uri, Some(operator.clone())))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(actual_status, status, "{uri}");
+            assert_eq!(body["error"], error, "{uri}");
+            let message = body["message"].as_str().unwrap_or_else(|| {
+                panic!("{uri}: the refusal carries its sentence")
+            });
+            assert!(message.contains(names), "{uri}: {message}");
+            let mut keys: Vec<&str> = body
+                .as_object()
+                .expect("the refusal is an object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, vec!["error", "message"], "{uri}");
+        }
     }
 
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,

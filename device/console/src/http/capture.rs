@@ -67,3 +67,46 @@ pub(super) fn remember_capture(
         object.insert("captured_at_ms".to_owned(), json!(captured_at_ms));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_capture_is_read_from_a_text_item_or_an_image_item() {
+        // The device's own tool answers a text item holding JSON; an MCP image item is the protocol's
+        // other shape. Both carry the same base64, and neither is decoded until the capture store
+        // checks the PNG signature.
+        let text = Reply::Result(json!({
+            "content": [{
+                "type": "text",
+                "text": json!({ "format": "png", "data": "QUJD", "width": 1, "height": 1 })
+                    .to_string(),
+            }],
+            "isError": false,
+        }));
+        assert_eq!(screen_png(&text).as_deref(), Some("QUJD"));
+
+        let image = Reply::Result(json!({
+            "content": [{ "type": "image", "data": "QUJD", "mimeType": "image/png" }],
+        }));
+        assert_eq!(screen_png(&image).as_deref(), Some("QUJD"));
+
+        let nested = Reply::Result(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "content": [{ "type": "image", "data": "QUJD" }] },
+        }));
+        assert_eq!(screen_png(&nested).as_deref(), Some("QUJD"));
+
+        assert_eq!(
+            screen_png(&Reply::Error(json!({ "error": {} }))),
+            None
+        );
+        let failed = Reply::Result(json!({
+            "content": [{ "type": "image", "data": "QUJD" }],
+            "isError": true,
+        }));
+        assert_eq!(screen_png(&failed), None);
+    }
+}

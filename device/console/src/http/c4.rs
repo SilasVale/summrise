@@ -4,6 +4,8 @@
 //! it inside the 60 s gate instead of at its next reconnect. The frame is control-only - no call,
 //! no waiter, no answer - and signed with the grant key the devices already pin.
 
+use std::time::Duration;
+
 use ed25519_dalek::Signer;
 use summrise_protocol::{ControlStateV1, Frame as ProtocolFrame};
 
@@ -84,4 +86,47 @@ impl DeviceEpochView {
             control_pending,
         }
     }
+}
+
+/// Start this process's one control-retry task, if it is not running.
+///
+/// The task is the delivery obligation's clock: it ticks once a second and
+/// [`ChannelRegistry::retry_pending_control`] decides per device whether ten seconds have passed.
+/// One task per process is enough because the ledger lives in the one registry; the first device
+/// join starts it and it lives as long as the process.
+pub(super) fn start_control_retry(app: &AppState) {
+    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut last_stuck = 0;
+        let mut last_revocation_stuck = 0;
+        loop {
+            tick.tick().await;
+            let now = (app.now)();
+            app.channels.retry_pending_control(now);
+            app.channels.retry_pending_revocations(now);
+            // Until the observability slice serves these on /health, the console's own log is
+            // where a stuck fact is visible: one line when the count changes, not one a second.
+            let stuck = app.channels.control_stuck(now);
+            if stuck != last_stuck {
+                eprintln!(
+                    "summrise-console: control delivery: {} pending, {stuck} stuck past the gate",
+                    app.channels.control_pending()
+                );
+                last_stuck = stuck;
+            }
+            let revocation_stuck = app.channels.revocation_stuck(now);
+            if revocation_stuck != last_revocation_stuck {
+                eprintln!(
+                    "summrise-console: revocation delivery: {} pending, {revocation_stuck} stuck past the gate",
+                    app.channels.revocation_pending()
+                );
+                last_revocation_stuck = revocation_stuck;
+            }
+        }
+    });
 }

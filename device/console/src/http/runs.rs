@@ -221,7 +221,74 @@ pub(super) fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)>
 
 #[cfg(test)]
 mod tests {
+    use super::super::bounded_detail;
+    use super::super::reply::tool_failure;
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_outcomes_structured_failed_run_keeps_detail_and_bounded_evidence() {
+        let run = json!({
+            "id": "run-failed", "exit_code": 7, "timed_out": false, "duration_ms": 19,
+            "stdout": "current partial output", "stderr": "current failure details",
+            "truncated": false, "history_recorded": true
+        });
+        let reply = Reply::Result(json!({ "jsonrpc": "2.0", "id": 1, "result": {
+            "isError": true,
+            "content": [{ "type": "text", "text": "runs.exec: run run-failed exited 7" }],
+            "structuredContent": run
+        }}));
+        assert_eq!(run_body(&reply), Some(run.clone()));
+        assert_eq!(
+            run_detail(&reply).as_deref(),
+            Some("run run-failed exited 7 in 19 ms")
+        );
+        assert!(tool_failure(&reply, Some("runs.exec")).is_some());
+        let evidence = run_evidence(&reply).expect("a completed failure still has output evidence");
+        assert_eq!(evidence.exit_code, Some(7));
+        assert_eq!(evidence.timed_out, Some(false));
+        assert_eq!(
+            evidence.tail.as_deref(),
+            Some("current partial output\ncurrent failure details")
+        );
+
+        let tail = format!("{}last", "界".repeat(1700));
+        let reply = Reply::Result(json!({ "result": {
+            "isError": true, "content": [{ "type": "text", "text": "the command timed out" }],
+            "structuredContent": { "stdout": tail, "stderr": "", "exit_code": null, "timed_out": true }
+        }}));
+        let evidence = run_evidence(&reply).unwrap();
+        let output = evidence.tail.unwrap();
+        assert_eq!(
+            output.chars().count(),
+            1601,
+            "ellipsis plus 1600 retained characters"
+        );
+        assert!(output.ends_with("last"));
+        assert_eq!(evidence.timed_out, Some(true));
+    }
+
+    #[test]
+    fn tool_outcomes_structured_run_wins_and_invalid_shapes_keep_legacy_compatibility() {
+        let legacy =
+            r#"{"id":"legacy","exit_code":0,"timed_out":false,"stdout":"old","stderr":""}"#;
+        let current = json!({ "id": "current", "exit_code": 9, "timed_out": false, "stdout": "new", "stderr": "" });
+        let result = |data: Value| {
+            Reply::Result(
+                json!({ "content": [{ "type": "text", "text": legacy }], "structuredContent": data }),
+            )
+        };
+        assert_eq!(run_body(&result(current.clone())), Some(current));
+        assert_eq!(
+            run_evidence(&result(json!([]))).unwrap().tail.as_deref(),
+            Some("old")
+        );
+        assert_eq!(run_body(&result(Value::Null)).unwrap()["id"], "legacy");
+        let refusal = Reply::Result(json!({ "result": { "isError": true,
+            "content": [{ "type": "text", "text": "run not started" }], "structuredContent": [1, 2] } }));
+        assert!(run_body(&refusal).is_none());
+        assert!(run_evidence(&refusal).is_none());
+    }
 
     /// A service name is a routing hint only after ids and device names: one in-scope device that
     /// registered it is the answer, and none stays the unknown-device refusal.
