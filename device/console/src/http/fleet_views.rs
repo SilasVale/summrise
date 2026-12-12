@@ -72,9 +72,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
                     window.read,
                 ),
                 last_frame_ms: row.and_then(|row| row.last_frame_ms),
-                epoch: c4.epoch,
-                epoch_confirmed_at_ms: c4.epoch_confirmed_at_ms,
-                control_pending: c4.control_pending,
+                c4,
                 // A name given at registration wins; the machine's own name is a fallback for the
                 // devices that never gave one, which is all of them so far.
                 name: device.name.or_else(|| app.channels.name(&device.id)),
@@ -188,17 +186,10 @@ pub(super) struct DeviceView {
     /// including which sessions are disconnected, without minting a grant to ask.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) host: Option<serde_json::Value>,
-    /// The epoch the device reported applying, once it reports one. Omitted when it never said: a
-    /// device that sent nothing has no epoch, and zero would be an invented one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) epoch: Option<u64>,
-    /// When that epoch was confirmed, when the console knows it. Omitted for the same reason.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) epoch_confirmed_at_ms: Option<u64>,
-    /// Whether the console still owes this device an epoch fact: it advertised control state and
-    /// has not reported applying the workspace's current epoch. `/health` carries the aggregate
-    /// counts; this is the per-device answer, and it is always a boolean, never a name.
-    pub(super) control_pending: bool,
+    /// The C4 members (applied epoch, confirmation moment, pending flag), flattened so the
+    /// wire keeps them as top-level members: the shape and its test live in `http/c4.rs`.
+    #[serde(flatten)]
+    pub(super) c4: DeviceEpochView,
     /// The device's own update story, as the last frame carried it: the version it runs, the verdict
     /// of its last start and the updater's last answer. Opaque here — the page reads the device's
     /// fields and words — and omitted for a device that never sent one, so "never said" is not an
