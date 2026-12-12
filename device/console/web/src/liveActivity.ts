@@ -15,7 +15,24 @@
  * console then sends one `lagged` frame carrying the number of lines the buffer discarded, and the
  * page has a hole it cannot recover from the stream itself: the caller must read `/audit` again.
  * This module keeps that number; filling the hole is the caller's job.
+ *
+ * The frame decisions are Rust (`live_activity_*` in `device/console-logic`, reached through
+ * `./logic`): parsing a line, a started call, a relayed device event or a reset, the dropped-line
+ * count, the finished id, the device-line derivation and the running-call cut. What stays here is
+ * the subscription itself — `EventSource` wiring, `JSON.parse` of each frame's text, and
+ * `Date.parse`/`Date.now` where a device line's clock falls back to this page's.
  */
+import {
+  liveActivityAsDeviceEvent,
+  liveActivityAsLine,
+  liveActivityAsReset,
+  liveActivityAsStarted,
+  liveActivityCallSentence,
+  liveActivityDeviceLine,
+  liveActivityDroppedCount,
+  liveActivityFinishedId,
+  liveActivityRunningNotOutlived
+} from "./logic";
 
 /**
  * A door as a row names it: the holder that opened a session or declared a goal.
@@ -228,10 +245,7 @@ export function callSentence(
   tool: string,
   reason: string | undefined
 ): string {
-  if (type === "call.finished") return `${tool} ran on ${device}`;
-  return reason === undefined
-    ? `${tool} was refused on ${device}`
-    : `${tool} was refused on ${device} (${reason})`;
+  return liveActivityCallSentence(device, type, tool, reason);
 }
 
 /**
@@ -282,32 +296,12 @@ export type DeviceReset = {
 };
 
 /**
- * The sentence a device event earns on Activity.
- *
- * The device's journal carries no human sentence, and `session.opened on <machine>` would make the
- * reader learn the journal's own spelling. The two session events name the terminal they are
- * about, and a started device names itself; a call's outcome is described by [`callSentence`], which
- * needs the tool the event named. Anything else is reported as the event's type, because the page
- * knows nothing about that kind beyond the fact that it happened on this machine.
- */
-function deviceSentence(device: string, event: DeviceEvent): string {
-  if (event.type === "session.opened" || event.type === "session.closed") {
-    const id = event.payload.id;
-    if (id !== undefined && id !== "") {
-      const verb = event.type === "session.opened" ? "opened" : "closed";
-      return `terminal ${id} ${verb} on ${device}`;
-    }
-  }
-  if (event.type === "device.started") return `${device} started`;
-  return `${event.type} on ${device}`;
-}
-
-/**
  * One device event as a row, or `null` when the event is a half that earns none.
  *
  * A session fact is not a call: the envelope has no HTTP status, and the device's `ts` is its own
  * clock — a body whose time cannot be read falls back to this page's, which is newer than the
- * event, never older.
+ * event, never older. The clock reads (`Date.parse`, the `Date.now()` fallback) are the platform
+ * part and stay here; the row derivation is Rust's.
  *
  * A call's journal pair is one call, so only its outcome half is a row. `call.started` is the half
  * the paired `call.finished`/`call.denied` describes, and drawing both would show one call twice —
@@ -322,53 +316,9 @@ function deviceSentence(device: string, event: DeviceEvent): string {
  * withholds the row instead of guessing.
  */
 export function deviceLine(device: string, event: DeviceEvent): LiveLine | null {
-  if (event.type === "call.started") return null;
   const parsed = Date.parse(event.ts);
-  const ts_ms = Number.isFinite(parsed) ? parsed : Date.now();
-  if (event.type === "call.finished" || event.type === "call.denied") {
-    const tool = event.payload.tool;
-    // The parser refuses an outcome that names no tool, so this guard only narrows the type; a row
-    // without one would be the blank the parser already rejected before the page saw it.
-    if (tool === undefined) return null;
-    // The console records a tool-level failure as 424, so a call the machine refused reads failed
-    // with every other failed call in the list rather than as a green 200.
-    const ok = event.payload.ok === true;
-    return {
-      ts_ms,
-      kind: "mcp",
-      status: ok ? 200 : 424,
-      ok,
-      // The verdict is additive and authoritative over `ok`: the console builds the 200/424 from
-      // the transport, while these are what the device asserted about the run. A line without them
-      // keeps today's behaviour, and no payload text is relayed into the row.
-      ...(textOf(event.payload.error_kind) !== undefined
-        ? { error_kind: event.payload.error_kind! }
-        : {}),
-      ...(textOf(event.payload.outcome) !== undefined ? { outcome: event.payload.outcome! } : {}),
-      device_id: device,
-      tool,
-      ...(event.trace?.call !== undefined ? { trace: event.trace.call } : {}),
-      ...(event.payload.row_kind !== undefined ? { row_kind: event.payload.row_kind } : {}),
-      ...(event.payload.txn !== undefined ? { txn: event.payload.txn } : {}),
-      ...(event.payload.purpose !== undefined ? { purpose: event.payload.purpose } : {}),
-      ...(event.payload.goal !== undefined ? { goal: event.payload.goal } : {}),
-      ...(event.payload.receipt !== undefined ? { receipt: event.payload.receipt } : {}),
-      live: true,
-      sentence: callSentence(device, event.type, tool, event.payload.reason)
-    };
-  }
-  const sessionId = event.payload.id;
-  return {
-    ts_ms,
-    kind: "session",
-    status: 200,
-    ok: true,
-    device_id: device,
-    ...(sessionId !== undefined && sessionId !== "" ? { session: sessionId } : {}),
-    ...(event.payload.row_kind !== undefined ? { row_kind: event.payload.row_kind } : {}),
-    live: true,
-    sentence: deviceSentence(device, event)
-  };
+  const tsMs = Number.isFinite(parsed) ? parsed : Date.now();
+  return liveActivityDeviceLine(device, event, tsMs);
 }
 
 /**
@@ -382,7 +332,7 @@ export const RUNNING_CUT_MS = 90_000;
 
 /** The started calls that have not outlived the proxy's cut at `now`. */
 export function runningAt(calls: readonly StartedCall[], now: number): StartedCall[] {
-  return calls.filter((call) => now - call.at_ms <= RUNNING_CUT_MS);
+  return calls.filter((call) => liveActivityRunningNotOutlived(call.at_ms, now));
 }
 
 export type LiveHandlers = {
@@ -473,11 +423,11 @@ export function openLiveActivity(
     const running =
       frame && Array.isArray(frame.running)
         ? frame.running
-            .map((entry) => asStarted(entry, undefined))
+            .map((entry) => liveActivityAsStarted(entry, undefined))
             .filter((call): call is StartedCall => call !== null)
         : [];
     handlers.snapshot(
-      lines.map(asLine).filter((line): line is LiveLine => line !== null),
+      lines.map((value) => liveActivityAsLine(value)).filter((line): line is LiveLine => line !== null),
       running
     );
     if (dropped) {
@@ -486,31 +436,29 @@ export function openLiveActivity(
     }
   };
   const onActivity = (event: MessageEvent) => {
-    const line = asLine(parse(event.data));
+    const line = liveActivityAsLine(parse(event.data));
     if (line) handlers.activity(line);
   };
   const onLagged = (event: MessageEvent) => {
     // A lagged frame is always a hole, even if its body cannot be counted. Saying one rather than
     // zero keeps a malformed body from reading as "nothing was lost".
-    const dropped = droppedCount(parse(event.data));
-    handlers.lagged(dropped);
+    handlers.lagged(liveActivityDroppedCount(parse(event.data)));
   };
   const onStarted = (event: MessageEvent) => {
     const frame = parse(event.data);
-    const call = frame ? asStarted(frame.started, frame.caller) : null;
+    const call = frame ? liveActivityAsStarted(frame.started, frame.caller) : null;
     if (call) handlers.started?.(call);
   };
   const onFinished = (event: MessageEvent) => {
-    const frame = parse(event.data);
-    const id = finishedId(frame);
+    const id = liveActivityFinishedId(parse(event.data));
     if (id !== null) handlers.finished?.(id);
   };
   const onDevice = (event: MessageEvent) => {
-    const parsed = asDeviceEvent(parse(event.data));
+    const parsed = liveActivityAsDeviceEvent(parse(event.data));
     if (parsed) handlers.device?.(parsed.device, parsed.event);
   };
   const onReset = (event: MessageEvent) => {
-    const reset = asReset(parse(event.data));
+    const reset = liveActivityAsReset(parse(event.data));
     if (reset) handlers.reset?.(reset);
   };
   source.addEventListener("snapshot", onSnapshot);
@@ -527,277 +475,6 @@ export function openLiveActivity(
   };
 
   return { close };
-}
-
-/** One line, or `null` when the payload is not one. A sentence is what makes it readable. */
-function asLine(value: unknown): LiveLine | null {
-  if (!value || typeof value !== "object") return null;
-  const frame = value as Record<string, unknown>;
-  const ts = typeof frame.ts_ms === "number" ? frame.ts_ms : null;
-  const sentence = typeof frame.sentence === "string" ? frame.sentence : null;
-  if (ts === null || !sentence) return null;
-  const evidence = isRecord(frame.evidence) ? frame.evidence : undefined;
-  // The row fields the console copies into the call's bounded evidence are lifted to the row, so a
-  // renderer groups by the record's own fields rather than reading a call's arguments.
-  const rowKind = textOf(frame.row_kind) ?? textOf(evidence?.row_kind);
-  const txn = textOf(frame.txn) ?? textOf(evidence?.txn);
-  const purpose = textOf(frame.purpose) ?? textOf(evidence?.purpose);
-  const goal =
-    "goal" in frame
-      ? goalOf(frame.goal)
-      : evidence !== undefined && hasOwn(evidence, "goal")
-        ? goalOf(evidence.goal)
-        : undefined;
-  const receipt = receiptOf(frame.receipt) ?? receiptOf(evidence?.receipt);
-  return {
-    ts_ms: ts,
-    kind: typeof frame.kind === "string" ? frame.kind : "mcp",
-    status: typeof frame.status === "number" ? frame.status : 0,
-    sentence,
-    ...(typeof frame.device_id === "string" ? { device_id: frame.device_id } : {}),
-    ...(typeof frame.session === "string" && frame.session !== ""
-      ? { session: frame.session }
-      : {}),
-    ...(typeof frame.tool === "string" ? { tool: frame.tool } : {}),
-    ...(typeof frame.detail === "string" ? { detail: frame.detail } : {}),
-    ...(typeof frame.ok === "boolean" ? { ok: frame.ok } : {}),
-    // The verdict's two additive keys, read from the same bounded allow-list as every other row
-    // field. No verdict key on the frame means no guessed verdict here; an unrecognised string is
-    // carried as-is and falls through to the transport rule in `toneOf`/`outcomeOf`.
-    ...(textOf(frame.error_kind) !== undefined ? { error_kind: textOf(frame.error_kind)! } : {}),
-    ...(textOf(frame.outcome) !== undefined ? { outcome: textOf(frame.outcome)! } : {}),
-    ...(typeof frame.live === "boolean" ? { live: frame.live } : {}),
-    ...(frame.caller === "console" || frame.caller === "client"
-      ? { caller: frame.caller }
-      : {}),
-    ...(typeof frame.token_id === "string" && frame.token_id !== ""
-      ? { token_id: frame.token_id }
-      : {}),
-    ...(typeof frame.ms === "number" ? { ms: frame.ms } : {}),
-    ...(evidence !== undefined ? { evidence } : {}),
-    ...(typeof frame.trace === "string" && frame.trace !== "" ? { trace: frame.trace } : {}),
-    ...(typeof frame.machine_seq === "number" ? { machine_seq: frame.machine_seq } : {}),
-    ...(rowKind !== undefined ? { row_kind: rowKind } : {}),
-    ...(txn !== undefined ? { txn } : {}),
-    ...(purpose !== undefined ? { purpose } : {}),
-    ...(goal !== undefined ? { goal } : {}),
-    ...(receipt !== undefined ? { receipt } : {})
-  };
-}
-
-/** Whether `value` is a plain record, the only shape the row fields are read from. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Whether the record carries the key at all, so `null` is told apart from absent. */
-function hasOwn(value: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
-/** A non-empty string, or `undefined` when the field is absent or not one. */
-function textOf(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
-
-/**
- * A goal claim, or `null` for a clear.
- *
- * A string is the sentence a console row's evidence carries; the device's own shape is
- * `{text, by, at_ms}`. Anything else is not a goal the page can print, so it is `undefined` — an
- * absent fact rather than an invented sentence.
- */
-function goalOf(value: unknown): GoalClaim | null | undefined {
-  if (value === null) return null;
-  if (typeof value === "string") return value === "" ? undefined : { text: value };
-  if (!isRecord(value)) return undefined;
-  const text = textOf(value.text);
-  if (text === undefined) return undefined;
-  return {
-    text,
-    ...(isRecord(value.by) ? { by: value.by as HolderRef } : {}),
-    ...(typeof value.at_ms === "number" ? { at_ms: value.at_ms } : {})
-  };
-}
-
-/** A transaction's receipt, when the row carries an object one. Its counts are the device's. */
-function receiptOf(value: unknown): TxnReceipt | undefined {
-  return isRecord(value) ? (value as TxnReceipt) : undefined;
-}
-
-/**
- * One started call, or `null` when the payload does not carry the facts the band needs.
- *
- * The `started` object of a live frame and an entry in a snapshot's `running` array are the same
- * facts; the caller is top-level on the frame and inner on the snapshot entry, so the caller is a
- * parameter rather than assumed.
- */
-function asStarted(value: unknown, caller: unknown): StartedCall | null {
-  if (!value || typeof value !== "object") return null;
-  const frame = value as Record<string, unknown>;
-  const id = typeof frame.id === "string" && frame.id !== "" ? frame.id : null;
-  const tool = typeof frame.tool === "string" && frame.tool !== "" ? frame.tool : null;
-  const at = typeof frame.at_ms === "number" && Number.isFinite(frame.at_ms) ? frame.at_ms : null;
-  if (id === null || tool === null || at === null) return null;
-  const audience =
-    caller === "console" || caller === "client"
-      ? caller
-      : frame.caller === "console" || frame.caller === "client"
-        ? frame.caller
-        : undefined;
-  const evidence = isRecord(frame.evidence) ? frame.evidence : undefined;
-  const txn = textOf(frame.txn) ?? textOf(evidence?.txn);
-  return {
-    id,
-    tool,
-    at_ms: at,
-    ...(typeof frame.device_id === "string" ? { device_id: frame.device_id } : {}),
-    ...(evidence !== undefined ? { evidence } : {}),
-    ...(typeof frame.token_id === "string" && frame.token_id !== ""
-      ? { token_id: frame.token_id }
-      : {}),
-    ...(txn !== undefined ? { txn } : {}),
-    ...(audience ? { caller: audience } : {})
-  };
-}
-
-/**
- * One relayed device event, or `null` when the frame does not carry an envelope the page can
- * report.
- *
- * The console does not write a sentence for these — the device's event is the whole fact — so a
- * half-read envelope is refused rather than drawn with blanks. The wrapper is `device_event`
- * because the console answers `device` too: the device's id is outside the journal line, and the
- * frame must not confuse which machine wrote it.
- */
-function asDeviceEvent(
-  frame: Record<string, unknown> | null
-): { device: string; event: DeviceEvent } | null {
-  const wrapper = frame?.device_event;
-  if (!wrapper || typeof wrapper !== "object" || Array.isArray(wrapper)) return null;
-  const relayed = wrapper as Record<string, unknown>;
-  const device =
-    typeof relayed.device === "string" && relayed.device !== "" ? relayed.device : null;
-  const raw = relayed.event;
-  if (device === null || !raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const event = raw as Record<string, unknown>;
-  const v = typeof event.v === "number" && Number.isFinite(event.v) ? event.v : null;
-  const plane = event.plane === "control" || event.plane === "data" ? event.plane : null;
-  const seq = typeof event.seq === "number" && Number.isFinite(event.seq) ? event.seq : null;
-  const ts = typeof event.ts === "string" && event.ts !== "" ? event.ts : null;
-  const type = typeof event.type === "string" && event.type !== "" ? event.type : null;
-  if (v === null || plane === null || seq === null || ts === null || type === null) return null;
-  const payload = asDevicePayload(event.payload);
-  // A call's outcome is a row drawn from the tool it ran and whether it succeeded. An event that
-  // cannot name both would reach the page as a row of blanks, so it is refused here, where every
-  // other half-read envelope is — not drawn as if the device had said nothing.
-  const outcome = type === "call.finished" || type === "call.denied";
-  if (outcome && (payload.tool === undefined || payload.ok === undefined)) return null;
-  const trace = asDeviceTrace(event.trace);
-  return {
-    device,
-    event: {
-      v,
-      plane,
-      seq,
-      ts,
-      type,
-      ...(event.subject !== undefined ? { subject: event.subject } : {}),
-      ...(trace ? { trace } : {}),
-      payload
-    }
-  };
-}
-
-/**
- * The call an event's `trace` names, or `null` when it names none the page can read.
- *
- * A trace is a join key, not a fact about the call: an event whose trace is unreadable is still a
- * call the page can report, so a malformed trace is dropped and the row drawn on its own facts
- * rather than the whole event refused.
- */
-function asDeviceTrace(value: unknown): { call?: string } | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const raw = value as Record<string, unknown>;
-  return typeof raw.call === "string" && raw.call !== "" ? { call: raw.call } : null;
-}
-
-/** The payload's facts the page reads. Every other field belongs to the event kind, not to this page. */
-function asDevicePayload(value: unknown): DevicePayload {
-  if (!isRecord(value)) return {};
-  const goal = hasOwn(value, "goal") ? goalOf(value.goal) : undefined;
-  const receipt = receiptOf(value.receipt);
-  return {
-    ...(typeof value.id === "string" ? { id: value.id } : {}),
-    ...(typeof value.kind === "string" ? { kind: value.kind } : {}),
-    ...(typeof value.tool === "string" && value.tool !== "" ? { tool: value.tool } : {}),
-    ...(typeof value.ok === "boolean" ? { ok: value.ok } : {}),
-    ...(textOf(value.error_kind) !== undefined ? { error_kind: textOf(value.error_kind)! } : {}),
-    ...(textOf(value.outcome) !== undefined ? { outcome: textOf(value.outcome)! } : {}),
-    ...(typeof value.reason === "string" && value.reason !== ""
-      ? { reason: value.reason }
-      : {}),
-    ...(textOf(value.row_kind) !== undefined ? { row_kind: textOf(value.row_kind)! } : {}),
-    ...(textOf(value.txn) !== undefined ? { txn: textOf(value.txn)! } : {}),
-    ...(textOf(value.purpose) !== undefined ? { purpose: textOf(value.purpose)! } : {}),
-    ...(goal !== undefined ? { goal } : {}),
-    ...(receipt !== undefined ? { receipt } : {}),
-    ...(textOf(value.door) !== undefined ? { door: textOf(value.door)! } : {})
-  };
-}
-
-/**
- * One journal reset, or `null` when the frame does not name the machine, the sequence that resumed,
- * and the range that is gone.
- *
- * Unlike a relayed device event, this frame is flat: the reset is the whole payload. A frame missing
- * any of its three facts is refused, because a page cannot report a gap it cannot size.
- */
-function asReset(frame: Record<string, unknown> | null): DeviceReset | null {
-  if (!frame) return null;
-  const device = typeof frame.device === "string" && frame.device !== "" ? frame.device : null;
-  const snapshotSeq =
-    typeof frame.snapshot_seq === "number" && Number.isFinite(frame.snapshot_seq)
-      ? frame.snapshot_seq
-      : null;
-  const lost = frame.lost;
-  if (
-    device === null ||
-    snapshotSeq === null ||
-    !lost ||
-    typeof lost !== "object" ||
-    Array.isArray(lost)
-  ) {
-    return null;
-  }
-  const range = lost as Record<string, unknown>;
-  const from = typeof range.from === "number" && Number.isFinite(range.from) ? range.from : null;
-  const to = typeof range.to === "number" && Number.isFinite(range.to) ? range.to : null;
-  if (from === null || to === null) return null;
-  return { device, snapshot_seq: snapshotSeq, lost: { from, to } };
-}
-
-/** The id a `finished` frame clears, or `null` when it names none. */
-function finishedId(frame: Record<string, unknown> | null): string | null {
-  const finished = frame?.finished;
-  if (!finished || typeof finished !== "object") return null;
-  const id = (finished as Record<string, unknown>).id;
-  return typeof id === "string" && id !== "" ? id : null;
-}
-
-/**
- * The number of lines a `lagged` frame says the server dropped.
- *
- * The console always sends a positive count. A body that arrived without one still came from a lag
- * the console announced, so the answer is one rather than zero: the page may undercount an unknown
- * hole, but it must not report it as no hole at all.
- */
-function droppedCount(frame: Record<string, unknown> | null): number {
-  const dropped = frame?.dropped;
-  if (typeof dropped === "number" && Number.isFinite(dropped) && dropped > 0) {
-    return Math.max(1, Math.floor(dropped));
-  }
-  return 1;
 }
 
 function parse(text: unknown): Record<string, unknown> | null {

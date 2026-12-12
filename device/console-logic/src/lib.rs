@@ -20,8 +20,18 @@
 //! local time from an offset would misstate historical LMT instants by their seconds remainder.
 //! Everything the old code did with those components (padding, joins, ISO-year expansion,
 //! the grouping regex, `Math.round`/`Math.max` arithmetic, JS number spelling) is decided here.
+//!
+//! The fourth family is the session/live-activity merges: `sessionSpine.ts` whole (row
+//! classification, grouping/adoption, goal dividers, counts, and the header / receipt-parts /
+//! drift / group-end sentences) and the pure halves of `liveActivity.ts` (line, started-call,
+//! device-event and reset parsing, the dropped count, the finished id, the device-line
+//! derivation and the running-call cut). Both speak JSON text across the seam — the values are
+//! the JSON-shaped `unknown`s `JSON.parse` produced, so absent-vs-`null` survives — and the
+//! spine answers with row/group indexes so the shell hands back the caller's own row objects.
+//! The `EventSource` subscription, `JSON.parse` of frame text and `Date.parse`/`Date.now`
+//! stay in the TypeScript shell.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map, Number, Value};
 use wasm_bindgen::prelude::*;
 
 /// The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut.
@@ -1112,6 +1122,1531 @@ pub fn entry_identity_pin_decision(
     }
 }
 
+// ── Session spine & live activity merges ────────────────────────────────────────────────────
+//
+// The fourth family mirrors `sessionSpine.ts` (the record drawn as a session → transaction →
+// call document) and the pure halves of `liveActivity.ts` (frame parsing, the device-line
+// derivation and the running-call cut). Both work on JSON-shaped `unknown` values — the same
+// value `JSON.parse` handed the TypeScript — so absent-vs-`null` distinctions (a goal key that
+// is present-but-cleared, an outcome that is absent rather than unknown) survive the seam: the
+// TypeScript shell stringifies, Rust decides and answers JSON text, and `logic.ts` parses it.
+// What stays in TypeScript: the `EventSource` subscription wiring, `JSON.parse`/`Date.parse`/
+// `Date.now` where the platform owns them, and the public types. Typed contracts are the edge:
+// a row's `atMs` is a number, a receipt's counters are numbers when present, an event's payload
+// is an object — inputs outside the types take the soft branch noted at each site rather than
+// the `TypeError` the TypeScript threw on a shape it never declared.
+
+/// The JSON `number` for an `f64`, or `null` for a non-finite one (unreachable from JSON text).
+fn num_value(value: f64) -> Value {
+    Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// Parse JSON text the shell stringified; a failure answers `null` (fail-soft, never a panic).
+fn parse_json_or_null(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or(Value::Null)
+}
+
+/// A field only when it is a string (JS `typeof value === "string"`).
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    match value.get(key) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// A field only when it is a number (JS `typeof value === "number"`), as `f64`.
+fn num_field(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+/// JS `typeof value === "object" && value !== null && !Array.isArray(value)` on a JSON value.
+fn is_record(value: &Value) -> bool {
+    value.is_object()
+}
+
+/// A non-empty string, or `None` when absent/not one (liveActivity's `textOf`).
+fn text_of(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// JS truthiness of a JSON value: `false`, `0`, `""`, `null` and absent are falsy.
+fn js_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
+/// JS `String(value)` for a JSON value (template interpolation semantics).
+fn js_value_string(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Bool(true)) => "true".to_string(),
+        Some(Value::Bool(false)) => "false".to_string(),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .map_or_else(|| number.to_string(), js_number_string),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    String::new()
+                } else {
+                    js_value_string(Some(item))
+                }
+            })
+            .collect::<Vec<String>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_string(),
+    }
+}
+
+/// `value ?? fallback` on JSON values, where `null` and absent are both nullish.
+fn coalesce(value: Value, fallback: Value) -> Value {
+    if value.is_null() {
+        fallback
+    } else {
+        value
+    }
+}
+
+/// `1 call`, `2 calls` (sessionSpine's `callCount`, JS number spelling included).
+fn spine_call_count(count: f64) -> String {
+    format!(
+        "{} {}",
+        js_number_string(count),
+        if count == 1.0 { "call" } else { "calls" }
+    )
+}
+
+/// How long the device observed a transaction running, in words (`durationWords`).
+fn spine_duration_words(ms: f64) -> Option<String> {
+    if !ms.is_finite() || ms < 0.0 {
+        return None;
+    }
+    let seconds = js_round(ms / 1000.0);
+    if seconds < 60.0 {
+        return Some(format!("{}s", js_number_string(seconds)));
+    }
+    let minutes = (seconds / 60.0).floor();
+    let rest = seconds % 60.0;
+    if minutes < 60.0 {
+        return Some(if rest == 0.0 {
+            format!("{}m", js_number_string(minutes))
+        } else {
+            format!("{}m {}s", js_number_string(minutes), js_number_string(rest))
+        });
+    }
+    let hours = (minutes / 60.0).floor();
+    let rest_minutes = minutes % 60.0;
+    Some(if rest_minutes == 0.0 {
+        format!("{}h", js_number_string(hours))
+    } else {
+        format!(
+            "{}h {}m",
+            js_number_string(hours),
+            js_number_string(rest_minutes)
+        )
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowClass {
+    Begin,
+    End,
+    Goal,
+    Call,
+    Unknown,
+}
+
+const SPINE_KNOWN_ROW_KINDS: [&str; 11] = [
+    "session.opened",
+    "session.closed",
+    "goal.set",
+    "goal.cleared",
+    "txn.started",
+    "txn.committed",
+    "txn.aborted",
+    "call",
+    "call.denied",
+    "call.started",
+    "call.finished",
+];
+
+const SPINE_KNOWN_OUTCOMES: [&str; 8] = [
+    "working",
+    "ok",
+    "failed",
+    "refused",
+    "committed",
+    "aborted",
+    "session",
+    "unknown_result",
+];
+
+/// `row.outcome === "failed" || row.outcome === "refused" || row.tone === "failed"`.
+fn spine_failed_or_refused(row: &Value) -> bool {
+    matches!(str_field(row, "outcome"), Some("failed" | "refused"))
+        || str_field(row, "tone") == Some("failed")
+}
+
+/// Whether the row is a session boundary (`isBoundary`).
+fn spine_is_boundary(row: &Value) -> bool {
+    matches!(
+        str_field(row, "rowKind"),
+        Some("session.opened" | "session.closed")
+    ) || str_field(row, "outcome") == Some("session")
+}
+
+/// What one row is, from its own fields (`classify`, branch for branch). A present
+/// `rowKind` of any JSON type is `!== undefined` in JS, `null` included.
+fn spine_classify(row: &Value) -> RowClass {
+    let kind = row.get("rowKind");
+    let kind_text = str_field(row, "rowKind");
+    match kind_text {
+        Some("txn.started") => return RowClass::Begin,
+        Some("txn.committed" | "txn.aborted") => return RowClass::End,
+        Some("goal.set" | "goal.cleared") => {
+            return if row.get("goal").is_some() {
+                RowClass::Goal
+            } else {
+                RowClass::Unknown
+            }
+        }
+        Some("call" | "call.denied" | "call.started" | "call.finished") => {
+            return if str_field(row, "outcome") == Some("unknown") {
+                RowClass::Unknown
+            } else {
+                RowClass::Call
+            }
+        }
+        Some("session.opened" | "session.closed") => return RowClass::Call,
+        _ => {}
+    }
+    if kind.is_some() {
+        return match kind_text {
+            Some(text) if SPINE_KNOWN_ROW_KINDS.contains(&text) => RowClass::Call,
+            _ => RowClass::Unknown,
+        };
+    }
+    let receipt = row.get("receipt");
+    if receipt.is_some_and(|value| !value.is_null())
+        || matches!(str_field(row, "outcome"), Some("committed" | "aborted"))
+    {
+        return RowClass::End;
+    }
+    // Before purpose: a call the machine refused carries the purpose it never declared.
+    if spine_failed_or_refused(row) {
+        return RowClass::Call;
+    }
+    if row.get("purpose").is_some_and(|value| !value.is_null()) {
+        return RowClass::Begin;
+    }
+    if row.get("goal").is_some() {
+        return RowClass::Goal;
+    }
+    if row.get("outcome").is_some()
+        && str_field(row, "outcome").is_some_and(|outcome| SPINE_KNOWN_OUTCOMES.contains(&outcome))
+    {
+        return RowClass::Call;
+    }
+    RowClass::Unknown
+}
+
+/// The sentence a call's outcome earns (`stateOfEnd`).
+fn spine_state_of_end(row: &Value) -> &'static str {
+    if str_field(row, "rowKind") == Some("txn.aborted")
+        || str_field(row, "outcome") == Some("aborted")
+    {
+        return "aborted";
+    }
+    if str_field(row, "rowKind") == Some("txn.committed")
+        || str_field(row, "outcome") == Some("committed")
+    {
+        return "committed";
+    }
+    if let Some(receipt) = row.get("receipt") {
+        if let Some(state) = str_field(receipt, "state") {
+            return match state {
+                "aborted" => "aborted",
+                "committed" => "committed",
+                "working" => "working",
+                _ => "unrecorded",
+            };
+        }
+    }
+    "unrecorded"
+}
+
+/// The transaction a row names, from its own field or its receipt (`txnOf`).
+fn spine_txn_of(row: &Value) -> Option<String> {
+    if let Some(txn) = str_field(row, "txn") {
+        if !txn.is_empty() {
+            return Some(txn.to_string());
+        }
+    }
+    if let Some(receipt) = row.get("receipt") {
+        if let Some(txn) = str_field(receipt, "txn") {
+            if !txn.is_empty() {
+                return Some(txn.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// A row's `atMs` as the sort reads it; a non-number (outside the typed contract) reads 0.
+fn spine_at_ms(row: &Value) -> f64 {
+    num_field(row, "atMs").unwrap_or(0.0)
+}
+
+/// `row.receipt?.purpose` / `row.purpose` as a coalescible JSON value (`null` = absent).
+fn spine_field_or_null(row: &Value, key: &str) -> Value {
+    row.get(key).cloned().unwrap_or(Value::Null)
+}
+
+fn spine_actor_or_null(row: &Value) -> Value {
+    spine_field_or_null(row, "actor")
+}
+
+/// `goalNow?.text ?? null` / `actor?.label ?? null`: a missing or nullish field reads `null`.
+fn spine_text_or_null(value: &Value, key: &str) -> Value {
+    match value.get(key) {
+        None | Some(Value::Null) => Value::Null,
+        Some(field) => field.clone(),
+    }
+}
+
+struct SpineGroupBuild {
+    txn: String,
+    purpose: Value,
+    author: Value,
+    state: String,
+    open: bool,
+    begins_here: bool,
+    ends_here: bool,
+    started_at_ms: f64,
+    ended_at_ms: Option<f64>,
+    goal_at_start: Value,
+    call_rows: Vec<usize>,
+    receipt: Value,
+}
+
+enum SpineEntryRef {
+    Txn(usize),
+    Goal(usize),
+    Row { row: usize, neutral: bool },
+}
+
+struct SpineDividerBuild {
+    id: Value,
+    at_ms: f64,
+    goal: Value,
+    author: Value,
+}
+
+/// A group for a txn that has no begin in this window (`orphan` in `buildSessionSpine`).
+#[allow(clippy::too_many_arguments)]
+fn spine_orphan(
+    groups: &mut Vec<SpineGroupBuild>,
+    by_txn: &mut std::collections::HashMap<String, usize>,
+    entries: &mut Vec<SpineEntryRef>,
+    txn: String,
+    author: Value,
+    at_ms: f64,
+    purpose: Value,
+) -> usize {
+    let index = groups.len();
+    groups.push(SpineGroupBuild {
+        txn: txn.clone(),
+        purpose,
+        author,
+        state: "unrecorded".to_string(),
+        open: false,
+        begins_here: false,
+        ends_here: false,
+        started_at_ms: at_ms,
+        ended_at_ms: None,
+        goal_at_start: Value::Null,
+        call_rows: Vec::new(),
+        receipt: Value::Null,
+    });
+    by_txn.insert(txn, index);
+    entries.push(SpineEntryRef::Txn(index));
+    index
+}
+
+/// Build the session document from the rows (`buildSessionSpine`). Rows are referenced by
+/// their input index in the answer, so the TypeScript shell can hand back the very row
+/// objects it was given (titles, facts and all) instead of JSON copies.
+fn spine_build(rows: &[Value]) -> Value {
+    let mut ordered: Vec<usize> = (0..rows.len()).collect();
+    ordered.sort_by(|&left, &right| {
+        let diff = spine_at_ms(&rows[left]) - spine_at_ms(&rows[right]);
+        if diff < 0.0 {
+            std::cmp::Ordering::Less
+        } else if diff > 0.0 {
+            std::cmp::Ordering::Greater
+        } else {
+            left.cmp(&right)
+        }
+    });
+
+    let mut entries: Vec<SpineEntryRef> = Vec::new();
+    let mut groups: Vec<SpineGroupBuild> = Vec::new();
+    let mut dividers: Vec<SpineDividerBuild> = Vec::new();
+    let mut by_txn: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut goal_now = Value::Null;
+    let mut goal_author: Option<Value> = None;
+    let mut goal_known = false;
+    let mut unknown = 0usize;
+    let mut calls = 0usize;
+
+    for &row_index in &ordered {
+        let row = &rows[row_index];
+        let row_class = spine_classify(row);
+        let txn = spine_txn_of(row);
+        match row_class {
+            RowClass::Goal => {
+                let next = spine_field_or_null(row, "goal");
+                // `next` is `row.goal ?? null`: absent and null both land on `null` here,
+                // matching the `??` even though `classify` told them apart.
+                let next = coalesce(next, Value::Null);
+                let actor = spine_actor_or_null(row);
+                let changed = !goal_known
+                    || spine_text_or_null(&goal_now, "text") != spine_text_or_null(&next, "text")
+                    || spine_text_or_null(goal_author.as_ref().unwrap_or(&Value::Null), "label")
+                        != spine_text_or_null(&actor, "label");
+                goal_known = true;
+                goal_now = next.clone();
+                goal_author = Some(actor.clone());
+                if changed {
+                    let index = dividers.len();
+                    dividers.push(SpineDividerBuild {
+                        id: spine_field_or_null(row, "id"),
+                        at_ms: spine_at_ms(row),
+                        goal: next,
+                        author: actor,
+                    });
+                    entries.push(SpineEntryRef::Goal(index));
+                }
+            }
+            RowClass::Begin => {
+                let Some(txn) = txn else {
+                    unknown += 1;
+                    entries.push(SpineEntryRef::Row {
+                        row: row_index,
+                        neutral: true,
+                    });
+                    continue;
+                };
+                if let Some(&adopted_index) = by_txn.get(&txn) {
+                    if !groups[adopted_index].begins_here {
+                        let group = &mut groups[adopted_index];
+                        group.begins_here = true;
+                        group.started_at_ms = spine_at_ms(row);
+                        group.purpose = coalesce(
+                            spine_field_or_null(row, "purpose"),
+                            coalesce(
+                                row.get("receipt").map_or(Value::Null, |receipt| {
+                                    spine_field_or_null(receipt, "purpose")
+                                }),
+                                group.purpose.clone(),
+                            ),
+                        );
+                        group.author = spine_actor_or_null(row);
+                        group.goal_at_start = coalesce(
+                            spine_field_or_null(row, "goal"),
+                            group.goal_at_start.clone(),
+                        );
+                        group.open = !group.ends_here;
+                        if !group.ends_here {
+                            group.state = "working".to_string();
+                        }
+                        continue;
+                    }
+                }
+                let index = groups.len();
+                groups.push(SpineGroupBuild {
+                    txn: txn.clone(),
+                    purpose: coalesce(
+                        spine_field_or_null(row, "purpose"),
+                        row.get("receipt").map_or(Value::Null, |receipt| {
+                            spine_field_or_null(receipt, "purpose")
+                        }),
+                    ),
+                    author: spine_actor_or_null(row),
+                    state: "working".to_string(),
+                    open: true,
+                    begins_here: true,
+                    ends_here: false,
+                    started_at_ms: spine_at_ms(row),
+                    ended_at_ms: None,
+                    goal_at_start: coalesce(spine_field_or_null(row, "goal"), Value::Null),
+                    call_rows: Vec::new(),
+                    receipt: Value::Null,
+                });
+                by_txn.insert(txn, index);
+                entries.push(SpineEntryRef::Txn(index));
+            }
+            RowClass::End => {
+                let Some(txn) = txn else {
+                    unknown += 1;
+                    entries.push(SpineEntryRef::Row {
+                        row: row_index,
+                        neutral: true,
+                    });
+                    continue;
+                };
+                let group_index = match by_txn.get(&txn) {
+                    Some(&existing) => existing,
+                    None => {
+                        let purpose = coalesce(
+                            row.get("receipt").map_or(Value::Null, |receipt| {
+                                spine_field_or_null(receipt, "purpose")
+                            }),
+                            spine_field_or_null(row, "purpose"),
+                        );
+                        spine_orphan(
+                            &mut groups,
+                            &mut by_txn,
+                            &mut entries,
+                            txn.clone(),
+                            spine_actor_or_null(row),
+                            spine_at_ms(row),
+                            purpose,
+                        )
+                    }
+                };
+                let group = &mut groups[group_index];
+                group.state = spine_state_of_end(row).to_string();
+                group.open = false;
+                group.ends_here = true;
+                group.ended_at_ms = Some(spine_at_ms(row));
+                group.receipt = coalesce(spine_field_or_null(row, "receipt"), Value::Null);
+                group.purpose = coalesce(
+                    group.purpose.clone(),
+                    coalesce(
+                        row.get("receipt").map_or(Value::Null, |receipt| {
+                            spine_field_or_null(receipt, "purpose")
+                        }),
+                        spine_field_or_null(row, "purpose"),
+                    ),
+                );
+            }
+            RowClass::Call => {
+                if !spine_is_boundary(row) {
+                    calls += 1;
+                }
+                match txn {
+                    Some(txn) => {
+                        let group_index = match by_txn.get(&txn) {
+                            Some(&existing) => existing,
+                            None => spine_orphan(
+                                &mut groups,
+                                &mut by_txn,
+                                &mut entries,
+                                txn,
+                                spine_actor_or_null(row),
+                                spine_at_ms(row),
+                                Value::Null,
+                            ),
+                        };
+                        groups[group_index].call_rows.push(row_index);
+                    }
+                    None => entries.push(SpineEntryRef::Row {
+                        row: row_index,
+                        neutral: false,
+                    }),
+                }
+            }
+            RowClass::Unknown => {
+                unknown += 1;
+                match txn {
+                    Some(txn) => {
+                        let group_index = match by_txn.get(&txn) {
+                            Some(&existing) => existing,
+                            None => spine_orphan(
+                                &mut groups,
+                                &mut by_txn,
+                                &mut entries,
+                                txn,
+                                spine_actor_or_null(row),
+                                spine_at_ms(row),
+                                Value::Null,
+                            ),
+                        };
+                        groups[group_index].call_rows.push(row_index);
+                    }
+                    None => entries.push(SpineEntryRef::Row {
+                        row: row_index,
+                        neutral: true,
+                    }),
+                }
+            }
+        }
+    }
+
+    let groups_json: Vec<Value> = groups
+        .iter()
+        .map(|group| {
+            json!({
+                "txn": group.txn,
+                "purpose": group.purpose,
+                "author": group.author,
+                "state": group.state,
+                "open": group.open,
+                "beginsHere": group.begins_here,
+                "endsHere": group.ends_here,
+                "startedAtMs": num_value(group.started_at_ms),
+                "endedAtMs": group.ended_at_ms.map_or(Value::Null, num_value),
+                "goalAtStart": group.goal_at_start,
+                "callRows": group.call_rows,
+                "receipt": group.receipt,
+            })
+        })
+        .collect();
+    let dividers_json: Vec<Value> = dividers
+        .iter()
+        .map(|divider| {
+            json!({
+                "id": divider.id,
+                "atMs": num_value(divider.at_ms),
+                "goal": divider.goal,
+                "author": divider.author,
+            })
+        })
+        .collect();
+    let entries_json: Vec<Value> = entries
+        .iter()
+        .map(|entry| match entry {
+            SpineEntryRef::Txn(group) => json!({"kind": "txn", "group": group}),
+            SpineEntryRef::Goal(divider) => json!({"kind": "goal", "divider": divider}),
+            SpineEntryRef::Row { row, neutral } => {
+                json!({"kind": "row", "row": row, "neutral": neutral})
+            }
+        })
+        .collect();
+    json!({
+        "entries": entries_json,
+        "groups": groups_json,
+        "dividers": dividers_json,
+        "goalNow": goal_now,
+        "counts": {
+            "rows": rows.len(),
+            "calls": calls,
+            "groups": groups.len(),
+            "unknown": unknown,
+            "open": groups.iter().filter(|group| group.open).count(),
+        },
+    })
+}
+
+/// What a group's header says (`groupHeader`).
+fn spine_group_header(group: &Value) -> Value {
+    let purpose = match group.get("purpose") {
+        None | Some(Value::Null) => {
+            Value::String("Purpose not retained in this window".to_string())
+        }
+        Some(purpose) => purpose.clone(),
+    };
+    let state = group.get("state").cloned().unwrap_or(Value::Null);
+    let open = js_truthy(group.get("open"));
+    if !js_truthy(group.get("beginsHere")) {
+        return json!({
+            "purpose": purpose,
+            "author": null,
+            "authorKind": null,
+            "owner": "unattributed",
+            "badge": "unattributed",
+            "claim": "Author not recorded in this window",
+            "state": state,
+            "open": open,
+        });
+    }
+    let author = group.get("author").cloned().unwrap_or(Value::Null);
+    let kind = str_field(&author, "kind");
+    let owner = match kind {
+        Some("you") => "you",
+        Some("client") => "client",
+        Some("session") => "session",
+        _ => "unattributed",
+    };
+    let claim = match owner {
+        "you" => "the operator's claim",
+        "client" => "the client's claim",
+        "session" => "the session's claim",
+        _ => "an unattributed claim",
+    };
+    let author_label = match author.get("label") {
+        None | Some(Value::Null) => Value::Null,
+        Some(label) => label.clone(),
+    };
+    let author_kind = match author.get("kind") {
+        None | Some(Value::Null) => Value::Null,
+        Some(kind) => kind.clone(),
+    };
+    json!({
+        "purpose": purpose,
+        "author": author_label,
+        "authorKind": author_kind,
+        "owner": owner,
+        "badge": "claim",
+        "claim": claim,
+        "state": state,
+        "open": open,
+    })
+}
+
+/// The receipt's observed object, or an empty stand-in (`receipt.observed ?? {}`; a
+/// non-object observed reads no counters, exactly as its absent fields did).
+fn spine_observed(receipt: &Value) -> Value {
+    match receipt.get("observed") {
+        Some(Value::Object(_)) => receipt.get("observed").cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+/// The receipt's two parts (`receiptParts`); `null` when the group retained no receipt.
+fn spine_receipt_parts(group: &Value) -> Value {
+    let receipt = match group.get("receipt") {
+        None | Some(Value::Null) => return Value::Null,
+        Some(receipt) => receipt.clone(),
+    };
+    let observed = spine_observed(&receipt);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(calls) = num_field(&observed, "calls") {
+        parts.push(spine_call_count(calls));
+    }
+    if let Some(failures) = num_field(&observed, "failures") {
+        parts.push(format!(
+            "{} {}",
+            js_number_string(failures),
+            if failures == 1.0 {
+                "failure"
+            } else {
+                "failures"
+            }
+        ));
+    }
+    if let Some(refusals) = num_field(&observed, "refusals") {
+        parts.push(format!("{} refused", js_number_string(refusals)));
+    }
+    if let Some(duration_ms) = num_field(&observed, "duration_ms") {
+        if let Some(duration) = spine_duration_words(duration_ms) {
+            parts.push(duration);
+        }
+    }
+    let declared = match str_field(&receipt, "state") {
+        Some(state) if !state.is_empty() => state.to_string(),
+        _ => "not recorded".to_string(),
+    };
+    json!({
+        "declared": declared,
+        "observed": if parts.is_empty() {
+            "no observed counts retained".to_string()
+        } else {
+            parts.join(" · ")
+        },
+    })
+}
+
+/// `1 failed call`, `2 failed calls` (`callNoun`).
+fn spine_call_noun(count: f64, adjective: &str) -> String {
+    format!(
+        "{} {} {}",
+        js_number_string(count),
+        adjective,
+        if count == 1.0 { "call" } else { "calls" }
+    )
+}
+
+/// The one drift rule (`drift`). A present non-number counter is outside the typed
+/// receipt contract and reads as the absent zero here.
+fn spine_drift(group: &Value) -> Value {
+    let receipt = match group.get("receipt") {
+        None | Some(Value::Null) => return Value::Null,
+        Some(receipt) => receipt.clone(),
+    };
+    let observed = spine_observed(&receipt);
+    let calls = num_field(&observed, "calls").unwrap_or(0.0);
+    let failures = num_field(&observed, "failures").unwrap_or(0.0);
+    let refusals = num_field(&observed, "refusals").unwrap_or(0.0);
+    let sentence: Option<String> = match str_field(&receipt, "state") {
+        Some("committed") => {
+            if failures > 0.0 {
+                Some(format!(
+                    "Committed over {}.",
+                    spine_call_noun(failures, "failed")
+                ))
+            } else if refusals > 0.0 {
+                Some(format!(
+                    "Committed over {}.",
+                    spine_call_noun(refusals, "refused")
+                ))
+            } else if calls == 0.0 {
+                Some("Ended with no calls recorded.".to_string())
+            } else {
+                None
+            }
+        }
+        Some("aborted") => {
+            if failures == 0.0 && refusals == 0.0 && calls > 0.0 {
+                Some(format!(
+                    "Aborted after {} — the ending is the author's, not the record's.",
+                    spine_call_noun(calls, "clean")
+                ))
+            } else if calls == 0.0 {
+                Some("Ended with no calls recorded.".to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    sentence.map_or(Value::Null, Value::String)
+}
+
+/// The sentence under a group (`groupEnd`).
+fn spine_group_end(group: &Value) -> Value {
+    let call_rows = match group.get("calls") {
+        Some(Value::Array(rows)) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let calls = call_rows
+        .iter()
+        .filter(|row| spine_classify(row) == RowClass::Call && !spine_is_boundary(row))
+        .count();
+    let in_window = format!("{} in this window", spine_call_count(calls as f64));
+    let open = js_truthy(group.get("open"));
+    if open {
+        return json!({"open": true, "sentence": format!("{in_window} · no end recorded")});
+    }
+    let state_text = js_value_string(group.get("state"));
+    let receipt = group.get("receipt").cloned().unwrap_or(Value::Null);
+    if state_text == "unrecorded" && receipt.is_null() {
+        return json!({
+            "open": false,
+            "sentence": format!("{in_window} · receipt not retained"),
+        });
+    }
+    let observed = spine_observed(&receipt);
+    let Some(observed_calls) = num_field(&observed, "calls") else {
+        return json!({
+            "open": false,
+            "sentence": format!("{in_window} · {state_text} · receipt not retained"),
+        });
+    };
+    let mut parts = vec![
+        in_window,
+        state_text,
+        format!("receipt: {}", spine_call_count(observed_calls)),
+    ];
+    if let Some(failures) = num_field(&observed, "failures") {
+        parts.push(format!(
+            "{} {}",
+            js_number_string(failures),
+            if failures == 1.0 {
+                "failure"
+            } else {
+                "failures"
+            }
+        ));
+    }
+    if let Some(refusals) = num_field(&observed, "refusals") {
+        parts.push(format!("{} refused", js_number_string(refusals)));
+    }
+    if let Some(duration) = num_field(&observed, "duration_ms").and_then(spine_duration_words) {
+        parts.push(duration);
+    }
+    json!({"open": false, "sentence": parts.join(" · ")})
+}
+
+/// Build the session document from the rows JSON text. Answers the `buildSessionSpine`
+/// result with rows and groups referenced by index (see `spine_build`).
+#[wasm_bindgen]
+pub fn session_spine_build_json(rows_json: &str) -> String {
+    let rows = match serde_json::from_str::<Value>(rows_json) {
+        Ok(Value::Array(rows)) => rows,
+        _ => Vec::new(),
+    };
+    to_json_string(&spine_build(&rows))
+}
+
+/// What one group's header says, from the group JSON text.
+#[wasm_bindgen]
+pub fn session_spine_group_header_json(group_json: &str) -> String {
+    to_json_string(&spine_group_header(&parse_json_or_null(group_json)))
+}
+
+/// The receipt's two parts, from the group JSON text (`"null"` when no receipt retained).
+#[wasm_bindgen]
+pub fn session_spine_receipt_parts_json(group_json: &str) -> String {
+    to_json_string(&spine_receipt_parts(&parse_json_or_null(group_json)))
+}
+
+/// The drift sentence, from the group JSON text (a JSON string, or `"null"`).
+#[wasm_bindgen]
+pub fn session_spine_drift_json(group_json: &str) -> String {
+    to_json_string(&spine_drift(&parse_json_or_null(group_json)))
+}
+
+/// The sentence under a group, from the group JSON text.
+#[wasm_bindgen]
+pub fn session_spine_group_end_json(group_json: &str) -> String {
+    to_json_string(&spine_group_end(&parse_json_or_null(group_json)))
+}
+
+/// Whether the spine cannot place this row (`isUnknownRow`).
+#[wasm_bindgen]
+pub fn session_spine_is_unknown_row_json(row_json: &str) -> bool {
+    spine_classify(&parse_json_or_null(row_json)) == RowClass::Unknown
+}
+
+/// The sentence one call's outcome earns (`callSentence`).
+fn live_call_sentence(device: &str, ty: &str, tool: &str, reason: Option<&str>) -> String {
+    if ty == "call.finished" {
+        format!("{tool} ran on {device}")
+    } else {
+        match reason {
+            None => format!("{tool} was refused on {device}"),
+            Some(reason) => format!("{tool} was refused on {device} ({reason})"),
+        }
+    }
+}
+
+/// A goal claim, or `None` for an absent fact (`goalOf`); `Some(null)` is a clear.
+fn live_goal_of(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null => Some(Value::Null),
+        Value::String(text) => {
+            if text.is_empty() {
+                None
+            } else {
+                Some(json!({"text": text}))
+            }
+        }
+        Value::Object(map) => {
+            let text = text_of(map.get("text"))?;
+            let mut claim = Map::new();
+            claim.insert("text".to_string(), Value::String(text));
+            if let Some(by) = map.get("by") {
+                if is_record(by) {
+                    claim.insert("by".to_string(), by.clone());
+                }
+            }
+            if let Some(at_ms) = map.get("at_ms") {
+                if at_ms.is_number() {
+                    claim.insert("at_ms".to_string(), at_ms.clone());
+                }
+            }
+            Some(Value::Object(claim))
+        }
+        _ => None,
+    }
+}
+
+/// A transaction's receipt, when the row carries an object one (`receiptOf`).
+fn live_receipt_of(value: Option<&Value>) -> Option<Value> {
+    match value {
+        Some(value) if is_record(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// Insert `key: value` when the field satisfies the guard the TypeScript used.
+fn insert_when(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        map.insert(key.to_string(), value);
+    }
+}
+
+/// One activity line, or `null` (`asLine`). Verbatim fields (evidence, receipt, goal
+/// claims) pass through as the JSON values they arrived as.
+fn live_as_line(value: &Value) -> Value {
+    let Some(frame) = value.as_object() else {
+        return Value::Null;
+    };
+    let Some(ts_ms) = frame.get("ts_ms").and_then(Value::as_f64) else {
+        return Value::Null;
+    };
+    let Some(sentence) = str_field(value, "sentence").filter(|text| !text.is_empty()) else {
+        return Value::Null;
+    };
+    let evidence = frame.get("evidence").filter(|item| is_record(item));
+    let lift = |key: &str| -> Option<String> {
+        text_of(frame.get(key)).or_else(|| evidence.and_then(|item| text_of(item.get(key))))
+    };
+    let goal = if frame.contains_key("goal") {
+        live_goal_of(frame.get("goal").unwrap_or(&Value::Null))
+    } else if evidence.is_some_and(|item| item.get("goal").is_some()) {
+        live_goal_of(
+            evidence
+                .and_then(|item| item.get("goal"))
+                .unwrap_or(&Value::Null),
+        )
+    } else {
+        None
+    };
+    let receipt = live_receipt_of(frame.get("receipt"))
+        .or_else(|| evidence.and_then(|item| live_receipt_of(item.get("receipt"))));
+    let mut line = Map::new();
+    line.insert("ts_ms".to_string(), num_value(ts_ms));
+    line.insert(
+        "kind".to_string(),
+        frame
+            .get("kind")
+            .filter(|kind| kind.is_string())
+            .cloned()
+            .unwrap_or_else(|| Value::String("mcp".to_string())),
+    );
+    line.insert(
+        "status".to_string(),
+        frame
+            .get("status")
+            .filter(|status| status.is_number())
+            .cloned()
+            .unwrap_or_else(|| num_value(0.0)),
+    );
+    line.insert("sentence".to_string(), Value::String(sentence.to_string()));
+    insert_when(
+        &mut line,
+        "device_id",
+        frame
+            .get("device_id")
+            .filter(|item| item.is_string())
+            .cloned(),
+    );
+    insert_when(
+        &mut line,
+        "session",
+        frame
+            .get("session")
+            .filter(|item| matches!(item, Value::String(text) if !text.is_empty()))
+            .cloned(),
+    );
+    insert_when(
+        &mut line,
+        "tool",
+        frame.get("tool").filter(|item| item.is_string()).cloned(),
+    );
+    insert_when(
+        &mut line,
+        "detail",
+        frame.get("detail").filter(|item| item.is_string()).cloned(),
+    );
+    insert_when(
+        &mut line,
+        "ok",
+        frame.get("ok").filter(|item| item.is_boolean()).cloned(),
+    );
+    insert_when(
+        &mut line,
+        "error_kind",
+        text_of(frame.get("error_kind")).map(Value::String),
+    );
+    insert_when(
+        &mut line,
+        "outcome",
+        text_of(frame.get("outcome")).map(Value::String),
+    );
+    insert_when(
+        &mut line,
+        "live",
+        frame.get("live").filter(|item| item.is_boolean()).cloned(),
+    );
+    insert_when(
+        &mut line,
+        "caller",
+        frame
+            .get("caller")
+            .filter(
+                |item| matches!(item, Value::String(text) if text == "console" || text == "client"),
+            )
+            .cloned(),
+    );
+    insert_when(
+        &mut line,
+        "token_id",
+        frame
+            .get("token_id")
+            .filter(|item| matches!(item, Value::String(text) if !text.is_empty()))
+            .cloned(),
+    );
+    insert_when(
+        &mut line,
+        "ms",
+        frame.get("ms").filter(|item| item.is_number()).cloned(),
+    );
+    insert_when(&mut line, "evidence", evidence.cloned());
+    insert_when(
+        &mut line,
+        "trace",
+        frame
+            .get("trace")
+            .filter(|item| matches!(item, Value::String(text) if !text.is_empty()))
+            .cloned(),
+    );
+    insert_when(
+        &mut line,
+        "machine_seq",
+        frame
+            .get("machine_seq")
+            .filter(|item| item.is_number())
+            .cloned(),
+    );
+    insert_when(&mut line, "row_kind", lift("row_kind").map(Value::String));
+    insert_when(&mut line, "txn", lift("txn").map(Value::String));
+    insert_when(&mut line, "purpose", lift("purpose").map(Value::String));
+    insert_when(&mut line, "goal", goal);
+    insert_when(&mut line, "receipt", receipt);
+    Value::Object(line)
+}
+
+/// One started call, or `null` (`asStarted`). The caller argument is `null` when the
+/// snapshot path passed no top-level caller, which the JS read the same way.
+fn live_as_started(value: &Value, caller: &Value) -> Value {
+    let Some(frame) = value.as_object() else {
+        return Value::Null;
+    };
+    let id = text_of(frame.get("id"));
+    let tool = text_of(frame.get("tool"));
+    let at_ms = frame
+        .get("at_ms")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite());
+    let (Some(id), Some(tool), Some(at_ms)) = (id, tool, at_ms) else {
+        return Value::Null;
+    };
+    let audience = match caller {
+        Value::String(text) if text == "console" || text == "client" => Some(text.clone()),
+        _ => match str_field(value, "caller") {
+            Some(text @ ("console" | "client")) => Some(text.to_string()),
+            _ => None,
+        },
+    };
+    let evidence = frame.get("evidence").filter(|item| is_record(item));
+    let txn =
+        text_of(frame.get("txn")).or_else(|| evidence.and_then(|item| text_of(item.get("txn"))));
+    let mut started = Map::new();
+    started.insert("id".to_string(), Value::String(id));
+    started.insert("tool".to_string(), Value::String(tool));
+    started.insert(
+        "at_ms".to_string(),
+        frame
+            .get("at_ms")
+            .cloned()
+            .unwrap_or_else(|| num_value(at_ms)),
+    );
+    insert_when(
+        &mut started,
+        "device_id",
+        frame
+            .get("device_id")
+            .filter(|item| item.is_string())
+            .cloned(),
+    );
+    insert_when(&mut started, "evidence", evidence.cloned());
+    insert_when(
+        &mut started,
+        "token_id",
+        frame
+            .get("token_id")
+            .filter(|item| matches!(item, Value::String(text) if !text.is_empty()))
+            .cloned(),
+    );
+    insert_when(&mut started, "txn", txn.map(Value::String));
+    insert_when(&mut started, "caller", audience.map(Value::String));
+    Value::Object(started)
+}
+
+/// The call an event's `trace` names (`asDeviceTrace`).
+fn live_as_device_trace(value: Option<&Value>) -> Option<Value> {
+    let trace = value?;
+    if !is_record(trace) {
+        return None;
+    }
+    match text_of(trace.get("call")) {
+        Some(call) => Some(json!({"call": call})),
+        None => None,
+    }
+}
+
+/// The payload's facts the page reads (`asDevicePayload`).
+fn live_as_device_payload(value: Option<&Value>) -> Value {
+    let Some(map) = value
+        .filter(|item| is_record(item))
+        .and_then(Value::as_object)
+    else {
+        return Value::Object(Map::new());
+    };
+    let goal = if map.contains_key("goal") {
+        live_goal_of(map.get("goal").unwrap_or(&Value::Null))
+    } else {
+        None
+    };
+    let mut payload = Map::new();
+    insert_when(
+        &mut payload,
+        "id",
+        map.get("id").filter(|item| item.is_string()).cloned(),
+    );
+    insert_when(
+        &mut payload,
+        "kind",
+        map.get("kind").filter(|item| item.is_string()).cloned(),
+    );
+    insert_when(
+        &mut payload,
+        "tool",
+        map.get("tool")
+            .filter(|item| matches!(item, Value::String(text) if !text.is_empty()))
+            .cloned(),
+    );
+    insert_when(
+        &mut payload,
+        "ok",
+        map.get("ok").filter(|item| item.is_boolean()).cloned(),
+    );
+    insert_when(
+        &mut payload,
+        "error_kind",
+        text_of(map.get("error_kind")).map(Value::String),
+    );
+    insert_when(
+        &mut payload,
+        "outcome",
+        text_of(map.get("outcome")).map(Value::String),
+    );
+    insert_when(
+        &mut payload,
+        "reason",
+        map.get("reason")
+            .filter(|item| matches!(item, Value::String(text) if !text.is_empty()))
+            .cloned(),
+    );
+    insert_when(
+        &mut payload,
+        "row_kind",
+        text_of(map.get("row_kind")).map(Value::String),
+    );
+    insert_when(
+        &mut payload,
+        "txn",
+        text_of(map.get("txn")).map(Value::String),
+    );
+    insert_when(
+        &mut payload,
+        "purpose",
+        text_of(map.get("purpose")).map(Value::String),
+    );
+    insert_when(&mut payload, "goal", goal);
+    insert_when(&mut payload, "receipt", live_receipt_of(map.get("receipt")));
+    insert_when(
+        &mut payload,
+        "door",
+        text_of(map.get("door")).map(Value::String),
+    );
+    Value::Object(payload)
+}
+
+/// One relayed device event, or `null` (`asDeviceEvent`).
+fn live_as_device_event(frame_value: &Value) -> Value {
+    let Some(wrapper) = frame_value
+        .get("device_event")
+        .filter(|item| is_record(item))
+    else {
+        return Value::Null;
+    };
+    let Some(device) = text_of(wrapper.get("device")) else {
+        return Value::Null;
+    };
+    let Some(event) = wrapper.get("event").filter(|item| is_record(item)) else {
+        return Value::Null;
+    };
+    let finite_number = |key: &str| {
+        event
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite())
+    };
+    let (v, seq) = (finite_number("v"), finite_number("seq"));
+    let plane = match str_field(event, "plane") {
+        Some(plane @ ("control" | "data")) => Some(plane.to_string()),
+        _ => None,
+    };
+    let ts = text_of(event.get("ts"));
+    let ty = text_of(event.get("type"));
+    let (Some(v), Some(plane), Some(seq), Some(ts), Some(ty)) = (v, plane, seq, ts, ty) else {
+        return Value::Null;
+    };
+    let payload = live_as_device_payload(event.get("payload"));
+    if matches!(ty.as_str(), "call.finished" | "call.denied")
+        && (payload.get("tool").is_none() || payload.get("ok").is_none())
+    {
+        return Value::Null;
+    }
+    let mut event_out = Map::new();
+    event_out.insert(
+        "v".to_string(),
+        event.get("v").cloned().unwrap_or_else(|| num_value(v)),
+    );
+    event_out.insert("plane".to_string(), Value::String(plane));
+    event_out.insert(
+        "seq".to_string(),
+        event.get("seq").cloned().unwrap_or_else(|| num_value(seq)),
+    );
+    event_out.insert("ts".to_string(), Value::String(ts));
+    event_out.insert("type".to_string(), Value::String(ty));
+    if let Some(subject) = event.get("subject") {
+        event_out.insert("subject".to_string(), subject.clone());
+    }
+    if let Some(trace) = live_as_device_trace(event.get("trace")) {
+        event_out.insert("trace".to_string(), trace);
+    }
+    event_out.insert("payload".to_string(), payload);
+    json!({"device": device, "event": Value::Object(event_out)})
+}
+
+/// One journal reset, or `null` (`asReset`).
+fn live_as_reset(frame_value: &Value) -> Value {
+    let Some(frame) = frame_value.as_object() else {
+        return Value::Null;
+    };
+    let device = text_of(frame.get("device"));
+    let snapshot_seq = frame
+        .get("snapshot_seq")
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite());
+    let lost = frame.get("lost").filter(|item| is_record(item));
+    let range = lost.and_then(|item| {
+        let from = item
+            .get("from")
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite())?;
+        let to = item
+            .get("to")
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite())?;
+        Some((item.get("from").cloned(), item.get("to").cloned(), from, to))
+    });
+    let (Some(device), Some(snapshot_seq), Some((from, to, _, _))) = (device, snapshot_seq, range)
+    else {
+        return Value::Null;
+    };
+    json!({
+        "device": device,
+        "snapshot_seq": frame
+            .get("snapshot_seq")
+            .cloned()
+            .unwrap_or_else(|| num_value(snapshot_seq)),
+        "lost": {
+            "from": from.unwrap_or_else(|| num_value(0.0)),
+            "to": to.unwrap_or_else(|| num_value(0.0)),
+        },
+    })
+}
+
+/// The id a `finished` frame clears, or `null` (`finishedId`).
+fn live_finished_id(frame_value: &Value) -> Value {
+    match frame_value
+        .get("finished")
+        .filter(|finished| finished.is_object())
+        .and_then(|finished| text_of(finished.get("id")))
+    {
+        Some(id) => Value::String(id),
+        None => Value::Null,
+    }
+}
+
+/// The number of lines a `lagged` frame says the server dropped (`droppedCount`).
+fn live_dropped_count(frame_value: &Value) -> Value {
+    match frame_value.get("dropped").and_then(Value::as_f64) {
+        Some(dropped) if dropped.is_finite() && dropped > 0.0 => {
+            num_value(js_max_zero(dropped.floor()).max(1.0))
+        }
+        _ => num_value(1.0),
+    }
+}
+
+/// One device event as a row, or `null` (`deviceLine`); `ts_ms` is decided by the shell,
+/// which owns `Date.parse` and the `Date.now()` fallback.
+fn live_device_line(device: &str, event: &Value, ts_ms: f64) -> Value {
+    let Some(event_obj) = event.as_object() else {
+        return Value::Null;
+    };
+    let ty = str_field(event, "type");
+    if ty == Some("call.started") {
+        return Value::Null;
+    }
+    let payload: Value = event
+        .get("payload")
+        .filter(|item| is_record(item))
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let mut line = Map::new();
+    line.insert("ts_ms".to_string(), num_value(ts_ms));
+    if matches!(ty, Some("call.finished" | "call.denied")) {
+        let Some(tool) = payload.get("tool") else {
+            return Value::Null;
+        };
+        let ok = payload
+            .get("ok")
+            .is_some_and(|item| *item == Value::Bool(true));
+        line.insert("kind".to_string(), Value::String("mcp".to_string()));
+        line.insert(
+            "status".to_string(),
+            num_value(if ok { 200.0 } else { 424.0 }),
+        );
+        line.insert("ok".to_string(), Value::Bool(ok));
+        insert_when(
+            &mut line,
+            "error_kind",
+            text_of(payload.get("error_kind")).map(Value::String),
+        );
+        insert_when(
+            &mut line,
+            "outcome",
+            text_of(payload.get("outcome")).map(Value::String),
+        );
+        line.insert("device_id".to_string(), Value::String(device.to_string()));
+        line.insert("tool".to_string(), tool.clone());
+        if let Some(trace) = event_obj.get("trace").filter(|item| is_record(item)) {
+            if let Some(call) = trace.get("call") {
+                line.insert("trace".to_string(), call.clone());
+            }
+        }
+        for key in ["row_kind", "txn", "purpose", "goal", "receipt"] {
+            if let Some(value) = payload.get(key) {
+                line.insert(key.to_string(), value.clone());
+            }
+        }
+        line.insert("live".to_string(), Value::Bool(true));
+        let sentence = if ty == Some("call.finished") {
+            format!("{} ran on {device}", js_value_string(Some(tool)))
+        } else {
+            match payload.get("reason") {
+                None => format!("{} was refused on {device}", js_value_string(Some(tool))),
+                Some(reason) => format!(
+                    "{} was refused on {device} ({})",
+                    js_value_string(Some(tool)),
+                    js_value_string(Some(reason))
+                ),
+            }
+        };
+        line.insert("sentence".to_string(), Value::String(sentence));
+        return Value::Object(line);
+    }
+    line.insert("kind".to_string(), Value::String("session".to_string()));
+    line.insert("status".to_string(), num_value(200.0));
+    line.insert("ok".to_string(), Value::Bool(true));
+    line.insert("device_id".to_string(), Value::String(device.to_string()));
+    let session_id = payload.get("id");
+    if let Some(id) = session_id {
+        if !matches!(id, Value::String(text) if text.is_empty()) {
+            line.insert("session".to_string(), id.clone());
+        }
+    }
+    if let Some(row_kind) = payload.get("row_kind") {
+        line.insert("row_kind".to_string(), row_kind.clone());
+    }
+    line.insert("live".to_string(), Value::Bool(true));
+    let sentence = match ty {
+        Some("session.opened" | "session.closed")
+            if session_id
+                .is_some_and(|id| !matches!(id, Value::String(text) if text.is_empty())) =>
+        {
+            let verb = if ty == Some("session.opened") {
+                "opened"
+            } else {
+                "closed"
+            };
+            format!(
+                "terminal {} {verb} on {device}",
+                js_value_string(session_id)
+            )
+        }
+        Some("device.started") => format!("{device} started"),
+        _ => format!("{} on {device}", js_value_string(event.get("type"))),
+    };
+    line.insert("sentence".to_string(), Value::String(sentence));
+    Value::Object(line)
+}
+
+/// The sentence one call's outcome earns, over the wasm scalar seam.
+#[wasm_bindgen]
+pub fn live_activity_call_sentence(
+    device: &str,
+    ty: &str,
+    tool: &str,
+    reason: Option<String>,
+) -> String {
+    live_call_sentence(device, ty, tool, reason.as_deref())
+}
+
+/// Whether a started call has not outlived the proxy's cut at `now` (`runningAt`).
+#[wasm_bindgen]
+pub fn live_activity_running_not_outlived(at_ms: f64, now_ms: f64) -> bool {
+    now_ms - at_ms <= 90_000.0
+}
+
+/// One activity line from a frame JSON value (`"null"` when it is not one).
+#[wasm_bindgen]
+pub fn live_activity_as_line_json(value_json: &str) -> String {
+    to_json_string(&live_as_line(&parse_json_or_null(value_json)))
+}
+
+/// One started call from a frame JSON value and its caller JSON value.
+#[wasm_bindgen]
+pub fn live_activity_as_started_json(value_json: &str, caller_json: &str) -> String {
+    to_json_string(&live_as_started(
+        &parse_json_or_null(value_json),
+        &parse_json_or_null(caller_json),
+    ))
+}
+
+/// One relayed device event from a frame JSON value (`"null"` when unreadable).
+#[wasm_bindgen]
+pub fn live_activity_as_device_event_json(frame_json: &str) -> String {
+    to_json_string(&live_as_device_event(&parse_json_or_null(frame_json)))
+}
+
+/// One journal reset from a frame JSON value (`"null"` when unreadable).
+#[wasm_bindgen]
+pub fn live_activity_as_reset_json(frame_json: &str) -> String {
+    to_json_string(&live_as_reset(&parse_json_or_null(frame_json)))
+}
+
+/// The id a `finished` frame clears, from a frame JSON value (a JSON string or `"null"`).
+#[wasm_bindgen]
+pub fn live_activity_finished_id_json(frame_json: &str) -> String {
+    to_json_string(&live_finished_id(&parse_json_or_null(frame_json)))
+}
+
+/// The dropped-line count a `lagged` frame carries, from a frame JSON value.
+#[wasm_bindgen]
+pub fn live_activity_dropped_count_json(frame_json: &str) -> String {
+    to_json_string(&live_dropped_count(&parse_json_or_null(frame_json)))
+}
+
+/// One device event as a row, from the device name, the event JSON and the shell's `ts_ms`.
+#[wasm_bindgen]
+pub fn live_activity_device_line_json(device: &str, event_json: &str, ts_ms: f64) -> String {
+    to_json_string(&live_device_line(
+        device,
+        &parse_json_or_null(event_json),
+        ts_ms,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2086,5 +3621,457 @@ mod tests {
                 _ => panic!("mismatched pin must block: {stored}"),
             }
         }
+    }
+
+    // ── Session spine ───────────────────────────────────────────────────────────────────
+
+    fn spine_rows(text: &str) -> Vec<Value> {
+        serde_json::from_str::<Value>(text)
+            .expect("test rows are JSON")
+            .as_array()
+            .expect("test rows are an array")
+            .clone()
+    }
+
+    #[test]
+    fn spine_classify_reads_the_published_kind_first_then_the_legacy_fields() {
+        let class = |row: &str| spine_classify(&serde_json::from_str::<Value>(row).unwrap());
+        let you = r#"{"label":"You","kind":"you","title":"t"}"#;
+        for (row, want) in [
+            (
+                format!(r#"{{"rowKind":"txn.started","actor":{you}}}"#),
+                RowClass::Begin,
+            ),
+            (
+                format!(r#"{{"rowKind":"txn.committed","actor":{you}}}"#),
+                RowClass::End,
+            ),
+            (
+                format!(r#"{{"rowKind":"goal.set","goal":null,"actor":{you}}}"#),
+                RowClass::Goal,
+            ),
+            (
+                format!(r#"{{"rowKind":"goal.set","actor":{you}}}"#),
+                RowClass::Unknown,
+            ),
+            (
+                format!(r#"{{"rowKind":"call","outcome":"ok","actor":{you}}}"#),
+                RowClass::Call,
+            ),
+            (
+                format!(r#"{{"rowKind":"call","outcome":"unknown","actor":{you}}}"#),
+                RowClass::Unknown,
+            ),
+            (
+                format!(r#"{{"rowKind":"session.opened","actor":{you}}}"#),
+                RowClass::Call,
+            ),
+            (
+                format!(r#"{{"rowKind":"future.kind","actor":{you}}}"#),
+                RowClass::Unknown,
+            ),
+            (
+                format!(r#"{{"rowKind":null,"actor":{you}}}"#),
+                RowClass::Unknown,
+            ),
+            (
+                format!(r#"{{"receipt":{{}},"actor":{you}}}"#),
+                RowClass::End,
+            ),
+            (
+                format!(r#"{{"receipt":null,"outcome":"committed","actor":{you}}}"#),
+                RowClass::End,
+            ),
+            (
+                format!(r#"{{"purpose":"p","outcome":"refused","actor":{you}}}"#),
+                RowClass::Call,
+            ),
+            (
+                format!(r#"{{"purpose":"p","tone":"failed","actor":{you}}}"#),
+                RowClass::Call,
+            ),
+            (
+                format!(r#"{{"purpose":"","actor":{you}}}"#),
+                RowClass::Begin,
+            ),
+            (
+                format!(r#"{{"purpose":null,"goal":null,"actor":{you}}}"#),
+                RowClass::Goal,
+            ),
+            (
+                format!(r#"{{"outcome":"unknown_result","actor":{you}}}"#),
+                RowClass::Call,
+            ),
+            (
+                format!(r#"{{"outcome":"working","actor":{you}}}"#),
+                RowClass::Call,
+            ),
+            (format!(r#"{{"actor":{you}}}"#), RowClass::Unknown),
+        ] {
+            assert_eq!(class(&row), want, "row: {row}");
+        }
+    }
+
+    #[test]
+    fn spine_build_groups_adopts_orphans_and_counts_boundaries() {
+        let rows = spine_rows(
+            r#"[
+              {"id":"call-early","atMs":10,"txn":"t1","outcome":"ok","actor":{"label":"You","kind":"you","title":"t"}},
+              {"id":"begin","atMs":20,"txn":"t1","purpose":"work","actor":{"label":"You","kind":"you","title":"t"}},
+              {"id":"opened","atMs":30,"rowKind":"session.opened","outcome":"session","actor":{"label":"You","kind":"you","title":"t"}},
+              {"id":"end","atMs":40,"txn":"t1","outcome":"committed","actor":{"label":"You","kind":"you","title":"t"},
+               "receipt":{"txn":"t1","state":"committed","observed":{"calls":9,"failures":1,"refusals":2,"duration_ms":192000}}}
+            ]"#,
+        );
+        let spine = spine_build(&rows);
+        assert_eq!(
+            spine["counts"],
+            json!({"rows":4,"calls":1,"groups":1,"unknown":0,"open":0})
+        );
+        let group = &spine["groups"][0];
+        assert_eq!(group["beginsHere"], true);
+        assert_eq!(group["purpose"], json!("work"));
+        assert_eq!(group["startedAtMs"], json!(20.0));
+        assert_eq!(group["endedAtMs"], json!(40.0));
+        assert_eq!(group["state"], json!("committed"));
+        assert_eq!(group["callRows"], json!([0]));
+        // The boundary row is a plain entry, not a call and not in the group.
+        assert_eq!(
+            spine["entries"][1],
+            json!({"kind":"row","row":2,"neutral":false})
+        );
+        assert_eq!(
+            spine_group_header(&group_value(&spine, 0)),
+            json!({
+                "purpose": "work", "author": "You", "authorKind": "you", "owner": "you",
+                "badge": "claim", "claim": "the operator's claim", "state": "committed", "open": false,
+            })
+        );
+    }
+
+    /// A group Value in the shape the `groupHeader` input arrives in: the build answer
+    /// carries `callRows` indices where the TypeScript group carries the rows themselves.
+    /// The header reads no calls, so the stand-in is an empty list under `calls`.
+    fn group_value(spine: &Value, index: usize) -> Value {
+        let mut group = spine["groups"][index].clone();
+        group
+            .as_object_mut()
+            .expect("group object")
+            .insert("calls".to_string(), Value::Array(Vec::new()));
+        group
+    }
+
+    #[test]
+    fn spine_goal_dividers_dedup_the_same_sentence_by_the_same_author() {
+        let rows = spine_rows(
+            r#"[
+              {"id":"g1","atMs":10,"goal":{"text":"one"},"actor":{"label":"You","kind":"you","title":"t"}},
+              {"id":"g2","atMs":20,"goal":{"text":"one"},"actor":{"label":"You","kind":"you","title":"t"}},
+              {"id":"g3","atMs":30,"goal":{"text":"one"},"actor":{"label":"gate","kind":"client","title":"t"}},
+              {"id":"g4","atMs":40,"goal":null,"actor":{"label":"gate","kind":"client","title":"t"}},
+              {"id":"g5","atMs":50,"goal":null,"actor":{"label":"gate","kind":"client","title":"t"}}
+            ]"#,
+        );
+        let spine = spine_build(&rows);
+        let divider_ids: Vec<Value> = spine["dividers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|divider| divider["id"].clone())
+            .collect();
+        assert_eq!(divider_ids, vec![json!("g1"), json!("g3"), json!("g4")]);
+        assert_eq!(spine["goalNow"], Value::Null);
+        assert_eq!(spine["counts"]["unknown"], json!(0));
+    }
+
+    #[test]
+    fn spine_receipt_parts_and_drift_read_the_receipt_only() {
+        let group = |state: &str, observed: &str| -> Value {
+            serde_json::from_str::<Value>(&format!(
+                r#"{{"receipt":{{"state":"{state}","observed":{observed}}}}}"#
+            ))
+            .unwrap()
+        };
+        let clean = group(
+            "committed",
+            r#"{"calls":9,"failures":1,"refusals":2,"duration_ms":192000}"#,
+        );
+        assert_eq!(
+            spine_receipt_parts(&clean),
+            json!({"declared": "committed", "observed": "9 calls · 1 failure · 2 refused · 3m 12s"})
+        );
+        assert_eq!(spine_drift(&clean), json!("Committed over 1 failed call."));
+        let no_state =
+            serde_json::from_str::<Value>(r#"{"receipt":{"observed":{"calls":1}}}"#).unwrap();
+        assert_eq!(
+            spine_receipt_parts(&no_state),
+            json!({"declared": "not recorded", "observed": "1 call"})
+        );
+        assert!(spine_drift(&group(
+            "committed",
+            r#"{"calls":5,"failures":0,"refusals":0}"#
+        ))
+        .is_null());
+        assert_eq!(
+            spine_drift(&group(
+                "committed",
+                r#"{"calls":4,"failures":0,"refusals":2}"#
+            )),
+            json!("Committed over 2 refused calls.")
+        );
+        assert_eq!(
+            spine_drift(&group("committed", r#"{"calls":0}"#)),
+            json!("Ended with no calls recorded.")
+        );
+        assert_eq!(
+            spine_drift(&group("aborted", r#"{"calls":2}"#)),
+            json!("Aborted after 2 clean calls — the ending is the author's, not the record's.")
+        );
+        assert!(spine_drift(&group("aborted", r#"{"calls":2,"failures":1}"#)).is_null());
+        assert!(spine_drift(&serde_json::json!({"receipt": null})).is_null());
+        assert!(spine_receipt_parts(&serde_json::json!({"receipt": null})).is_null());
+    }
+
+    #[test]
+    fn spine_group_end_never_adds_the_windows_count_to_the_receipt() {
+        let make = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let open = make(
+            r#"{"open":true,"state":"working","receipt":null,
+                "calls":[{"outcome":"ok"},{"rowKind":"session.opened","outcome":"session"},{"outcome":"mystery"}]}"#,
+        );
+        assert_eq!(
+            spine_group_end(&open),
+            json!({"open": true, "sentence": "1 call in this window · no end recorded"})
+        );
+        let ended = make(
+            r#"{"open":false,"state":"aborted",
+                "receipt":{"state":"aborted","observed":{"calls":1,"failures":1,"refusals":0,"duration_ms":1200}},
+                "calls":[{"outcome":"failed"}]}"#,
+        );
+        assert_eq!(
+            spine_group_end(&ended),
+            json!({"open": false, "sentence": "1 call in this window · aborted · receipt: 1 call · 1 failure · 0 refused · 1s"})
+        );
+        let unrecorded = make(r#"{"open":false,"state":"unrecorded","receipt":null,"calls":[]}"#);
+        assert_eq!(
+            spine_group_end(&unrecorded)["sentence"],
+            json!("0 calls in this window · receipt not retained")
+        );
+        let no_counts = make(
+            r#"{"open":false,"state":"committed","receipt":{"state":"committed"},"calls":[]}"#,
+        );
+        assert_eq!(
+            spine_group_end(&no_counts)["sentence"],
+            json!("0 calls in this window · committed · receipt not retained")
+        );
+    }
+
+    #[test]
+    fn spine_duration_words_round_and_drop_zero_remainders() {
+        assert_eq!(spine_duration_words(0.0).as_deref(), Some("0s"));
+        assert_eq!(spine_duration_words(499.0).as_deref(), Some("0s"));
+        assert_eq!(spine_duration_words(500.0).as_deref(), Some("1s"));
+        assert_eq!(spine_duration_words(59_500.0).as_deref(), Some("1m"));
+        assert_eq!(spine_duration_words(61_000.0).as_deref(), Some("1m 1s"));
+        assert_eq!(spine_duration_words(120_000.0).as_deref(), Some("2m"));
+        assert_eq!(spine_duration_words(3_600_000.0).as_deref(), Some("1h"));
+        assert_eq!(spine_duration_words(3_720_000.0).as_deref(), Some("1h 2m"));
+        assert_eq!(spine_duration_words(-1.0), None);
+        assert_eq!(spine_duration_words(f64::NAN), None);
+    }
+
+    // ── Live activity ──────────────────────────────────────────────────────────────────
+
+    fn live_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("test frame is JSON")
+    }
+
+    #[test]
+    fn live_as_line_lifts_the_evidence_fields_and_guards_the_rest() {
+        let line = live_as_line(&live_json(
+            r#"{"ts_ms":5,"sentence":"s","kind":7,"status":"x","ok":true,
+                "evidence":{"row_kind":"call","txn":"t-1","purpose":"p","goal":{"text":"g","by":{"kind":"you"},"at_ms":3},"receipt":{"state":"committed"}},
+                "device_id":"","session":"","error_kind":"unknown_result","outcome":"","caller":"nobody","token_id":"","live":true,"ms":12,"trace":"tr","machine_seq":9}"#,
+        ));
+        assert_eq!(line["kind"], json!("mcp"));
+        assert_eq!(line["status"], json!(0.0));
+        assert_eq!(line["device_id"], json!(""));
+        assert!(line.get("session").is_none());
+        assert_eq!(line["row_kind"], json!("call"));
+        assert_eq!(line["txn"], json!("t-1"));
+        assert_eq!(line["goal"]["text"], json!("g"));
+        assert_eq!(line["receipt"]["state"], json!("committed"));
+        assert_eq!(line["error_kind"], json!("unknown_result"));
+        assert!(line.get("outcome").is_none());
+        assert!(line.get("caller").is_none());
+        assert!(line.get("token_id").is_none());
+        assert_eq!(line["machine_seq"], json!(9));
+        assert!(live_as_line(&live_json(r#"{"ts_ms":5}"#)).is_null());
+        assert!(live_as_line(&live_json(r#"{"ts_ms":5,"sentence":""}"#)).is_null());
+        assert!(live_as_line(&live_json(r#"{"sentence":"s"}"#)).is_null());
+        assert!(live_as_line(&live_json(r#"[1,2]"#)).is_null());
+    }
+
+    #[test]
+    fn live_goal_of_distinguishes_a_clear_from_an_absent_fact() {
+        assert_eq!(live_goal_of(&Value::Null), Some(Value::Null));
+        assert_eq!(
+            live_goal_of(&live_json(r#""sentence""#)),
+            Some(json!({"text": "sentence"}))
+        );
+        assert!(live_goal_of(&live_json(r#""""#)).is_none());
+        assert!(live_goal_of(&live_json(r#"{"text":7}"#)).is_none());
+        assert!(live_goal_of(&live_json(r#"42"#)).is_none());
+        let claim = live_goal_of(&live_json(
+            r#"{"text":"g","by":{"kind":"you"},"at_ms":3,"extra":1}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            claim,
+            json!({"text": "g", "by": {"kind": "you"}, "at_ms": 3})
+        );
+    }
+
+    #[test]
+    fn live_as_started_reads_the_caller_from_the_frame_then_the_entry() {
+        let top = live_as_started(
+            &live_json(r#"{"id":"c1","tool":"runs.exec","at_ms":10,"caller":"console"}"#),
+            &live_json(r#""client""#),
+        );
+        assert_eq!(top["caller"], json!("client"));
+        let inner = live_as_started(
+            &live_json(
+                r#"{"id":"c1","tool":"runs.exec","at_ms":10,"caller":"console","evidence":{"txn":"t-9"}}"#,
+            ),
+            &Value::Null,
+        );
+        assert_eq!(inner["caller"], json!("console"));
+        assert_eq!(inner["txn"], json!("t-9"));
+        assert!(live_as_started(
+            &live_json(r#"{"id":"","tool":"x","at_ms":1}"#),
+            &Value::Null
+        )
+        .is_null());
+        assert!(live_as_started(&live_json(r#"{"id":"c","tool":"x"}"#), &Value::Null).is_null());
+    }
+
+    #[test]
+    fn live_as_device_event_refuses_a_call_that_cannot_name_its_facts() {
+        let frame = |event: &str| {
+            live_as_device_event(&live_json(&format!(
+                r#"{{"device_event":{{"device":"abc","event":{event}}}}}"#
+            )))
+        };
+        let good = frame(
+            r#"{"v":1,"plane":"control","seq":42,"ts":"2026-11-13T10:00:00.000Z","type":"session.opened","subject":{"session":"2"},"payload":{"id":"2","kind":"pty"}}"#,
+        );
+        assert_eq!(good["device"], json!("abc"));
+        assert_eq!(good["event"]["payload"]["id"], json!("2"));
+        assert_eq!(good["event"]["subject"]["session"], json!("2"));
+        assert!(frame(r#"{"v":1,"plane":"control","seq":42,"ts":"t","type":"call.finished","payload":{"tool":42,"ok":true}}"#).is_null());
+        assert!(frame(r#"{"v":1,"plane":"control","seq":42,"ts":"t","type":"call.denied","payload":{"tool":"x"}}"#).is_null());
+        assert!(frame(r#"{"plane":"control","seq":42,"ts":"t","type":"call.finished","payload":{"tool":"x","ok":true}}"#).is_null());
+        // An unreadable trace is dropped, not the call.
+        let traced = frame(
+            r#"{"v":1,"plane":"control","seq":42,"ts":"t","type":"call.finished","trace":"nope","payload":{"tool":"x","ok":true}}"#,
+        );
+        assert!(traced["event"].get("trace").is_none());
+        assert_eq!(traced["event"]["payload"]["tool"], json!("x"));
+    }
+
+    #[test]
+    fn live_device_line_draws_one_row_per_call_outcome() {
+        let event = |text: &str| live_json(text);
+        assert!(live_device_line(
+            "abc",
+            &event(r#"{"type":"call.started","payload":{"tool":"x","ok":true}}"#),
+            100.0,
+        )
+        .is_null());
+        let finished = live_device_line(
+            "abc",
+            &event(
+                r#"{"type":"call.finished","trace":{"call":"c-7"},"payload":{"tool":"files.read","ok":true,"row_kind":"call"}}"#,
+            ),
+            100.0,
+        );
+        assert_eq!(finished["status"], json!(200.0));
+        assert_eq!(finished["sentence"], json!("files.read ran on abc"));
+        assert_eq!(finished["trace"], json!("c-7"));
+        let denied = live_device_line(
+            "abc",
+            &event(
+                r#"{"type":"call.denied","payload":{"tool":"files.read","ok":false,"reason":"denied"}}"#,
+            ),
+            100.0,
+        );
+        assert_eq!(denied["status"], json!(424.0));
+        assert_eq!(
+            denied["sentence"],
+            json!("files.read was refused on abc (denied)")
+        );
+        let opened = live_device_line(
+            "abc",
+            &event(r#"{"type":"session.opened","payload":{"id":"2"}}"#),
+            100.0,
+        );
+        assert_eq!(opened["kind"], json!("session"));
+        assert_eq!(opened["session"], json!("2"));
+        assert_eq!(opened["sentence"], json!("terminal 2 opened on abc"));
+        let started_device = live_device_line(
+            "abc",
+            &event(r#"{"type":"device.started","payload":{}}"#),
+            100.0,
+        );
+        assert_eq!(started_device["sentence"], json!("abc started"));
+        assert_eq!(
+            live_call_sentence("abc", "call.denied", "x", None),
+            "x was refused on abc"
+        );
+    }
+
+    #[test]
+    fn live_reset_finished_and_dropped_counts_keep_their_floors() {
+        assert_eq!(
+            live_as_reset(&live_json(
+                r#"{"device":"abc","snapshot_seq":1000,"lost":{"from":41,"to":999}}"#
+            )),
+            json!({"device": "abc", "snapshot_seq": 1000, "lost": {"from": 41, "to": 999}})
+        );
+        assert!(live_as_reset(&live_json(r#"{"device":"abc","snapshot_seq":1000}"#)).is_null());
+        assert!(live_as_reset(&live_json(
+            r#"{"device":"abc","lost":{"from":41,"to":999}}"#
+        ))
+        .is_null());
+        assert_eq!(
+            live_finished_id(&live_json(r#"{"finished":{"id":"call-7"}}"#)),
+            json!("call-7")
+        );
+        assert!(live_finished_id(&live_json(r#"{}"#)).is_null());
+        assert_eq!(
+            live_dropped_count(&live_json(r#"{"dropped":3}"#)),
+            json!(3.0)
+        );
+        assert_eq!(
+            live_dropped_count(&live_json(r#"{"dropped":2.9}"#)),
+            json!(2.0)
+        );
+        assert_eq!(
+            live_dropped_count(&live_json(r#"{"dropped":0.5}"#)),
+            json!(1.0)
+        );
+        assert_eq!(live_dropped_count(&live_json(r#"{}"#)), json!(1.0));
+        assert_eq!(
+            live_dropped_count(&live_json(r#"{"dropped":-4}"#)),
+            json!(1.0)
+        );
+    }
+
+    #[test]
+    fn live_running_cut_is_the_proxys_ninety_seconds_inclusive() {
+        assert!(live_activity_running_not_outlived(1000.0, 91_000.0));
+        assert!(!live_activity_running_not_outlived(1000.0, 91_001.0));
+        assert!(!live_activity_running_not_outlived(f64::NAN, 0.0));
+        assert!(!live_activity_running_not_outlived(0.0, f64::NAN));
     }
 }
