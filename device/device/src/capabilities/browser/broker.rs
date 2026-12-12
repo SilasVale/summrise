@@ -16,9 +16,11 @@
 use super::*;
 
 mod client;
+mod sessions;
 mod supervisor;
 #[cfg(test)]
 mod tests;
+mod transport;
 
 pub(in crate::capabilities::browser) use supervisor::BrokerSupervisor;
 pub use supervisor::{BrowseHealth, BrowseMode};
