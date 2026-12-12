@@ -8,6 +8,7 @@
 
 use super::*;
 
+/// `POST /fleet/:id/name`: the operator's label for a machine, or `null` to clear it.
 #[derive(Deserialize)]
 pub(super) struct RenameDevice {
     name: Option<String>,
