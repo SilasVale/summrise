@@ -744,16 +744,14 @@ impl AppState {
         headers: &HeaderMap,
         request: &crate::principal::RequestBinding<'_>,
     ) -> bool {
-        let target = format!(
-            "panel:{}",
-            self.console_auth.device_id.as_deref().unwrap_or("")
-        );
-        let door = crate::remote::PrincipalDoor {
-            target: &target,
-            pin: crate::node::current_pin(),
-            replay: &self.console_auth.principal_replay,
-            root_key: self.console_auth.key,
+        // No device id (identity unreadable) means this boot cannot name its own panel door:
+        // `panel:` is not a target any assertion narrows to, so no principal is admitted. The
+        // panel token path does not depend on this and is unaffected.
+        let Some(device_id) = self.console_auth.device_id.as_deref() else {
+            return false;
         };
+        let target = format!("panel:{device_id}");
+        let door = self.principal_door(&target);
         matches!(
             authorize_page_api(
                 self.console_auth.c1_verify.then_some(&door),
@@ -764,6 +762,17 @@ impl AppState {
             ),
             Ok(crate::ops_console::Admission::Principal(_))
         )
+    }
+
+    /// The principal door this boot serves for one request target: this device's workspace
+    /// pin, the pinned console root key and the process-wide replay log.
+    fn principal_door<'a>(&'a self, target: &'a str) -> crate::remote::PrincipalDoor<'a> {
+        crate::remote::PrincipalDoor {
+            target,
+            pin: crate::node::current_pin(),
+            replay: &self.console_auth.principal_replay,
+            root_key: self.console_auth.key,
+        }
     }
 
     /// The panel gate: this boot's panel token, or a verified principal for this request.
@@ -1057,12 +1066,7 @@ async fn activity_api(
         "panel:{}",
         app.console_auth.device_id.as_deref().unwrap_or("")
     );
-    let principal = crate::remote::PrincipalDoor {
-        target: &target,
-        pin: crate::node::current_pin(),
-        replay: &app.console_auth.principal_replay,
-        root_key: app.console_auth.key,
-    };
+    let principal = app.principal_door(&target);
     let request = page_api_binding(&method, &uri);
     let admitted = authorize_page_api(
         app.console_auth.c1_verify.then_some(&principal),
@@ -2735,18 +2739,22 @@ async fn panel_txn_abort(
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
     let fields = form_fields(&body);
-    let form_token = fields
-        .iter()
-        .find_map(|(name, value)| (*name == "panel_token").then_some(*value));
-    let confirmed = fields
-        .iter()
-        .any(|(name, value)| *name == "confirm" && *value == "yes");
     let form_value = serde_json::Value::Object(
         fields
             .iter()
             .map(|(name, value)| ((*name).to_owned(), serde_json::json!(*value)))
             .collect(),
     );
+    // One reading of the form for both the action and the principal binding: a duplicated
+    // field collapses to the same value in both (the last one), so a proof cannot be signed
+    // over one value while the action uses another.
+    let form_token = form_value
+        .get("panel_token")
+        .and_then(serde_json::Value::as_str);
+    let confirmed = form_value
+        .get("confirm")
+        .and_then(serde_json::Value::as_str)
+        == Some("yes");
     let binding = page_api_binding_body(&method, &uri, Some(&form_value));
     let authorized = app.panel_authorized(&headers)
         || form_token.is_some_and(|presented| app.panel_token_matches(presented))
