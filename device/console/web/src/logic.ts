@@ -43,6 +43,11 @@ import init, {
   session_activity_tone_json,
   session_activity_write_actor_key_json,
   update_card_rows_json,
+  versions_below_json,
+  versions_equal_json,
+  versions_fleet_newest_json,
+  versions_release_target_json,
+  versions_relation_json,
   session_spine_build_json,
   session_spine_drift_json,
   session_spine_group_end_json,
@@ -108,6 +113,10 @@ import init, {
   recovery_story_json,
   started_story_json,
   update_channel_json,
+  cap_sentence,
+  hub_window_sentence,
+  match_clause_json,
+  window_loading_sentence,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -422,6 +431,68 @@ export function mergeActivityWindowDecision<T>(
   return json<ActivityWindowData<T>>(
     merge_activity_window_json(JSON.stringify(audit), JSON.stringify(live), limit),
   );
+}
+
+// ── Activity sentence decisions ─────────────────────────────────────────────────────────────
+//
+// The Rust side words the window sentences; this seam parses its JSON. `activityMerge.ts` and
+// `auditTime.ts` keep the public signatures and the defaults.
+
+/** The filter's count beside a window (structural copy of auditTime.ts's `MatchCounts`). */
+export interface MatchCountsData {
+  matched: number;
+  drawn: number;
+}
+
+/** What a surface withheld from a fetched window (structural copy of activityMerge.ts's). */
+export interface WindowCountsData {
+  fetched: number;
+  drawn: number;
+  boundaries: number;
+  repeats: number;
+}
+
+/** The hub window's bucket counts (structural copy of activityMerge.ts's `HubWindowCounts`). */
+export interface HubWindowCountsData {
+  client: number;
+  console: number;
+  unattributed: number;
+  polls: number;
+  boundaries: number;
+  repeats: number;
+  shown: number;
+}
+
+/** The filter's count beside the window's, or `null` when every drawn line matches. */
+export function matchClauseDecision(match: MatchCountsData | null): string | null {
+  return json<string | null>(match_clause_json(JSON.stringify(match)));
+}
+
+/** The one sentence a capped or full list shows. */
+export function capSentenceDecision(
+  limit: number,
+  machine: string | null,
+  fact: "capped" | "at-limit",
+  counts: WindowCountsData | null,
+  match: MatchCountsData | null,
+): string {
+  return cap_sentence(
+    limit,
+    machine ?? undefined,
+    fact,
+    JSON.stringify(counts),
+    JSON.stringify(match),
+  );
+}
+
+/** The hub's one window sentence. */
+export function hubWindowSentenceDecision(counts: HubWindowCountsData): string {
+  return hub_window_sentence(JSON.stringify(counts));
+}
+
+/** The line shown while a scope change's window is being read. */
+export function windowLoadingSentenceDecision(machine: string | null): string {
+  return window_loading_sentence(machine ?? undefined);
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────
@@ -1426,4 +1497,54 @@ export function epochControlPending(view: unknown): boolean {
 export function epochAggregateControl(counts: unknown): string[] {
   const text = counts === null || counts === undefined ? null : JSON.stringify(counts);
   return json(epoch_aggregate_control_json(text));
+}
+
+/** Which side of a release a build is on (structural copy of versions.ts's `VersionRelation`). */
+export type VersionRelationData = "current" | "behind" | "ahead";
+
+/** `versionBelow`: whether the left dotted version is numerically older. */
+export function versionsBelow(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return versions_below_json(frameJson(left), frameJson(right));
+}
+
+/** `versionRelation`: which side of the release a running build is on, or null. */
+export function versionsRelation(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): VersionRelationData | null {
+  return json<VersionRelationData | null>(versions_relation_json(frameJson(left), frameJson(right)));
+}
+
+/** `versionEqual`: whether two dotted versions name the same release. */
+export function versionsEqual(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return versions_equal_json(frameJson(left), frameJson(right));
+}
+
+/** `fleetNewestVersion`: the newest build any machine reports, or null. */
+export function versionsFleetNewest(
+  devices: readonly { version?: string | null }[],
+): string | null {
+  return json<string | null>(versions_fleet_newest_json(frameJson(devices)));
+}
+
+/** The build machines are measured against (structural copy of versions.ts's `Release`). */
+export interface ReleaseData {
+  version: string;
+  from: "fleet" | "installer";
+}
+
+/** `releaseTarget`: the newer of the fleet's newest build and the staged installer, or null. */
+export function versionsReleaseTarget(
+  devices: readonly { version?: string | null }[],
+  installer: { available?: boolean; version?: string | null } | null,
+): ReleaseData | null {
+  return json<ReleaseData | null>(
+    versions_release_target_json(frameJson(devices), frameJson(installer)),
+  );
 }

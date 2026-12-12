@@ -69,6 +69,7 @@ pub(super) fn read_window_of(reply: &Value) -> Value {
     serde_json::from_str(text_of(reply)).expect("journal.read answers one JSON document")
 }
 
+#[cfg(target_os = "linux")]
 pub(super) async fn session_pid(client: &mut Client, id: &str) -> i32 {
     let written = client
         .call(
@@ -97,6 +98,7 @@ pub(super) async fn session_pid(client: &mut Client, id: &str) -> i32 {
     panic!("the shell never printed its pid; output so far: {output:?}");
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn first_number_after(text: &str, marker: &str) -> Option<u32> {
     let mut rest = text;
     while let Some(index) = rest.find(marker) {

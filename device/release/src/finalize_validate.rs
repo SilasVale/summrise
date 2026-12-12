@@ -20,7 +20,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -29,6 +29,7 @@ use crate::sign::sha256_hex;
 mod authority;
 mod config;
 mod mapping;
+mod paths;
 mod py_value;
 
 use py_value::{get, py_str, require_key, require_object};
@@ -165,77 +166,6 @@ fn fullmatch_repository(text: &str) -> bool {
         return false;
     };
     fullmatch_char_class(left) && fullmatch_char_class(right)
-}
-
-/// `path.resolve()` non-strict (pack §5 I-2): longest existing prefix is
-/// canonicalized (symlinks expanded), the remainder is normalized
-/// lexically. Pure lexical normalization would falsely pass a missing path
-/// beneath a symlinked parent.
-fn nonstrict_resolve(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    let components: Vec<Component<'_>> = absolute.components().collect();
-    // Longest existing prefix (by symlink_metadata presence).
-    let mut prefix_len = 1; // at least the root
-    let mut candidate = PathBuf::from("/");
-    for component in &components {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => {
-                // `..` stops the existing-prefix scan lexically below; the
-                // remainder pass applies it. Break to keep prefix canonical.
-                break;
-            }
-            Component::Normal(part) => {
-                let next = candidate.join(part);
-                if next.symlink_metadata().is_ok() {
-                    candidate = next;
-                    prefix_len += 1;
-                } else {
-                    break;
-                }
-            }
-            Component::Prefix(_) => {}
-        }
-    }
-    let mut resolved = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| lexical_normalize(&candidate));
-    for component in &components[prefix_len.min(components.len())..] {
-        match component {
-            Component::Normal(part) => resolved.push(part),
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
-        }
-    }
-    resolved
-}
-
-/// Lexical `PurePosixPath` normalization: `.` and duplicate separators
-/// removed, `..` kept. `Path::components` already performs most of this for
-/// absolute paths; rebuilding from components pins the form down.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::RootDir => out.push(Component::RootDir.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => out.push(".."),
-            Component::Normal(part) => out.push(part),
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
 }
 
 /// `pin(path)`: refuse symlink/non-regular input, return `{sha256, bytes}`.
