@@ -10721,6 +10721,41 @@ mod ops_http_tests {
         }
     }
 
+    /// A present body that does not deserialize is the same named JSON 400 on the three POST
+    /// doors, never axum's plain text and never a silent read-only report.
+    #[tokio::test]
+    async fn malformed_post_bodies_are_an_explicit_json_400() {
+        let mut console = real_console();
+        {
+            let inner =
+                Arc::get_mut(&mut console.inner).expect("the test owns the only console handle");
+            inner.ops.mode = ops::OpsMode::Local;
+            inner.ops_policy.takeover = true;
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let post = |uri: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .header("content-type", "application/json")
+                .body(Body::from("not-json"))
+                .unwrap()
+        };
+
+        for uri in ["/ops/capability", "/ops/heartbeat", "/ops/takeover"] {
+            let response = router.clone().oneshot(post(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_body", "{uri}");
+        }
+    }
+
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
     /// and the only supported value falls through to the stub's 501 (this request upgrades
     /// nothing).
