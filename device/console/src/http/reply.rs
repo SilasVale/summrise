@@ -1,0 +1,121 @@
+//! Reading a device's answer: the tool result inside its envelope, the text it carries, the
+//! numeric error detail the audit keeps, and the status a refused tool earns.
+//!
+//! Split from `http.rs` (R1 fifth cut) as the generic Reply-reading seam every proxied tool
+//! shares. `runs.rs` reads a run's own facts through it, `audit.rs` reads journal answers through
+//! it, and the proxy in `http.rs` writes the audit line from it. Its reach into the rest of the
+//! parent is read-only: the bounded-detail helpers kept there for other messages
+//! (`bounded_detail`, `error_message`) and the run facts (`run_detail`, `run_failed`).
+
+use axum::http::StatusCode;
+use serde_json::Value;
+
+use crate::channels::Reply;
+
+use super::runs::{run_detail, run_failed};
+use super::{bounded_detail, error_message};
+
+/// The only fact about a device answer the audit may keep: its numeric JSON-RPC error code.
+///
+/// A successful result says nothing beyond the `mcp` kind. An error envelope is a JSON-RPC answer
+/// and is forwarded whole to the operator, but only its code spans the "no payload body" line: the
+/// message and `data` are the operator's content.
+pub(super) fn reply_detail(reply: &Reply) -> Option<String> {
+    match reply {
+        Reply::Result(_) => None,
+        Reply::Error(error) => Some(
+            match error
+                .get("error")
+                .and_then(|body| body.get("code"))
+                .and_then(Value::as_i64)
+            {
+                Some(code) => format!("jsonrpc error {code}"),
+                None => "device error".to_owned(),
+            },
+        ),
+    }
+}
+
+/// The tool result inside a device answer: MCP's `{content, isError}`.
+///
+/// A device's answer to `tools/call` is its JSON-RPC response envelope
+/// (`{"jsonrpc":"2.0","id":N,"result":{...}}`), and the console forwards that envelope unchanged to
+/// `/mcp`, where the page reads `body.result.isError` (`terminal.ts`). The audit must read the same
+/// nesting. An unwrapped result is accepted too, so a caller that already picked the result out does
+/// not have to rebuild the envelope.
+pub(super) fn tool_result(reply: &Reply) -> Option<&Value> {
+    let Reply::Result(response) = reply else {
+        return None;
+    };
+    Some(response.get("result").unwrap_or(response))
+}
+
+/// The first text item of a tool result, when it carries one.
+///
+/// MCP's tool result is `{content, isError}`; a run puts its JSON body in the first text item, and
+/// every tool-level refusal puts its sentence there.
+pub(super) fn tool_text(reply: &Reply) -> Option<&str> {
+    tool_result(reply)?
+        .get("content")?
+        .get(0)?
+        .get("text")?
+        .as_str()
+}
+
+/// The status the audit gives a tool that answered with a failure.
+///
+/// MCP carries a tool-level failure inside a successful exchange: the result has `isError: true`
+/// and the reason in its text, and it is still HTTP 200 because a non-2xx would look like a
+/// transport failure to an MCP client. A device that predates that rule answers a refused
+/// `tools/call` with a JSON-RPC error envelope instead. Both are a refusal here. **424 Failed
+/// Dependency** is this console's word for "the call reached the tool and the tool refused": not a
+/// transport answer (5xx), and not a green row.
+pub(super) const TOOL_REFUSED_STATUS: StatusCode = StatusCode::FAILED_DEPENDENCY;
+
+/// Why a `tools/call` is a failure, when it is.
+///
+/// Two wire shapes mean the same thing and both must be recorded as a failure:
+///
+/// - MCP's tool-level error: a result with `isError: true`, reason in its text. The result sits
+///   inside the device's JSON-RPC response envelope.
+/// - An older device's answer: a JSON-RPC error envelope for a `tools/call`. A refusal is the only
+///   reason a device has to answer a well-formed tool call with an envelope, so it is a refusal
+///   too. A protocol error on `ping`/`initialize`/`tools/list` is not a tool call and keeps 200.
+///
+/// A `runs.exec` that exited non-zero (or that the timeout killed) is a failure even when a device
+/// predates `isError`: the run's own exit facts say so.
+///
+/// The reason is bounded exactly like the device messages other details keep — the audit never
+/// carries a payload body, and a tool's error text is the tool's content.
+pub(super) fn tool_failure(reply: &Reply, tool: Option<&str>) -> Option<String> {
+    let tool = tool?;
+    if let Reply::Error(_) = reply {
+        // The envelope's message is the device's own sentence. Its `data` is still not the audit's:
+        // only the message, bounded, is kept.
+        return Some(
+            error_message(reply)
+                .map(bounded_detail)
+                .or_else(|| reply_detail(reply))
+                .unwrap_or_else(|| "the tool refused".to_owned()),
+        );
+    }
+    let result = tool_result(reply)?;
+    let marked = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let failed_run = tool == "runs.exec" && run_failed(reply);
+    if !marked && !failed_run {
+        return None;
+    }
+    // A run's own metadata is the better reason when its body parses; otherwise the device's text
+    // is already the sentence a client would show.
+    let reason = if tool == "runs.exec" {
+        run_detail(reply)
+    } else {
+        None
+    }
+    .or_else(|| tool_text(reply).map(bounded_detail))
+    .unwrap_or_else(|| "the tool refused".to_owned());
+    Some(bounded_detail(&reason))
+}
