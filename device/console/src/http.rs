@@ -69,7 +69,10 @@ use summrise_protocol::{
 
 use begin::{begin_answer, begin_refusal, BeginAnswer};
 use capture::remember_capture;
-use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
+use reply::{
+    error_code, error_message, reply_detail, tool_failure, tool_result, tool_text,
+    TOOL_REFUSED_STATUS,
+};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
@@ -5750,32 +5753,6 @@ fn mint_aggregate_scope_from(
         return Err(TokenRefusal::ForeignDevice(token_door(record)));
     }
     Ok(token_scope(app, record, device_id))
-}
-
-/// The JSON-RPC code a device's error envelope carries, when it is one.
-fn error_code(reply: &Reply) -> Option<i64> {
-    match reply {
-        Reply::Error(error) => error
-            .get("error")
-            .and_then(|body| body.get("code"))
-            .and_then(Value::as_i64),
-        Reply::Result(_) => None,
-    }
-}
-
-/// The message a device's JSON-RPC error carries, when it is one.
-///
-/// The console forwards the error envelope whole, so the message sits under `error`; the direct
-/// shape is accepted too, because a caller reading only the message should not depend on the wrap.
-fn error_message(reply: &Reply) -> Option<&str> {
-    let Reply::Error(error) = reply else {
-        return None;
-    };
-    error
-        .get("error")
-        .and_then(|body| body.get("message"))
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
 }
 
 /// A device's message, bounded for one row's evidence: a panel is not a log.
