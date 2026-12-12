@@ -6450,6 +6450,144 @@ mod ops_http_tests {
         );
     }
 
+    /// The doors outside `/ops/*` keep their refusals on the wire too: the MCP transport names
+    /// its door and asks for a bearer, and the page's own doors keep their shapes (the legacy
+    /// stream is the bare JSON 401; a sign-in link the store does not accept is the page's
+    /// plain-text sentence, because it is a browser navigation).
+    #[tokio::test]
+    async fn mcp_and_page_door_refusals_keep_their_wire_shape() {
+        let console = real_console();
+        let router = console.router();
+        let answer = |response: Response| async move {
+            let status = response.status();
+            let challenge = response.headers().get("www-authenticate").cloned();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, challenge, String::from_utf8(bytes.to_vec()).unwrap())
+        };
+
+        // No bearer at the MCP transport: 401, the door and the wanted credential in the
+        // sentence, and the HTTP challenge beside it.
+        let (status, challenge, text) = answer(
+            router
+                .clone()
+                .oneshot(mcp_request("/mcp/all", None, Some(peer())))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(challenge.is_some(), "a bearer door carries its challenge");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["error"], "unauthorized");
+        let message = body["message"].as_str().expect("the refusal says why");
+        assert!(message.contains("/mcp/all"), "{message}");
+        assert!(message.contains("bearer token"), "{message}");
+
+        // A body the transport cannot read is refused by name before auth or parsing.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp/all")
+                        .header("content-type", "text/plain")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "unsupported_media_type" })
+        );
+
+        // A client that cannot accept JSON is refused by name too.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp/all")
+                        .header("content-type", "application/json")
+                        .header("accept", "text/event-stream")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "not_acceptable" })
+        );
+
+        // The page door's legacy stream is the bare JSON 401.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/events")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "unauthorized" })
+        );
+
+        // A sign-in link the store does not accept is the page's own sentence, not JSON.
+        let (status, _, text) = answer(
+            router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/next?code=not-a-code")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(text, "That sign-in link was not accepted.");
+
+        // A cross-site fetch of that link is refused before the code is spent, as JSON.
+        let (status, _, text) = answer(
+            router
+                .oneshot(
+                    Request::builder()
+                        .uri("/next?code=not-a-code")
+                        .header("sec-fetch-site", "cross-site")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "error": "csrf_origin_refused" })
+        );
+    }
+
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
     /// and the only supported value falls through to the stub's 501 (this request upgrades
     /// nothing).
