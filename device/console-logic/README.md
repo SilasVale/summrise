@@ -87,6 +87,18 @@ is pinned the same three ways: Rust unit tests, the pre-existing `sessionActivit
 running through wasm, and `sessionActivityWasm.test.ts` running the verbatim pre-migration logic as
 an oracle.
 
+The ninth family is the Machine tab's update card: `update_card_rows_json` mirrors `updateRows` in
+`updateCard.ts` — the applied/running/target/outcome/rollback rows, the one comparison with the
+release (`versionText`, including the dotted-version parser and equality rules), the `before this
+start` qualification, the verdict fallback through the start line, and the check/channel rows. A
+moment row answers `{key, label, atMs}` instead of text: the local calendar conversion is the one
+thing a wasm module cannot do, so the shell spells the date, clock and exact instant with the JS
+`Date` it alone can read. The TypeScript keeps the types and that conversion; `release` crosses as
+JSON plus a `release_read` flag so "not read yet" and "no release" stay different answers.
+Equivalence is pinned the same three ways: Rust unit tests, the pre-existing `updateCard.test.ts`
+suite now running through wasm, and `updateCardWasm.test.ts` running the verbatim pre-migration
+logic as an oracle.
+
 ## Build
 
 ```bash
