@@ -1,4 +1,5 @@
 import type { AuditLine } from "./api";
+import { auditFailedDecision } from "./logic";
 
 /**
  * What the audit table is narrowing by. `device` is an exact id and `""` means every device; `token`
@@ -20,13 +21,12 @@ export type AuditFilter = {
  * records that 200 with `detail: "jsonrpc error -32002"` — so a refused tool call was a green 200 in
  * the table. The live stream says so directly with `ok: false`, and that is the same failure. The
  * derived outcome is the one the status filter and the row's warning read.
+ *
+ * The decision is Rust (`activity_audit_failed` in device/console-logic); this keeps the name the
+ * table and the filter import.
  */
 export function auditFailed(line: AuditLine): boolean {
-  return (
-    line.status >= 400 ||
-    line.ok === false ||
-    (line.detail ?? "").startsWith("jsonrpc error")
-  );
+  return auditFailedDecision(line);
 }
 
 /**

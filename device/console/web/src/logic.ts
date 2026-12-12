@@ -10,6 +10,13 @@
  * compiles once at startup; the bundle waits for it, as it waits for its own code.
  */
 import init, {
+  activity_audit_failed,
+  activity_counts_json,
+  activity_is_channel_boundary,
+  activity_is_client_call,
+  activity_is_console_read,
+  activity_is_poll,
+  activity_is_unattributed,
   age as wasmAge,
   entry_identity_canonical_message,
   entry_identity_nonce_decision,
@@ -204,6 +211,97 @@ export function compactAge(ms: number): string {
 /** `spanText`: how long a slice of the record is. */
 export function spanText(spanMs: number): string {
   return format_span_text(spanMs);
+}
+
+// ── Activity channel buckets (activitySummary.ts / auditFilter.ts pure halves) ─────────────────
+//
+// The Rust side decides one line's bucket and a day's counts; this seam maps the page's line
+// shapes onto the wasm's primitives. `activitySummary.ts` keeps the local-midnight conversion (a
+// JS `Date` calendar fact) and the sentences, and `auditFilter.ts` keeps its filter.
+
+/** The fields the Activity buckets read from one audit line (structural copy of api.ts's AuditLine). */
+export interface ActivityLineData {
+  ts_ms?: number;
+  kind?: string | null;
+  caller?: "console" | "client" | null;
+  token_id?: string | null;
+  tool?: string | null;
+  detail?: string | null;
+  status?: number;
+  ok?: boolean;
+  door?: string | null;
+}
+
+/** The four buckets and their failures (structural copy of activitySummary.ts's ActivityCounts). */
+export interface ActivityCountsData {
+  client: number;
+  clientFailed: number;
+  console: number;
+  consoleFailed: number;
+  poll: number;
+  pollFailed: number;
+  unattributed: number;
+  unattributedFailed: number;
+}
+
+/** Whether a tool name is the console's channel boundary (`device.left` / `device.joined`). */
+export function isChannelBoundaryDecision(tool: string | null | undefined): boolean {
+  return activity_is_channel_boundary(tool ?? undefined);
+}
+
+/** Whether a line's kind is the console's failed poll. */
+export function isPollDecision(kind: string | null | undefined): boolean {
+  return activity_is_poll(kind ?? undefined);
+}
+
+/** Whether a line is a client's call (caller, token, or the machine's loopback door). */
+export function isClientCallDecision(line: ActivityLineData): boolean {
+  return activity_is_client_call(
+    line.caller ?? undefined,
+    line.token_id != null,
+    line.tool ?? undefined,
+    line.kind ?? undefined,
+    line.door ?? undefined,
+  );
+}
+
+/** Whether a line is the console's own read of a machine. */
+export function isConsoleReadDecision(line: ActivityLineData): boolean {
+  return activity_is_console_read(
+    line.caller ?? undefined,
+    line.kind ?? undefined,
+    line.tool ?? undefined,
+  );
+}
+
+/** Whether a line belongs to neither the AI nor the console, and is not a poll. */
+export function isUnattributedDecision(line: ActivityLineData): boolean {
+  return activity_is_unattributed(
+    line.caller ?? undefined,
+    line.token_id != null,
+    line.tool ?? undefined,
+    line.kind ?? undefined,
+    line.door ?? undefined,
+  );
+}
+
+/** Whether the exchange failed (status, the device's `ok: false`, or a JSON-RPC error). */
+export function auditFailedDecision(
+  line: Pick<ActivityLineData, "status" | "ok" | "detail">,
+): boolean {
+  return activity_audit_failed(
+    line.status ?? Number.NaN,
+    line.ok === false,
+    line.detail ?? undefined,
+  );
+}
+
+/** A day's window counted into the four buckets; `startMs` is the shell's local midnight. */
+export function activityCountsDecision(
+  lines: readonly ActivityLineData[],
+  startMs: number,
+): ActivityCountsData {
+  return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
 }
 
 // ── Recovery line decisions ────────────────────────────────────────────────────────────────

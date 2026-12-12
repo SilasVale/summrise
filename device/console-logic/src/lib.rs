@@ -771,6 +771,248 @@ pub fn recovery_story_json(
     recovery_story_value(&device, console_started_at, now_ms).to_string()
 }
 
+// ── Activity channel buckets (the pure decisions of activitySummary.ts / auditFilter.ts) ─────
+//
+// THE CHANNEL'S OWN LINES ARE NOT WORK. The console writes a `device` line when a machine's channel
+// closes and opens (`device.left` / `device.joined`) and a `poll` line when its own read of the
+// screen failed. Neither is a call anyone made, and no count on the page may add them to the AI's.
+// This family decides one line's bucket, whether an exchange failed, and adds a day's window up.
+// `activitySummary.ts` keeps the local-midnight conversion (a JS `Date` calendar fact) and the
+// sentences; `auditFilter.ts` keeps its filter. Both delegate the shared predicates here.
+//
+// The console's own `audit.rs` states the same rule for the same rows; the shared table
+// (`docs/superpowers/specs/audit-buckets.json`) is what keeps the two sides honest.
+
+/// The two tool names the console writes when a device's channel closes and opens.
+const CHANNEL_BOUNDARIES: [&str; 2] = ["device.left", "device.joined"];
+
+/// Whether a tool name is one of the console's channel boundaries rather than a call.
+fn channel_boundary(tool: Option<&str>) -> bool {
+    tool.is_some_and(|tool| CHANNEL_BOUNDARIES.contains(&tool))
+}
+
+/// Whether a line's kind is the console's failed poll (a successful poll is not a line at all).
+fn poll_line(kind: Option<&str>) -> bool {
+    kind == Some("poll")
+}
+
+/// Whether a line is a client's call: the caller says so, a token proves it, or the machine's own
+/// `loopback` door does. A boundary and a failed poll are never one, whatever else they say.
+fn client_call(
+    caller: Option<&str>,
+    token_present: bool,
+    tool: Option<&str>,
+    kind: Option<&str>,
+    door: Option<&str>,
+) -> bool {
+    if channel_boundary(tool) {
+        return false;
+    }
+    if poll_line(kind) {
+        return false;
+    }
+    if caller == Some("client") {
+        return true;
+    }
+    if caller == Some("console") {
+        return false;
+    }
+    if door == Some("loopback") {
+        return true;
+    }
+    token_present
+}
+
+/// Whether a line is the console's own read of a machine (a boundary is in no bucket at all).
+fn console_read(caller: Option<&str>, kind: Option<&str>, tool: Option<&str>) -> bool {
+    if channel_boundary(tool) {
+        return false;
+    }
+    caller == Some("console") && !poll_line(kind)
+}
+
+/// Whether a line belongs to neither the AI nor the console, and is not a poll.
+fn unattributed_line(
+    caller: Option<&str>,
+    token_present: bool,
+    tool: Option<&str>,
+    kind: Option<&str>,
+    door: Option<&str>,
+) -> bool {
+    !channel_boundary(tool)
+        && !poll_line(kind)
+        && !client_call(caller, token_present, tool, kind, door)
+        && !console_read(caller, kind, tool)
+}
+
+/// Whether the exchange failed in the operator's sense: a 4xx/5xx status, the device's own
+/// `ok: false`, or a JSON-RPC error the console recorded under HTTP 200.
+fn audit_failed(status: f64, ok: Option<bool>, detail: Option<&str>) -> bool {
+    status >= 400.0
+        || ok == Some(false)
+        || detail.is_some_and(|detail| detail.starts_with("jsonrpc error"))
+}
+
+/// A string field of a JSON line: `None` where the field is absent, null or not a string.
+fn line_field<'a>(line: &'a Value, key: &str) -> Option<&'a str> {
+    line.get(key).and_then(Value::as_str)
+}
+
+/// `line.token_id != null` (JS loose inequality): present and not null, whatever its type.
+fn token_present(line: &Value) -> bool {
+    line.get("token_id").is_some_and(|token| !token.is_null())
+}
+
+/// The day's window in the four buckets, each with its failures.
+///
+/// `start_ms` is the shell's local midnight: a JS `Date` calendar conversion, which is why it is
+/// given rather than computed here. A boundary is skipped before anything is counted, and the
+/// bucket chain is the page's precedence: a poll is not a call, and a call is not unattributed.
+fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
+    let mut client = 0u64;
+    let mut client_failed = 0u64;
+    let mut console = 0u64;
+    let mut console_failed = 0u64;
+    let mut poll = 0u64;
+    let mut poll_failed = 0u64;
+    let mut unattributed = 0u64;
+    let mut unattributed_failed = 0u64;
+    for line in lines {
+        // JS comparisons are false for NaN/undefined: a missing moment is not "before start".
+        let ts_ms = line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+        if ts_ms < start_ms {
+            continue;
+        }
+        let tool = line_field(line, "tool");
+        // A channel boundary is a console fact, not a call: it belongs to none of the buckets.
+        if channel_boundary(tool) {
+            continue;
+        }
+        let kind = line_field(line, "kind");
+        let caller = line_field(line, "caller");
+        let door = line_field(line, "door");
+        let has_token = token_present(line);
+        let ok = match line.get("ok") {
+            Some(Value::Bool(ok)) => Some(*ok),
+            _ => None,
+        };
+        let status = line.get("status").and_then(Value::as_f64).unwrap_or(f64::NAN);
+        let failed = audit_failed(status, ok, line_field(line, "detail"));
+        if poll_line(kind) {
+            poll += 1;
+            if failed {
+                poll_failed += 1;
+            }
+        } else if client_call(caller, has_token, tool, kind, door) {
+            client += 1;
+            if failed {
+                client_failed += 1;
+            }
+        } else if console_read(caller, kind, tool) {
+            console += 1;
+            if failed {
+                console_failed += 1;
+            }
+        } else if unattributed_line(caller, has_token, tool, kind, door) {
+            unattributed += 1;
+            if failed {
+                unattributed_failed += 1;
+            }
+        }
+    }
+    json!({
+        "client": client,
+        "clientFailed": client_failed,
+        "console": console,
+        "consoleFailed": console_failed,
+        "poll": poll,
+        "pollFailed": poll_failed,
+        "unattributed": unattributed,
+        "unattributedFailed": unattributed_failed,
+    })
+}
+
+/// Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
+#[wasm_bindgen]
+pub fn activity_is_channel_boundary(tool: Option<String>) -> bool {
+    channel_boundary(tool.as_deref())
+}
+
+/// Whether a line's kind is the console's failed poll.
+#[wasm_bindgen]
+pub fn activity_is_poll(kind: Option<String>) -> bool {
+    poll_line(kind.as_deref())
+}
+
+/// Whether a line is a client's call. `token_present` is the shell's `line.token_id != null`.
+#[wasm_bindgen]
+pub fn activity_is_client_call(
+    caller: Option<String>,
+    token_present: bool,
+    tool: Option<String>,
+    kind: Option<String>,
+    door: Option<String>,
+) -> bool {
+    client_call(
+        caller.as_deref(),
+        token_present,
+        tool.as_deref(),
+        kind.as_deref(),
+        door.as_deref(),
+    )
+}
+
+/// Whether a line is the console's own read of a machine.
+#[wasm_bindgen]
+pub fn activity_is_console_read(
+    caller: Option<String>,
+    kind: Option<String>,
+    tool: Option<String>,
+) -> bool {
+    console_read(caller.as_deref(), kind.as_deref(), tool.as_deref())
+}
+
+/// Whether a line belongs to neither the AI nor the console, and is not a poll.
+#[wasm_bindgen]
+pub fn activity_is_unattributed(
+    caller: Option<String>,
+    token_present: bool,
+    tool: Option<String>,
+    kind: Option<String>,
+    door: Option<String>,
+) -> bool {
+    unattributed_line(
+        caller.as_deref(),
+        token_present,
+        tool.as_deref(),
+        kind.as_deref(),
+        door.as_deref(),
+    )
+}
+
+/// Whether an exchange failed. `ok_false` is the shell's strict `line.ok === false`.
+#[wasm_bindgen]
+pub fn activity_audit_failed(status: f64, ok_false: bool, detail: Option<String>) -> bool {
+    audit_failed(
+        status,
+        if ok_false { Some(false) } else { None },
+        detail.as_deref(),
+    )
+}
+
+/// A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
+///
+/// `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
+/// is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+#[wasm_bindgen]
+pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
+    let parsed: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    match parsed.as_array() {
+        Some(lines) => activity_counts(lines, start_ms).to_string(),
+        None => activity_counts(&[], start_ms).to_string(),
+    }
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -1948,6 +2190,145 @@ mod tests {
             answered,
             json!({ "kind": "outage", "title_ms": 1_790_700_000_000.0, "source": "console", "away_ms": 300_000.0 })
         );
+    }
+
+    // ── Activity channel buckets ─────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`activitySummaryWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    #[test]
+    fn activity_boundary_and_poll_are_not_calls() {
+        assert!(!channel_boundary(None));
+        assert!(!channel_boundary(Some("mcp")));
+        assert!(channel_boundary(Some("device.left")));
+        assert!(channel_boundary(Some("device.joined")));
+        assert!(poll_line(Some("poll")));
+        assert!(!poll_line(Some("mcp")));
+        assert!(!poll_line(None));
+    }
+
+    #[test]
+    fn activity_client_call_reads_the_caller_then_the_token() {
+        // The caller's own word wins.
+        assert!(client_call(Some("client"), false, None, Some("mcp"), None));
+        assert!(!client_call(Some("console"), true, None, Some("mcp"), None));
+        // A caller-less line is proven by a token, or by the machine's loopback door (round 13).
+        assert!(client_call(None, true, None, Some("mcp"), None));
+        assert!(!client_call(None, false, None, Some("mcp"), None));
+        assert!(client_call(None, false, None, Some("mcp"), Some("loopback")));
+        assert!(!client_call(None, false, None, Some("mcp"), Some("panel")));
+        // A boundary and a failed poll are in no bucket, whatever else they say.
+        assert!(!client_call(
+            Some("client"),
+            true,
+            Some("device.left"),
+            Some("mcp"),
+            None
+        ));
+        assert!(!client_call(Some("client"), true, None, Some("poll"), None));
+    }
+
+    #[test]
+    fn activity_console_read_and_unattributed_are_disjoint() {
+        assert!(console_read(Some("console"), Some("mcp"), None));
+        assert!(!console_read(Some("console"), Some("poll"), None));
+        assert!(!console_read(
+            Some("console"),
+            Some("mcp"),
+            Some("device.joined")
+        ));
+        assert!(!console_read(Some("client"), Some("mcp"), None));
+        assert!(!console_read(None, Some("mcp"), None));
+
+        assert!(unattributed_line(None, false, None, Some("mcp"), None));
+        assert!(!unattributed_line(None, true, None, Some("mcp"), None));
+        assert!(!unattributed_line(
+            Some("client"),
+            false,
+            None,
+            Some("mcp"),
+            None
+        ));
+        assert!(!unattributed_line(
+            Some("console"),
+            false,
+            None,
+            Some("mcp"),
+            None
+        ));
+        assert!(!unattributed_line(None, false, None, Some("poll"), None));
+        assert!(!unattributed_line(
+            None,
+            false,
+            Some("device.left"),
+            Some("mcp"),
+            None
+        ));
+    }
+
+    #[test]
+    fn activity_audit_failed_reads_status_ok_and_jsonrpc() {
+        assert!(!audit_failed(200.0, Some(true), None));
+        assert!(audit_failed(400.0, None, None));
+        assert!(audit_failed(399.0, Some(false), None));
+        assert!(audit_failed(200.0, None, Some("jsonrpc error -32002")));
+        assert!(!audit_failed(200.0, None, Some("a tool refused")));
+    }
+
+    #[test]
+    fn activity_counts_splits_a_day_into_the_four_buckets() {
+        let start = 1_000.0;
+        let lines = vec![
+            // Yesterday's row: the header counts today, not the window's whole span.
+            json!({ "ts_ms": 999.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "a" }),
+            json!({ "ts_ms": 1_000.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "b" }),
+            json!({ "ts_ms": 1_001.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "c" }),
+            json!({ "ts_ms": 1_002.0, "kind": "mcp", "status": 200, "token_id": "t", "tool": "d" }),
+            json!({ "ts_ms": 1_003.0, "kind": "mcp", "status": 200, "caller": "console", "tool": "e" }),
+            json!({ "ts_ms": 1_004.0, "kind": "poll", "status": 504, "caller": "console", "tool": "p" }),
+            json!({ "ts_ms": 1_005.0, "kind": "mcp", "status": 200, "tool": "f" }),
+            json!({ "ts_ms": 1_006.0, "kind": "device", "status": 200, "caller": "console", "tool": "device.left" }),
+            json!({ "ts_ms": 1_007.0, "kind": "mcp", "status": 200, "detail": "jsonrpc error -1", "tool": "g" }),
+        ];
+        assert_eq!(
+            activity_counts(&lines, start),
+            json!({
+                "client": 3,
+                "clientFailed": 1,
+                "console": 1,
+                "consoleFailed": 0,
+                "poll": 1,
+                "pollFailed": 1,
+                "unattributed": 2,
+                "unattributedFailed": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn activity_counts_json_fails_closed_on_text_that_is_not_a_window() {
+        let empty = json!({
+            "client": 0,
+            "clientFailed": 0,
+            "console": 0,
+            "consoleFailed": 0,
+            "poll": 0,
+            "pollFailed": 0,
+            "unattributed": 0,
+            "unattributedFailed": 0,
+        })
+        .to_string();
+        assert_eq!(activity_counts_json("not json", 0.0), empty);
+        assert_eq!(activity_counts_json("null", 0.0), empty);
+        // A null token_id is no token; a string one is.
+        let counted: Value = serde_json::from_str(&activity_counts_json(
+            r#"[{"ts_ms":1,"kind":"mcp","status":200,"token_id":null},{"ts_ms":1,"kind":"mcp","status":200,"token_id":"t"}]"#,
+            0.0,
+        ))
+        .unwrap();
+        assert_eq!(counted["unattributed"], json!(1));
+        assert_eq!(counted["client"], json!(1));
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────

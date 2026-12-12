@@ -2,6 +2,44 @@
 /* eslint-disable */
 
 /**
+ * Whether an exchange failed. `ok_false` is the shell's strict `line.ok === false`.
+ */
+export function activity_audit_failed(status: number, ok_false: boolean, detail?: string | null): boolean;
+
+/**
+ * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
+ *
+ * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
+ * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ */
+export function activity_counts_json(lines_json: string, start_ms: number): string;
+
+/**
+ * Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
+ */
+export function activity_is_channel_boundary(tool?: string | null): boolean;
+
+/**
+ * Whether a line is a client's call. `token_present` is the shell's `line.token_id != null`.
+ */
+export function activity_is_client_call(caller: string | null | undefined, token_present: boolean, tool?: string | null, kind?: string | null, door?: string | null): boolean;
+
+/**
+ * Whether a line is the console's own read of a machine.
+ */
+export function activity_is_console_read(caller?: string | null, kind?: string | null, tool?: string | null): boolean;
+
+/**
+ * Whether a line's kind is the console's failed poll.
+ */
+export function activity_is_poll(kind?: string | null): boolean;
+
+/**
+ * Whether a line belongs to neither the AI nor the console, and is not a poll.
+ */
+export function activity_is_unattributed(caller: string | null | undefined, token_present: boolean, tool?: string | null, kind?: string | null, door?: string | null): boolean;
+
+/**
  * How long ago a device was last seen, in the fleet's one vocabulary.
  *
  * `ms` is NaN for "never" (the page maps its null to NaN at the seam), because a wasm-bindgen
@@ -155,6 +193,13 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly activity_audit_failed: (a: number, b: number, c: number, d: number) => number;
+    readonly activity_counts_json: (a: number, b: number, c: number) => [number, number];
+    readonly activity_is_channel_boundary: (a: number, b: number) => number;
+    readonly activity_is_client_call: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
+    readonly activity_is_console_read: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly activity_is_poll: (a: number, b: number) => number;
+    readonly activity_is_unattributed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly age: (a: number, b: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
