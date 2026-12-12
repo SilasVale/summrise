@@ -282,7 +282,7 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 row.label()
             );
         }
-        "/favicon.ico" | "/assets/icon.png" => {
+        "/favicon.ico" | "/assets/icon.png" | "/assets/icon-16.png" | "/assets/icon-32.png" => {
             assert_eq!(reply.status, StatusCode::OK, "{}", row.label());
             assert_eq!(
                 reply
@@ -298,7 +298,7 @@ async fn verify_public(fixture: &Fixture, row: &DocRow, uri: &str) -> Option<&'s
                 "{} is a PNG",
                 row.label()
             );
-            if row.path == "/assets/icon.png" {
+            if row.path.starts_with("/assets/icon") {
                 // The icon handler sets a day-long public cache, but the console-wide `no_store`
                 // layer is the last word (the doc said `public, max-age=86400`; behavior wins).
                 assert_eq!(
