@@ -17,9 +17,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
 
+use super::guards::{InFlight, PendingGuard, StreamSubscription};
 use super::{
-    lock, Answer, Answered, ChannelRegistry, InFlight, Outbound, Pending, PendingGuard, Reply,
-    RequestAuth, RequestError, StreamDenied, StreamSubscription, CHANNEL_CAPACITY, RECONNECT_WAIT,
+    lock, Answer, Answered, ChannelRegistry, Outbound, Pending, Reply, RequestAuth, RequestError,
+    StreamDenied, CHANNEL_CAPACITY, RECONNECT_WAIT,
 };
 
 impl ChannelRegistry {
