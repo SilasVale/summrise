@@ -77,8 +77,6 @@ use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
 /// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
 mod access;
-/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
-mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
