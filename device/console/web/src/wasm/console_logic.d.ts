@@ -48,6 +48,11 @@ export function activity_is_unattributed(caller: string | null | undefined, toke
 export function age(ms: number, now_ms: number): string;
 
 /**
+ * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
+ */
+export function cap_activity_json(lines_json: string, limit: number): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -233,6 +238,16 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The merged window as JSON: `{"lines":[…],"repeats":N}`.
+ */
+export function merge_activity_report_json(audit_json: string, live_json: string): string;
+
+/**
+ * The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
+ */
+export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
+
+/**
  * The moment the running process started as JSON (`null` when the journal has no entry).
  */
 export function process_start_ms_json(device_json: string): string;
@@ -319,6 +334,7 @@ export interface InitOutput {
     readonly activity_is_poll: (a: number, b: number) => number;
     readonly activity_is_unattributed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly age: (a: number, b: number) => [number, number];
+    readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -354,6 +370,8 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];

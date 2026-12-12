@@ -1451,6 +1451,123 @@ pub fn process_start_ms_json(device_json: &str) -> String {
     to_json_string(&json!(process_start_value(&device)))
 }
 
+// ── The Activity window (the pure decisions of activityMerge.ts) ────────────────────────────
+//
+// ONE LIST OUT OF TWO READS OF THE SAME FILE. The activity page fetches `/audit` (a window of the
+// index) and follows `/events` (the newest lines, live). The live lines are the newest of the same
+// lines, so they come first and the fetched window fills in behind them; a line seen through both
+// is drawn once, keyed by the facts that make it the same line — its instant, the tool it named
+// and the status it returned. `activityMerge.ts` keeps the public types and the sentences; the
+// merge, the cap and the window's counts are decided here.
+
+/// A JSON value as JS spells it in a template literal (`${value}`): `undefined` for an absent
+/// field, `null` for a null one, and a number in JS's own number spelling.
+fn js_template_text(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(true)) => "true".to_string(),
+        Some(Value::Bool(false)) => "false".to_string(),
+        Some(Value::Number(number)) => js_number_string(number.as_f64().unwrap_or(f64::NAN)),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// The merge's identity for one line: `${ts_ms}-${tool ?? ""}-${status}`.
+fn activity_key(line: &Value) -> String {
+    let tool = match line.get("tool") {
+        None | Some(Value::Null) => String::new(),
+        other => js_template_text(other),
+    };
+    format!(
+        "{}-{}-{}",
+        js_template_text(line.get("ts_ms")),
+        tool,
+        js_template_text(line.get("status"))
+    )
+}
+
+/// The merged window (live lines first, then the fetched ones), and how many repeats it dropped.
+fn merge_activity_report(audit: &[Value], live: &[Value]) -> (Vec<Value>, u64) {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut merged: Vec<Value> = Vec::with_capacity(audit.len() + live.len());
+    let mut repeats = 0u64;
+    for line in live.iter().chain(audit.iter()) {
+        if !seen.insert(activity_key(line)) {
+            repeats += 1;
+            continue;
+        }
+        merged.push(line.clone());
+    }
+    (merged, repeats)
+}
+
+/// The newest `limit` lines, and whether anything older was dropped to get there.
+fn cap_activity(mut lines: Vec<Value>, limit: usize) -> (Vec<Value>, bool) {
+    if lines.len() <= limit {
+        (lines, false)
+    } else {
+        lines.truncate(limit);
+        (lines, true)
+    }
+}
+
+/// The merged list, capped, with the one fact only the fetch can supply (`atLimit`) and the counts
+/// the cap sentence names: fetched, channel boundaries and repeats.
+fn merge_activity_window(audit: &[Value], live: &[Value], limit: usize) -> Value {
+    let (mut lines, repeats) = merge_activity_report(audit, live);
+    let capped = lines.len() > limit;
+    if capped {
+        lines.truncate(limit);
+    }
+    let boundaries = lines
+        .iter()
+        .filter(|line| channel_boundary(line_field(line, "tool")))
+        .count();
+    json!({
+        "lines": lines,
+        "capped": capped,
+        "atLimit": audit.len() >= limit,
+        "fetched": audit.len() + live.len(),
+        "boundaries": boundaries,
+        "repeats": repeats,
+    })
+}
+
+/// A JSON array of lines; text that is not one is no lines (the page has nothing to merge).
+fn parse_line_array(text: &str) -> Vec<Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Array(lines)) => lines,
+        _ => Vec::new(),
+    }
+}
+
+/// The merged window as JSON: `{"lines":[…],"repeats":N}`.
+#[wasm_bindgen]
+pub fn merge_activity_report_json(audit_json: &str, live_json: &str) -> String {
+    let audit = parse_line_array(audit_json);
+    let live = parse_line_array(live_json);
+    let (lines, repeats) = merge_activity_report(&audit, &live);
+    to_json_string(&json!({ "lines": lines, "repeats": repeats }))
+}
+
+/// The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
+#[wasm_bindgen]
+pub fn cap_activity_json(lines_json: &str, limit: usize) -> String {
+    let lines = parse_line_array(lines_json);
+    let (lines, capped) = cap_activity(lines, limit);
+    to_json_string(&json!({ "lines": lines, "capped": capped }))
+}
+
+/// The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
+#[wasm_bindgen]
+pub fn merge_activity_window_json(audit_json: &str, live_json: &str, limit: usize) -> String {
+    let audit = parse_line_array(audit_json);
+    let live = parse_line_array(live_json);
+    to_json_string(&merge_activity_window(&audit, &live, limit))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -4677,6 +4794,122 @@ mod tests {
             process_start_value(&json!({ "host": { "restarts": [{ "at_ms": "5" }] } })),
             None
         );
+    }
+
+    // ── The Activity window ─────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`activityMergeWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    fn audit_line(ts_ms: f64, tool: &str, status: f64) -> Value {
+        json!({ "ts_ms": ts_ms, "kind": "mcp", "tool": tool, "status": status })
+    }
+
+    #[test]
+    fn activity_merge_puts_live_first_and_draws_a_repeated_line_once() {
+        let audit = vec![
+            audit_line(30.0, "terminal.list", 200.0),
+            audit_line(20.0, "files.read", 200.0),
+        ];
+        let live = vec![json!({
+            "ts_ms": 30.0,
+            "kind": "mcp",
+            "tool": "terminal.list",
+            "status": 200.0,
+            "sentence": "Listed the terminal sessions",
+        })];
+        let (lines, repeats) = merge_activity_report(&audit, &live);
+        assert_eq!(repeats, 1);
+        assert_eq!(lines.len(), 2);
+        // The live line won the key: it is first and carries the sentence.
+        assert_eq!(lines[0]["sentence"], json!("Listed the terminal sessions"));
+        assert_eq!(lines[1]["ts_ms"], json!(20.0));
+
+        // Two different calls that share a millisecond are two lines.
+        let same_ms = vec![
+            json!({ "ts_ms": 10.0, "kind": "mcp", "tool": "files.read", "status": 200.0 }),
+            json!({ "ts_ms": 10.0, "kind": "mcp", "tool": "files.write", "status": 200.0 }),
+        ];
+        assert_eq!(merge_activity_report(&same_ms, &[]).0.len(), 2);
+    }
+
+    #[test]
+    fn activity_cap_keeps_exactly_the_limit_and_reports_only_a_real_cut() {
+        let lines: Vec<Value> = (0..5)
+            .map(|index| audit_line(index as f64, "files.read", 200.0))
+            .collect();
+        let (kept, capped) = cap_activity(lines.clone(), 5);
+        assert_eq!(kept.len(), 5);
+        assert!(!capped);
+        let (kept, capped) = cap_activity(lines, 3);
+        assert!(capped);
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0]["ts_ms"], json!(0.0));
+    }
+
+    #[test]
+    fn activity_window_keeps_the_fetchs_own_facts() {
+        let fetched: Vec<Value> = (0..1000)
+            .map(|index| audit_line((1000 - index) as f64, "files.read", 200.0))
+            .collect();
+        let window = merge_activity_window(&fetched, &[], 1000);
+        assert_eq!(window["capped"], json!(false));
+        assert_eq!(window["atLimit"], json!(true));
+        assert_eq!(window["fetched"], json!(1000));
+
+        let short: Vec<Value> = (0..999)
+            .map(|index| audit_line((1000 - index) as f64, "files.read", 200.0))
+            .collect();
+        assert_eq!(merge_activity_window(&short, &[], 1000)["atLimit"], json!(false));
+
+        // A duplicate collapses before the cap: the request still filled the window.
+        let mut duplicated = fetched.clone();
+        duplicated[1] = duplicated[0].clone();
+        duplicated[2] = duplicated[0].clone();
+        duplicated[3] = duplicated[0].clone();
+        let window = merge_activity_window(&duplicated, &[], 1000);
+        assert_eq!(window["lines"].as_array().unwrap().len(), 997);
+        assert_eq!(window["capped"], json!(false));
+        assert_eq!(window["atLimit"], json!(true));
+        assert_eq!(window["repeats"], json!(3));
+    }
+
+    #[test]
+    fn activity_window_counts_boundaries_and_repeats() {
+        // The measured Activity window: 1000 fetched, 34 channel boundaries and 17 repeated keys.
+        let mut lines: Vec<Value> = (0..34)
+            .map(|index| audit_line((10_000 - index) as f64, "device.left", 200.0))
+            .collect();
+        for index in 0..949 {
+            lines.push(audit_line(
+                (9_000 - index) as f64,
+                &format!("tool.{index}"),
+                200.0,
+            ));
+        }
+        for index in 0..17 {
+            lines.push(lines[34 + index].clone());
+        }
+        let window = merge_activity_window(&lines, &[], 1000);
+        assert_eq!(window["lines"].as_array().unwrap().len(), 983);
+        assert_eq!(window["fetched"], json!(1000));
+        assert_eq!(window["boundaries"], json!(34));
+        assert_eq!(window["repeats"], json!(17));
+    }
+
+    #[test]
+    fn activity_merge_json_boundaries_fail_closed() {
+        let empty = json!({ "lines": [], "repeats": 0 }).to_string();
+        assert_eq!(merge_activity_report_json("not json", "null"), empty);
+        assert_eq!(
+            cap_activity_json("not json", 1000),
+            json!({ "lines": [], "capped": false }).to_string()
+        );
+        let window: Value =
+            serde_json::from_str(&merge_activity_window_json("not json", "[]", 1000)).unwrap();
+        assert_eq!(window["lines"], json!([]));
+        assert_eq!(window["atLimit"], json!(false));
+        assert_eq!(window["fetched"], json!(0));
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
