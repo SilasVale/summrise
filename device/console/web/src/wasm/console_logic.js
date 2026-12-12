@@ -607,6 +607,108 @@ export function short_id(id) {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
+
+/**
+ * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
+ * `"null"` for an empty body) at one HTTP status. Answers one of:
+ * `result` (the text to return, or null), `device_error` (the machine's own refusal
+ * sentence), `string_error` (a console stable code: recovery sentence + delivery),
+ * `object_error` (JSON-RPC code + string message or null for the shell's
+ * `JSON.stringify(error)` fallback + delivery), or `http_error` (`"{status} {statusText}"`).
+ *
+ * The shell has already `JSON.parse`d the same text successfully (a parse failure is the
+ * non-JSON branch, decided by `terminal_not_json`); a text serde rejects here — a
+ * lone-surrogate escape JS accepted — classifies as a null body rather than proceeding.
+ * @param {number} status
+ * @param {string} status_text
+ * @param {string} body_json
+ * @returns {string}
+ */
+export function terminal_classify_body_json(status, status_text, body_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(status_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(body_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_classify_body_json(status, ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * `ToolError`'s default delivery: the device's own refusal, or any 4xx answer, is
+ * definitive; anything else may still be in flight.
+ * @param {boolean} from_device
+ * @param {number} status
+ * @returns {string}
+ */
+export function terminal_default_delivery(from_device, status) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.terminal_default_delivery(from_device, status);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The sentence for a non-JSON answer: a web page names who answered and the status (the
+ * page is never quoted); one short line of text is the proxy's own sentence, kept;
+ * anything else is bounded to the status.
+ * @param {string} text
+ * @param {number} status
+ * @returns {string}
+ */
+export function terminal_not_json(text, status) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_not_json(ptr0, len0, status);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
+ * an unknown-outcome call each get their prefix; a device refusal (or anything already
+ * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
+ * @param {boolean} from_device
+ * @param {string} delivery
+ * @param {string} sentence
+ * @returns {string}
+ */
+export function terminal_tool_failure(from_device, delivery, sentence) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(delivery, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.terminal_tool_failure(from_device, ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

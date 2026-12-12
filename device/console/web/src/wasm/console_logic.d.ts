@@ -158,6 +158,40 @@ export function retry_sentence(attempts: number, reason: string): string;
  */
 export function short_id(id: string): string;
 
+/**
+ * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
+ * `"null"` for an empty body) at one HTTP status. Answers one of:
+ * `result` (the text to return, or null), `device_error` (the machine's own refusal
+ * sentence), `string_error` (a console stable code: recovery sentence + delivery),
+ * `object_error` (JSON-RPC code + string message or null for the shell's
+ * `JSON.stringify(error)` fallback + delivery), or `http_error` (`"{status} {statusText}"`).
+ *
+ * The shell has already `JSON.parse`d the same text successfully (a parse failure is the
+ * non-JSON branch, decided by `terminal_not_json`); a text serde rejects here — a
+ * lone-surrogate escape JS accepted — classifies as a null body rather than proceeding.
+ */
+export function terminal_classify_body_json(status: number, status_text: string, body_json: string): string;
+
+/**
+ * `ToolError`'s default delivery: the device's own refusal, or any 4xx answer, is
+ * definitive; anything else may still be in flight.
+ */
+export function terminal_default_delivery(from_device: boolean, status: number): string;
+
+/**
+ * The sentence for a non-JSON answer: a web page names who answered and the status (the
+ * page is never quoted); one short line of text is the proxy's own sentence, kept;
+ * anything else is bounded to the status.
+ */
+export function terminal_not_json(text: string, status: number): string;
+
+/**
+ * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
+ * an unknown-outcome call each get their prefix; a device refusal (or anything already
+ * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
+ */
+export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -190,6 +224,10 @@ export interface InitOutput {
     readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
+    readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_default_delivery: (a: number, b: number) => [number, number];
+    readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
