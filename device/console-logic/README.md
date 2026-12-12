@@ -78,11 +78,14 @@ attribution and outcome decisions of `sessionActivity.ts` — the session a row 
 first, then the call's evidence), the actor a record proves (the console is You, a client is its
 token or a bare Client, an absent caller is Unattributed), the identity two writes must share to be
 one typed line, a finished row's tone, its outcome in the spine's closed vocabulary, and a holder's
-label. They speak JSON text across the seam and take the token-name map as a JSON object; the
-TypeScript keeps the row derivation and the typed-write coalescing for now. Equivalence is pinned
-the same three ways: Rust unit tests, the pre-existing `sessionActivity.test.ts` suite now running
-through wasm, and `sessionActivityWasm.test.ts` running the verbatim pre-migration logic as an
-oracle.
+label. `session_activity_derive_json` is the rail's whole derivation: scoping to one device and
+session, withholding and counting sessionless calls, the finished and running row shapes, ANSI
+stripping for typed input, the snapshot/stream write dedupe and the 2 s typed-line coalescing. They
+speak JSON text across the seam and take the token-name map as a JSON object; the TypeScript keeps
+the types and passes its own write-burst bound, so that policy number has one source. Equivalence
+is pinned the same three ways: Rust unit tests, the pre-existing `sessionActivity.test.ts` suite now
+running through wasm, and `sessionActivityWasm.test.ts` running the verbatim pre-migration logic as
+an oracle.
 
 ## Build
 

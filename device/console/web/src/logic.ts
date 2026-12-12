@@ -30,6 +30,7 @@ import init, {
   live_activity_finished_id_json,
   live_activity_running_not_outlived,
   session_activity_actor_json,
+  session_activity_derive_json,
   session_activity_holder_label_json,
   session_activity_outcome_json,
   session_activity_session_of_json,
@@ -1217,4 +1218,45 @@ export function principalCredentialGate(
   now: number,
 ): PrincipalCredentialGate {
   return json(principal_credential_gate_json(holderKind, assertionPresent, expiresAtMs, now));
+}
+
+/** One activity row as the wasm reports it (structural copy of sessionActivity's `SessionRow`). */
+export interface SessionRowData {
+  id: string;
+  atMs: number;
+  actor: ActorData;
+  tone: "running" | "ok" | "failed" | "unknown" | "session";
+  title: string;
+  facts: string[];
+  jump?: string;
+  rowKind?: string;
+  txn?: string | null;
+  purpose?: string | null;
+  goal?: { text: string } | null;
+  receipt?: unknown;
+  outcome: SessionOutcomeData;
+}
+
+/**
+ * The rail's rows for one device and session, newest first, and the sessionless calls withheld.
+ * `writeBurstMs` is the page's own bound, so the 2 s policy has one source.
+ */
+export function sessionActivityDerive(
+  lines: readonly unknown[],
+  running: readonly unknown[],
+  deviceId: string,
+  session: string,
+  names: ReadonlyMap<string, string>,
+  writeBurstMs: number,
+): { rows: SessionRowData[]; withheld: number } {
+  return json(
+    session_activity_derive_json(
+      frameJson(lines),
+      frameJson(running),
+      deviceId,
+      session,
+      namesJson(names),
+      writeBurstMs,
+    ),
+  );
 }
