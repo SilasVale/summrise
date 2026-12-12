@@ -138,35 +138,8 @@ where
     loop {
         tokio::select! {
             _ = host.tick() => {
-                // The first frame after a loss is the only honest place for the gap: it is derived
-                // from the device's own observation and spent here so no later tick replays it.
-                let gap_ms = last_channel_activity
-                    .as_ref()
-                    .map(|at| crate::host::gap_ms_saturating(at.elapsed()));
-                let data_dir = server.store().data_dir();
-                // An ordinary tick uses the old frame verbatim; only the reconnect frame carries
-                // the additive key, so an old console sees today's bytes on every other minute.
-                let text = match gap_ms {
-                    Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
-                    None => crate::host::frame(data_dir),
-                };
-                // Advertise the control state this build understands and the epoch it applied.
-                // An old console ignores both additive members; a console that knows them sends
-                // signed epoch facts only here and clears the one this report acknowledges.
-                let text = status_frame(
-                    &text,
-                    crate::node::current_pin().map(|pin| pin.grant_epoch()),
-                    server.revocations().epoch(),
-                );
-                let sent = socket.send(Message::text(text)).await;
-                match sent {
-                    Ok(()) => {
-                        last_channel_activity.take();
-                    }
-                    Err(error) => {
-                        eprintln!("summrise-device: the host report could not be sent: {error}");
-                        break;
-                    }
+                if !send_host_report(&mut socket, server, last_channel_activity).await {
+                    break;
                 }
             }
             answer = answers.recv() => {
@@ -375,6 +348,48 @@ fn route_incoming(
             let _ = outgoing.send(Outbound::Answer(reply)).await;
         }
     });
+}
+
+/// Send one host report on the channel; false means the socket is gone and the loop must end.
+///
+/// The first frame after a loss is the only honest place for the gap: it is derived from the
+/// device's own observation and spent here so no later tick replays it. An ordinary tick uses
+/// the old frame verbatim; only the reconnect frame carries the additive gap key, so an old
+/// console sees today's bytes on every other minute. The status frame advertises the control
+/// state this build understands and the epoch it applied: an old console ignores both additive
+/// members, and a console that knows them sends signed epoch facts only here and clears the one
+/// this report acknowledges.
+async fn send_host_report<S>(
+    socket: &mut S,
+    server: &DeviceServer,
+    last_channel_activity: &mut Option<std::time::Instant>,
+) -> bool
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let gap_ms = last_channel_activity
+        .as_ref()
+        .map(|at| crate::host::gap_ms_saturating(at.elapsed()));
+    let data_dir = server.store().data_dir();
+    let text = match gap_ms {
+        Some(gap) => crate::host::frame_with_channel_gap(data_dir, Some(gap)),
+        None => crate::host::frame(data_dir),
+    };
+    let text = status_frame(
+        &text,
+        crate::node::current_pin().map(|pin| pin.grant_epoch()),
+        server.revocations().epoch(),
+    );
+    match socket.send(Message::text(text)).await {
+        Ok(()) => {
+            last_channel_activity.take();
+            true
+        }
+        Err(error) => {
+            eprintln!("summrise-device: the host report could not be sent: {error}");
+            false
+        }
+    }
 }
 
 /// Install the entry door's request half on this channel.
