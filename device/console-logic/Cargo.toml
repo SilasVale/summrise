@@ -18,6 +18,11 @@ crate-type = ["cdylib", "rlib"]
 # an unpinned crate makes it fetch a matching CLI from GitHub releases — the download that never
 # finishes on this box.
 wasm-bindgen = "=0.2.129"
+# The entry-identity decisions validate a JSON-shaped unknown, the same value
+# `response.json()` hands the TypeScript today. serde_json is already in the
+# device workspace's dependency set; pinned exact like wasm-bindgen above so a
+# rebuild never resolves a different parser than the one the tests ran against.
+serde_json = "=1.0.157"
 
 [profile.release]
 opt-level = "z"

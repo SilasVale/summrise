@@ -8,6 +8,13 @@
 // storage under a key scoped to the origin: trust-on-first-use on the first
 // visit, a hard block when either half changes afterwards.
 //
+// The decisions are Rust (device/console-logic, via logic.ts): document
+// validation, the canonical signed message, host normalization, pin parsing,
+// the nonce gate, and the signature/TOFU state machine all answer from wasm,
+// including the exact blocked sentences. This file is the side-effect shell
+// around them: the fetch, nonce minting, WebCrypto verification, `URL` host
+// parsing and storage reads/writes stay here, sequenced as before.
+//
 // Fail-closed by default: a malformed document, a nonce echo that is not the
 // nonce this page sent, a host that is not this origin's host, a bad signature,
 // a corrupt stored pin, or an unreachable identity endpoint all block. Two
@@ -23,6 +30,17 @@
 // Freshness needs no wall clock: the caller-chosen nonce is inside the signed
 // canonical message, so a replayed document fails the nonce echo. The signed
 // `issued_at_ms` is therefore validated as a non-negative integer only.
+import {
+  entryIdentityCanonicalMessage,
+  entryIdentityNonceDecision,
+  entryIdentityNormalizeHost,
+  entryIdentityParsePin,
+  entryIdentityPinDecision,
+  entryIdentityPinKey as pinKeyFromWasm,
+  entryIdentitySignatureDecision,
+  entryIdentityValidateDocument,
+  type EntryIdentityBlockedData,
+} from "./logic";
 
 /** The schema string of the C3-1 identity document; also the first signed line. */
 export const ENTRY_IDENTITY_SCHEMA = "entry.identity.v1";
@@ -108,9 +126,6 @@ export type EntryIdentityVerdict =
     }
   | { status: "not-entry-origin" };
 
-const HEX64 = /^[0-9a-f]{64}$/;
-const HEX128 = /^[0-9a-f]{128}$/;
-
 const ED25519 = { name: "Ed25519" } as unknown as AlgorithmIdentifier;
 
 function blocked(
@@ -121,9 +136,19 @@ function blocked(
   return { status: "blocked", code, message: `${code}: ${sentence}`, deviceId };
 }
 
+/** A wasm blocked verdict becomes this module's verdict (the code set is closed on both sides). */
+function toVerdict(wasmBlocked: EntryIdentityBlockedData): EntryIdentityVerdict {
+  return {
+    status: "blocked",
+    code: wasmBlocked.code as EntryIdentityBlockCode,
+    message: wasmBlocked.message,
+    deviceId: wasmBlocked.deviceId,
+  };
+}
+
 /** The storage key a pin lives under, scoped to exactly one origin. */
 export function entryIdentityPinKey(origin: string): string {
-  return `summrise.entryIdentity.pin:${origin}`;
+  return pinKeyFromWasm(origin);
 }
 
 /**
@@ -132,21 +157,7 @@ export function entryIdentityPinKey(origin: string): string {
  * not a pin this module would have written.
  */
 export function parseEntryIdentityPin(raw: string | null | undefined): EntryIdentityPin | null {
-  if (raw === null || raw === undefined || raw === "") return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-  const candidate = parsed as { device_id?: unknown; spki_sha256?: unknown };
-  if (typeof candidate.device_id !== "string" || !HEX64.test(candidate.device_id)) return null;
-  if (candidate.spki_sha256 === null) return { device_id: candidate.device_id, spki_sha256: null };
-  if (typeof candidate.spki_sha256 === "string" && HEX64.test(candidate.spki_sha256)) {
-    return { device_id: candidate.device_id, spki_sha256: candidate.spki_sha256 };
-  }
-  return null;
+  return entryIdentityParsePin(raw ?? null);
 }
 
 /** The browser's `localStorage`, or `null` when the property itself refuses (private mode). */
@@ -163,18 +174,18 @@ export function browserEntryIdentityStorage(): EntryIdentityStorage | null {
  * The exact bytes the device signs: the schema and fields `entry.identity.v1`
  * binds, newline-joined in the brief's literal order, with the SPKI line empty
  * in proxy mode. The tests rebuild this order independently, so a wrong order
- * here cannot agree with itself.
+ * here cannot agree with itself. The issued timestamp is formatted by JS
+ * `String(n)` before the wasm-side join, as it was when the join lived here.
  */
 export function canonicalEntryIdentityMessage(document: EntryIdentityDocument): string {
-  return [
-    ENTRY_IDENTITY_SCHEMA,
+  return entryIdentityCanonicalMessage(
     document.device_id,
     document.tls.mode,
-    document.tls.spki_sha256 ?? "",
+    document.tls.spki_sha256,
     document.host,
     document.nonce,
     String(document.issued_at_ms),
-  ].join("\n");
+  );
 }
 
 function hexToBytes(hexValue: string): Uint8Array {
@@ -201,6 +212,8 @@ function randomNonceHex(): string | null {
  * The host `expected` is compared against: the origin's hostname (no port, no
  * brackets, lowercase), matching what the door signs from the `Host` header.
  * `URL` keeps the brackets on an IPv6 hostname, so they are stripped here.
+ * URL parsing is a browser surface and stays in this shell; the presented-host
+ * normalization it is compared with is the wasm decision below.
  */
 function hostOfOrigin(origin: string): string | null {
   try {
@@ -214,85 +227,28 @@ function hostOfOrigin(origin: string): string | null {
 
 /** Normalize a presented host the way the door normalizes `Host`: port stripped, brackets off, lowercase. */
 function normalizeHost(value: string): string {
-  const trimmed = value.trim();
-  const bare = trimmed.startsWith("[") && trimmed.includes("]") ? trimmed.slice(1, trimmed.indexOf("]")) : trimmed;
-  const colon = bare.lastIndexOf(":");
-  const withoutPort =
-    colon > 0 &&
-    !bare.slice(0, colon).includes(":") &&
-    bare.slice(colon + 1) !== "" &&
-    [...bare.slice(colon + 1)].every((char) => char >= "0" && char <= "9")
-      ? bare.slice(0, colon)
-      : bare;
-  return withoutPort.toLowerCase();
+  return entryIdentityNormalizeHost(value);
 }
 
 interface ValidatedDocument {
   document: EntryIdentityDocument;
   pin: EntryIdentityPin;
+  canonicalMessage: string;
 }
 
 /**
- * The document's shape, or a blocked verdict naming the first thing wrong.
- * Every field the signature binds is type-checked before it is canonicalized,
- * so malformed input never reaches the verifier.
+ * Validate the fetched value in Rust. The shell stringifies the exact value
+ * `response.json()` produced — the same `unknown` the old in-file validator
+ * received — so malformed input still never reaches the verifier.
  */
 function validateDocument(
   raw: unknown,
   expectedNonce: string,
   expectedHost: string,
 ): ValidatedDocument | EntryIdentityVerdict {
-  const invalid = (sentence: string, deviceId: string | null = null) =>
-    blocked("entry_identity_invalid", sentence, deviceId);
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return invalid("the identity document is not an object");
-  }
-  const candidate = raw as Record<string, unknown>;
-  const deviceId =
-    typeof candidate.device_id === "string" && HEX64.test(candidate.device_id)
-      ? candidate.device_id
-      : null;
-  if (candidate.schema !== ENTRY_IDENTITY_SCHEMA) return invalid("the identity document schema is not entry.identity.v1", deviceId);
-  if (deviceId === null) return invalid("the device id is not an Ed25519 public key in lowercase hex", null);
-  const tls = candidate.tls;
-  if (typeof tls !== "object" || tls === null || Array.isArray(tls)) {
-    return invalid("the identity document has no tls block", deviceId);
-  }
-  const { mode, spki_sha256: spki } = tls as { mode?: unknown; spki_sha256?: unknown };
-  if (mode !== "direct" && mode !== "proxy") return invalid("the tls mode is neither direct nor proxy", deviceId);
-  if (mode === "direct" && (typeof spki !== "string" || !HEX64.test(spki))) {
-    return invalid("a direct document must carry the certificate SPKI hash as 64 lowercase hex", deviceId);
-  }
-  if (mode === "proxy" && spki !== null) return invalid("a proxy document must not carry an SPKI hash", deviceId);
-  if (typeof candidate.host !== "string" || candidate.host.trim() === "") {
-    return invalid("the identity document has no host", deviceId);
-  }
-  if (normalizeHost(candidate.host) !== expectedHost) {
-    return invalid("the identity document was signed for a different host than this origin", deviceId);
-  }
-  if (typeof candidate.nonce !== "string" || candidate.nonce !== expectedNonce) {
-    return invalid("the identity document does not echo this page's nonce", deviceId);
-  }
-  const issuedAtMs = candidate.issued_at_ms;
-  if (typeof issuedAtMs !== "number" || !Number.isSafeInteger(issuedAtMs) || issuedAtMs < 0) {
-    return invalid("the identity document's issued_at_ms is not a non-negative integer", deviceId);
-  }
-  if (typeof candidate.signature !== "string" || !HEX128.test(candidate.signature)) {
-    return invalid("the signature is not 128 lowercase hex characters", deviceId);
-  }
-  const document: EntryIdentityDocument = {
-    schema: ENTRY_IDENTITY_SCHEMA,
-    device_id: deviceId,
-    tls: { mode, spki_sha256: mode === "direct" ? (spki as string) : null },
-    host: candidate.host,
-    nonce: candidate.nonce,
-    issued_at_ms: issuedAtMs,
-    signature: candidate.signature,
-  };
-  return {
-    document,
-    pin: { device_id: deviceId, spki_sha256: mode === "direct" ? (spki as string) : null },
-  };
+  const outcome = entryIdentityValidateDocument(JSON.stringify(raw) ?? "null", expectedNonce, expectedHost);
+  if (!outcome.ok) return toVerdict(outcome.blocked);
+  return { document: outcome.document, pin: outcome.pin, canonicalMessage: outcome.canonicalMessage };
 }
 
 /**
@@ -343,9 +299,8 @@ export async function checkEntryIdentity(deps: EntryIdentityDeps = {}): Promise<
   if (nonce === null) {
     return blocked("entry_identity_unavailable", "this browser cannot mint the nonce the identity check sends");
   }
-  if (!/^[0-9a-f]{32,128}$/.test(nonce)) {
-    return blocked("entry_identity_invalid", "the request nonce is not 32 to 128 lowercase hex characters");
-  }
+  const nonceGate = entryIdentityNonceDecision(nonce);
+  if (!nonceGate.ok) return toVerdict(nonceGate.blocked as EntryIdentityBlockedData);
 
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
   if (typeof fetchFn !== "function") {
@@ -371,30 +326,20 @@ export async function checkEntryIdentity(deps: EntryIdentityDeps = {}): Promise<
   }
   const validated = validateDocument(raw, nonce, expectedHost);
   if (!("document" in validated)) return validated;
-  const { document, pin } = validated;
+  const { document, pin, canonicalMessage } = validated;
 
-  let signatureResult: boolean | null;
+  let outcome: "verified" | "rejected" | "unavailable" | "failed";
   try {
-    signatureResult = deps.verifySignature
-      ? await deps.verifySignature({
-          document,
-          canonicalMessage: canonicalEntryIdentityMessage(document),
-          deviceId: document.device_id,
-          signatureHex: document.signature,
-        })
-      : await webCryptoVerify({
-          document,
-          canonicalMessage: canonicalEntryIdentityMessage(document),
-          deviceId: document.device_id,
-          signatureHex: document.signature,
-        });
+    const signatureResult = deps.verifySignature
+      ? await deps.verifySignature({ document, canonicalMessage, deviceId: document.device_id, signatureHex: document.signature })
+      : await webCryptoVerify({ document, canonicalMessage, deviceId: document.device_id, signatureHex: document.signature });
+    outcome = signatureResult === true ? "verified" : signatureResult === false ? "rejected" : "unavailable";
   } catch {
-    return blocked("entry_identity_invalid", "the signature verifier failed, so this door is not trusted", document.device_id);
+    outcome = "failed";
   }
-  if (signatureResult === false) {
-    return blocked("entry_identity_invalid", "the identity document's signature does not verify", document.device_id);
-  }
-  const signatureVerified = signatureResult === true;
+  const signature = entryIdentitySignatureDecision(outcome, document.device_id);
+  if (signature.blocked !== null) return toVerdict(signature.blocked);
+  const signatureVerified = signature.signatureVerified;
 
   const storage = deps.storage === undefined ? browserEntryIdentityStorage() : deps.storage;
   if (storage === null) {
@@ -408,25 +353,15 @@ export async function checkEntryIdentity(deps: EntryIdentityDeps = {}): Promise<
     return blocked("entry_identity_unavailable", "the stored pin could not be read, so this door is not trusted", document.device_id);
   }
 
-  if (storedRaw === null) {
+  const pinDecision = entryIdentityPinDecision(storedRaw, pin.device_id, pin.spki_sha256);
+  if (pinDecision.blocked !== null) return toVerdict(pinDecision.blocked);
+  if (pinDecision.kind === "store") {
     try {
       storage.setItem(key, JSON.stringify(pin));
     } catch {
       return blocked("entry_identity_unavailable", "the pin could not be stored, so this door is not trusted", document.device_id);
     }
     return { status: "ok", firstVisit: true, signatureVerified, pin, deviceId: pin.device_id };
-  }
-
-  const storedPin = parseEntryIdentityPin(storedRaw);
-  if (storedPin === null) {
-    return blocked("entry_identity_invalid", "the stored pin is corrupt, so this door is not trusted", document.device_id);
-  }
-  if (storedPin.device_id !== pin.device_id || storedPin.spki_sha256 !== pin.spki_sha256) {
-    return blocked(
-      "entry_identity_pin_mismatch",
-      "this origin now presents a different device identity than the one pinned; do not sign in here until the device id is confirmed against the fleet list",
-      document.device_id,
-    );
   }
   return { status: "ok", firstVisit: false, signatureVerified, pin, deviceId: pin.device_id };
 }
