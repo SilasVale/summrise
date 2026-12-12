@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -119,6 +120,28 @@ class BuilderFixture:
             '--config-sha256-out', str(self.sidecar),
         ]
         return argv + list(extra)
+
+    def doc_argv(self):
+        """The argv exactly as docs/RELEASE-FINALIZE.md S2 spells it, no fixture extras."""
+        return [
+            '--finalizer', str(Path(builder.__file__).with_name('finalize-release.py')),
+            '--version', VERSION, '--tag', 'v' + VERSION,
+            '--source-sha', SOURCE_SHA, '--channel', CHANNEL,
+            '--authority-from-source-sha',
+            '--release-id', '1', '--ci-run-id', '2', '--installer-run-id', '3',
+            '--inventory', str(self.inventory),
+            '--inventory-sha256', pin(self.inventory)['sha256'],
+            '--assets', str(self.assets_file), '--sha256-map', str(self.sha256_map),
+            '--launcher-public-key', 'b' * 64, '--release-public-key', 'c' * 64,
+            '--pointer-previous', pin(self.pointer_path)['sha256'],
+            '--pointer-path', str(self.pointer_path),
+            '--publication-lock', str(self.root / 'finalize-publish.lock'),
+            '--receipt', str(self.receipt),
+            '--checkout', str(self.checkout), '--release-source-root', str(self.root),
+            '--check-mapping',
+            '--config', str(self.config_out),
+            '--config-sha256-out', str(self.sidecar),
+        ]
 
     def drop(self, argv, flag):
         """Remove a '--flag value' pair from an argv list."""
@@ -250,6 +273,97 @@ class BuilderConfigTests(unittest.TestCase):
                      '--release-source-root', '--release-cli', '--helper', '--signer',
                      '--launcher-public-key', '--config'):
             self.assertIn(flag, stdout.getvalue())
+
+    def test_documented_s2_argv_runs_verbatim(self):
+        f = self.fixture
+        # S2 passes the release worktree as --checkout and no --repository: the
+        # builder derives owner/repo from that checkout's GitHub origin.
+        subprocess.run(['git', 'init', '-q', str(f.checkout)], check=True)
+        subprocess.run(['git', '-C', str(f.checkout), 'remote', 'add', 'origin',
+                        'https://github.com/fixture/release.git'], check=True)
+        code, stdout, stderr = f.run(f.doc_argv())
+        self.assertEqual(code, 0, stderr)
+        receipt = json.loads(stdout)
+        self.assertEqual(receipt['state'], 'CONFIG_BUILT')
+        self.assertEqual(receipt['checks'], ['trusted_pins', 'generator_crosschecks',
+                                            'validate_config', 'validate_mapping'])
+        config = json.loads(f.config_out.read_bytes())
+        self.assertEqual(config['repository'], 'fixture/release')
+        self.assertEqual(config['authority'],
+                         {'main_sha': SOURCE_SHA, 'tag_sha': SOURCE_SHA,
+                          'draft_target_commitish': SOURCE_SHA})
+        # The documented inputs alone produce a config the real finalizer accepts.
+        finalizer.validate_config(config)
+        finalizer.validate_mapping(config)
+
+    def test_trusted_pin_mismatch_is_refused(self):
+        f = self.fixture
+        argv = f.argv('--signer', str(f.signing_cli))
+        code, stdout, stderr = f.run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn('signer path differs from the finalizer pin', stderr)
+        self.assertFalse(f.config_out.exists())
+
+    def test_receipt_mismatch_is_refused(self):
+        f = self.fixture
+        unconfirmed = f.root / 'unconfirmed-receipt.json'
+        unconfirmed.write_text(json.dumps({
+            'root_author': 'lead', 'confirmed': False,
+            'artifact_root': str(f.artifact_root),
+            'artifact_origin': finalizer.ORIGIN,
+        }))
+        argv = f.drop(f.argv(), '--receipt') + ['--receipt', str(unconfirmed)]
+        code, stdout, stderr = f.run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn('not a confirmed lead receipt', stderr)
+        self.assertFalse(f.config_out.exists())
+
+        foreign_origin = f.root / 'foreign-origin-receipt.json'
+        foreign_origin.write_text(json.dumps({
+            'root_author': 'lead', 'confirmed': True,
+            'artifact_root': str(f.artifact_root),
+            'artifact_origin': 'https://example.invalid',
+        }))
+        argv = f.drop(f.argv(), '--receipt') + ['--receipt', str(foreign_origin)]
+        code, stdout, stderr = f.run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn('artifact_origin differs from the permanent origin', stderr)
+        self.assertFalse(f.config_out.exists())
+
+    def test_pointer_previous_and_lock_paths_are_refused(self):
+        f = self.fixture
+        # A pointer-previous pin that does not hash to the live pointer file.
+        other_pointer = f.root / 'other-pointer.json'
+        other_pointer.write_bytes(b'a different previous pointer')
+        argv = f.argv('--pointer-previous-file', str(other_pointer))
+        code, stdout, stderr = f.run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn('pointer-previous pin differs from the live pointer file', stderr)
+        self.assertFalse(f.config_out.exists())
+
+        # The publication lock must live outside the public artifact root.
+        argv = f.argv('--publication-lock', str(f.artifact_root / 'finalize-publish.lock'))
+        code, stdout, stderr = f.run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn('publication lock must be outside the public artifact root', stderr)
+        self.assertFalse(f.config_out.exists())
+
+    def test_non_string_inventory_min_version_is_a_clean_refusal(self):
+        f = self.fixture
+        inventory = json.loads(f.inventory.read_bytes())
+        inventory['minVersion'] = 200
+        bad_inventory = f.root / 'nonstring-min-inventory.json'
+        bad_inventory.write_text(json.dumps(inventory, sort_keys=True) + '\n')
+        argv = f.drop(f.argv(), '--inventory')
+        argv = f.drop(argv, '--inventory-sha256')
+        argv = f.drop(argv, '--sha256-map')
+        argv += ['--inventory', str(bad_inventory),
+                 '--inventory-sha256', pin(bad_inventory)['sha256']]
+        code, stdout, stderr = f.run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn('invalid minimum version', stderr)
+        self.assertNotIn('Traceback', stderr)
+        self.assertFalse(f.config_out.exists())
 
 
 if __name__ == '__main__':
