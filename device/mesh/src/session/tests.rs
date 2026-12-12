@@ -15,7 +15,7 @@ use crate::broker::Broker;
 use crate::frame::{Frame, Kind};
 use crate::hello::{Challenge, Hello};
 use crate::relay::{RelayError, RelayServer};
-use crate::rendezvous::{now_ms, BrokerTrust, Candidate, CandidateKind};
+use crate::rendezvous::{now_ms, BrokerEndpoint, BrokerTrust, Candidate, CandidateKind};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const DIRECT_TIMEOUT_MS: u64 = 2_000;
