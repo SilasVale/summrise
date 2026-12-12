@@ -50,7 +50,8 @@ use summrise_protocol::{
 
 mod control;
 
-use control::{ControlDelivery, RevocationDelivery};
+use control::ControlDelivery;
+use revocation::RevocationDelivery;
 
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
@@ -102,6 +103,7 @@ fn principal_tools() -> &'static [String] {
 pub(crate) use summrise_protocol::TokenScope;
 
 mod presence;
+mod revocation;
 
 pub(crate) use presence::{MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
 // Kept at this path for the presence tests and the `presence_view_capped` doc, which are its
