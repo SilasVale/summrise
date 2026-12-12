@@ -154,8 +154,8 @@ takeover grant, not just a read grant.
 
 | Method | Path | Auth | Purpose | Response |
 |---|---|---|---|---|
-| GET | `/ops/query` | `OperatorSession` + ops view grant | Snapshot of the ops buffer, redacted per viewer. | JSON |
-| GET | `/ops/events` | `OperatorSession` + ops view grant | Live ops event stream. | SSE |
+| GET | `/ops/query` | `OperatorSession` + ops view grant | Snapshot of the ops buffer, redacted per viewer. | JSON; 400 `invalid_query` |
+| GET | `/ops/events` | `OperatorSession` + ops view grant | Live ops event stream. | SSE; 400 `invalid_query` |
 | POST | `/ops/capability` | `OperatorSession` + ops view grant | Report what this viewer may do; an empty or malformed body is read-only. | JSON capability report |
 | POST | `/ops/heartbeat` | verified bearer + heartbeat grant | A host pushes its heartbeat. | JSON ack |
 | GET | `/ops/frames` | `OperatorSession` + ops view grant | Live device frame feed (`?mode=live`). | WebSocket upgrade; 501 JSON `not_implemented` without one |

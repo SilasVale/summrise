@@ -10683,6 +10683,43 @@ mod ops_http_tests {
         }
     }
 
+    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
+    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
+    #[tokio::test]
+    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/query?limit=abc",
+            "/ops/query?limit=-1",
+            "/ops/query?limit=1&limit=2",
+            "/ops/events?device=a&device=b",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
+    }
+
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
     /// and the only supported value falls through to the stub's 501 (this request upgrades
     /// nothing).
