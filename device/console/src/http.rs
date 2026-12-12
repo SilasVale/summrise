@@ -6181,6 +6181,129 @@ mod ops_http_tests {
         assert!(body["message"].as_str().unwrap().contains("no machine"));
     }
 
+    /// The journal and join doors parse their own query strings, so a malformed value is a named
+    /// JSON 400 whose sentence names the knob, never axum's plain text and never a silent default.
+    #[tokio::test]
+    async fn journal_and_join_query_refusals_keep_their_wire_shape() {
+        let console = real_console();
+        let device = test_device_id();
+        lock(&console.inner.devices)
+            .register(&device, &device, None, &[3u8; 32], 1_000)
+            .expect("the test device registers");
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str, auth: Option<HeaderValue>| {
+            let builder = Request::builder().uri(uri);
+            let builder = match auth {
+                Some(auth) => builder.header("authorization", auth),
+                None => builder,
+            };
+            builder.body(Body::empty()).unwrap()
+        };
+        let json_body = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).expect("a refusal is JSON"),
+            )
+        };
+
+        // No session: the page API is behind the operator gate.
+        let (status, body) =
+            json_body(router.clone().oneshot(get("/journal/read", None)).await.unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, json!({ "error": "unauthorized" }));
+
+        for (uri, status, error, names) in [
+            (
+                "/journal/read".to_owned(),
+                StatusCode::BAD_REQUEST,
+                "device_required",
+                "?device=",
+            ),
+            (
+                "/journal/read?device=not-a-device".to_owned(),
+                StatusCode::NOT_FOUND,
+                "unknown_device",
+                "Machines page",
+            ),
+            (
+                format!("/journal/read?device={device}&limit=0"),
+                StatusCode::BAD_REQUEST,
+                "invalid_limit",
+                "?limit=",
+            ),
+            (
+                format!("/journal/read?device={device}&limit=abc"),
+                StatusCode::BAD_REQUEST,
+                "invalid_limit",
+                "?limit=",
+            ),
+            (
+                format!("/journal/read?device={device}&before=0"),
+                StatusCode::BAD_REQUEST,
+                "invalid_before",
+                "?before=",
+            ),
+            (
+                format!("/journal/day?device={device}"),
+                StatusCode::BAD_REQUEST,
+                "invalid_day_from",
+                "?from=",
+            ),
+            (
+                format!("/journal/day?device={device}&from=1"),
+                StatusCode::BAD_REQUEST,
+                "invalid_day_to",
+                "?to=",
+            ),
+            (
+                format!("/journal/day?device={device}&from=1&to=abc"),
+                StatusCode::BAD_REQUEST,
+                "invalid_day_to",
+                "?to=",
+            ),
+            (
+                format!("/audit/join?device={device}"),
+                StatusCode::BAD_REQUEST,
+                "invalid_traces",
+                "?traces=",
+            ),
+            (
+                format!("/audit/join?device={device}&traces=a,,b"),
+                StatusCode::BAD_REQUEST,
+                "invalid_traces",
+                "empty entry",
+            ),
+        ] {
+            let (actual_status, body) = json_body(
+                router
+                    .clone()
+                    .oneshot(get(&uri, Some(operator.clone())))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(actual_status, status, "{uri}");
+            assert_eq!(body["error"], error, "{uri}");
+            let message = body["message"].as_str().unwrap_or_else(|| {
+                panic!("{uri}: the refusal carries its sentence")
+            });
+            assert!(message.contains(names), "{uri}: {message}");
+            let mut keys: Vec<&str> = body
+                .as_object()
+                .expect("the refusal is an object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, vec!["error", "message"], "{uri}");
+        }
+    }
+
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
     /// and the only supported value falls through to the stub's 501 (this request upgrades
     /// nothing).
