@@ -35,8 +35,8 @@ pub(crate) const DENIALS_PER_WINDOW: u32 = 100;
 /// The length of the rate-limit window.
 pub(crate) const DENIAL_WINDOW_MS: u64 = 60_000;
 
-/// The current file's name under the data directory.
-const DENIALS_FILE: &str = "denials.jsonl";
+/// The record's name under the data directory.
+const DENIALS_FILE: &str = "denials.db";
 
 /// The presented credential's length as a coarse class.
 ///
@@ -165,5 +165,70 @@ impl Denials {
     /// The newest `limit` denial lines, newest first.
     pub(crate) async fn newest(&self, limit: usize) -> Vec<Value> {
         self.file.newest(limit).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory this test owns, removed with it.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "summrise-console-denials-{}-{label}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("the test directory is creatable");
+            TempDir(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The pre-record files are still found from the record's name: `denials.db` derives
+    /// `denials.jsonl` and its one rotation, imports both in generation order, and leaves them on
+    /// disk. A second open imports nothing again.
+    #[tokio::test]
+    async fn a_legacy_jsonl_denials_log_is_imported_once() {
+        let dir = TempDir::new("import");
+        std::fs::write(
+            dir.0.join("denials.1.jsonl"),
+            format!("{}\n", serde_json::json!({ "ts_ms": 1, "kind": "denied" })),
+        )
+        .expect("the rotated file writes");
+        std::fs::write(
+            dir.0.join("denials.jsonl"),
+            format!("{}\n", serde_json::json!({ "ts_ms": 2, "kind": "denied" })),
+        )
+        .expect("the old file writes");
+
+        let denials = Denials::new(&dir.0);
+        let lines = denials.newest(10).await;
+        assert_eq!(lines.len(), 2, "both old lines were imported: {lines:?}");
+        assert_eq!(lines[0]["ts_ms"], serde_json::json!(2), "newest first");
+        assert_eq!(lines[1]["ts_ms"], serde_json::json!(1));
+        assert!(
+            dir.0.join("denials.db").exists(),
+            "the record takes the name"
+        );
+
+        let again = Denials::new(&dir.0);
+        assert_eq!(
+            again.newest(10).await.len(),
+            2,
+            "a second open does not import again"
+        );
+        assert!(
+            dir.0.join("denials.jsonl").exists() && dir.0.join("denials.1.jsonl").exists(),
+            "the old files stay on disk"
+        );
     }
 }
