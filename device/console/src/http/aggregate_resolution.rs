@@ -298,6 +298,63 @@ pub(super) fn aggregate_call_device(
     }
 }
 
+/// P4-3's one call into the router for a parsed `mcp://` argument.
+///
+/// Every fact is the door's existing state: the caller's verified workspace and its epoch, the
+/// token's allow-list already narrowed to this workspace, the online holders from the directory,
+/// and the workspace profile as the one `permits` answer. The §2.1 request is built here from the
+/// parsed `ServiceRef`, never from caller-supplied JSON. No device is called, no row is written,
+/// no grant is minted: the door maps the decision.
+pub(super) fn route_aggregate_device(
+    app: &AppState,
+    uri: &ServiceUri,
+    devices: &[DeviceRef],
+    credential_epoch: u64,
+) -> crate::router::RouteDecision {
+    use summrise_protocol::{ResolveRequest, ResolveRequestV1};
+
+    let workspace = app.principal().workspace;
+    let workspace_epoch = app.workspace().grant_epoch;
+    let scope: Vec<String> = devices.iter().map(|device| device.id.clone()).collect();
+    let devices: Vec<crate::router::ResolveDevice> = devices
+        .iter()
+        .map(|device| crate::router::ResolveDevice {
+            id: device.id.clone(),
+            name: device.name.clone(),
+        })
+        .collect();
+    let holders = app.channels.route_service(&workspace, uri.authority());
+    let request = ResolveRequest::V1(ResolveRequestV1::new(ServiceRef::new(
+        uri.scheme(),
+        uri.authority().clone(),
+    )));
+    let permits = |id: &str| app.workspace().permits_device(id);
+    crate::router::route(crate::router::RouteInput {
+        request: &request,
+        scope: &crate::router::ResolveScope {
+            workspace_epoch,
+            credential_epoch,
+            allowed: &scope,
+            devices: &devices,
+        },
+        holders: &holders,
+        permits: &permits,
+        revoked: &|id: &str| app.revocations().is_revoked(id),
+    })
+}
+
+/// The bounded candidates a router reply names, in the legacy list shape the refusal renders.
+pub(super) fn reply_holders(reply: &summrise_protocol::ResolveReply) -> Vec<DeviceRef> {
+    reply
+        .holders
+        .iter()
+        .map(|holder| DeviceRef {
+            id: holder.id.clone(),
+            name: holder.name.clone(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

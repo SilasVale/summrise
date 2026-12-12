@@ -1023,6 +1023,434 @@ pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
     }
 }
 
+// ── Join marks (the pure decisions of joinMarks.ts) ─────────────────────────────────────────
+//
+// THE JOIN, DECIDED. A proxied call is written twice — the console's audit line and the machine's
+// journal pair — and both carry one `trace.call`, so the records pair on that value instead of on
+// two clocks. This family decides which traces a window asks about, what one answer says about
+// one trace, the counts it adds up to and the one sentence under the window. `joinMarks.ts` keeps
+// the public types, the wording constants and the map lookup (`markOf`) the rows read per render;
+// `readFailureSentence` keeps the `HttpError` the platform sends.
+
+/// Whether a JSON value is truthy the way JavaScript's `if` reads it.
+fn js_truthy_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number
+            .as_f64()
+            .is_some_and(|number| number != 0.0 && !number.is_nan()),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// Whether a JSON array holds `needle` (JS `Array.prototype.includes` over strings).
+fn array_includes(value: Option<&Value>, needle: &str) -> bool {
+    value
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(needle)))
+}
+
+/// The traces in a window worth asking about: the calls' own, in draw order, deduplicated,
+/// capped.
+///
+/// Only `mcp` rows carry a trace: a grant, a token, a sign-in and a channel boundary proxy
+/// nothing, and a row written before the field existed has none either, so they are left unasked
+/// rather than guessed at. The cap is the console's bound, passed in so the page's constant is
+/// the only copy of it.
+fn join_traces(lines: &[Value], cap: usize) -> Vec<String> {
+    let mut traces: Vec<String> = Vec::new();
+    for line in lines {
+        if line_field(line, "kind") != Some("mcp") {
+            continue;
+        }
+        let Some(trace) = line_field(line, "trace").filter(|trace| !trace.is_empty()) else {
+            continue;
+        };
+        if !traces.iter().any(|seen| seen == trace) {
+            traces.push(trace.to_string());
+        }
+        // The old set's size, after the add: a cap of zero still keeps the first trace.
+        if traces.len() >= cap {
+            break;
+        }
+    }
+    traces
+}
+
+/// What one answer says about one trace: `one` (the journal holds it), `console` (the journal no
+/// longer holds it) or `unknown` (nothing was proven either way).
+///
+/// A bounded scan that did not find a trace is not evidence of absence, so the bound downgrades
+/// only the negative; a bounded scan that did find it is still proof of presence.
+fn join_kind_value(answer: &Value, trace: &str) -> &'static str {
+    if answer.is_null() {
+        return "unknown";
+    }
+    if js_truthy_value(json_field(answer, "unknown")) || !js_truthy_value(json_field(answer, "journal")) {
+        return "unknown";
+    }
+    if array_includes(answer.get("joined"), trace) {
+        return "one";
+    }
+    if array_includes(answer.get("missing"), trace) {
+        return if js_truthy_value(json_field(answer, "bounded")) {
+            "unknown"
+        } else {
+            "console"
+        };
+    }
+    "unknown"
+}
+
+/// The three counts a window's join adds up to, plus how many calls it asked about.
+fn join_counts(traces: &[Value], kinds: &Value) -> Value {
+    let mut one = 0u64;
+    let mut console = 0u64;
+    let mut unknown = 0u64;
+    for trace in traces {
+        // A trace the map does not mention was never answered: unknown, never `console`.
+        let kind = trace
+            .as_str()
+            .and_then(|trace| kinds.get(trace))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        match kind {
+            "one" => one += 1,
+            "console" => console += 1,
+            // The map is a JoinKind by type; an unreadable value claims nothing.
+            _ => unknown += 1,
+        }
+    }
+    json!({ "one": one, "console": console, "unknown": unknown, "asked": traces.len() })
+}
+
+/// The line under the window, or `None` when it has nothing to say.
+///
+/// Silence is the answer for a window every one of whose calls the machine still holds: the join
+/// worked, and the proof of it is that nothing needed saying. A window with nothing to ask about
+/// says nothing either. Both deviations can be true at once and the sentence then carries both,
+/// because a reader told only about the first would take the second for a join that worked.
+/// `error` is the console's own reason for an unchecked call, appended after a colon so the line
+/// stays one line.
+fn join_sentence(counts: &Value, error: Option<&str>) -> Option<String> {
+    let number = |key: &str| counts.get(key).and_then(Value::as_f64);
+    let asked = number("asked");
+    if asked == Some(0.0) {
+        return None;
+    }
+    let console = number("console");
+    let unknown = number("unknown");
+    if console == Some(0.0) && unknown == Some(0.0) {
+        return None;
+    }
+    if asked == Some(1.0) {
+        return Some(if console == Some(1.0) {
+            "This call is in this console's record only — the machine's journal no longer holds it."
+                .to_string()
+        } else {
+            format!(
+                "This call was not checked against the machine's journal{}.",
+                error.map(|error| format!(": {error}")).unwrap_or_default()
+            )
+        });
+    }
+    let mut clauses: Vec<String> = Vec::new();
+    if let Some(console) = console.filter(|console| *console > 0.0) {
+        let verb = if console == 1.0 { "is" } else { "are" };
+        let them = if console == 1.0 { "it" } else { "them" };
+        clauses.push(format!(
+            "{console} of these {} calls {verb} in this console's record only — the machine's journal no longer holds {them}",
+            asked.unwrap_or(f64::NAN)
+        ));
+    }
+    if let Some(unknown) = unknown.filter(|unknown| *unknown > 0.0) {
+        let why = error.map(|error| format!(": {error}")).unwrap_or_default();
+        clauses.push(format!(
+            "{unknown} {} not checked against the machine's journal{why}",
+            if unknown == 1.0 { "was" } else { "were" }
+        ));
+    }
+    Some(format!("{}.", clauses.join("; ")))
+}
+
+/// The traces a window asks about, as a JSON array.
+#[wasm_bindgen]
+pub fn join_traces_json(lines_json: &str, cap: usize) -> String {
+    let parsed: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    let traces = match parsed.as_array() {
+        Some(lines) => join_traces(lines, cap),
+        None => Vec::new(),
+    };
+    to_json_string(&json!(traces))
+}
+
+/// What one answer says about one trace: `"one"`, `"console"` or `"unknown"`.
+#[wasm_bindgen]
+pub fn join_kind(answer_json: &str, trace: &str) -> String {
+    let answer: Value = serde_json::from_str(answer_json).unwrap_or(Value::Null);
+    join_kind_value(&answer, trace).to_string()
+}
+
+/// The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
+#[wasm_bindgen]
+pub fn join_counts_json(traces_json: &str, kinds_json: &str) -> String {
+    let traces: Value = serde_json::from_str(traces_json).unwrap_or(Value::Null);
+    let kinds: Value = serde_json::from_str(kinds_json).unwrap_or(Value::Null);
+    let empty: Vec<Value> = Vec::new();
+    let traces = traces.as_array().unwrap_or(&empty);
+    to_json_string(&join_counts(traces, &kinds))
+}
+
+/// The sentence under the window as JSON text (`null` when there is nothing to say).
+///
+/// Text that is not an object says nothing: the page has no counts to describe, never a guessed
+/// sentence.
+#[wasm_bindgen]
+pub fn join_sentence_json(counts_json: &str, error: Option<String>) -> String {
+    let counts: Value = serde_json::from_str(counts_json).unwrap_or(Value::Null);
+    if !counts.is_object() {
+        return "null".to_string();
+    }
+    to_json_string(&json!(join_sentence(&counts, error.as_deref())))
+}
+
+// ── The start/update story (the pure decisions of updateStory.ts) ───────────────────────────
+//
+// THE DEVICE'S OWN ACCOUNT OF ITS LAST START. The console cannot tell a machine that slept from
+// one an update broke, so it says the silence and, beside it, when the running process began and
+// what the updater last answered. This family decides that line, which channel the running
+// process started from, and which journal moment is the process start. `updateStory.ts` keeps
+// the public types and the `exactMoment` title (a JS `Date` conversion the seam formats);
+// `Date.now()`'s default is the adapter's.
+
+/// The moment a journal entry names, or `None` when it is not a positive finite number.
+fn start_moment(value: &Value) -> Option<f64> {
+    json_number(value).filter(|moment| *moment > 0.0)
+}
+
+/// Whether `at` falls at or after the running process's start; no start is never "after".
+fn inside_start(at: &Value, started_at: Option<f64>) -> bool {
+    match (json_number(at), started_at) {
+        (Some(at), Some(started_at)) => at >= started_at,
+        _ => false,
+    }
+}
+
+/// `/^updated to\s+(\S+)/` on a trimmed detail: the version an applied sentence names.
+fn updated_to_version(detail: &str) -> Option<&str> {
+    let rest = detail.strip_prefix("updated to")?;
+    let after_space = rest.trim_start_matches(is_js_whitespace);
+    // `\s+` needs at least one whitespace between the words and the version.
+    if after_space.len() == rest.len() {
+        return None;
+    }
+    let end = after_space
+        .char_indices()
+        .find(|(_, c)| is_js_whitespace(*c))
+        .map(|(index, _)| index)
+        .unwrap_or(after_space.len());
+    // `(\S+)` needs at least one non-whitespace character.
+    if end == 0 {
+        None
+    } else {
+        Some(&after_space[..end])
+    }
+}
+
+/// The updater's last answer as the line's own clause, or `None` when it belongs to another start.
+///
+/// `refused` and `rolled_back` are the device's own words; `applied` is aged because the question
+/// is "did it take", and an outcome this console does not know draws no guessed sentence.
+fn update_clause(
+    last: &Value,
+    rolled_back_to: Option<&str>,
+    started_at: Option<f64>,
+    now_ms: f64,
+) -> Option<String> {
+    if last.is_null() || !inside_start(json_field(last, "at_ms"), started_at) {
+        return None;
+    }
+    match json_field(last, "outcome").as_str() {
+        Some("refused") => Some(match last.get("to").and_then(Value::as_str).filter(|to| !to.is_empty()) {
+            Some(to) => format!("update to {to} refused"),
+            None => "update refused".to_string(),
+        }),
+        Some("applied") => {
+            let at = json_number(json_field(last, "at_ms"));
+            // **AN APPLY THAT IS THE START IS SAID ONCE**: `(updated 2h ago)` beside
+            // `started 2h ago` is one moment written twice.
+            if let (Some(at), Some(started_at)) = (at, started_at) {
+                if at == started_at {
+                    return None;
+                }
+            }
+            Some(format!(
+                "updated {}",
+                seen_ago_value(at.unwrap_or(f64::NAN), now_ms)
+            ))
+        }
+        Some("rolled_back") => {
+            let to = last
+                .get("to")
+                .and_then(Value::as_str)
+                .filter(|to| !to.is_empty());
+            Some(match (to, rolled_back_to) {
+                (Some(to), Some(back)) => format!("update to {to} rolled back to {back}"),
+                (Some(to), None) => format!("update to {to} rolled back"),
+                (None, Some(back)) => format!("rolled back to {back}"),
+                (None, None) => "rolled back".to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The start/update line: `null`, or `{"text":S,"title_ms":N|null}`.
+fn started_story_value(update: &Value, context: &Value) -> Value {
+    let detail = json_field(json_field(update, "verdict"), "detail")
+        .as_str()
+        .map(js_trim);
+    let Some(detail) = detail.filter(|detail| !detail.is_empty()) else {
+        return Value::Null;
+    };
+    let shown = json_field(context, "shownVersion").as_str();
+    let now_ms = json_number(json_field(context, "nowMs")).unwrap_or(f64::NAN);
+    let started_at = start_moment(json_field(context, "startedAtMs"));
+    let last = json_field(update, "last_update");
+
+    if !detail.starts_with("started ") {
+        if let Some(version) = updated_to_version(detail) {
+            if Some(version) == shown {
+                if js_truthy_value(json_field(context, "updateShown")) {
+                    return Value::Null;
+                }
+                if last.is_null() || !inside_start(json_field(last, "at_ms"), started_at) {
+                    return Value::Null;
+                }
+                let at = json_number(json_field(last, "at_ms")).unwrap_or(f64::NAN);
+                return json!({
+                    "text": format!("updated {}", seen_ago_value(at, now_ms)),
+                    "title_ms": Value::Null,
+                });
+            }
+        }
+        return json!({ "text": detail, "title_ms": Value::Null });
+    }
+
+    // A start sentence is drawn even when its version repeats the chip: the chip says what runs,
+    // never when it started. The journal's moment is what dates it, and the title carries it.
+    let start_version = js_trim(detail.strip_prefix("started ").unwrap_or(""));
+    let clause = if js_truthy_value(json_field(context, "updateShown")) {
+        None
+    } else {
+        let rolled_back_to = json_field(update, "rolled_back_to")
+            .as_str()
+            .filter(|back| !back.is_empty());
+        update_clause(last, rolled_back_to, started_at, now_ms)
+    };
+    let repeats_surface = start_version.is_empty() || Some(start_version) == shown;
+    let base: Option<String> = match started_at {
+        Some(started_at) => {
+            let age = seen_ago_value(started_at, now_ms);
+            Some(if repeats_surface {
+                if matches!(json_field(context, "versionElsewhere"), Value::Bool(true)) {
+                    age
+                } else {
+                    format!("started {age}")
+                }
+            } else {
+                format!("started {start_version} · {age}")
+            })
+        }
+        // No journal: never borrow another moment for this start. A differing version is still
+        // the device's sentence; a repeat of the chip has nothing new to say.
+        None => {
+            if !start_version.is_empty() && Some(start_version) != shown {
+                Some(detail.to_string())
+            } else {
+                None
+            }
+        }
+    };
+    let text = match base {
+        Some(base) => match clause {
+            Some(clause) => format!("{base} ({clause})"),
+            None => base,
+        },
+        None => clause.unwrap_or_default(),
+    };
+    if text.is_empty() {
+        return Value::Null;
+    }
+    json!({ "text": text, "title_ms": started_at })
+}
+
+/// A channel name, or `None`: a blank field is a field the device did not report.
+fn named_channel(value: &Value) -> Option<String> {
+    let trimmed = js_trim(value.as_str()?);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// The channel the running process started from: the journal's newest entry, then the launcher.
+fn update_channel_value(device: &Value) -> Option<String> {
+    let host = json_field(device, "host");
+    let restarts = json_field(host, "restarts");
+    let from_journal = restarts
+        .get(0)
+        .map(|entry| json_field(entry, "channel"))
+        .and_then(named_channel);
+    from_journal.or_else(|| {
+        named_channel(
+            json_field(json_field(host, "update"), "current")
+                .get("channel")
+                .unwrap_or(&Value::Null),
+        )
+    })
+}
+
+/// The moment the running process started: the newest entry of the host's boot journal.
+fn process_start_value(device: &Value) -> Option<f64> {
+    let restarts = json_field(json_field(device, "host"), "restarts");
+    start_moment(
+        restarts
+            .get(0)
+            .map(|entry| json_field(entry, "at_ms"))
+            .unwrap_or(&Value::Null),
+    )
+}
+
+/// The start/update line as JSON: `null`, or `{"text":S,"title_ms":N|null}`.
+///
+/// `update_json` is `JSON.stringify` of the device's update section (`null` for none);
+/// `context_json` carries `startedAtMs`, `shownVersion`, `versionElsewhere`, `nowMs` (the shell's
+/// clock) and `updateShown`.
+#[wasm_bindgen]
+pub fn started_story_json(update_json: &str, context_json: &str) -> String {
+    let update: Value = serde_json::from_str(update_json).unwrap_or(Value::Null);
+    let context: Value = serde_json::from_str(context_json).unwrap_or(Value::Null);
+    to_json_string(&started_story_value(&update, &context))
+}
+
+/// The channel the running process started from as JSON (`null` when neither fact names one).
+#[wasm_bindgen]
+pub fn update_channel_json(device_json: &str) -> String {
+    let device: Value = serde_json::from_str(device_json).unwrap_or(Value::Null);
+    to_json_string(&json!(update_channel_value(&device)))
+}
+
+/// The moment the running process started as JSON (`null` when the journal has no entry).
+#[wasm_bindgen]
+pub fn process_start_ms_json(device_json: &str) -> String {
+    let device: Value = serde_json::from_str(device_json).unwrap_or(Value::Null);
+    to_json_string(&json!(process_start_value(&device)))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -3055,216 +3483,6 @@ pub fn live_activity_device_line_json(device: &str, event_json: &str, ts_ms: f64
     ))
 }
 
-// ── Update story (updateStory.ts) ───────────────────────────────────────────────────────────
-
-/// `namedChannel`: a string that is more than whitespace, trimmed; anything else is no channel.
-fn named_channel(value: Option<&Value>) -> Option<String> {
-    match value {
-        Some(Value::String(text)) if !js_trim(text).is_empty() => Some(js_trim(text).to_string()),
-        _ => None,
-    }
-}
-
-/// The newest entry of the host frame's boot journal (`host.restarts[0]`), when there is one.
-fn newest_restart(device: &Value) -> Option<&Value> {
-    device.get("host")?.get("restarts")?.as_array()?.first()
-}
-
-/// `startMoment`: a finite, positive number; anything else is no moment.
-fn start_moment(value: Option<&Value>) -> Option<f64> {
-    value
-        .and_then(Value::as_f64)
-        .filter(|at| at.is_finite() && *at > 0.0)
-}
-
-/// The channel the running process started from: the journal's own entry first, the launcher's
-/// current generation as the fallback (`updateChannel`).
-fn update_channel(device: &Value) -> Value {
-    let journal = newest_restart(device).and_then(|restart| named_channel(restart.get("channel")));
-    let launcher = device
-        .get("host")
-        .and_then(|host| host.get("update"))
-        .and_then(|update| update.get("current"))
-        .and_then(|current| named_channel(current.get("channel")));
-    journal.or(launcher).map_or(Value::Null, Value::String)
-}
-
-/// The moment the running process started (`processStartMs`).
-fn process_start_ms(device: &Value) -> Option<f64> {
-    start_moment(newest_restart(device).and_then(|restart| restart.get("at_ms")))
-}
-
-/// `insideStart`: both moments must exist and the answer must not predate the start.
-fn inside_start(at_ms: Option<f64>, started_at: Option<f64>) -> bool {
-    match (at_ms, started_at) {
-        (Some(at), Some(start)) => at >= start,
-        _ => false,
-    }
-}
-
-/// `^updated to\s+(\S+)`: the version an applied sentence names, JS regex whitespace included.
-fn updated_to_version(detail: &str) -> Option<&str> {
-    let rest = detail.strip_prefix("updated to")?;
-    let trimmed = rest.trim_start_matches(is_js_whitespace);
-    if trimmed.len() == rest.len() {
-        return None;
-    }
-    let end = trimmed.find(is_js_whitespace).unwrap_or(trimmed.len());
-    (end > 0).then(|| &trimmed[..end])
-}
-
-/// The updater's last answer as the line's clause, or `None` when it belongs to another start.
-fn update_clause(
-    last: Option<&Value>,
-    rolled_back_to: Option<&str>,
-    context: &Value,
-    now_ms: f64,
-) -> Option<String> {
-    let last = last?;
-    let started_at = start_moment(context.get("startedAtMs"));
-    let at_ms = last.get("at_ms").and_then(Value::as_f64);
-    if !inside_start(at_ms, started_at) {
-        return None;
-    }
-    let to = js_truthy(last.get("to")).then(|| js_value_string(last.get("to")));
-    match str_field(last, "outcome") {
-        Some("refused") => Some(match to {
-            Some(to) => format!("update to {to} refused"),
-            None => "update refused".to_string(),
-        }),
-        Some("applied") => {
-            let at = at_ms?;
-            // An apply that is the start is said once: the start alone is the fact.
-            if Some(at) == started_at {
-                return None;
-            }
-            Some(format!("updated {}", seen_ago_value(at, now_ms)))
-        }
-        Some("rolled_back") => match (to, rolled_back_to) {
-            (Some(to), Some(back)) => Some(format!("update to {to} rolled back to {back}")),
-            (Some(to), None) => Some(format!("update to {to} rolled back")),
-            (None, Some(back)) => Some(format!("rolled back to {back}")),
-            (None, None) => Some("rolled back".to_string()),
-        },
-        _ => None,
-    }
-}
-
-/// The start line and the moment behind its title (`startedStory`). The local clock is the
-/// shell's: `now_ms` is `context.nowMs ?? Date.now()` resolved before the call.
-fn update_story_started(update: &Value, context: &Value, now_ms: f64) -> Value {
-    let Some(Value::String(raw_detail)) = update
-        .get("verdict")
-        .and_then(|verdict| verdict.get("detail"))
-    else {
-        return Value::Null;
-    };
-    let detail = js_trim(raw_detail);
-    if detail.is_empty() {
-        return Value::Null;
-    }
-    let last = update.get("last_update").filter(|item| !item.is_null());
-    let shown_version = context.get("shownVersion").and_then(Value::as_str);
-    if !detail.starts_with("started ") {
-        if let Some(updated_to) = updated_to_version(detail) {
-            if Some(updated_to) == shown_version {
-                if js_truthy(context.get("updateShown")) {
-                    return Value::Null;
-                }
-                return match last {
-                    Some(last)
-                        if inside_start(
-                            last.get("at_ms").and_then(Value::as_f64),
-                            start_moment(context.get("startedAtMs")),
-                        ) =>
-                    {
-                        let at = last
-                            .get("at_ms")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(f64::NAN);
-                        json!({
-                            "text": format!("updated {}", seen_ago_value(at, now_ms)),
-                            "startedAtMs": Value::Null,
-                        })
-                    }
-                    _ => Value::Null,
-                };
-            }
-        }
-        return json!({ "text": detail, "startedAtMs": Value::Null });
-    }
-
-    let start_version = js_trim(&detail["started ".len()..]);
-    let started_at = start_moment(context.get("startedAtMs"));
-    let clause = if js_truthy(context.get("updateShown")) {
-        None
-    } else {
-        let rolled_back_to = update
-            .get("rolled_back_to")
-            .filter(|item| js_truthy(Some(item)))
-            .map(|item| js_value_string(Some(item)));
-        update_clause(last, rolled_back_to.as_deref(), context, now_ms)
-    };
-    let repeats_surface = start_version.is_empty() || Some(start_version) == shown_version;
-    let base = if let Some(started) = started_at {
-        let age = seen_ago_value(started, now_ms);
-        Some(if repeats_surface {
-            // `versionElsewhere === true` is strict: only the boolean is the surface's own version.
-            if matches!(context.get("versionElsewhere"), Some(Value::Bool(true))) {
-                age
-            } else {
-                format!("started {age}")
-            }
-        } else {
-            format!("started {start_version} · {age}")
-        })
-    } else if !start_version.is_empty() && Some(start_version) != shown_version {
-        // No journal: never borrow another moment for this start; a differing version still speaks.
-        Some(detail.to_string())
-    } else {
-        None
-    };
-    let text = match base {
-        Some(base) => match clause {
-            Some(clause) => Some(format!("{base} ({clause})")),
-            None => Some(base),
-        },
-        None => clause,
-    };
-    match text {
-        Some(text) => json!({
-            "text": text,
-            "startedAtMs": started_at.map_or(Value::Null, num_value),
-        }),
-        None => Value::Null,
-    }
-}
-
-/// The start line (`startedStory`): `"null"`, or `{"text", "startedAtMs"}` where the moment is
-/// what the shell turns into the title with `exactMoment`.
-#[wasm_bindgen]
-pub fn update_story_started_json(update_json: &str, context_json: &str, now_ms: f64) -> String {
-    to_json_string(&update_story_started(
-        &parse_json_or_null(update_json),
-        &parse_json_or_null(context_json),
-        now_ms,
-    ))
-}
-
-/// The channel the running process started from (`updateChannel`), from the device JSON.
-#[wasm_bindgen]
-pub fn update_story_channel_json(device_json: &str) -> String {
-    to_json_string(&update_channel(&parse_json_or_null(device_json)))
-}
-
-/// The moment the running process started (`processStartMs`), from the device JSON.
-#[wasm_bindgen]
-pub fn update_story_process_start_ms_json(device_json: &str) -> String {
-    to_json_string(
-        &process_start_ms(&parse_json_or_null(device_json)).map_or(Value::Null, num_value),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4074,6 +4292,391 @@ mod tests {
         .unwrap();
         assert_eq!(counted["unattributed"], json!(1));
         assert_eq!(counted["client"], json!(1));
+    }
+
+    // ── Join marks ───────────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`joinMarksWasm.test.ts`) drives through the wasm boundary
+    // and the verbatim pre-migration oracle.
+
+    fn join_line(trace: Option<&str>, kind: &str) -> Value {
+        json!({ "ts_ms": 1, "kind": kind, "status": 200, "tool": "files.read", "trace": trace })
+    }
+
+    #[test]
+    fn join_traces_keeps_the_calls_own_traces_in_order_and_caps() {
+        let lines = vec![
+            join_line(Some("console-1"), "mcp"),
+            join_line(Some("console-2"), "mcp"),
+            join_line(Some("console-1"), "mcp"),
+            join_line(Some("console-1"), "grant"),
+            join_line(Some(""), "mcp"),
+            join_line(None, "mcp"),
+            join_line(Some("console-9"), "mcp"),
+        ];
+        assert_eq!(
+            join_traces(&lines, 128),
+            vec!["console-1", "console-2", "console-9"]
+        );
+        // The bound is the console's: the kept half is the half on screen, newest first.
+        let many: Vec<Value> = (0..150)
+            .map(|index| join_line(Some(&format!("t-{index}")), "mcp"))
+            .collect();
+        let capped = join_traces(&many, 128);
+        assert_eq!(capped.len(), 128);
+        assert_eq!(capped[0], "t-0");
+        assert_eq!(capped[127], "t-127");
+    }
+
+    #[test]
+    fn join_kind_never_turns_a_missing_answer_into_console() {
+        assert_eq!(join_kind_value(&Value::Null, "a"), "unknown");
+        assert_eq!(
+            join_kind_value(&json!({ "unknown": true, "journal": true }), "a"),
+            "unknown"
+        );
+        assert_eq!(join_kind_value(&json!({ "journal": false }), "a"), "unknown");
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "joined": ["a"] }), "a"),
+            "one"
+        );
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "missing": ["a"] }), "a"),
+            "console"
+        );
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "missing": ["a"], "bounded": true }), "a"),
+            "unknown"
+        );
+        // Presence is proof wherever the scan met it; only the negative is weakened by the bound.
+        assert_eq!(
+            join_kind_value(&json!({ "journal": true, "joined": ["a"], "bounded": true }), "a"),
+            "one"
+        );
+        assert_eq!(join_kind_value(&json!({ "journal": true }), "a"), "unknown");
+    }
+
+    #[test]
+    fn join_counts_tallies_each_kind_and_the_asked_total() {
+        let traces = json!(["a", "b", "c", "d"]);
+        let kinds = json!({ "a": "one", "b": "console", "c": "unknown" });
+        assert_eq!(
+            join_counts(traces.as_array().unwrap(), &kinds),
+            json!({ "one": 1, "console": 1, "unknown": 2, "asked": 4 })
+        );
+    }
+
+    #[test]
+    fn join_sentence_states_only_what_deviated() {
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 12, "console": 0, "unknown": 0, "asked": 12 }),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 0, "asked": 0 }),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 9, "console": 3, "unknown": 0, "asked": 12 }),
+                None
+            )
+            .unwrap(),
+            "3 of these 12 calls are in this console's record only — the machine's journal no longer holds them."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 1, "console": 1, "unknown": 0, "asked": 2 }),
+                None
+            )
+            .unwrap(),
+            "1 of these 2 calls is in this console's record only — the machine's journal no longer holds it."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 4, "console": 0, "unknown": 2, "asked": 6 }),
+                None
+            )
+            .unwrap(),
+            "2 were not checked against the machine's journal."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 2, "console": 3, "unknown": 1, "asked": 6 }),
+                None
+            )
+            .unwrap(),
+            "3 of these 6 calls are in this console's record only — the machine's journal no longer holds them; 1 was not checked against the machine's journal."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 1, "unknown": 0, "asked": 1 }),
+                None
+            )
+            .unwrap(),
+            "This call is in this console's record only — the machine's journal no longer holds it."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 1, "asked": 1 }),
+                None
+            )
+            .unwrap(),
+            "This call was not checked against the machine's journal."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 3, "asked": 3 }),
+                Some("the machine is not connected")
+            )
+            .unwrap(),
+            "3 were not checked against the machine's journal: the machine is not connected."
+        );
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 0, "unknown": 1, "asked": 1 }),
+                Some("the machine did not answer in time")
+            )
+            .unwrap(),
+            "This call was not checked against the machine's journal: the machine did not answer in time."
+        );
+        // The reason belongs to the unchecked rows, not the rotated ones.
+        assert_eq!(
+            join_sentence(
+                &json!({ "one": 0, "console": 2, "unknown": 0, "asked": 2 }),
+                Some("the machine is not connected")
+            )
+            .unwrap(),
+            "2 of these 2 calls are in this console's record only — the machine's journal no longer holds them."
+        );
+    }
+
+    #[test]
+    fn join_json_boundaries_fail_closed() {
+        assert_eq!(join_traces_json("not json", 128), "[]");
+        assert_eq!(join_kind("not json", "a"), "unknown");
+        assert_eq!(join_kind("null", "a"), "unknown");
+        assert_eq!(
+            join_counts_json("not json", "{}"),
+            json!({ "one": 0, "console": 0, "unknown": 0, "asked": 0 }).to_string()
+        );
+        assert_eq!(join_sentence_json("not json", None), "null");
+        assert_eq!(join_sentence_json(r#"{"asked":0}"#, None), "null");
+    }
+
+    // ── The start/update story ───────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`updateStoryWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    const UPDATE_HOUR: f64 = 3_600_000.0;
+    const UPDATE_NOW: f64 = 1_800_000_000_000.0;
+    const UPDATE_START: f64 = UPDATE_NOW - 2.0 * UPDATE_HOUR;
+
+    fn update_context() -> Value {
+        json!({
+            "startedAtMs": UPDATE_START,
+            "shownVersion": "0.3.277",
+            "nowMs": UPDATE_NOW,
+        })
+    }
+
+    fn started(update: Value, context: Value) -> Value {
+        started_story_value(&update, &context)
+    }
+
+    #[test]
+    fn update_story_ages_the_start_and_keeps_one_version() {
+        // The measured 9VH shape: the start repeats the chip's version, so only its time is drawn.
+        assert_eq!(
+            started(
+                json!({ "current": "0.3.286", "verdict": { "outcome": "ok", "detail": "started 0.3.286" } }),
+                json!({ "startedAtMs": UPDATE_NOW - 24.0 * 60_000.0, "shownVersion": "0.3.286", "nowMs": UPDATE_NOW })
+            ),
+            json!({ "text": "started 24m ago", "title_ms": UPDATE_NOW - 24.0 * 60_000.0 })
+        );
+        // A differing version is the contradiction the surface must keep.
+        assert_eq!(
+            started(
+                json!({ "verdict": { "detail": "started 0.3.275" } }),
+                json!({ "startedAtMs": UPDATE_START, "shownVersion": "0.3.42", "nowMs": UPDATE_NOW })
+            )["text"],
+            json!("started 0.3.275 · 2h ago")
+        );
+        // No version to repeat: the start names its own.
+        assert_eq!(
+            started(
+                json!({ "verdict": { "detail": "started 0.3.277" } }),
+                json!({ "startedAtMs": UPDATE_START, "shownVersion": null, "nowMs": UPDATE_NOW })
+            )["text"],
+            json!("started 0.3.277 · 2h ago")
+        );
+        // A surface whose own column states the version keeps only when.
+        assert_eq!(
+            started(
+                json!({ "verdict": { "detail": "started 0.3.277" } }),
+                json!({ "startedAtMs": UPDATE_START, "shownVersion": "0.3.277", "nowMs": UPDATE_NOW, "versionElsewhere": true })
+            )["text"],
+            json!("2h ago")
+        );
+    }
+
+    #[test]
+    fn update_story_never_attaches_an_answer_to_a_start_it_predates() {
+        let start = json!({ "verdict": { "detail": "started 0.3.277" } });
+        let mut predating = start.clone();
+        predating["last_update"] =
+            json!({ "to": "0.3.273", "outcome": "applied", "at_ms": UPDATE_START - 30.0 * 60_000.0 });
+        assert_eq!(started(predating, update_context())["text"], json!("started 2h ago"));
+
+        let mut inside = start.clone();
+        inside["last_update"] =
+            json!({ "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_NOW - 12.0 * 60_000.0 });
+        assert_eq!(
+            started(inside, update_context())["text"],
+            json!("started 2h ago (updated 12m ago)")
+        );
+
+        // The apply that IS the start is one moment, said once.
+        let mut the_start = start.clone();
+        the_start["last_update"] = json!({ "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_START });
+        assert_eq!(started(the_start, update_context())["text"], json!("started 2h ago"));
+
+        // Without the start's moment the console cannot prove the answer belongs to it.
+        let mut unclear = start.clone();
+        unclear["last_update"] =
+            json!({ "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_NOW - 12.0 * 60_000.0 });
+        assert_eq!(
+            started(unclear, json!({ "startedAtMs": null, "shownVersion": "0.3.277", "nowMs": UPDATE_NOW })),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn update_story_keeps_the_devices_own_words() {
+        // A refusal the device is making now: the verdict is the updater's sentence, shown alone.
+        assert_eq!(
+            started(
+                json!({
+                    "verdict": { "outcome": "needs_attention", "detail": "refused: nothing was installed" },
+                    "last_update": { "to": "0.3.278", "outcome": "refused", "at_ms": UPDATE_NOW - 2.0 * 60_000.0 }
+                }),
+                update_context()
+            )["text"],
+            json!("refused: nothing was installed")
+        );
+        // A refusal inside this start is the start's parenthesis.
+        assert_eq!(
+            started(
+                json!({
+                    "verdict": { "detail": "started 0.3.277" },
+                    "last_update": { "to": "0.3.278", "outcome": "refused", "at_ms": UPDATE_START + UPDATE_HOUR }
+                }),
+                update_context()
+            )["text"],
+            json!("started 2h ago (update to 0.3.278 refused)")
+        );
+        // A rollback names both versions.
+        assert_eq!(
+            started(
+                json!({
+                    "verdict": { "detail": "started 0.3.277" },
+                    "last_update": { "to": "0.3.278", "outcome": "rolled_back", "at_ms": UPDATE_START + UPDATE_HOUR },
+                    "rolled_back_to": "0.3.277"
+                }),
+                update_context()
+            )["text"],
+            json!("started 2h ago (update to 0.3.278 rolled back to 0.3.277)")
+        );
+        // An outcome this console does not know draws no guessed word.
+        assert_eq!(
+            started(
+                json!({
+                    "verdict": { "detail": "started 0.3.277" },
+                    "last_update": { "to": "0.3.278", "outcome": "superseded", "at_ms": UPDATE_START + UPDATE_HOUR }
+                }),
+                update_context()
+            )["text"],
+            json!("started 2h ago")
+        );
+    }
+
+    #[test]
+    fn update_story_ages_an_applied_verdict_and_titles_only_a_start() {
+        let applied = json!({
+            "verdict": { "detail": "updated to 0.3.277" },
+            "last_update": { "to": "0.3.277", "outcome": "applied", "at_ms": UPDATE_NOW - 12.0 * 60_000.0 }
+        });
+        assert_eq!(
+            started(applied.clone(), update_context()),
+            json!({ "text": "updated 12m ago", "title_ms": Value::Null })
+        );
+        // The card states this answer in its own row: the line adds nothing.
+        let mut shown = update_context();
+        shown["updateShown"] = json!(true);
+        assert_eq!(started(applied, shown), Value::Null);
+        // No verdict, no line.
+        assert_eq!(started(Value::Null, update_context()), Value::Null);
+        assert_eq!(started(json!({}), update_context()), Value::Null);
+        assert_eq!(
+            started(json!({ "verdict": { "detail": "  " } }), update_context()),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn update_channel_prefers_the_journal_and_a_blank_is_not_a_channel() {
+        assert_eq!(
+            update_channel_value(&json!({
+                "host": {
+                    "restarts": [{ "at_ms": 1.0, "channel": "canary" }],
+                    "update": { "current": { "channel": "stable" } }
+                }
+            })),
+            Some("canary".to_string())
+        );
+        assert_eq!(
+            update_channel_value(&json!({
+                "host": {
+                    "restarts": [{ "at_ms": 1.0 }],
+                    "update": { "current": { "channel": "beta" } }
+                }
+            })),
+            Some("beta".to_string())
+        );
+        assert_eq!(update_channel_value(&json!({})), None);
+        assert_eq!(update_channel_value(&json!({ "host": null })), None);
+        assert_eq!(
+            update_channel_value(&json!({
+                "host": {
+                    "restarts": [{ "channel": "   " }],
+                    "update": { "current": { "channel": "" } }
+                }
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn process_start_is_the_newest_journal_entry_or_nothing() {
+        assert_eq!(
+            process_start_value(&json!({ "host": { "restarts": [{ "at_ms": 5.0 }, { "at_ms": 1.0 }] } })),
+            Some(5.0)
+        );
+        assert_eq!(process_start_value(&json!({ "host": { "restarts": [] } })), None);
+        assert_eq!(process_start_value(&json!({ "host": null })), None);
+        // A non-positive or unreadable moment is not a start.
+        assert_eq!(process_start_value(&json!({ "host": { "restarts": [{ "at_ms": 0.0 }] } })), None);
+        assert_eq!(
+            process_start_value(&json!({ "host": { "restarts": [{ "at_ms": "5" }] } })),
+            None
+        );
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
@@ -5094,196 +5697,5 @@ mod tests {
         assert!(!live_activity_running_not_outlived(1000.0, 91_001.0));
         assert!(!live_activity_running_not_outlived(f64::NAN, 0.0));
         assert!(!live_activity_running_not_outlived(0.0, f64::NAN));
-    }
-
-    fn update_value(text: &str) -> Value {
-        serde_json::from_str(text).expect("test update is JSON")
-    }
-
-    fn start_story(update: &str, context: &str) -> Value {
-        update_story_started(&update_value(update), &update_value(context), 1_000_000.0)
-    }
-
-    #[test]
-    fn update_story_start_ages_the_start_and_keeps_one_version() {
-        // A repeated version keeps only the age; a surface whose own column states it drops the
-        // subject too.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"}}"#,
-                r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#
-            )["text"],
-            json!("started 1m ago")
-        );
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"}}"#,
-                r#"{"startedAtMs":940000,"shownVersion":"0.3.275","versionElsewhere":true}"#
-            )["text"],
-            json!("1m ago")
-        );
-        // A differing version is the contradiction the operator has to read.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.276"}}"#,
-                r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#
-            )["text"],
-            json!("started 0.3.276 · 1m ago")
-        );
-        // Without a journal moment a repeated version says nothing; a differing one still does.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"}}"#,
-                r#"{"shownVersion":"0.3.275"}"#
-            ),
-            Value::Null
-        );
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.276"}}"#,
-                r#"{"shownVersion":"0.3.275"}"#
-            )["text"],
-            json!("started 0.3.276")
-        );
-        // The title's moment is the start itself.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.276"}}"#,
-                r#"{"startedAtMs":940000}"#
-            )["startedAtMs"]
-                .as_f64(),
-            Some(940_000.0)
-        );
-        // No verdict detail: no line at all.
-        assert_eq!(
-            start_story(r#"{"verdict":{"detail":"  "}}"#, "{}"),
-            Value::Null
-        );
-        assert_eq!(start_story("{}", "{}"), Value::Null);
-    }
-
-    #[test]
-    fn update_story_start_clause_is_the_updaters_answer_inside_the_start() {
-        let context = r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#;
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"refused","to":"0.3.276","at_ms":950000}}"#,
-                context
-            )["text"],
-            json!("started 1m ago (update to 0.3.276 refused)")
-        );
-        // An apply that is the start is said once.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"applied","at_ms":940000}}"#,
-                context
-            )["text"],
-            json!("started 1m ago")
-        );
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"applied","at_ms":970000}}"#,
-                context
-            )["text"],
-            json!("started 1m ago (updated 30s ago)")
-        );
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"rolled_back","to":"0.3.276","at_ms":950000},"rolled_back_to":"0.3.275"}"#,
-                context
-            )["text"],
-            json!("started 1m ago (update to 0.3.276 rolled back to 0.3.275)")
-        );
-        // An answer before the start belongs to another process, and an unknown outcome to none.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"applied","at_ms":900000}}"#,
-                context
-            )["text"],
-            json!("started 1m ago")
-        );
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"failed","at_ms":950000}}"#,
-                context
-            )["text"],
-            json!("started 1m ago")
-        );
-        // The update card beside the line owns the answer there.
-        assert_eq!(
-            start_story(
-                r#"{"verdict":{"detail":"started 0.3.275"},"last_update":{"outcome":"refused","at_ms":950000}}"#,
-                r#"{"startedAtMs":940000,"shownVersion":"0.3.275","updateShown":true}"#
-            )["text"],
-            json!("started 1m ago")
-        );
-    }
-
-    #[test]
-    fn update_story_updated_sentence_ages_only_an_answer_the_surface_shows() {
-        let update = r#"{"verdict":{"detail":"updated to 0.3.276"},"last_update":{"outcome":"applied","at_ms":970000}}"#;
-        assert_eq!(
-            start_story(update, r#"{"startedAtMs":940000,"shownVersion":"0.3.276"}"#)["text"],
-            json!("updated 30s ago")
-        );
-        assert_eq!(
-            start_story(
-                update,
-                r#"{"startedAtMs":940000,"shownVersion":"0.3.276","updateShown":true}"#
-            ),
-            Value::Null
-        );
-        // A version the surface does not show is the device's own sentence, unchanged.
-        assert_eq!(
-            start_story(update, r#"{"startedAtMs":940000,"shownVersion":"0.3.275"}"#)["text"],
-            json!("updated to 0.3.276")
-        );
-        // An answer that predates the start is history, not this line's.
-        assert_eq!(
-            start_story(update, r#"{"startedAtMs":980000,"shownVersion":"0.3.276"}"#),
-            Value::Null
-        );
-    }
-
-    #[test]
-    fn update_story_channel_prefers_the_journal_then_the_launcher() {
-        let channel = |device: &str| update_channel(&update_value(device));
-        assert_eq!(
-            channel(
-                r#"{"host":{"restarts":[{"channel":"canary"}],"update":{"current":{"channel":"stable"}}}}"#
-            ),
-            json!("canary")
-        );
-        // A blank field is a field the device did not report.
-        assert_eq!(
-            channel(
-                r#"{"host":{"restarts":[{"channel":"  "}],"update":{"current":{"channel":" stable "}}}}"#
-            ),
-            json!("stable")
-        );
-        assert_eq!(
-            channel(r#"{"host":{"restarts":[],"update":{"current":{"channel":""}}}}"#),
-            Value::Null
-        );
-        assert_eq!(channel("{}"), Value::Null);
-    }
-
-    #[test]
-    fn update_story_process_start_reads_the_newest_restart() {
-        assert_eq!(
-            process_start_ms(&update_value(
-                r#"{"host":{"restarts":[{"at_ms":500},{"at_ms":400}]}}"#
-            )),
-            Some(500.0)
-        );
-        assert_eq!(
-            process_start_ms(&update_value(r#"{"host":{"restarts":[{"at_ms":0}]}}"#)),
-            None
-        );
-        assert_eq!(
-            process_start_ms(&update_value(r#"{"host":{"restarts":[{}]}}"#)),
-            None
-        );
-        assert_eq!(process_start_ms(&update_value("{}")), None);
     }
 }

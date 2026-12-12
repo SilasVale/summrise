@@ -1,6 +1,10 @@
 import type { DeviceUpdate, HostFacts } from "./api";
 import { exactMoment } from "./format";
-import { updateStoryChannel, updateStoryProcessStartMs, updateStoryStartedData } from "./logic";
+import {
+  processStartDecision,
+  startedStoryDecision,
+  updateChannelDecision
+} from "./logic";
 
 /**
  * THE DEVICE'S OWN ACCOUNT OF ITS LAST START, AND THE ONE UPDATE FACT THAT IS NEW.
@@ -42,11 +46,6 @@ import { updateStoryChannel, updateStoryProcessStartMs, updateStoryStartedData }
  * started from; the launcher's current generation is the fallback for a device whose journal
  * predates the field. `updateChannel` is that one rule for both surfaces, so the fleet row and the
  * Machine line cannot disagree about which channel the "behind" comparison is about.
- *
- * The decisions are Rust (`update_story_*` in `device/console-logic`, reached through `./logic`):
- * the start line with its update clause, the channel and the start moment. What stays here is the
- * clock read the default `nowMs` needs, the spelling of the title's moment (`exactMoment`) and the
- * types.
  */
 export type StartStoryContext = {
   /** When the running process started, from the host frame's newest restart entry. */
@@ -82,11 +81,14 @@ export function startedStory(
   update: DeviceUpdate | null | undefined,
   context: StartStoryContext = {}
 ): StartStory | null {
-  const data = updateStoryStartedData(update, context, context.nowMs ?? Date.now());
-  if (data === null) return null;
+  const decision = startedStoryDecision(update, {
+    ...context,
+    nowMs: context.nowMs ?? Date.now()
+  });
+  if (decision === null) return null;
   return {
-    text: data.text,
-    title: data.startedAtMs === null ? null : exactMoment(data.startedAtMs)
+    text: decision.text,
+    title: decision.title_ms === null ? null : exactMoment(decision.title_ms)
   };
 }
 
@@ -117,7 +119,7 @@ export function startedLine(
 export function updateChannel(device: {
   host?: Pick<HostFacts, "restarts" | "update"> | null;
 }): string | null {
-  return updateStoryChannel(device);
+  return updateChannelDecision(device);
 }
 
 /**
@@ -130,5 +132,5 @@ export function updateChannel(device: {
 export function processStartMs(device: {
   host?: { restarts?: { at_ms?: number }[] | null } | null;
 }): number | null {
-  return updateStoryProcessStartMs(device);
+  return processStartDecision(device);
 }
