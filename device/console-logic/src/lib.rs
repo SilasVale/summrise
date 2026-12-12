@@ -5545,6 +5545,132 @@ pub fn run_bytes(count: f64) -> String {
     format!("{} MiB", js_to_fixed(count / (1024.0 * 1024.0), 1))
 }
 
+// ── Epoch facts (the pure decisions of epochFacts.ts) ───────────────────────────────────────
+//
+// Every reader answers "nothing" for an absent member an older console may not send, never a
+// zero or an invented moment. The words for an age are the format family's own.
+
+/// A JSON member only when it is a number (JS `typeof value === "number"`).
+fn json_number_field(value: &Value, key: &str) -> Option<f64> {
+    match value.get(key) {
+        Some(Value::Number(number)) => number.as_f64(),
+        _ => None,
+    }
+}
+
+/// A whole, non-negative epoch, or nothing: a fraction, a negative or a NaN is not an epoch.
+fn epoch_number_value(epoch: Option<f64>) -> Option<f64> {
+    match epoch {
+        Some(value) if value.is_finite() && value.fract() == 0.0 && value >= 0.0 => Some(value),
+        _ => None,
+    }
+}
+
+/// A bound that can be compared against: only a positive finite number is one.
+fn usable_bound(ms: Option<f64>) -> Option<f64> {
+    match ms {
+        Some(value) if value.is_finite() && value > 0.0 => Some(value),
+        _ => None,
+    }
+}
+
+fn confirmed_text_value(at_ms: Option<f64>, now_ms: f64, bound_ms: Option<f64>) -> Option<String> {
+    let at = at_ms.filter(|value| value.is_finite())?;
+    let age = (now_ms - at).max(0.0);
+    if let Some(bound) = usable_bound(bound_ms) {
+        if age > bound {
+            return Some(format!("more than {} ago", span_text_value(bound)));
+        }
+    }
+    Some(seen_ago_value(at, now_ms))
+}
+
+/// A whole, non-negative epoch, or null.
+#[wasm_bindgen]
+pub fn epoch_number(epoch: Option<f64>) -> Option<f64> {
+    epoch_number_value(epoch)
+}
+
+/// A positive duration in the page's one age spelling, or null (zero and negative draw nothing).
+#[wasm_bindgen]
+pub fn epoch_duration_text(ms: Option<f64>) -> Option<String> {
+    match ms {
+        Some(value) if value.is_finite() && value > 0.0 => Some(span_text_value(value)),
+        _ => None,
+    }
+}
+
+/// How long ago an epoch was confirmed, bounded by the credential's life when one is given.
+#[wasm_bindgen]
+pub fn epoch_confirmed_text(
+    at_ms: Option<f64>,
+    now_ms: f64,
+    bound_ms: Option<f64>,
+) -> Option<String> {
+    confirmed_text_value(at_ms, now_ms, bound_ms)
+}
+
+/// `#12 · confirmed 8s ago`, `#12`, or null when the machine never reported an epoch.
+#[wasm_bindgen]
+pub fn epoch_line(view_json: &str, now_ms: f64, bound_ms: Option<f64>) -> Option<String> {
+    let view: Value = serde_json::from_str(view_json).unwrap_or(Value::Null);
+    let epoch = epoch_number_value(json_number_field(&view, "epoch"))?;
+    let confirmed = confirmed_text_value(
+        json_number_field(&view, "epoch_confirmed_at_ms"),
+        now_ms,
+        bound_ms,
+    );
+    Some(match confirmed {
+        None => format!("#{}", js_number_string(epoch)),
+        Some(text) => format!("#{} · confirmed {}", js_number_string(epoch), text),
+    })
+}
+
+/// Whether the console still owes this machine an epoch fact: only `true` is owed.
+#[wasm_bindgen]
+pub fn epoch_control_pending_json(view_json: &str) -> bool {
+    let view: Value = serde_json::from_str(view_json).unwrap_or(Value::Null);
+    matches!(view.get("control_pending"), Some(Value::Bool(true)))
+}
+
+/// A count worth stating, or nothing: zero is "nothing owed", and an absent field is not a zero.
+fn positive_count(value: Option<f64>) -> Option<f64> {
+    match value {
+        Some(number) if number.fract() == 0.0 && number > 0.0 => Some(number),
+        _ => None,
+    }
+}
+
+/// The aggregate control counts as one sentence each; zero and absent draw nothing, and a stuck
+/// count wins over a pending one because stuck is a subset of it.
+#[wasm_bindgen]
+pub fn epoch_aggregate_control_json(counts_json: Option<String>) -> String {
+    let Some(text) = counts_json else {
+        return "[]".to_string();
+    };
+    let counts: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if counts.is_null() {
+        return "[]".to_string();
+    }
+    if let Some(stuck) = positive_count(json_number_field(&counts, "control_stuck")) {
+        let noun = if stuck == 1.0 { "fact" } else { "facts" };
+        return to_json_string(&json!([format!(
+            "{} epoch {} stuck past the delivery gate",
+            js_number_string(stuck),
+            noun
+        )]));
+    }
+    if let Some(pending) = positive_count(json_number_field(&counts, "control_pending")) {
+        let noun = if pending == 1.0 { "fact" } else { "facts" };
+        return to_json_string(&json!([format!(
+            "{} epoch {} still being delivered",
+            js_number_string(pending),
+            noun
+        )]));
+    }
+    "[]".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8678,6 +8804,103 @@ mod tests {
         ] {
             assert_eq!(run_bytes(count), want, "count={count}");
         }
+    }
+
+    #[test]
+    fn epoch_number_accepts_only_a_whole_non_negative_number() {
+        assert_eq!(epoch_number(None), None);
+        assert_eq!(epoch_number(Some(0.0)), Some(0.0));
+        assert_eq!(epoch_number(Some(12.0)), Some(12.0));
+        assert_eq!(epoch_number(Some(1e21)), Some(1e21));
+        for bad in [1.5, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(epoch_number(Some(bad)), None, "bad={bad}");
+        }
+    }
+
+    #[test]
+    fn epoch_duration_text_draws_only_a_positive_finite_duration() {
+        assert_eq!(epoch_duration_text(None), None);
+        assert_eq!(epoch_duration_text(Some(0.0)), None);
+        assert_eq!(epoch_duration_text(Some(-5.0)), None);
+        assert_eq!(epoch_duration_text(Some(f64::INFINITY)), None);
+        assert_eq!(epoch_duration_text(Some(1500.0)), Some(span_text_value(1500.0)));
+    }
+
+    #[test]
+    fn epoch_confirmed_text_bounds_the_age_when_a_bound_is_usable() {
+        assert_eq!(epoch_confirmed_text(None, 5000.0, None), None);
+        assert_eq!(
+            epoch_confirmed_text(Some(1000.0), 5000.0, None),
+            Some(seen_ago_value(1000.0, 5000.0))
+        );
+        // A future moment is age zero, not a negative age.
+        assert_eq!(
+            epoch_confirmed_text(Some(9000.0), 5000.0, None),
+            Some(seen_ago_value(9000.0, 5000.0))
+        );
+        let bounded = epoch_confirmed_text(Some(1000.0), 5000.0, Some(500.0)).unwrap();
+        assert!(bounded.starts_with("more than "), "{bounded}");
+        assert!(bounded.ends_with(" ago"), "{bounded}");
+        // An unusable bound is no bound.
+        assert_eq!(
+            epoch_confirmed_text(Some(1000.0), 5000.0, Some(0.0)),
+            Some(seen_ago_value(1000.0, 5000.0))
+        );
+        assert_eq!(
+            epoch_confirmed_text(Some(1000.0), 5000.0, Some(f64::NAN)),
+            Some(seen_ago_value(1000.0, 5000.0))
+        );
+    }
+
+    #[test]
+    fn epoch_line_names_the_epoch_and_its_confirmation() {
+        let line = |text: &str| epoch_line(text, 5000.0, None);
+        assert_eq!(line(r#"{"epoch":12}"#), Some("#12".to_string()));
+        assert_eq!(
+            line(r#"{"epoch":12,"epoch_confirmed_at_ms":1000}"#),
+            Some(format!("#12 · confirmed {}", seen_ago_value(1000.0, 5000.0)))
+        );
+        assert_eq!(line(r#"{}"#), None);
+        assert_eq!(line(r#"{"epoch":null}"#), None);
+        assert_eq!(line(r#"{"epoch":"12"}"#), None);
+        assert_eq!(line(r#"{"epoch":12.5}"#), None);
+        // JS number spelling for a huge integer epoch.
+        assert_eq!(line(r#"{"epoch":1e21}"#), Some("#1e+21".to_string()));
+    }
+
+    #[test]
+    fn epoch_control_counts_state_only_what_is_owed() {
+        assert!(epoch_control_pending_json(r#"{"control_pending":true}"#));
+        assert!(!epoch_control_pending_json(r#"{"control_pending":false}"#));
+        assert!(!epoch_control_pending_json(r#"{"control_pending":"true"}"#));
+        assert!(!epoch_control_pending_json(r#"{}"#));
+
+        let control = |text: Option<&str>| epoch_aggregate_control_json(text.map(str::to_string));
+        assert_eq!(control(None), "[]");
+        assert_eq!(control(Some("null")), "[]");
+        assert_eq!(control(Some("{}")), "[]");
+        assert_eq!(
+            control(Some(r#"{"control_stuck":0,"control_pending":3}"#)),
+            r#"["3 epoch facts still being delivered"]"#
+        );
+        assert_eq!(
+            control(Some(r#"{"control_pending":1}"#)),
+            r#"["1 epoch fact still being delivered"]"#
+        );
+        assert_eq!(
+            control(Some(r#"{"control_stuck":1}"#)),
+            r#"["1 epoch fact stuck past the delivery gate"]"#
+        );
+        assert_eq!(
+            control(Some(r#"{"control_stuck":2}"#)),
+            r#"["2 epoch facts stuck past the delivery gate"]"#
+        );
+        // Stuck wins over pending: the same facts are not counted twice.
+        assert_eq!(
+            control(Some(r#"{"control_stuck":2,"control_pending":5}"#)),
+            r#"["2 epoch facts stuck past the delivery gate"]"#
+        );
+        assert_eq!(control(Some(r#"{"control_stuck":1.5}"#)), "[]");
     }
 
     fn sa_json(text: &str) -> Value {
