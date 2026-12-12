@@ -65,6 +65,7 @@ import { ToolsTab } from "./ToolsTab";
 import { DevicePageShell, deviceJournal } from "./DevicePageShell";
 import { AccountMenu } from "./AccountMenu";
 import { MachineMenu } from "./MachineMenu";
+import { MonitorChip } from "./MonitorChip";
 import { useMediaQuery } from "./useMediaQuery";
 import { PageHeading } from "./PageHeading";
 import { getSequentialFocusable, useDialogIsolation } from "./Modal";
@@ -1729,7 +1730,30 @@ export function App() {
             <strong>{page === "device" ? chosen ? chosen.name ?? shortId(chosen.id) : "Choose a machine" : PAGE_LABELS[page]}</strong>
           </div>
           <MachineMenu devices={devices} chosen={chosen} onChoose={choose} onAddMachine={addMachine} />
-          <div className="topbar-actions">{account}</div>
+          <div className="topbar-actions">
+            {/* **THE GLOBAL MONITOR CHIP (L3043).** The chosen machine's watches, from the same
+                `monitor.list` the Machine page reads, beside the account — on every page, so a
+                service going down is visible without opening the machine. It polls only while a
+                machine is chosen and online; without one it says so in one word. */}
+            <MonitorChip
+              grant={chosen !== null && grant !== null && grant.deviceId === chosen.id ? grant : null}
+              online={chosen?.online}
+              runningCount={
+                chosenId !== null
+                  ? live.running.filter((call) => call.device_id === chosenId).length
+                  : undefined
+              }
+              onOpen={
+                chosen !== null
+                  ? () => {
+                      setPage("device");
+                      setTab("machine");
+                    }
+                  : undefined
+              }
+            />
+            {account}
+          </div>
         </div>
       </header>
 

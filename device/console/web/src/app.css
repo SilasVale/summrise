@@ -1798,6 +1798,13 @@ summary:focus-visible { border-radius: var(--radius-xs); outline: 2px solid var(
 .chip-ok { background: var(--bg); border-color: var(--line); color: var(--ok); }
 .chip-warn { background: var(--bg); border-color: var(--line); color: var(--warn); }
 .chip-bad { background: var(--bg); border-color: var(--line); color: var(--error); }
+/* L3043: the global monitor chip (topbar) reuses .chip; the wrap only lays the chip and its
+   opt-in Alerts toggle side by side, and the pressed toggle carries the line-strong edge. */
+.monitor-chip-wrap { display: inline-flex; align-items: center; gap: var(--sp-2); }
+button.monitor-chip, button.monitor-chip-notify { font-family: inherit; cursor: pointer; }
+button.monitor-chip:hover, button.monitor-chip-notify:hover { border-color: transparent; }
+.monitor-chip-notify[aria-pressed="true"] { border-color: var(--line-strong); color: var(--ink); font-weight: var(--fw-semi); }
+.monitor-chip-notify:disabled { opacity: 0.6; cursor: not-allowed; }
 .serial-framing { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: var(--sp-2); }
 .serial-framing > div { display: grid; gap: var(--sp-1); min-width: 0; }
 .serial-framing label { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--ink-muted); }
