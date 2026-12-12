@@ -97,8 +97,9 @@ if (!/<meta name="color-scheme" content="light dark">/.test(html)) fail("no ligh
 
 /* ---------- 5. no placeholders ---------- */
 
+const htmlLower = html.toLowerCase();
 for (const bad of ["Lorem ipsum", "TODO", "FIXME", "xxx", "PLACEHOLDER", "<version>"]) {
-  if (html.includes(bad)) fail(`placeholder text in the page: ${bad}`);
+  if (htmlLower.includes(bad.toLowerCase())) fail(`placeholder text in the page: ${bad}`);
 }
 
 /* ---------- 5b. the measured interactions and states ---------- */
