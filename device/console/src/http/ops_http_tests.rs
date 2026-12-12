@@ -1,4 +1,3 @@
-
 use super::aggregate_resolution::{device_resolution_refusal, DeviceResolution};
 use super::mesh::{join_in_order, readiness_body, Readiness};
 use super::ops::{self, capability::Refusal};
