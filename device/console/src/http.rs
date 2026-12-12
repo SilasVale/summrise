@@ -13266,6 +13266,45 @@ mod ops_http_tests {
         assert_eq!(reversed["error"], "invalid_range");
     }
 
+    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
+    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    #[tokio::test]
+    async fn malformed_slice_query_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/replay?from_seq=abc",
+            "/ops/replay?to_seq=-1",
+            "/ops/replay?limit=1.5",
+            "/ops/frames/pack?from_seq=abc",
+            "/ops/frames/pack?to_seq=-1",
+            "/ops/frames/pack?limit=1.5",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
+    }
+
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
     /// and the only supported value falls through to the stub's 501 (this request upgrades
     /// nothing).
