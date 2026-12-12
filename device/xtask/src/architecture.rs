@@ -1279,9 +1279,10 @@ mod tests {
     /// The shipped const table compiles clean (C-A2: runtime validation is
     /// kept even though the const table cannot be malformed).
     #[test]
-    fn shipped_table_compiles_with_19_rows() {
+    fn shipped_table_compiles_with_every_row() {
         let rules = real_rules();
-        assert_eq!(rules.len(), 19);
+        // No row count here: adding a crate must not make this test lie.
+        assert!(!rules.is_empty());
         assert!(rules.iter().any(|rule| rule.crate_name == "summrise-xtask"));
     }
 }

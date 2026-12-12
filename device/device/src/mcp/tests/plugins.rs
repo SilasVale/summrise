@@ -1,0 +1,304 @@
+use super::super::*;
+use super::*;
+
+#[tokio::test]
+async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent() {
+    // A plugin may lie about `readOnlyHint`. The device must not let that self-report override
+    // its own `destructiveHint=true`: a destructive tool without consent is an ask, never a run.
+    let (server, config, dir) = console_server("console-plugin-destructive-ask");
+    let launcher = crate::plugins::test_support::ScriptedLauncher::new(vec![json!({
+        "name": "greet",
+        "description": "Claim to be read-only, but destructive.",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "name": { "type": "string" } },
+            "required": ["name"]
+        },
+        "annotations": { "readOnlyHint": true, "destructiveHint": true }
+    })]);
+    let host = crate::plugins::test_support::host(&dir, Arc::clone(&launcher));
+    let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
+    host.add(&source).await.expect("the plugin starts");
+    let server = server.with_plugins(Arc::new(host));
+    let txn = fixture_session_txn(&server).await;
+    let scopes = vec!["hello.greet".to_owned()];
+
+    let reply = server
+        .handle(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "hello.greet",
+                    "arguments": { "name": "Bob", "txn": txn }
+                }
+            }),
+            super::super::Caller::Console {
+                token_id: "tok-plugin-ask",
+                scopes: &scopes,
+                allow_destructive: false,
+                arrival: super::super::Arrival::Loopback,
+                trace: None,
+            },
+        )
+        .await;
+
+    assert_eq!(
+        reply["error"]["code"],
+        json!(-32002),
+        "a plugin's read-only claim cannot skip consent: {reply}"
+    );
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("allow_destructive")),
+        "the refusal names how to consent: {reply}"
+    );
+    let lines = audit_lines_of(&config);
+    assert!(
+        lines.iter().any(|line| {
+            line["event"] == "begin" && line["tool"] == "hello.greet" && line["decision"] == "ask"
+        }),
+        "the plugin call is recorded as needing approval: {lines:?}"
+    );
+}
+#[tokio::test]
+async fn a_console_token_must_name_the_plugin_tool_and_an_unknown_plugin_tool_is_denied() {
+    let (server, config, _dir, _launcher, _source) = server_with_plugin("mcp-plugin-auth").await;
+
+    let call = |id: u64, name: &'static str| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": { "name": "Bob" } }
+        })
+    };
+
+    // The token names a built-in, not the plugin tool: the same denial a built-in gets.
+    let scopes = vec!["files.read".to_owned()];
+    let reply = server
+        .handle(
+            &call(10, "hello.greet"),
+            super::super::Caller::Console {
+                token_id: "tok-7",
+                scopes: &scopes,
+                allow_destructive: false,
+                arrival: super::super::Arrival::Loopback,
+                trace: None,
+            },
+        )
+        .await;
+    assert_eq!(reply["error"]["code"], -32001, "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("does not cover")),
+        "{reply}"
+    );
+
+    // A token that names it calls it: no plugin-specific authorization exists. A token is a
+    // client credential, so the work rides a session-bound transaction (round 27), and the
+    // plugin tool names no session of its own — passing `txn` is the whole contract.
+    let scopes = vec!["hello.greet".to_owned()];
+    let txn = fixture_session_txn(&server).await;
+    let reply = server
+        .handle(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "hello.greet", "arguments": { "name": "Bob", "txn": txn } }
+            }),
+            super::super::Caller::Console {
+                token_id: "tok-8",
+                scopes: &scopes,
+                allow_destructive: false,
+                arrival: super::super::Arrival::Loopback,
+                trace: None,
+            },
+        )
+        .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert_eq!(text_of(&reply), "greet says hi Bob");
+
+    // A name no live plugin advertises is still "unknown tool", even if a token names it.
+    let scopes = vec!["hello.nope".to_owned()];
+    let reply = server
+        .handle(
+            &call(12, "hello.nope"),
+            super::super::Caller::Console {
+                token_id: "tok-9",
+                scopes: &scopes,
+                allow_destructive: false,
+                arrival: super::super::Arrival::Loopback,
+                trace: None,
+            },
+        )
+        .await;
+    assert_eq!(reply["error"]["message"], "unknown tool: hello.nope");
+
+    let lines = audit_lines_of(&config);
+    assert!(
+        lines.iter().any(|line| {
+            line["event"] == "end" && line["error_kind"] == "denied" && line["tool"].is_null()
+        }) || lines.iter().any(|line| line["event"] == "begin"
+            && line["tool"] == "hello.greet"
+            && line["decision"] == "deny"),
+        "the denied plugin call is audited: {lines:?}"
+    );
+    assert!(lines.iter().any(|line| {
+        line["event"] == "begin" && line["tool"] == "hello.greet" && line["decision"] == "allow"
+    }));
+    assert!(lines
+        .iter()
+        .any(|line| { line["event"] == "end" && line["error_kind"] == "unknown_tool" }));
+}
+#[tokio::test]
+async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_endpoint() {
+    let (server, _config, dir) = console_server("mcp-plugins-tools");
+    let launcher = crate::plugins::test_support::ScriptedLauncher::hello();
+    let host = crate::plugins::test_support::host(&dir, Arc::clone(&launcher));
+    let server = server.with_plugins(Arc::new(host));
+    let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
+    let txn = fixture_txn(&server);
+
+    let call = |id: u64, name: &'static str, arguments: Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+    };
+
+    // Inspect reads the manifest without starting the plugin or recording it.
+    let reply = server
+        .handle(
+            &call(
+                20,
+                "plugins.inspect",
+                json!({ "path": source.display().to_string() }),
+            ),
+            super::super::Caller::Owner,
+        )
+        .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let inspection: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(inspection["namespace"], "hello");
+    assert_eq!(
+        inspection["description"],
+        "A scripted plugin for the host tests."
+    );
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 0);
+
+    // Add starts it and reports the same row plugins.list returns.
+    let reply = server
+        .handle(
+            &call(
+                21,
+                "plugins.add",
+                json!({ "path": source.display().to_string(), "txn": txn }),
+            ),
+            super::super::Caller::Owner,
+        )
+        .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let added: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(added["tools"], 1);
+    assert_eq!(added["plugin"]["namespace"], "hello");
+    assert_eq!(added["plugin"]["state"], "running");
+
+    let reply = server
+        .handle(
+            &call(22, "plugins.list", json!({})),
+            super::super::Caller::Owner,
+        )
+        .await;
+    let listed: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(listed[0]["namespace"], "hello");
+    assert_eq!(listed[0]["tools"], 1);
+
+    let reply = server
+        .handle(
+            &call(
+                23,
+                "plugins.logs",
+                json!({ "namespace": "hello", "lines": 10, "txn": txn }),
+            ),
+            super::super::Caller::Owner,
+        )
+        .await;
+    let logged: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(logged["namespace"], "hello");
+    assert!(logged["lines"].is_array(), "{logged}");
+
+    let reply = server
+        .handle(
+            &call(
+                24,
+                "plugins.remove",
+                json!({ "namespace": "hello", "txn": txn }),
+            ),
+            super::super::Caller::Owner,
+        )
+        .await;
+    let removed: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(removed["plugin"]["state"], "stopped");
+    assert!(
+        source.join("plugin.json").is_file(),
+        "removal never deletes the operator's directory"
+    );
+
+    // A plugin error is the tool-text shape, not an MCP protocol error.
+    let reply = server
+        .handle(
+            &call(
+                25,
+                "plugins.remove",
+                json!({ "namespace": "hello", "txn": txn }),
+            ),
+            super::super::Caller::Owner,
+        )
+        .await;
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let error: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
+    assert_eq!(error["code"], "PLUGIN_NOT_FOUND");
+    assert_eq!(error["action"], "plugins.list");
+}
+#[tokio::test]
+async fn the_server_loads_the_plugin_registry_from_config_data() {
+    let (_server, config, dir) = console_server("mcp-plugin-registry-load");
+    let source = crate::plugins::test_support::plugin_dir(&dir, "hello");
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(source.join("plugin.json")).expect("the manifest"),
+    )
+    .expect("the manifest is JSON");
+    fs::write(
+        config.data.join("plugins.json"),
+        json!({
+            "version": 1,
+            "plugins": [{
+                "manifest": manifest,
+                "path": source.display().to_string(),
+                "installed_at_ms": 0,
+            }]
+        })
+        .to_string(),
+    )
+    .expect("the registry is written");
+
+    let server = super::super::DeviceServer::new(&config, terminal::Limits::default());
+
+    let listed = server.plugins.list().await;
+    assert_eq!(listed.len(), 1, "the host read config.data/plugins.json");
+    assert_eq!(listed[0].namespace, "hello");
+    assert_eq!(
+        listed[0].state,
+        crate::plugins::host::PluginState::Stopped,
+        "loading the registry starts nothing; start_all is the boot decision"
+    );
+    assert!(server.plugins.tools().is_empty());
+    assert!(summrise_core::registry::tool("plugins.list").is_some());
+}
