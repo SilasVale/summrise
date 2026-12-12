@@ -12,7 +12,7 @@ use crate::audit::parse_channel_gap_ms;
 
 /// The two sections an unsolicited status frame may carry: the machine facts and the device's own
 /// update story. Either may be absent; a frame with neither is simply not stored.
-pub(super) struct Unsolicited {
+pub(in crate::channels) struct Unsolicited {
     /// Whether this is the device's host status report (as opposed to a pushed journal event).
     pub(in crate::channels) status: bool,
     pub(in crate::channels) host: Option<serde_json::Value>,
