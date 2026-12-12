@@ -291,6 +291,42 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The machine's window as timeline rows (`machineCallRows`), from the answer JSON (its rows as
+ * `{row, tsMs}` pairs), the two ids and the shell's clock.
+ */
+export function machine_call_rows_json(answer_json: string, pairs_json: string, device_id: string, device_name: string, now_ms: number): string;
+
+/**
+ * The machine rows this window does not already hold (`machineContribution`).
+ */
+export function machine_contribution_json(console_lines_json: string, machine_rows_json: string): string;
+
+/**
+ * The footer's counts (`machineCounts`), from the read JSON and the merged contribution count.
+ */
+export function machine_counts_json(read_json: string, contributed: number): string;
+
+/**
+ * The console's rows and the machine's, one newest-first list (`mergeMachineRows`).
+ */
+export function machine_merge_rows_json(console_lines_json: string, machine_rows_json: string): string;
+
+/**
+ * What the opened record says about a machine-only row (`machineRecordSentence`).
+ */
+export function machine_record_sentence_json(row_json: string): string;
+
+/**
+ * The drawable rows of summary pairs (`machineRowLines`), from the pairs JSON and the two ids.
+ */
+export function machine_row_lines_json(pairs_json: string, device_id: string, device_name: string, now_ms: number): string;
+
+/**
+ * The line under the timeline (`machineSentence`), from the counts JSON.
+ */
+export function machine_sentence_json(counts_json: string): string;
+
+/**
  * The filter's count beside the window's as JSON text (`null` when every line matches).
  */
 export function match_clause_json(match_json: string): string;
@@ -580,6 +616,13 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly machine_call_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly machine_contribution_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly machine_counts_json: (a: number, b: number, c: number) => [number, number];
+    readonly machine_merge_rows_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly machine_record_sentence_json: (a: number, b: number) => [number, number];
+    readonly machine_row_lines_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly machine_sentence_json: (a: number, b: number) => [number, number];
     readonly match_clause_json: (a: number, b: number) => [number, number];
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];

@@ -1117,6 +1117,171 @@ export function live_activity_running_not_outlived(at_ms, now_ms) {
 }
 
 /**
+ * The machine's window as timeline rows (`machineCallRows`), from the answer JSON (its rows as
+ * `{row, tsMs}` pairs), the two ids and the shell's clock.
+ * @param {string} answer_json
+ * @param {string} pairs_json
+ * @param {string} device_id
+ * @param {string} device_name
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function machine_call_rows_json(answer_json, pairs_json, device_id, device_name, now_ms) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(answer_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(pairs_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(device_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_call_rows_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, now_ms);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * The machine rows this window does not already hold (`machineContribution`).
+ * @param {string} console_lines_json
+ * @param {string} machine_rows_json
+ * @returns {string}
+ */
+export function machine_contribution_json(console_lines_json, machine_rows_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(console_lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(machine_rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_contribution_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The footer's counts (`machineCounts`), from the read JSON and the merged contribution count.
+ * @param {string} read_json
+ * @param {number} contributed
+ * @returns {string}
+ */
+export function machine_counts_json(read_json, contributed) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(read_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_counts_json(ptr0, len0, contributed);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The console's rows and the machine's, one newest-first list (`mergeMachineRows`).
+ * @param {string} console_lines_json
+ * @param {string} machine_rows_json
+ * @returns {string}
+ */
+export function machine_merge_rows_json(console_lines_json, machine_rows_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(console_lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(machine_rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_merge_rows_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * What the opened record says about a machine-only row (`machineRecordSentence`).
+ * @param {string} row_json
+ * @returns {string}
+ */
+export function machine_record_sentence_json(row_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_record_sentence_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The drawable rows of summary pairs (`machineRowLines`), from the pairs JSON and the two ids.
+ * @param {string} pairs_json
+ * @param {string} device_id
+ * @param {string} device_name
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function machine_row_lines_json(pairs_json, device_id, device_name, now_ms) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(pairs_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(device_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_row_lines_json(ptr0, len0, ptr1, len1, ptr2, len2, now_ms);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * The line under the timeline (`machineSentence`), from the counts JSON.
+ * @param {string} counts_json
+ * @returns {string}
+ */
+export function machine_sentence_json(counts_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(counts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.machine_sentence_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The filter's count beside the window's as JSON text (`null` when every line matches).
  * @param {string} match_json
  * @returns {string}
