@@ -165,6 +165,51 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * One relayed device event from a frame JSON value (`"null"` when unreadable).
+ */
+export function live_activity_as_device_event_json(frame_json: string): string;
+
+/**
+ * One activity line from a frame JSON value (`"null"` when it is not one).
+ */
+export function live_activity_as_line_json(value_json: string): string;
+
+/**
+ * One journal reset from a frame JSON value (`"null"` when unreadable).
+ */
+export function live_activity_as_reset_json(frame_json: string): string;
+
+/**
+ * One started call from a frame JSON value and its caller JSON value.
+ */
+export function live_activity_as_started_json(value_json: string, caller_json: string): string;
+
+/**
+ * The sentence one call's outcome earns, over the wasm scalar seam.
+ */
+export function live_activity_call_sentence(device: string, ty: string, tool: string, reason?: string | null): string;
+
+/**
+ * One device event as a row, from the device name, the event JSON and the shell's `ts_ms`.
+ */
+export function live_activity_device_line_json(device: string, event_json: string, ts_ms: number): string;
+
+/**
+ * The dropped-line count a `lagged` frame carries, from a frame JSON value.
+ */
+export function live_activity_dropped_count_json(frame_json: string): string;
+
+/**
+ * The id a `finished` frame clears, from a frame JSON value (a JSON string or `"null"`).
+ */
+export function live_activity_finished_id_json(frame_json: string): string;
+
+/**
+ * Whether a started call has not outlived the proxy's cut at `now` (`runningAt`).
+ */
+export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
+
+/**
  * The recovery line's decision as JSON text: `null` when no gap is proven, else
  * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
  *
@@ -179,6 +224,37 @@ export function recovery_story_json(device_json: string, console_started_at: num
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
+
+/**
+ * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
+ * result with rows and groups referenced by index (see `spine_build`).
+ */
+export function session_spine_build_json(rows_json: string): string;
+
+/**
+ * The drift sentence, from the group JSON text (a JSON string, or `"null"`).
+ */
+export function session_spine_drift_json(group_json: string): string;
+
+/**
+ * The sentence under a group, from the group JSON text.
+ */
+export function session_spine_group_end_json(group_json: string): string;
+
+/**
+ * What one group's header says, from the group JSON text.
+ */
+export function session_spine_group_header_json(group_json: string): string;
+
+/**
+ * Whether the spine cannot place this row (`isUnknownRow`).
+ */
+export function session_spine_is_unknown_row_json(row_json: string): boolean;
+
+/**
+ * The receipt's two parts, from the group JSON text (`"null"` when no receipt retained).
+ */
+export function session_spine_receipt_parts_json(group_json: string): string;
 
 /**
  * The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut.
@@ -223,8 +299,23 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly live_activity_as_device_event_json: (a: number, b: number) => [number, number];
+    readonly live_activity_as_line_json: (a: number, b: number) => [number, number];
+    readonly live_activity_as_reset_json: (a: number, b: number) => [number, number];
+    readonly live_activity_as_started_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly live_activity_call_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly live_activity_device_line_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
+    readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
+    readonly live_activity_running_not_outlived: (a: number, b: number) => number;
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly session_spine_build_json: (a: number, b: number) => [number, number];
+    readonly session_spine_drift_json: (a: number, b: number) => [number, number];
+    readonly session_spine_group_end_json: (a: number, b: number) => [number, number];
+    readonly session_spine_group_header_json: (a: number, b: number) => [number, number];
+    readonly session_spine_is_unknown_row_json: (a: number, b: number) => number;
+    readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

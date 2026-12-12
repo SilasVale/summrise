@@ -19,6 +19,21 @@ import init, {
   activity_is_unattributed,
   age as wasmAge,
   entry_identity_canonical_message,
+  live_activity_as_device_event_json,
+  live_activity_as_line_json,
+  live_activity_as_reset_json,
+  live_activity_as_started_json,
+  live_activity_call_sentence,
+  live_activity_device_line_json,
+  live_activity_dropped_count_json,
+  live_activity_finished_id_json,
+  live_activity_running_not_outlived,
+  session_spine_build_json,
+  session_spine_drift_json,
+  session_spine_group_end_json,
+  session_spine_group_header_json,
+  session_spine_is_unknown_row_json,
+  session_spine_receipt_parts_json,
   entry_identity_nonce_decision,
   entry_identity_normalize_host,
   entry_identity_parse_pin,
@@ -455,4 +470,276 @@ export function entryIdentityPinDecision(
   spkiSha256: string | null,
 ): EntryIdentityPinDecisionData {
   return json(entry_identity_pin_decision(storedRaw, deviceId, spkiSha256));
+}
+
+// ── Session spine & live activity merges ───────────────────────────────────────────────────
+//
+// The Rust side (`session_spine_*` / `live_activity_*` in device/console-logic) decides the
+// merges: the spine document (classify/group/adopt/count), the group header, receipt parts,
+// drift and group-end sentences, and every live frame parser (`asLine`, `asStarted`, the
+// device-event envelope, resets, finished ids, dropped counts, the device line). The shell
+// stringifies the JSON-shaped value it already held and parses the JSON text back; absent vs
+// `null` survives because JSON keeps the distinction the TypeScript read. The shapes below
+// are structural copies of sessionSpine.ts's / liveActivity.ts's types on purpose: logic.ts
+// must not import from the modules that import it. What stays TypeScript-side is only the
+// platform the wasm cannot own — `EventSource` wiring, `JSON.parse` of the frame text, and
+// `Date.parse`/`Date.now` for a device line's clock.
+
+/** An actor as the wasm reports it (structural copy of sessionActivity's `Actor`). */
+export interface ActorData {
+  label: string;
+  kind: "you" | "client" | "session" | "unknown";
+  title: string;
+}
+
+/** A group as the wasm reports it: `callRows` are indexes into the rows it was given. */
+export interface SpineGroupData {
+  txn: string | null;
+  purpose: string | null;
+  author: ActorData;
+  state: "working" | "committed" | "aborted" | "unrecorded";
+  open: boolean;
+  beginsHere: boolean;
+  endsHere: boolean;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  goalAtStart: { text: string } | null;
+  callRows: number[];
+  receipt: unknown;
+}
+
+/** A divider as the wasm reports it. */
+export interface SpineDividerData {
+  id: string;
+  atMs: number;
+  goal: { text: string } | null;
+  author: ActorData;
+}
+
+/** One entry of the document, with groups/rows/dividers referenced by index. */
+export type SpineEntryData =
+  | { kind: "txn"; group: number }
+  | { kind: "goal"; divider: number }
+  | { kind: "row"; row: number; neutral: boolean };
+
+/** The spine document as the wasm reports it (rows referenced, never copied). */
+export interface SessionSpineData {
+  entries: SpineEntryData[];
+  groups: SpineGroupData[];
+  dividers: SpineDividerData[];
+  goalNow: { text: string } | null;
+  counts: { rows: number; calls: number; groups: number; unknown: number; open: number };
+}
+
+/** A group header as the wasm reports it. */
+export interface GroupHeaderData {
+  purpose: string;
+  author: string | null;
+  authorKind: "you" | "client" | "session" | "unknown" | null;
+  owner: "you" | "client" | "session" | "unattributed";
+  badge: "claim" | "unattributed";
+  claim: string;
+  state: "working" | "committed" | "aborted" | "unrecorded";
+  open: boolean;
+}
+
+/** A receipt's two parts as the wasm reports them. */
+export interface ReceiptPartsData {
+  declared: string;
+  observed: string;
+}
+
+/** Build the session document from the rows (indexes back into `rows`). */
+export function sessionSpineBuildData(rows: readonly unknown[]): SessionSpineData {
+  return json<SessionSpineData>(session_spine_build_json(JSON.stringify(rows)));
+}
+
+/** What a group's header says. */
+export function sessionSpineGroupHeaderData(group: unknown): GroupHeaderData {
+  return json<GroupHeaderData>(session_spine_group_header_json(JSON.stringify(group)));
+}
+
+/** The receipt's two parts, or `null` when the group retained no receipt. */
+export function sessionSpineReceiptPartsData(group: unknown): ReceiptPartsData | null {
+  return json<ReceiptPartsData | null>(session_spine_receipt_parts_json(JSON.stringify(group)));
+}
+
+/** The drift sentence, or `null` when the ending and the observation agree. */
+export function sessionSpineDriftData(group: unknown): string | null {
+  return json<string | null>(session_spine_drift_json(JSON.stringify(group)));
+}
+
+/** The sentence under a group. */
+export function sessionSpineGroupEndData(group: unknown): { open: boolean; sentence: string } {
+  return json(session_spine_group_end_json(JSON.stringify(group)));
+}
+
+/** Whether the spine cannot place this row. */
+export function sessionSpineIsUnknownRow(row: unknown): boolean {
+  return session_spine_is_unknown_row_json(JSON.stringify(row) ?? "null");
+}
+
+/** A holder a row names (structural copy of liveActivity's `HolderRef`). */
+export interface HolderRefData {
+  kind?: string;
+  token_id?: string | null;
+}
+
+/** A goal claim (structural copy of liveActivity's `GoalClaim`). */
+export interface GoalClaimData {
+  text: string;
+  by?: HolderRefData;
+  at_ms?: number;
+}
+
+/** A transaction receipt (structural copy of liveActivity's `TxnReceipt`). */
+export interface TxnReceiptData {
+  txn?: string;
+  session?: string | null;
+  purpose?: string;
+  by?: HolderRefData;
+  state?: string;
+  reason?: string | null;
+  started_at_ms?: number;
+  ended_at_ms?: number | null;
+  observed?: { calls?: number; failures?: number; refusals?: number; duration_ms?: number };
+  goal_at_start?: GoalClaimData | null;
+  goal_at_end?: GoalClaimData | null;
+}
+
+/** One activity line (structural copy of liveActivity's `LiveLine`). */
+export interface LiveLineData {
+  ts_ms: number;
+  kind: string;
+  device_id?: string;
+  session?: string;
+  status: number;
+  caller?: "console" | "client";
+  token_id?: string;
+  tool?: string;
+  detail?: string;
+  ok?: boolean;
+  error_kind?: string;
+  outcome?: string;
+  live?: boolean;
+  ms?: number;
+  sentence: string;
+  trace?: string;
+  machine_seq?: number;
+  evidence?: Record<string, unknown>;
+  row_kind?: string;
+  txn?: string;
+  purpose?: string;
+  goal?: GoalClaimData | null;
+  receipt?: TxnReceiptData;
+}
+
+/** One announced running call (structural copy of liveActivity's `StartedCall`). */
+export interface StartedCallData {
+  id: string;
+  tool: string;
+  at_ms: number;
+  device_id?: string;
+  caller?: "console" | "client";
+  evidence?: Record<string, unknown>;
+  token_id?: string;
+  txn?: string;
+}
+
+/** A device payload's read facts (structural copy of liveActivity's `DevicePayload`). */
+export interface DevicePayloadData {
+  id?: string;
+  kind?: string;
+  tool?: string;
+  ok?: boolean;
+  error_kind?: string;
+  outcome?: string;
+  reason?: string;
+  row_kind?: string;
+  txn?: string;
+  purpose?: string;
+  goal?: GoalClaimData | null;
+  receipt?: TxnReceiptData;
+  door?: string;
+}
+
+/** One relayed device event (structural copy of liveActivity's `DeviceEvent`). */
+export interface DeviceEventData {
+  v: number;
+  plane: "control" | "data";
+  seq: number;
+  ts: string;
+  type: string;
+  subject?: unknown;
+  trace?: { call?: string };
+  payload: DevicePayloadData;
+}
+
+/** One journal reset (structural copy of liveActivity's `DeviceReset`). */
+export interface DeviceResetData {
+  device: string;
+  snapshot_seq: number;
+  lost: { from: number; to: number };
+}
+
+function frameJson(value: unknown): string {
+  return value === undefined ? "null" : (JSON.stringify(value) ?? "null");
+}
+
+/** The sentence one call's outcome earns. */
+export function liveActivityCallSentence(
+  device: string,
+  type: "call.finished" | "call.denied",
+  tool: string,
+  reason: string | undefined,
+): string {
+  return live_activity_call_sentence(device, type, tool, reason);
+}
+
+/** Whether a started call has not outlived the proxy's cut at `now`. */
+export function liveActivityRunningNotOutlived(atMs: number, nowMs: number): boolean {
+  return live_activity_running_not_outlived(atMs, nowMs);
+}
+
+/** One activity line, or `null` when the value is not one. */
+export function liveActivityAsLine(value: unknown): LiveLineData | null {
+  return json<LiveLineData | null>(live_activity_as_line_json(frameJson(value)));
+}
+
+/** One started call, or `null` when the payload lacks the band's facts. */
+export function liveActivityAsStarted(value: unknown, caller: unknown): StartedCallData | null {
+  return json<StartedCallData | null>(
+    live_activity_as_started_json(frameJson(value), frameJson(caller)),
+  );
+}
+
+/** One relayed device event with its machine, or `null` when unreadable. */
+export function liveActivityAsDeviceEvent(
+  frame: unknown,
+): { device: string; event: DeviceEventData } | null {
+  return json(live_activity_as_device_event_json(frameJson(frame)));
+}
+
+/** One journal reset, or `null` when the frame cannot size its gap. */
+export function liveActivityAsReset(frame: unknown): DeviceResetData | null {
+  return json<DeviceResetData | null>(live_activity_as_reset_json(frameJson(frame)));
+}
+
+/** The id a `finished` frame clears, or `null`. */
+export function liveActivityFinishedId(frame: unknown): string | null {
+  return json<string | null>(live_activity_finished_id_json(frameJson(frame)));
+}
+
+/** The number of lines a `lagged` frame says the server dropped (at least one). */
+export function liveActivityDroppedCount(frame: unknown): number {
+  return json<number>(live_activity_dropped_count_json(frameJson(frame)));
+}
+
+/** One device event as a row, at the shell-decided `tsMs`, or `null`. */
+export function liveActivityDeviceLine(
+  device: string,
+  event: unknown,
+  tsMs: number,
+): LiveLineData | null {
+  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));
 }
