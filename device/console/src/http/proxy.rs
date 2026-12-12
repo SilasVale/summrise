@@ -571,7 +571,7 @@ pub(super) async fn proxy_reply(
         // A successful poll of a screen read is the console redrawing what it already has.
         // It is neither an audit line nor a live event; a failed poll still writes its `poll`
         // line below, so the operator can find the machine's silence in the Activity Table.
-        let silent_poll = poll && ok && is_poll_read(tool.as_deref());
+        let silent_poll = poll_is_silent(poll, ok, tool.as_deref());
         if !silent_poll {
             app.publish_work(
                 poll,
