@@ -40,18 +40,17 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, Notify};
 
-use crate::audit::{self, parse_channel_gap_ms, Audit, Caller, DeviceGapClaim};
+use crate::audit::{self, Audit, Caller, DeviceGapClaim};
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::{WorkspaceId, WS_STREAM_DENIED};
-use summrise_protocol::{
-    EntryStreamFrame, EntryStreamUp, PrincipalCredential, ServiceName, ServiceRegistration,
-};
+use summrise_protocol::{EntryStreamFrame, EntryStreamUp, PrincipalCredential, ServiceName};
 
 mod control;
+mod inbound;
 
-use control::ControlDelivery;
-use revocation::RevocationDelivery;
+use control::{ControlDelivery, RevocationDelivery};
+use inbound::{deliver, query_target};
 
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
@@ -103,7 +102,6 @@ fn principal_tools() -> &'static [String] {
 pub(crate) use summrise_protocol::TokenScope;
 
 mod presence;
-mod revocation;
 
 pub(crate) use presence::{MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
 // Kept at this path for the presence tests and the `presence_view_capped` doc, which are its
@@ -1644,184 +1642,6 @@ impl Drop for PendingGuard {
     }
 }
 
-/// The two sections an unsolicited status frame may carry: the machine facts and the device's own
-/// update story. Either may be absent; a frame with neither is simply not stored.
-struct Unsolicited {
-    /// Whether this is the device's host status report (as opposed to a pushed journal event).
-    status: bool,
-    host: Option<serde_json::Value>,
-    update: Option<serde_json::Value>,
-    /// The device's measured channel gap on the first frame after a loss, when it sent one.
-    gap_ms: Option<u64>,
-    /// A pushed event from the device's own journal, relayed to the page's stream.
-    events: Option<serde_json::Value>,
-    /// The range retention took from a subscription, which is not an event: it carries no journal
-    /// sequence and is published as its own notice.
-    reset: Option<serde_json::Value>,
-    /// The services the device registered in this frame, already validated and version-checked.
-    services: Option<Vec<ServiceName>>,
-    /// The control-state version a device advertised in its status frame.
-    control_state: Option<u32>,
-    /// The epoch pin the device reported applying, when it reported one.
-    epoch: Option<u64>,
-    /// The revocation version a device advertised in its status frame.
-    revocation_state: Option<u32>,
-    /// The revocation epoch the device reported applying, when it reported one.
-    revocation_epoch: Option<u64>,
-}
-
-/// Hand one inbound text frame to whoever is waiting for it.
-///
-/// Two kinds arrive on this socket: answers to the console's requests (keyed by envelope id), and the
-/// device's own status reports, which have no id and are what the console shows without asking. A
-/// status frame comes back to the caller to store; an answer is delivered to its waiter.
-/// The `target` query parameter a stream request named, if any: the hub key the upstream
-/// receive arm asks. The value is registered exactly as sent; the N3 registry owns its meaning.
-fn query_target(body: &Value) -> Option<String> {
-    body.get("query")
-        .and_then(Value::as_str)?
-        .split('&')
-        .find_map(|pair| {
-            let (name, value) = pair.split_once('=')?;
-            (name == "target" && !value.is_empty()).then(|| value.to_owned())
-        })
-}
-
-fn deliver(
-    pending: &Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
-    streams: &Mutex<HashMap<u64, mpsc::Sender<Value>>>,
-    text: &str,
-) -> Option<Unsolicited> {
-    let value: serde_json::Value = match serde_json::from_str(text) {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("summrise-console: device sent a malformed frame: {error}");
-            return None;
-        }
-    };
-    // A pushed terminal frame is neither an answer nor a host report: it belongs to the
-    // subscription it names, and a subscriber that is gone drops it (the sender is removed, so the
-    // next frame is not even tried).
-    if let Some(term) = value.get("term") {
-        if let Some(sub) = term.get("sub").and_then(Value::as_u64) {
-            let mut sinks = lock(streams);
-            match sinks.get(&sub) {
-                Some(sink) if sink.try_send(term.clone()).is_ok() => {}
-                Some(_) => {
-                    sinks.remove(&sub);
-                }
-                None => {}
-            }
-        }
-        return None;
-    }
-    if let Some(event) = value.get("evt") {
-        if let Some(reset) = event.get("reset") {
-            return Some(Unsolicited {
-                status: false,
-                host: None,
-                update: None,
-                gap_ms: None,
-                events: None,
-                reset: Some(reset.clone()),
-                services: None,
-                control_state: None,
-                epoch: None,
-                revocation_state: None,
-                revocation_epoch: None,
-            });
-        }
-        return Some(Unsolicited {
-            status: false,
-            host: None,
-            update: None,
-            gap_ms: None,
-            events: Some(event.clone()),
-            reset: None,
-            services: None,
-            control_state: None,
-            epoch: None,
-            revocation_state: None,
-            revocation_epoch: None,
-        });
-    }
-    if value.get("id").is_none() {
-        return Some(Unsolicited {
-            status: true,
-            host: value.get("host").cloned(),
-            update: value.get("update").cloned(),
-            gap_ms: parse_channel_gap_ms(value.get("channel_gap_ms")),
-            events: None,
-            reset: None,
-            services: value.get("services").and_then(parse_services),
-            control_state: value
-                .get("features")
-                .and_then(|features| features.get("control_state"))
-                .and_then(Value::as_u64)
-                .and_then(|version| u32::try_from(version).ok()),
-            epoch: value.get("epoch").and_then(Value::as_u64),
-            revocation_state: value
-                .get("features")
-                .and_then(|features| features.get("revocations"))
-                .and_then(Value::as_u64)
-                .and_then(|version| u32::try_from(version).ok()),
-            revocation_epoch: value.get("revocation_epoch").and_then(Value::as_u64),
-        });
-    }
-    let frame: summrise_protocol::Answer = match serde_json::from_value(value) {
-        Ok(frame) => frame,
-        Err(error) => {
-            eprintln!("summrise-console: device sent a malformed frame: {error}");
-            return None;
-        }
-    };
-
-    let reply = match frame.body {
-        summrise_protocol::Body::Result { result } => Reply::Result(result),
-        summrise_protocol::Body::Error { error } => Reply::Error(error),
-    };
-
-    match lock(pending).remove(&frame.id) {
-        Some(sender) => {
-            let _ = sender.send(Ok(Answered {
-                reply,
-                journal_seq: frame.journal_seq,
-            }));
-        }
-        None => {
-            eprintln!(
-                "summrise-console: device answered unknown request id {}",
-                frame.id
-            );
-        }
-    }
-    None
-}
-
-/// The services a status frame registers, or `None` when it carries none this console can read.
-///
-/// A registration is read whole or not at all: a malformed name, a list over the wire bound or a
-/// version this build does not know is logged and refused, never half-registered. An older device
-/// that sends no section is the ordinary `None`, not a failure.
-fn parse_services(raw: &Value) -> Option<Vec<ServiceName>> {
-    let registration: ServiceRegistration = match serde_json::from_value(raw.clone()) {
-        Ok(registration) => registration,
-        Err(error) => {
-            eprintln!("summrise-console: device sent a malformed service registration: {error}");
-            return None;
-        }
-    };
-    if !registration.understood() {
-        eprintln!(
-            "summrise-console: device sent service registration version {}; this console reads {}",
-            registration.v,
-            summrise_protocol::SERVICE_REGISTRATION_VERSION
-        );
-        return None;
-    }
-    Some(registration.names)
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1951,6 +1771,7 @@ impl ChannelRegistry {
 #[cfg(test)]
 mod tests {
     use super::control::{CONTROL_GATE, CONTROL_RETRY_INTERVAL};
+    use super::inbound::{deliver, Unsolicited};
     use super::*;
     use crate::grants::Grant;
 

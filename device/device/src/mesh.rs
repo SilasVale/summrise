@@ -791,12 +791,9 @@ async fn handle_channel(
         // The principal door is built here, once, from the process facts a test cannot inject
         // through the frame: the target this device serves, the boot's pin and the replay log.
         let target = format!("mcp:{device_id}");
-        let principal = server.c1_verify().then(|| remote::PrincipalDoor {
-            target: &target,
-            pin: crate::node::current_pin(),
-            replay: server.principal_replay(),
-            root_key: Some(*key),
-        });
+        let principal = server
+            .c1_verify()
+            .then(|| remote::PrincipalDoor::new(&target, server.principal_replay(), Some(*key)));
         let Some(reply) = answer(
             server,
             key,
