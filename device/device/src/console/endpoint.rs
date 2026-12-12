@@ -14,10 +14,8 @@ use serde_json::Value;
 
 use summrise_protocol::enrollment::{Enrollment, EnrollmentEnvelope, EnrollmentError};
 
-use super::{
-    host_name, node_check_enabled, truncate_reason, ConsoleError, KeyError, RetryNote,
-    CONSOLE_GRANT_KEY_HEX,
-};
+use super::attempt::{truncate_reason, RetryNote};
+use super::{host_name, node_check_enabled, ConsoleError, KeyError, CONSOLE_GRANT_KEY_HEX};
 use crate::config::Config;
 use crate::identity;
 use crate::node::{Node, WorkspacePin};
