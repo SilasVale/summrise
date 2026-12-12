@@ -2363,6 +2363,11 @@ p.activity-card-title { margin: 0; color: var(--ink); line-height: var(--lh-tigh
   [role="dialog"] summary { min-height: 40px; }
   [role="dialog"] a[href] { min-height: 40px; }
   .account > summary { min-height: 40px; }
+  /* The monitor chip is a topbar control, outside `main`, so the phone floor has to name it
+     (the browser gate's A3 matrix measured it 46.9x32 at 390 and 639). Two classes because
+     `button.chip` sets 32px at (0,1,1); `.chip` alone would lose the cascade. The plain span
+     state gets the same floor so the topbar does not change height with the machine's state. */
+  .topbar .monitor-chip { min-height: 40px; }
   .terminal-stage { min-height: 0; }
   .activity-rail { max-height: 44vh; }
   .activity-rail-head { padding: var(--sp-2); }
