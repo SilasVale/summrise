@@ -232,7 +232,7 @@ export async function browserObservation(cdp) {
 // reaches /json/list, and data: URLs carry the title percent-encoded. Match the marker in either
 // spelling so the real newly opened page is found even when its title arrives late. Browser-safe:
 // this function is stringified into CDP Runtime.evaluate expressions below.
-function openedPageLabelMatches(label, marker) {
+export function openedPageLabelMatches(label, marker) {
   const plain = String(marker || '').replace(/\s+/g, ' ');
   if (!plain) return false;
   const encoded = encodeURIComponent(plain);
@@ -346,7 +346,7 @@ export function filesRootExpectation(platform = process.platform) {
   return Object.freeze({ rows: Object.freeze(rows), status: `${rows.length} entries in this directory.` });
 }
 export const FILES_ROOT = filesRootExpectation();
-const FILES_DOCS_ROWS = Object.freeze([
+export const FILES_DOCS_ROWS = Object.freeze([
   Object.freeze({ name: 'guide.md', kind: 'File', len: '13 bytes' }),
   Object.freeze({ name: 'nested', kind: 'Directory', len: '—' }),
 ]);
