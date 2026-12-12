@@ -13673,8 +13673,26 @@ mod tests {
         let (status, asked) =
             get_text(&client, &format!("{}/activity?theme=dark", server.base_url)).await;
         assert_eq!(status, StatusCode::OK);
+        // The page carries the second the device started, so two reads can straddle a second
+        // boundary: compare everything else byte for byte.
+        fn without_started_at(page: &str) -> String {
+            const FIELD: &str = "\"startedAt\":\"";
+            let mut out = String::with_capacity(page.len());
+            let mut rest = page;
+            while let Some(at) = rest.find(FIELD) {
+                out.push_str(&rest[..at + FIELD.len()]);
+                rest = &rest[at + FIELD.len()..];
+                match rest.find('"') {
+                    Some(end) => rest = &rest[end..],
+                    None => break,
+                }
+            }
+            out.push_str(rest);
+            out
+        }
         assert_eq!(
-            asked, plain,
+            without_started_at(&asked),
+            without_started_at(&plain),
             "a theme query changes no byte of the page: the product has one palette"
         );
         assert!(
