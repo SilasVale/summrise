@@ -33,6 +33,7 @@ mod helper;
 mod host;
 mod http;
 mod identity;
+mod live_resource;
 mod lock;
 mod mcp;
 mod mesh;
