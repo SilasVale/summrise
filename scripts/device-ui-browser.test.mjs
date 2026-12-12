@@ -513,10 +513,33 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// Module-scope declarations only: a nested local (a parameter, a loop variable)
+// is not a name another module could mean, and treating it as one floods the
+// check with false positives. The R5 regression was a helper defined at module
+// scope but never exported, which an export-only candidate set can never see.
+function moduleDeclarations(code) {
+  const names = new Set();
+  for (const line of code.split('\n')) {
+    if (!line || /^\s/.test(line)) continue;
+    const simple = line.match(/^(?:export\s+)?(?:async\s+)?(?:const|let|var|function\*?|class)\s+([\w$]+)/);
+    if (simple) names.add(simple[1]);
+    const destructured = line.match(/^(?:export\s+)?(?:const|let|var)\s*[\[{]([^\]}]*)/);
+    if (!destructured) continue;
+    for (const item of destructured[1].split(',')) {
+      const text = item.trim().replace(/=.*$/s, '').trim();
+      if (!text) continue;
+      const local = (text.split(':').pop() || text).trim().replace(/^\.\.\./, '');
+      if (/^[\w$]+$/.test(local)) names.add(local);
+    }
+  }
+  return names;
+}
+
 function importConsistencyProblems(files) {
   const problems = [];
   const exportSets = new Map(Object.keys(files).map(name => [name, resolvedExports(name, files)]));
-  const candidates = new Set([...exportSets.values()].flatMap(names => [...names]).filter(name => name !== 'default'));
+  const declared = Object.values(files).flatMap(source => [...moduleDeclarations(codeOnly(source))]);
+  const candidates = new Set([...exportSets.values()].flatMap(names => [...names]).concat(declared).filter(name => name !== 'default'));
   for (const [fileName, source] of Object.entries(files)) {
     const imports = moduleImports(source);
     const imported = new Set(imports.flatMap(entry => entry.bindings.map(binding => binding.local)));
@@ -566,6 +589,19 @@ test('browser modules import every name they use and export every name they impo
   assert.deepEqual(importConsistencyProblems(fixture).sort(), [
     'scenarios.mjs imports other from ./expectations.mjs but expectations.mjs does not export it',
     'scenarios.mjs imports other more than once',
+    'scenarios.mjs uses openedPageLabelMatches without importing or defining it',
+  ]);
+
+  // The actual R5 shape: expectations defines a helper and a constant at module
+  // scope without exporting them, and scenarios uses both without importing
+  // them. An export-only candidate set reports nothing here and lets the
+  // regression through, which is exactly what happened on 0717a91b.
+  const unexportedFixture = {
+    'expectations.mjs': 'function openedPageLabelMatches() { return true; }\nconst FILES_DOCS_ROWS = 3;\n',
+    'scenarios.mjs': 'export const filesDocs = () => [FILES_DOCS_ROWS, openedPageLabelMatches()];\n',
+  };
+  assert.deepEqual(importConsistencyProblems(unexportedFixture).sort(), [
+    'scenarios.mjs uses FILES_DOCS_ROWS without importing or defining it',
     'scenarios.mjs uses openedPageLabelMatches without importing or defining it',
   ]);
 });
