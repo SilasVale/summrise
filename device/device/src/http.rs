@@ -2573,14 +2573,18 @@ async fn panel_run(
 }
 
 /// `GET /api/panel/txns`: every working transaction, including one whose `txn.begin` row has
-/// rotated out of the bounded audit tail. Loopback-only because purposes, sessions and authors are
-/// operator details; public health carries only the used/max counts.
+/// rotated out of the bounded audit tail. Loopback and this boot's panel token, because purposes,
+/// sessions and authors are operator details; public health carries only the used/max counts.
 async fn panel_txns(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2950,15 +2954,19 @@ async fn panel_txn_abort(
 
 /// `GET /api/panel`: what this machine is doing, for a caller standing on it.
 ///
-/// Loopback-only by peer address. The shape is deliberately small and read-only: identity, build,
+/// Loopback and this boot's panel token. The shape is deliberately small and read-only: identity, build,
 /// how long it has been up, whether the console link is live, and the last few events — the questions
 /// `CONTEXT.md` says only the device can answer.
 async fn panel_snapshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let state = app.store.load().ok();
     // The same tail `state.get` answers, and the same reading of a failure: null says the device
@@ -3011,9 +3019,13 @@ const PANEL_WORKSPACE_JS: &str = include_str!("../assets/panel-workspace.js");
 async fn panel_terminal(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
+    }
+    if !app.panel_authorized(&headers) {
+        return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let sessions: Vec<serde_json::Value> = app
         .terminal
@@ -5212,8 +5224,11 @@ mod tests {
             let second = fixture.working("machine work", None);
             let before = fixture.audit().len();
 
-            let (status, value) =
-                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/panel/txns", None),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{value}");
             assert_eq!(value["txns_working"], 2);
             assert_eq!(value["txns_max"], MAX_OPEN_TXNS);
@@ -5241,6 +5256,13 @@ mod tests {
             let (status, value) = send(fixture.app.clone(), remote).await;
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert_eq!(value["error"], "loopback_only");
+
+            // Loopback is not enough: the read carries operator detail, so it needs the
+            // panel token like the other panel routes.
+            let (status, value) =
+                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "unauthorized");
         }
 
         #[tokio::test]
@@ -5256,8 +5278,11 @@ mod tests {
             )
             .expect("an unrelated bounded audit tail is written");
 
-            let (status, value) =
-                send(fixture.app.clone(), peer(get("/api/panel/txns", None))).await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/panel/txns", None),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{value}");
             assert!(
                 value["txns"]
@@ -5272,6 +5297,32 @@ mod tests {
                     }),
                 "the working record is seeded from the registry even without txn.begin: {value}"
             );
+        }
+
+        #[tokio::test]
+        async fn panel_snapshot_needs_the_panel_token_and_refuses_remote_peers() {
+            let fixture = RouteFixture::new("panel-snapshot-token").await;
+
+            let (status, value) = send(fixture.app.clone(), peer(get("/api/panel", None))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "unauthorized");
+
+            let mut remote = get("/api/panel", None);
+            remote
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 23_456))));
+            let (status, value) = send(fixture.app.clone(), remote).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(value["error"], "loopback_only");
+
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/panel", None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert!(value["version"].is_string(), "{value}");
+            assert!(value["state"].is_object(), "{value}");
         }
 
         fn abort_form_with(id: &TxnId, panel_token: Option<&str>, confirm: bool) -> Request<Body> {
@@ -5568,7 +5619,11 @@ mod tests {
             assert_eq!(rows[1]["event"], "end");
             assert_eq!(rows[1]["outcome"], "committed");
 
-            let (status, value) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            let (status, value) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/terminal", None),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{value}");
             assert!(value["sessions"]
                 .as_array()
@@ -5952,7 +6007,11 @@ mod tests {
                 errors.push(value["error"].clone());
             }
             events.drain();
-            let (_, list) = send(fixture.app.clone(), peer(get("/api/terminal", None))).await;
+            let (_, list) = send(
+                fixture.app.clone(),
+                fixture.request("GET", "/api/terminal", None),
+            )
+            .await;
             let row = list["sessions"]
                 .as_array()
                 .unwrap()
@@ -12090,7 +12149,14 @@ mod tests {
         let server = PanelServer::start(fixture.app()).await;
         let token = served_token(&client, &server).await;
 
-        let (status, body) = get_text(&client, &format!("{}/api/panel", server.base_url)).await;
+        let response = client
+            .get(format!("{}/api/panel", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
 
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -13884,8 +13950,16 @@ mod tests {
         let fixture = fixture("panel-snapshot-install-token", Some(&token));
         let client = client();
         let server = PanelServer::start(fixture.app()).await;
+        let panel_token = served_token(&client, &server).await;
 
-        let (status, body) = get_text(&client, &format!("{}/api/panel", server.base_url)).await;
+        let response = client
+            .get(format!("{}/api/panel", server.base_url))
+            .header(PANEL_TOKEN_HEADER, &panel_token)
+            .send()
+            .await
+            .expect("the device answers");
+        let status = response.status();
+        let body = response.text().await.expect("the answer is text");
 
         assert_eq!(status, StatusCode::OK);
         assert!(
