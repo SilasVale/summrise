@@ -104,9 +104,9 @@ the same change.
 - **Not an Electron/npm runtime for the console.** One launcher, one app, one console. The console
   page is React 19 built at build time into one HTML file and embedded in the Rust binary; there
   is no Node at runtime and no cloud IDE. The optional desktop shell in
-  `device/desktop-electron` is an Electron host that displays that same page; the console itself
-  does not depend on it (r48 audit m4 — the earlier blanket "no Electron" wording contradicted
-  the in-tree Electron shell).
+  `device/desktop-electron` is an Electron host for the device's own pages (`/activity` by
+  default, `/panel` from the tray); the console page does not depend on it (r48 audit m4 — the
+  earlier blanket "no Electron" wording contradicted the in-tree Electron shell).
 
 ## The design rules
 
