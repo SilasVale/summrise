@@ -39,7 +39,7 @@ pub(super) enum DeviceResolution {
 /// registered it (computed by the caller from the workspace-scoped directory, so it can never hold
 /// another workspace's device): one is that machine, several are [`AmbiguousService`], none stays
 /// [`Unknown`]. A service never overrides a device id or name - the explicit paths are unchanged.
-fn resolve_aggregate_device(
+pub(super) fn resolve_aggregate_device(
     allowed: &[String],
     in_scope: &[DeviceRef],
     fleet: &[DeviceRef],
@@ -90,7 +90,7 @@ pub(super) fn aggregate_service_uri(
 /// `offering` is already the workspace-scoped holders narrowed by the token's allow-list, so this
 /// is the same three answers the legacy service fallback gives - and no id/name fallback, which is
 /// what makes the URI unambiguous about the namespace it addresses.
-fn resolve_service_uri(offering: &[DeviceRef]) -> DeviceResolution {
+pub(super) fn resolve_service_uri(offering: &[DeviceRef]) -> DeviceResolution {
     match offering {
         [] => DeviceResolution::Unknown,
         [only] => DeviceResolution::Resolved(only.id.clone()),
