@@ -7403,9 +7403,10 @@ mod ops_http_tests {
         assert_eq!(reversed["error"], "invalid_range");
     }
 
-    /// Every ops door refuses a malformed input with one wire shape: a 400 JSON object whose only
-    /// key is `error`, naming the refusal. No serde detail and no route-specific extra leaks, and
-    /// a present body is never silently read as an absent one.
+    /// Every ops door refuses a malformed input with one wire shape: a 400 JSON object carrying a
+    /// named `error`. The exact body is the contract per door — a plain refusal is only the name,
+    /// `invalid_range` is the one that echoes the bounds it rejected, and no serde detail leaks.
+    /// A present body is never silently read as an absent one.
     #[tokio::test]
     async fn ops_error_bodies_share_one_wire_contract() {
         let mut console = real_console();
@@ -7432,24 +7433,61 @@ mod ops_http_tests {
             }
         };
 
-        for (method, uri, payload, error) in [
-            ("GET", "/ops/query?limit=abc", None, "invalid_query"),
+        for (method, uri, payload, expected) in [
+            (
+                "GET",
+                "/ops/query?limit=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
             (
                 "GET",
                 "/ops/events?device=a&device=b",
                 None,
-                "invalid_query",
+                json!({ "error": "invalid_query" }),
             ),
-            ("GET", "/ops/replay?from_seq=abc", None, "invalid_query"),
+            (
+                "GET",
+                "/ops/replay?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
             (
                 "GET",
                 "/ops/frames/pack?from_seq=abc",
                 None,
-                "invalid_query",
+                json!({ "error": "invalid_query" }),
             ),
-            ("POST", "/ops/capability", Some("not-json"), "invalid_body"),
-            ("POST", "/ops/heartbeat", Some("not-json"), "invalid_body"),
-            ("POST", "/ops/takeover", Some("not-json"), "invalid_body"),
+            (
+                "GET",
+                "/ops/replay?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?from_seq=3&to_seq=2",
+                None,
+                json!({ "error": "invalid_range", "from_seq": 3, "to_seq": 2 }),
+            ),
+            (
+                "POST",
+                "/ops/capability",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/heartbeat",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
+            (
+                "POST",
+                "/ops/takeover",
+                Some("not-json"),
+                json!({ "error": "invalid_body" }),
+            ),
         ] {
             let response = router
                 .clone()
@@ -7470,16 +7508,11 @@ mod ops_http_tests {
                 .unwrap();
             let body: Value = serde_json::from_slice(&bytes)
                 .unwrap_or_else(|_| panic!("{method} {uri}: a JSON refusal, not axum's plain text"));
-            assert_eq!(
-                body.as_object()
-                    .expect("the refusal is an object")
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-                vec!["error"],
-                "{method} {uri}: only the named error, no leaked detail"
+            assert!(
+                body["error"].as_str().is_some_and(|error| !error.is_empty()),
+                "{method} {uri}: the refusal is named"
             );
-            assert_eq!(body["error"], error, "{method} {uri}");
+            assert_eq!(body, expected, "{method} {uri}: the exact contract body");
         }
     }
 
