@@ -2,25 +2,24 @@
 //!
 //! [`ChannelRegistry::serve`] is the loop that owns one upgraded socket: it writes what the
 //! console queues, pumps stream frames, and hands every inbound frame to the inbound dispatch,
-//! storing what the device reported. The readers beside it are those stored facts read back -
-//! the host report, the update story, the resume cursor and the claimed gaps.
+//! storing what the device reported. The write arms live in [`write`] and the inbound dispatch in
+//! [`read`]; the readers beside the loop are those stored facts read back - the host report, the
+//! update story, the resume cursor and the claimed gaps.
 //!
 //! The socket's types and the registry's state stay in [`super`]; this module owns the loop.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket};
-use serde_json::{json, Value};
+use axum::extract::ws::{Message, WebSocket};
 use tokio::sync::mpsc;
 
 use crate::audit::DeviceGapClaim;
 
-use super::inbound::deliver;
-use super::{
-    lock, ChannelRegistry, EntryIngress, Outbound, PumpItem, RequestError, StreamRegistration,
-    CHANNEL_CAPACITY,
-};
+use super::{lock, ChannelRegistry, PumpItem, StreamRegistration, CHANNEL_CAPACITY};
+
+mod read;
+mod write;
 
 impl ChannelRegistry {
     /// The host facts the device last sent, if it has sent any.
@@ -77,71 +76,16 @@ impl ChannelRegistry {
 
         loop {
             tokio::select! {
-                command = open.commands.recv() => match command {
-                    Some(Outbound::Text { id, frame, accepted }) => {
-                        // A request that already gave up must not be written to the device late.
-                        if !lock(&open.pending).contains_key(&id) {
-                            let _ = accepted.send(Err(RequestError::SendTimeout));
-                            continue;
-                        }
-                        match tokio::time::timeout(self.send_timeout, socket.send(Message::Text(frame))).await {
-                            Ok(Ok(())) => {
-                                let _ = accepted.send(Ok(()));
-                            }
-                            Ok(Err(_)) => {
-                                // A send error does not prove that no bytes reached the device.
-                                let _ = accepted.send(Err(RequestError::Disconnected));
-                                break;
-                            }
-                            Err(_) => {
-                                // The socket did not finish accepting the frame inside the bound.
-                                let _ = accepted.send(Err(RequestError::SendTimeout));
-                                break;
-                            }
-                        }
-                    }
-                    Some(Outbound::Close(reason)) => {
-                        let frame = CloseFrame {
-                            code: close_code::AGAIN,
-                            reason: reason.into(),
-                        };
-                        let _ = socket.send(Message::Close(Some(frame))).await;
+                command = open.commands.recv() => {
+                    if !self.write_outbound(&mut socket, &open.pending, command).await {
                         break;
                     }
-                    Some(Outbound::Control { frame }) => {
-                        // A control frame is not a call: no pending waiter and no answer to read.
-                        if socket.send(Message::Text(frame)).await.is_err() {
-                            break;
-                        }
+                }
+                pumped = pump_rx.recv() => {
+                    if !self.write_pumped(&mut socket, &mut registrations, pumped).await {
+                        break;
                     }
-                    None => break,
-                },
-                pumped = pump_rx.recv() => match pumped {
-                    Some((id, PumpItem::Stream(frame))) => {
-                        // A terminal frame closes its registration; the id is not reused by
-                        // this stream after it.
-                        let terminal = frame.kind != summrise_protocol::StreamKind::Chunk;
-                        let text = serde_json::to_string(&summrise_protocol::Frame::entry_stream(id, frame))
-                            .expect("the frame serializes");
-                        if socket.send(Message::Text(text)).await.is_err() {
-                            break;
-                        }
-                        if terminal {
-                            registrations.remove(&id);
-                        }
-                    }
-                    Some((id, PumpItem::Reply(reply))) => {
-                        registrations.remove(&id);
-                        let text = json!({ "id": id, "entry_reply": reply }).to_string();
-                        if socket.send(Message::Text(text)).await.is_err() {
-                            break;
-                        }
-                    }
-                    // All senders gone would mean this channel's stream tasks ended; the
-                    // channel's own sender is still held here, so this ends the loop only if
-                    // that changes.
-                    None => break,
-                },
+                }
                 incoming = socket.recv() => match incoming {
                     Some(Ok(message)) => {
                         // Every inbound frame is evidence the device is there: the host report, an
@@ -149,12 +93,12 @@ impl ChannelRegistry {
                         // frame still proves the socket is alive.
                         self.record_frame(&device_id, open.generation);
                         if let Message::Text(text) = message {
-                            // The entry stream half is intercepted first: a stream call is
-                            // spawned into the pump, an upstream frame goes to the receive arm,
-                            // and neither is handed to the unary answer parser.
-                            match self
-                                .entry_ingress(
+                            if !self
+                                .read_frame(
+                                    &mut socket,
                                     &device_id,
+                                    open.generation,
+                                    &open.pending,
                                     &text,
                                     &pump_tx,
                                     &mut registrations,
@@ -162,106 +106,7 @@ impl ChannelRegistry {
                                 )
                                 .await
                             {
-                                EntryIngress::Handled => continue,
-                                EntryIngress::PassThrough => {}
-                            }
-                            // An entry call is the device asking this console a question, not an
-                            // answer to one: reply on the same socket, correlated by the frame id,
-                            // and never hand it to the answer parser.
-                            if let Some(reply) = self.entry_answer(&device_id, &text).await {
-                                if socket.send(Message::Text(reply)).await.is_err() {
-                                    break;
-                                }
-                                continue;
-                            }
-                            if let Some(frame) = deliver(&open.pending, &self.streams, &text) {
-                                if let Some(gap_ms) = frame.gap_ms {
-                                    self.record_channel_gap(&device_id, open.generation, gap_ms);
-                                }
-                                if let Some(facts) = frame.host {
-                                    self.announce_host(&device_id, facts);
-                                }
-                                if frame.status {
-                                    if let Some(epoch) = frame.epoch {
-                                        self.record_applied_epoch(&device_id, epoch);
-                                    }
-                                    if let Some(epoch) = frame.revocation_epoch {
-                                        self.record_applied_revocation_epoch(&device_id, epoch);
-                                    }
-                                    match frame.control_state {
-                                        // The device can apply a fact now: write the one owed.
-                                        Some(version) => {
-                                            self.announce_control_state(&device_id, version);
-                                            self.send_pending_control(&device_id, (self.now)());
-                                        }
-                                        // An old device can never apply one; do not count it
-                                        // stuck for ever. A later join re-offers the epoch.
-                                        None => {
-                                            lock(&self.control).forget_pending(&device_id);
-                                        }
-                                    }
-                                    match frame.revocation_state {
-                                        // The device can apply a snapshot now: write the one owed.
-                                        Some(version) => {
-                                            self.announce_revocations(&device_id, version);
-                                            self.send_pending_revocation(
-                                                &device_id,
-                                                (self.now)(),
-                                            );
-                                        }
-                                        // An old device can never apply one; do not count it
-                                        // stuck for ever. A later join re-offers the snapshot.
-                                        None => {
-                                            lock(&self.revocation).forget_pending(&device_id);
-                                        }
-                                    }
-                                }
-                                if let Some(services) = frame.services {
-                                    self.register_services(&device_id, open.generation, &services);
-                                }
-                                if let Some(update) = frame.update {
-                                    self.announce_update(&device_id, update);
-                                }
-                                if let Some(reset) = frame.reset {
-                                    // Retention took a range the page can no longer replay from
-                                    // the journal; the reset names what is missing, so the page
-                                    // can refetch rather than silently show a gap.
-                                    let value = json!({
-                                        "device_reset": { "device": device_id, "reset": reset }
-                                    });
-                                    if let Some(audit) = &self.audit {
-                                        audit.publish(value);
-                                    }
-                                }
-                                if let Some(event) = frame.events {
-                                    if let Some(seq) =
-                                        event.pointer("/event/seq").and_then(Value::as_u64)
-                                    {
-                                        self.record_event_seq(&device_id, seq);
-                                    }
-                                    // A call this console proxied is already a row from its own
-                                    // audit; the device's half of the same call is the journal's
-                                    // record, not a second row on the page. Every other call event
-                                    // — the panel's, a mesh peer's, a direct loopback client's — is
-                                    // work only the journal knows about, so it is relayed.
-                                    let call = event.get("call").is_some()
-                                        || event
-                                            .get("event")
-                                            .and_then(|envelope| envelope.get("type"))
-                                            .and_then(Value::as_str)
-                                            .is_some_and(|kind| kind.starts_with("call."));
-                                    if call && !self.relays_call(&event) {
-                                        continue;
-                                    }
-                                    let value = json!({
-                                        "device_event": { "device": device_id, "event": event }
-                                    });
-                                    // The audit owns the live broadcast and the page's bounded
-                                    // reconnect buffer; the channel is only the producer.
-                                    if let Some(audit) = &self.audit {
-                                        audit.publish(value);
-                                    }
-                                }
+                                break;
                             }
                         }
                     }
