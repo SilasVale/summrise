@@ -5,15 +5,15 @@
 //! structured body an answer carries, whether its own facts say the run failed, the bounded
 //! audit detail, the output evidence the timeline's expanded row shows, and the additive
 //! live-frame verdict. The router and the proxy in `http.rs` still own every call site; this
-//! module owns only the reading of a run's answer. Its reach into the parent is read-only: the
+//! module owns only the reading of a run's answer. Its reach into its siblings is read-only: the
 //! generic tool-result readers (`tool_result`, `tool_text`) and the error detail
-//! (`reply_detail`) stay in the parent because other tools read them too, and are imported.
+//! (`reply_detail`) live in `reply.rs` because other tools read them too, and are imported.
 
 use serde_json::Value;
 
 use crate::channels::Reply;
 
-use super::{reply_detail, tool_result, tool_text};
+use super::reply::{reply_detail, tool_result, tool_text};
 
 /// The extra facts a run's answer carries for the timeline's expanded row.
 pub(super) struct RunEvidence {

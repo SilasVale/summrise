@@ -33,7 +33,7 @@
 //!
 //! A request that fails authentication never reaches this file. Those refusals are an
 //! unauthenticated caller's to generate at will, so they live in [`crate::denials`], rate-limited
-//! and capped on their own; an unauthenticated flood therefore cannot rotate the audit history
+//! and capped on their own; an unauthenticated flood therefore cannot prune the audit history
 //! away. Registration is the one proof outside an operator session: a registration that passes its
 //! code and signature is an authenticated action, and a failed one is a denial.
 //!
@@ -331,9 +331,9 @@ pub(crate) struct DayBuckets {
 ///
 /// **A COMPLETE DAY READ CANNOT DECREASE WHILE THE DAY RUNS.** New lines are appended after the ones
 /// already counted and are at or after midnight, so the scan sees at least everything the previous
-/// scan saw; only a rotation takes the day's earlier lines out of `audit.jsonl`, and that is reported
-/// as `since` rather than served as a whole day. The line bound is the one other way the read can be
-/// partial, and it says `bounded` when it happens.
+/// scan saw; only retention pruning takes the day's earlier lines out of the record, and that is
+/// reported as `since` rather than served as a whole day. The line bound is the one other way the
+/// read can be partial, and it says `bounded` when it happens.
 #[derive(Debug, Default)]
 pub(crate) struct DayRead {
     /// **THE MIDNIGHT THIS READ CUT AT, IN UNIX MILLISECONDS (the forty-fourth list).** The page's
@@ -346,9 +346,9 @@ pub(crate) struct DayRead {
     pub(crate) all: DayBuckets,
     /// Each device's day. A device appears only when the day holds a line naming it.
     pub(crate) devices: HashMap<String, DayBuckets>,
-    /// The local time the read's coverage starts at, when midnight is older than the file (a
-    /// rotation, or a console that started after midnight). `None` means the scan reached midnight
-    /// and the day is whole.
+    /// The local time the read's coverage starts at, when midnight is older than the record
+    /// (retention pruning, or a console that started after midnight). `None` means the scan reached
+    /// midnight and the day is whole.
     pub(crate) since_ms: Option<u64>,
     /// The scan hit [`DAY_SCAN_LIMIT`] before midnight: the counts are the newest lines only.
     pub(crate) bounded: bool,
@@ -358,16 +358,16 @@ pub(crate) struct DayRead {
 
 /// One read of the audit for a chosen time range, `[from_ms, to_ms)`.
 ///
-/// The range is a slice of the **current file**, read by the day's backwards scan: newest first,
+/// The range is a slice of the **retained record**, read by the day's backwards scan: newest first,
 /// stopping at the first line older than `from_ms`, bounded at [`DAY_SCAN_LIMIT`]. A range that
-/// starts before the current file does is partial, and a scan the line bound stopped before `from_ms`
+/// starts before the record does is partial, and a scan the line bound stopped before `from_ms`
 /// is partial too; both are stated rather than padded.
 #[derive(Debug, Default)]
 pub(crate) struct RangeRead {
     /// The lines whose moment falls in `[from_ms, to_ms)`, newest first.
     pub(crate) lines: Vec<Value>,
-    /// The moment the read's coverage starts at, when the current file starts after `from_ms` (a
-    /// rotation, or a console that started later). `None` means the scan proved the range's start.
+    /// The moment the read's coverage starts at, when the record starts after `from_ms` (retention
+    /// pruning, or a console that started later). `None` means the scan proved the range's start.
     pub(crate) since_ms: Option<u64>,
     /// The scan hit [`DAY_SCAN_LIMIT`] before reaching `from_ms`: the answer is the file's newest
     /// lines only.
@@ -1067,8 +1067,7 @@ impl Audit {
     /// The newest `limit` lines for a caller that cannot await.
     ///
     /// The page role's snapshot seam is synchronous, so it reads through here. The scan is
-    /// [`Audit::newest`]'s — current file plus its one rotation, newest first — and only the read
-    /// itself blocks.
+    /// [`Audit::newest`]'s — the retained record, newest first — and only the read itself blocks.
     pub(crate) fn newest_blocking(&self, limit: usize) -> Vec<Value> {
         self.file.newest_blocking(limit)
     }
@@ -1113,14 +1112,13 @@ impl Audit {
 
     /// The lines whose moment falls in `[from_ms, to_ms)`, newest first.
     ///
-    /// The scan is [`Audit::day`]'s: the current file backwards, stopping at the first line older
+    /// The scan is [`Audit::day`]'s: the record backwards, stopping at the first line older
     /// than `from_ms`, bounded by [`DAY_SCAN_LIMIT`]. A line exactly at `from_ms` belongs to the
     /// range; a line exactly at `to_ms` does not. The device filter is the caller's, applied after
     /// this read, exactly as `/audit/day?device=` selects a machine from the day it read.
     ///
-    /// The current file only, deliberately: a range that starts before it is partial, and
-    /// `since_ms` says where coverage starts instead of stitching the rotated generation into a
-    /// whole the page cannot verify.
+    /// The retained record only, deliberately: a range that starts before it is partial, and
+    /// `since_ms` says where coverage starts instead of serving a whole the page cannot verify.
     pub(crate) async fn range(&self, from_ms: u64, to_ms: u64) -> RangeRead {
         self.range_with_limit(from_ms, to_ms, DAY_SCAN_LIMIT).await
     }
@@ -1712,7 +1710,7 @@ mod tests {
     }
 
     /// The page's snapshot seam is synchronous; its read must agree with `/audit`'s about the
-    /// index, including the one rotated generation.
+    /// index.
     #[tokio::test]
     async fn the_blocking_snapshot_read_matches_the_async_read() {
         let dir = TempDir::new("snapshot-blocking");
@@ -2248,7 +2246,7 @@ mod tests {
         );
 
         // The day goes on: another machine writes past the fleet's window. The day count may only
-        // grow; only a rotation can take today's earlier lines out of the current file.
+        // grow; only retention pruning can take today's earlier lines out of the record.
         let mut later: Vec<Value> = Vec::new();
         for index in 0..3_000 {
             later.push(call(&other, at(1_000 + index), Some("client"), None, 200));
@@ -2303,8 +2301,8 @@ mod tests {
     async fn a_file_that_starts_after_midnight_says_since_its_oldest_line() {
         let dir = TempDir::new("day-rotation");
         let start = day_start(NOW_MS);
-        // 03:12, the shape a rotation leaves: the day's earlier lines are in audit.1.jsonl and the
-        // current file cannot count them.
+        // 03:12, the shape retention pruning leaves: the day's earlier lines are gone from the
+        // record, so it cannot count them.
         let since = start + (3 * 60 + 12) * 60_000;
         let lines = vec![
             call(DEVICE, since, Some("client"), None, 200),
