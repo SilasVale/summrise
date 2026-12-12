@@ -8209,6 +8209,28 @@ try {
       await page.keyboard.press('Escape');
       await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 });
     }
+    // The machine menu's own widths, for the two zero-width guards below.
+    const topbarWidths = () => page.evaluate(() => {
+      const width = (selector) => {
+        const node = document.querySelector(selector);
+        return node === null ? null : Math.round(node.getBoundingClientRect().width * 100) / 100;
+      };
+      return {
+        label: width('.machine-menu-label'),
+        version: width('.machine-menu-version'),
+        narrowQuery: matchMedia('(max-width: 720px)').matches
+      };
+    });
+    // **THE FAITHFUL 200% ZOOM.** A real 720 px CSS viewport is what a 1440 px window at 200%
+    // browser zoom lays out, media queries included - unlike the `style.zoom` simulation below,
+    // which doubles every length without narrowing the containing block. Both the machine label
+    // and the build must keep a painted width here.
+    await page.setViewportSize({ width: 720, height: 960 });
+    await openSurface(scene('home'));
+    const topbar720 = await topbarWidths();
+    if (!(topbar720.label > 0)) throw new Error(`720 px viewport: .machine-menu-label is zero-width ${JSON.stringify(topbar720)}`);
+    if (!(topbar720.version > 0)) throw new Error(`720 px viewport: .machine-menu-version is zero-width ${JSON.stringify(topbar720)}`);
+    step(`at 720 px (a 200% zoom's CSS viewport) the machine label is ${topbar720.label} px and the build ${topbar720.version} px wide (the 720 px rule matched: ${topbar720.narrowQuery})`);
     // Media is set before composing each scene. CSS zoom is a layout simulation, not native browser zoom/AT.
     for (const mode of ['forced-colors', 'css-zoom-200-layout-simulation']) {
       await page.setViewportSize({ width: 1440, height: 960 });
@@ -8228,17 +8250,7 @@ try {
       // here would encode a layout the design never aims for; a real narrow viewport is covered
       // by the 390 leg.
       if (mode === 'css-zoom-200-layout-simulation') {
-        const topbar = await page.evaluate(() => {
-          const width = (selector) => {
-            const node = document.querySelector(selector);
-            return node === null ? null : Math.round(node.getBoundingClientRect().width * 100) / 100;
-          };
-          return {
-            label: width('.machine-menu-label'),
-            version: width('.machine-menu-version'),
-            narrowQuery: matchMedia('(max-width: 720px)').matches
-          };
-        });
+        const topbar = await topbarWidths();
         if (!(topbar.version > 0)) throw new Error(`css zoom 200: .machine-menu-version is zero-width ${JSON.stringify(topbar)}`);
         step(`css zoom 200: build ${topbar.version} px wide; machine label ${topbar.label} px (the 720 px rule matched: ${topbar.narrowQuery})`);
       }
