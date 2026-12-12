@@ -45,6 +45,7 @@ mod dispatch;
 mod door;
 mod invoke;
 mod registry;
+mod server;
 mod service;
 mod txn_lifecycle;
 
@@ -63,6 +64,8 @@ use registry::alias_target;
 #[cfg(test)]
 use registry::{input_schema, registry_tools, with_working_txn_arg};
 pub(crate) use registry::{parse, ToolError};
+pub(crate) use server::TxnResolution;
+pub(crate) use server::{Answer, Call, DeviceServer};
 #[cfg(test)]
 pub(crate) use service::service_with_terminal;
 pub(crate) use service::service_with_terminal_and_baselines;
@@ -89,70 +92,6 @@ const TXN_IDLE_REASON: &str = "the transaction was idle for 24 hours";
 /// Registry names are short; only an unknown name can be long, and the body limit bounds it. Capping
 /// the recorded name keeps one line bounded even then, so the audit file's own cap means something.
 const MAX_AUDIT_TOOL_BYTES: usize = 128;
-
-/// The device's MCP handler: one session per client, one registry for every session.
-#[derive(Clone)]
-pub(crate) struct DeviceServer {
-    files_root: PathBuf,
-    files_shared_root: Option<PathBuf>,
-    store: Store,
-    release: Release,
-    memory: Arc<memory::Memory>,
-    terminal: Arc<terminal::PtyRegistry>,
-    browser: Arc<browser::BrowserRegistry>,
-    monitor: Arc<monitor::MonitorRegistry>,
-    forwards: Arc<forward::ForwardRegistry>,
-    runs: Arc<runs::Runs>,
-    audit: Arc<Audit>,
-    txns: Arc<TxnRegistry>,
-    nonces: crate::remote::NonceLog,
-    /// Single-use holder proofs, shared with the ops/panel doors.
-    principal_replay: crate::principal::ReplayLog,
-    /// `SUMMRISE_C1_VERIFY=1`: the new frame member is read; off, it is ignored like an old device.
-    c1_verify: bool,
-    supervised: bool,
-    restart: restart::Hook,
-    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
-    plugins: Arc<PluginHost>,
-    bus: Option<Arc<summrise_bus::Bus>>,
-    /// The one boot-scoped pre-write baseline store, shared with the panel. Captures at the
-    /// `files.write` seam reach this instance; a restart builds a fresh one.
-    baselines: Arc<Baselines>,
-    /// The pinned peer-revocation snapshot, shared by the console, mesh and admission doors.
-    revocations: Arc<crate::revocations::RevocationPin>,
-}
-
-/// One tool call, after a door has parsed whatever carried it.
-///
-/// The MCP door turns `tools/call` into this, the console channel turns its frame into this, and
-/// the mesh turns its admitted request into this. Everything after is one path: policy, the
-/// journal pair, the capability or plugin, and the answer.
-pub(crate) struct Call<'a> {
-    pub tool: &'a str,
-    pub arguments: Map<String, Value>,
-    pub caller: Caller<'a>,
-}
-
-/// The transaction a call would ride, as the gate resolved it before `authorize`.
-///
-/// `policy` decides whether the gate even looks; `session` is the session the call names (from the
-/// tool → argument map, never from a renderer's parse); `candidate` is what resolution found, and
-/// `counted` is the same candidate when a refusal should be counted against it (only a `Required`
-/// call). `carried` is what the audit and the live event name: for a Required call it is the
-/// candidate, and for `txn.commit`/`txn.abort` it is the record the call ends.
-struct TxnResolution {
-    policy: TxnPolicy,
-    session: Option<SessionRef>,
-    candidate: Option<TxnId>,
-    counted: Option<TxnId>,
-    carried: Option<TxnId>,
-}
-
-/// What the dispatch path answered, and the journal row the answer belongs to.
-pub(crate) struct Answer {
-    pub outcome: Result<CallToolResult, CallFailure>,
-    pub journal_seq: Option<u64>,
-}
 
 /// The record id of the permanent token that authenticated this call, when one did.
 fn token_id_of(caller: Caller<'_>) -> Option<&str> {
