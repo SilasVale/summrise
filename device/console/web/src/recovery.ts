@@ -1,6 +1,7 @@
 import type { HostFacts } from "./api";
 import { spanText } from "./age";
 import { clockTime, exactMoment } from "./format";
+import { recoveryStoryDecision } from "./logic";
 
 /**
  * THE RECOVERY LINE: WAS THIS MACHINE AWAY, AND FOR HOW LONG, BEFORE IT CAME BACK?
@@ -32,21 +33,16 @@ import { clockTime, exactMoment } from "./format";
  * **FIVE MINUTES IS THE FLOOR.** A channel blip is not a recovery: an apply that restarts the app
  * closes and reopens the channel in seconds, and `back after 2 s` beside the start is noise, not
  * news. This is the same floor the fleet row used when it first drew this sentence (8e37d89).
+ *
+ * The decision itself is Rust (`recovery_story_json` in `device/console-logic`, via the
+ * `logic.ts` seam): which record wins, the floor, the restart check and the boot-journal match.
+ * This file keeps the public types and the sentence assembly, whose time spellings are the
+ * wasm-backed `spanText` / `clockTime` / `exactMoment` above, and `Date.now()` for the one
+ * default the Rust side cannot own.
  */
 
 /** A recovery shorter than this is a blip, not news. */
 export const RECOVERY_FLOOR_MS = 5 * 60_000;
-
-/**
- * How far the device's app start may sit from the host's boot and still be that boot's entry.
- *
- * The launcher starts the app after the host boots; the measured CPH started it four seconds later.
- * Two minutes covers a slow start while still refusing to read a later app restart as the boot.
- */
-const HOST_BOOT_MATCH_MS = 2 * 60_000;
-
-/** A journal entry before the host boot cannot be its app start; a few seconds of clock skew is not. */
-const CLOCK_SLACK_MS = 5_000;
 
 /** What a recovery line needs from the fleet row: the console's pair, the frame, and the journal. */
 export type RecoveryDevice = {
@@ -78,104 +74,19 @@ export function recoveryStory(
   device: RecoveryDevice | null | undefined,
   consoleStartedAt?: number | null
 ): RecoveryStory | null {
-  if (!device) return null;
-  const outage = device.last_outage;
-  if (
-    outage &&
-    Number.isFinite(outage.away_ms) &&
-    Number.isFinite(outage.back_at_ms) &&
-    outage.away_ms > 0
-  ) {
-    // The console serves one outage with the winning source. An absent source is an older payload,
-    // whose pair was always the console's own, so the rendered attribute stays byte-identical.
-    const source = outage.source === "device" ? "device" : "console";
-    const beganAt = outage.back_at_ms - outage.away_ms;
-    if (consoleRestartedIn(beganAt, outage.back_at_ms, consoleStartedAt)) {
-      return { text: CONSOLE_RESTART_SENTENCE, title: exactMoment(outage.back_at_ms), source };
-    }
-    if (outage.away_ms < RECOVERY_FLOOR_MS) return null;
-    return {
-      text: `back after ${spanText(outage.away_ms)}`,
-      title: exactMoment(outage.back_at_ms),
-      source
-    };
+  const decision = recoveryStoryDecision(device, consoleStartedAt, Date.now());
+  if (decision === null) return null;
+  const title = exactMoment(decision.title_ms);
+  switch (decision.kind) {
+    case "restart":
+      return { text: CONSOLE_RESTART_SENTENCE, title, source: decision.source };
+    case "outage":
+      return { text: `back after ${spanText(decision.away_ms)}`, title, source: decision.source };
+    case "journal":
+      return {
+        text: `back after ${spanText(decision.gap_ms)} (the machine's journal recorded its boot at ${clockTime(decision.title_ms)})`,
+        title,
+        source: "journal"
+      };
   }
-  return journalRecovery(device, consoleStartedAt);
-}
-
-/**
- * The fallback: a gap between the journal's boot at the machine's own start and the boot before it.
- *
- * The frame's `uptime_s` says when the host booted; the journal entry at that moment is the app the
- * machine started on return. The entry before it is the newest boot the device recorded before it
- * went away, so the interval between the two is the gap the device itself proves — stated as the
- * journal's fact, never as a frame the console watched. No matching entry, no earlier entry, or a
- * gap under the floor draws nothing.
- */
-function journalRecovery(
-  device: RecoveryDevice,
-  consoleStartedAt?: number | null
-): RecoveryStory | null {
-  const restarts = device.host?.restarts;
-  const uptimeSeconds = device.host?.uptime_s;
-  if (!Array.isArray(restarts) || restarts.length < 2) return null;
-  if (typeof uptimeSeconds !== "number" || !Number.isFinite(uptimeSeconds) || uptimeSeconds < 0) {
-    return null;
-  }
-  // The frame that carried `uptime_s` is the closest clock the page has to it; a frame's age would
-  // otherwise move the host's boot by that age. `last_frame_ms` is the newest frame of any kind, so
-  // it can be a little later than the host report — the match window absorbs that.
-  const reference =
-    typeof device.last_frame_ms === "number" && Number.isFinite(device.last_frame_ms)
-      ? device.last_frame_ms
-      : Date.now();
-  const hostBootAt = reference - uptimeSeconds * 1000;
-
-  // The OLDEST entry inside the match window is the first app start after the host boot; a newer
-  // entry in the same window is an app restart during that start, not the boot itself.
-  let bootIndex = -1;
-  for (let index = 0; index < restarts.length; index += 1) {
-    const at = restarts[index]?.at_ms;
-    if (typeof at !== "number" || !Number.isFinite(at)) continue;
-    if (at < hostBootAt - CLOCK_SLACK_MS) continue;
-    if (at - hostBootAt > HOST_BOOT_MATCH_MS) continue;
-    bootIndex = index;
-  }
-  if (bootIndex < 0 || bootIndex + 1 >= restarts.length) return null;
-  const backAt = restarts[bootIndex]?.at_ms;
-  const beforeAt = restarts[bootIndex + 1]?.at_ms;
-  if (
-    typeof backAt !== "number" ||
-    typeof beforeAt !== "number" ||
-    !Number.isFinite(backAt) ||
-    !Number.isFinite(beforeAt)
-  ) {
-    return null;
-  }
-  const gap = backAt - beforeAt;
-  if (gap <= 0) return null;
-  if (consoleRestartedIn(beforeAt, backAt, consoleStartedAt)) {
-    return { text: CONSOLE_RESTART_SENTENCE, title: exactMoment(backAt), source: "journal" };
-  }
-  if (gap < RECOVERY_FLOOR_MS) return null;
-  return {
-    text: `back after ${spanText(gap)} (the machine's journal recorded its boot at ${clockTime(backAt)})`,
-    title: exactMoment(backAt),
-    source: "journal"
-  };
-}
-
-/**
- * Whether this console process began inside `[beganAt, backAt]`.
- *
- * The upper end is included: a console that started exactly at the return still missed the silence,
- * and its join is the first thing it saw rather than the end of a gap it watched.
- */
-function consoleRestartedIn(
-  beganAt: number,
-  backAt: number,
-  consoleStartedAt: number | null | undefined
-): boolean {
-  if (typeof consoleStartedAt !== "number" || !Number.isFinite(consoleStartedAt)) return false;
-  return consoleStartedAt > beganAt && consoleStartedAt <= backAt;
 }
