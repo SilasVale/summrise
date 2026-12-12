@@ -12393,6 +12393,73 @@ mod tests {
         );
     }
 
+    /// The priority the dual-read promises: the panel token is checked first and
+    /// short-circuits, so a request carrying both is answered by the token and the
+    /// principal's single-use proof is not burned - it still verifies on its own afterwards.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_panel_token_short_circuits_before_a_presented_principal() {
+        use crate::principal::RequestBinding;
+        use summrise_protocol::Role;
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &"07".repeat(16),
+            1,
+        ));
+        let fixture = fixture("panel-principal-priority", None);
+        fixture.store.save(&fixture.store.initial()).expect("state");
+        let app = principal_panel_app(&fixture);
+
+        let (status, html) = send_raw(
+            app.clone(),
+            principal_panel_request("GET", "/panel", None, None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let panel_token =
+            panel_meta(&html).expect("the panel supplies its boot token in its meta tag");
+
+        let binding = RequestBinding::PageApi {
+            method: "GET",
+            path: "/api/panel/workspace",
+            body: None,
+        };
+        let credential = principal_panel_credential(Role::Admin, &binding);
+
+        // Both credentials presented: the token answers the call.
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request(
+                "GET",
+                "/api/panel/workspace",
+                Some(&credential),
+                Some(&panel_token),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the token admits the call");
+
+        // The same proof, now alone, still verifies: the token short-circuit spent no nonce.
+        let (status, value) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the proof was not burned: {value}");
+
+        // And now it is spent: the next presentation is a replay.
+        let (status, _) = send(
+            app,
+            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
+    }
+
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_bad_member_or_absent_principal_is_refused_at_the_panel() {
