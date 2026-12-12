@@ -87,7 +87,10 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
         .collect()
 }
 
-pub(super) async fn list_devices(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<DeviceView>> {
+pub(super) async fn list_devices(
+    State(app): State<AppState>,
+    _: OperatorSession,
+) -> Json<Vec<DeviceView>> {
     Json(device_views(&app).await)
 }
 
