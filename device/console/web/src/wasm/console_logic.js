@@ -1524,6 +1524,40 @@ export function session_activity_actor_json(line_json, names_json) {
 }
 
 /**
+ * The rail's rows for one device and session (`sessionActivity`), from lines JSON, running JSON,
+ * the two ids, the token-name map JSON and the page's write-burst bound.
+ * @param {string} lines_json
+ * @param {string} running_json
+ * @param {string} device_id
+ * @param {string} session
+ * @param {string} names_json
+ * @param {number} write_burst_ms
+ * @returns {string}
+ */
+export function session_activity_derive_json(lines_json, running_json, device_id, session, names_json, write_burst_ms) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(running_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(device_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(session, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ret = wasm.session_activity_derive_json(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, write_burst_ms);
+        deferred6_0 = ret[0];
+        deferred6_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
  * A holder in words a person reads (`holderLabel`), from the holder JSON and the name map JSON.
  * @param {string} holder_json
  * @param {string} names_json
@@ -1884,6 +1918,32 @@ export function terminal_tool_failure(from_device, delivery, sentence) {
         const ptr1 = passStringToWasm0(sentence, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.terminal_tool_failure(from_device, ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
+ * the release JSON and whether the release was read at all (`undefined` vs `null`).
+ * @param {string} device_json
+ * @param {number} now_ms
+ * @param {string} release_json
+ * @param {boolean} release_read
+ * @returns {string}
+ */
+export function update_card_rows_json(device_json, now_ms, release_json, release_read) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(release_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.update_card_rows_json(ptr0, len0, now_ms, ptr1, len1, release_read);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

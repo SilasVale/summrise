@@ -24,9 +24,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, SigningKey};
 #[cfg(test)]
 use ed25519_dalek::Signer;
+use ed25519_dalek::{Signature, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -71,9 +71,11 @@ use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token
 use c4::broadcast_epoch;
 use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
-use fleet::{list_connections, remove_connection, rename_device, save_connection};
+use fleet::{list_connections, remove_connection, remove_device, rename_device, save_connection};
 use fleet_views::list_devices;
 use health::health;
+use login_link::login_link;
+use middleware::{no_store, not_found, ops_capability_gate};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use registration::{device_channel, register_device};
@@ -109,10 +111,10 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
-/// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
-mod c4;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
+/// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
+mod c4;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
@@ -132,6 +134,10 @@ mod forwarded;
 mod health;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 mod installer;
+/// The one surviving `/next` route (`GET /next`): `http/login_link.rs`.
+mod login_link;
+/// The request layers and fallback: `http/middleware.rs`.
+mod middleware;
 /// The MCP transports (`/mcp`, `/mcp/all`, `/mcp/:id`): `http/mcp.rs`.
 mod mcp;
 /// The MCP request/answer plumbing and the door/token vocabulary it refuses with:
@@ -1997,452 +2003,6 @@ struct RegisterResponse {
     mesh: Option<StoredMesh>,
 }
 
-#[derive(Deserialize)]
-struct LoginLinkQuery {
-    /// The one-time code `--login-link` put in the URL; spent, never displayed.
-    code: Option<String>,
-}
-
-/// `GET /next`: the one route of the deleted maud surface that still has a caller.
-///
-/// `--login-link` prints `<public-url>?code=…`, and `GET /` forwards that `code` query here
-/// because the React page does not redeem it. The redemption is the whole route now: it spends
-/// the code, sets the same cookie the React page reads, and lands on `/`. A request without a
-/// code (a stale bookmark) simply goes home. There is no page here, and nothing else under
-/// `/next` exists.
-async fn login_link(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<LoginLinkQuery>,
-) -> Response {
-    let Some(code) = query.code.as_deref() else {
-        return Redirect::to("/").into_response();
-    };
-    // CSRF-1 phase 2 (login CSRF): the legitimate entry is an emailed link's
-    // top-level navigation. A cross-site/site fetch marker refuses here,
-    // BEFORE the one-time code is spent, so the refusal cannot burn it.
-    if login_link_cross_site(&headers) {
-        return app
-            .refuse_as(
-                None,
-                ApiError::forbidden("csrf_origin_refused"),
-                "sign_in_cross_origin",
-            )
-            .await
-            .into_response();
-    }
-    if let Err(reason) = crate::store::spend_login_code(&app.data, code, (app.now)()) {
-        eprintln!("summrise-console: refused a login code: {reason}");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "That sign-in link was not accepted.",
-        )
-            .into_response();
-    }
-    let Ok(workspace) = local_workspace(&app) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The sign-in could not be completed.",
-        )
-            .into_response();
-    };
-    let (_session, token) = new_session(
-        &app,
-        "login-link",
-        &workspace.id,
-        Role::Admin,
-        PrincipalId::OWNER,
-    )
-    .await;
-    let mut response = Redirect::to("/").into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        session_cookie(&token, secure_cookie(&app, &headers)),
-    );
-    response
-}
-
-/// The capability layer over the ops namespace only.
-///
-/// A legacy path returns through `next` before a header is read or an audit line is written, so
-/// `/events` and every other existing route keep their bytes. An ops path gets a [`ops::Viewer`]
-/// inserted into its extensions; an unauthorized one gets a JSON refusal, recorded in the audit
-/// when it proved a credential and in the denial log when it did not. The heartbeat's caller is a
-/// host push rather than a page, but it authenticates with the same verified principal: the Bearer
-/// is checked against the console's identity, never accepted on presence alone.
-async fn ops_capability_gate(
-    State(app): State<AppState>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    if !ops::is_ops_path(request.uri().path()) {
-        return next.run(request).await;
-    }
-    let (mut parts, body) = request.into_parts();
-    let path = parts.uri.path().to_owned();
-    // The peer address is what makes a proxy's claim believable; a request cannot carry it in a
-    // header.
-    let peer = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip());
-    let has_bearer = parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7);
-    // One authentication read serves both the 401 below and the viewer: the capability set is
-    // derived from this principal, never from a header it sent.
-    let operator = app.operator_from(&parts.headers, peer, None);
-    // The audit's actor is the authenticated principal alone, in the bounded `Operator::label`
-    // vocabulary (`session` / `access:<email>` / `proxy:<login>`). It is computed here, from the
-    // verified identity, so no request header or body can choose it.
-    let actor = ops::Actor(operator.as_ref().map(Operator::label));
-    // Migration only: the configured trusted proxy is the one peer allowed to assert the legacy
-    // ops headers (it is expected to strip the client's copies). Without the flag they are inert.
-    let trusted_headers = app
-        .trusted_proxy
-        .is_some_and(|trusted| peer == Some(trusted));
-    let now_ms = (app.now)();
-    // A host push authenticates with the same principal as every other ops route. Its viewer is
-    // derived from that verified identity, never from the Bearer's mere presence or a viewer
-    // header, and the heartbeat grant is the door's scope rather than a claim the client made.
-    let viewer = if path == "/ops/heartbeat" {
-        let Some(operator) = &operator else {
-            // An unauthenticated caller must never rotate the operator's audit away: these
-            // refusals live in the rate-limited denial log, not in `audit.jsonl`.
-            let (error, detail) = if has_bearer {
-                (
-                    ApiError::unauthorized().with_invalid_bearer(),
-                    "invalid heartbeat bearer",
-                )
-            } else {
-                (
-                    ApiError::unauthorized().challenging(),
-                    "missing heartbeat bearer",
-                )
-            };
-            return app
-                .refuse_attributed(&parts.headers, "/ops/heartbeat", peer, None, error, detail)
-                .await
-                .into_response();
-        };
-        ops::Viewer {
-            id: operator.label(),
-            grants: vec![ops::Viewer::HEARTBEAT.to_owned()],
-        }
-    } else if trusted_headers {
-        ops::Viewer::from_headers(&parts.headers)
-    } else if let Some(operator) = &operator {
-        ops::Viewer::from_principal(operator, &app.ops_policy)
-    } else {
-        ops::Viewer::default()
-    };
-    // Auth precedes the flag: an anonymous caller never learns whether ops is enabled, and a
-    // client-supplied capability header is never a credential. Health is a diagnostic shape.
-    if path != "/ops/health" && path != "/ops/heartbeat" && operator.is_none() {
-        // An unauthenticated caller must never be able to rotate the operator's audit history:
-        // the refusal goes to the rate-limited, capped denial log, never to `audit.jsonl`
-        // (F-D; `audit.rs` and `denials.rs` state the same boundary).
-        // The matched route, not `path`: that string is the caller's and unbounded.
-        let route = parts
-            .extensions
-            .get::<MatchedPath>()
-            .map(|matched| matched.as_str().to_owned());
-        app.refuse_attributed(
-            &parts.headers,
-            route.as_deref().unwrap_or("unknown"),
-            peer,
-            None,
-            ApiError::unauthorized(),
-            "unauthorized",
-        )
-        .await;
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
-        )
-            .into_response();
-    }
-    // Every subscribe/resume/refusal is an audit line (backend §5). No body, id or secret is written.
-    let audit_line = |status: u16, detail: Option<&'static str>| crate::audit::Entry {
-        ts_ms: now_ms,
-        kind: if status < 400 {
-            "ops_view"
-        } else {
-            "ops_denied"
-        },
-        device_id: None,
-        status,
-        detail,
-        tool: None,
-        txn: None,
-        token_id: None,
-        caller: Some(crate::audit::Caller::Client),
-        machine_seq: None,
-        trace: None,
-        actor: actor.as_deref(),
-    };
-    match ops::capability::authorize(&viewer, &path, app.ops.mode, has_bearer) {
-        Ok(()) => {
-            // `/ops/health` is the one route an anonymous caller can reach: a diagnostic shape
-            // with no principal to attribute an action to. It writes no audit line, so
-            // unauthenticated traffic can never rotate the operator's audit history (F-D); an
-            // authenticated view is audited, and a refusal is audited only when it proved a
-            // credential (the anonymous refusal went to the denial log above).
-            if operator.is_some() {
-                let _ = app
-                    .audit
-                    .append(&audit_line(200, Some("ops_view_granted")))
-                    .await;
-            }
-            parts.extensions.insert(viewer);
-            parts.extensions.insert(actor.clone());
-            next.run(axum::extract::Request::from_parts(parts, body))
-                .await
-        }
-        Err(refusal) => {
-            let status = refusal.status().as_u16();
-            let _ = app
-                .audit
-                .append(&audit_line(status, Some(refusal.code())))
-                .await;
-            refusal.into_response()
-        }
-    }
-}
-
-/// Every answer this console gives is for one request, and a cache that disagrees is how a browser
-/// keeps running yesterday's page — or yesterday's `{"authenticated":false}` — after a deploy or a
-/// login. One layer says so instead of a list of routes that has to stay complete as routes are added.
-///
-/// The one exception is a screen capture: it answers its own `private, max-age=60`, because the image
-/// is the operator's own and a minute of browser cache saves the second fetch that opening the same
-/// row again would cost.
-async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let is_shot = request.uri().path().starts_with("/activity/shot/");
-    let mut response = next.run(request).await;
-    // Only a served image keeps its own header. A 401 or a 404 on the same path is no-store like
-    // everything else, so a refusal is never what a browser shows after the operator signs in.
-    if !(is_shot && response.status() == StatusCode::OK) {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        );
-    }
-    // The credential-entry surface must not be frameable: a clickjacked token box is the one way a
-    // page this small can leak the operator secret.
-    response.headers_mut().insert(
-        header::X_FRAME_OPTIONS,
-        axum::http::HeaderValue::from_static("DENY"),
-    );
-    // **THE BROWSER MITIGATES NOTHING IT WAS NOT TOLD.** `X-Frame-Options` was the only one of these
-    // the console sent (measured 2026-10-29: `x-frame-options`, `cache-control`, `content-type`).
-    // A browser that sniffs is a browser that can run what the console meant as a download; a
-    // console page can carry a device id in its path, and a referrer leaks it to whatever the page
-    // links to. The CSP line constrains nothing the console does — no frames, no plugins, no base
-    // rewrite — so the inline terminal bootstrap keeps working.
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        axum::http::HeaderValue::from_static("nosniff"),
-    );
-    response.headers_mut().insert(
-        header::REFERRER_POLICY,
-        axum::http::HeaderValue::from_static("no-referrer"),
-    );
-    response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        axum::http::HeaderValue::from_static(
-            "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
-        ),
-    );
-    response
-}
-
-/// Any path the router does not own. **A TYPED OR SHARED PATH IS A PERSON, NOT A BOT** (the hundred-and-forty-fourth list).
-///
-/// Measured 2026-11-12 against the live console: `GET /activity` answered **404 with an empty body** — a blank page. The page
-/// routes in the URL's HASH (`/#/activity`), which is a fine decision for links this page makes and a trap for every link a
-/// person types, pastes or shares: the URL names a destination and the console answers nothing at all. A path that LOOKS like a
-/// destination now answers a redirect to `/#<path>`, so the page a person asked for is the page they get.
-///
-/// **AND EVERYTHING ELSE IS STILL A PLAIN 404.** A client probing an API must not be handed the page: `/api/…`, `/mcp`, the
-/// device and audit namespaces and any path whose last segment carries a dot (a file) keep the old answer, which is the
-/// honest one.
-async fn not_found(uri: axum::http::Uri) -> Response {
-    let path = uri.path();
-    const NOT_A_PAGE: &[&str] = &[
-        "/api",
-        "/mcp",
-        "/devices",
-        "/fleet",
-        "/audit",
-        "/tokens",
-        "/grants",
-        "/events",
-        "/installer",
-        "/mesh",
-        "/terminal",
-        "/denials",
-        "/health",
-        "/app",
-        "/next",
-        "/session",
-        "/logout",
-        "/enroll",
-        "/activity/shot",
-        "/favicon",
-    ];
-    let looks_like_a_page = !NOT_A_PAGE.iter().any(|prefix| path.starts_with(prefix))
-        && !path.rsplit('/').next().unwrap_or("").contains('.');
-    if !looks_like_a_page {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let mut response = Response::new(axum::body::Body::empty());
-    *response.status_mut() = StatusCode::SEE_OTHER;
-    // **THE PAGE'S OWN FRAGMENT SPELLING** (`surface-link.ts`: `#activity`, `#device/<tab>`), not a path with a slash: the
-    // first version of this redirect emitted `/#/activity`, the page did not recognise it and silently fell back to `#home`
-    // — measured 2026-11-12 in a browser, one round after the redirect landed.
-    let fragment = path.trim_start_matches('/');
-    match format!("/#{fragment}").parse() {
-        Ok(location) => {
-            response
-                .headers_mut()
-                .insert(axum::http::header::LOCATION, location);
-            response
-        }
-        // A path that cannot be a header is not a page this console can name; the plain answer is the safe one.
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-
-#[derive(Deserialize)]
-struct McpProxy {
-    device_id: String,
-    /// The legacy signed grant. When absent, the operator's session is the authorization: the full
-    /// tool set on the named device, destructive allowed.
-    #[serde(default)]
-    grant: Option<GrantEnvelope>,
-    /// True when the console's own page is polling, not a person: a read of the same screen the
-    /// console already shows. Honored only on the operator route and only when no grant is
-    /// presented, so an older client that sends a grant cannot hide its call behind the marker.
-    #[serde(default)]
-    poll: bool,
-    request: Value,
-}
-
-/// `DELETE /devices/:id`: revoke a machine. The operator's answer to a stolen or retired box.
-async fn remove_device(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-) -> Result<StatusCode, ApiError> {
-    let removed = {
-        let mut devices = lock(&app.devices);
-        devices
-            .remove_for(&device_id, &app.principal().workspace)
-            .map_err(|error| match error {
-                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
-                _ => ApiError::bad_request("registry_unwritable"),
-            })?
-    };
-    if !removed {
-        return Err(ApiError::not_found("no_such_device"));
-    }
-    // The device's permanent tokens are scoped to it; a removed machine leaves no token that only a
-    // hand-edit could clear. A failed write is logged rather than failing the removal: the tokens can
-    // no longer reach a registered device either way.
-    let revoked = lock(&app.tokens).revoke_for_device_for(&device_id, &app.principal().workspace);
-    match revoked {
-        Ok(revoked) => {
-            for _ in revoked {
-                app.record(
-                    "token_revoke",
-                    Some(&device_id),
-                    StatusCode::NO_CONTENT,
-                    Some("device_removed"),
-                )
-                .await;
-            }
-        }
-        Err(_) => eprintln!(
-            "summrise-console: the tokens of removed device {device_id} could not be revoked"
-        ),
-    }
-
-    // A removal is a revocation event: the workspace's grant epoch moves, so every token and
-    // signed grant minted before it is stale even inside its own expiry. The device is already
-    // removed and its tokens revoked, so a bump that cannot be persisted is logged, not returned.
-    let principal = app.principal();
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    let workspace_id = workspace.id.to_string();
-    match workspace
-        .bump_grant_epoch(&principal, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(epoch) => {
-            *lock(&app.workspace) = workspace;
-            // The one bump path: a live device learns the epoch now, and an unacknowledged fact
-            // is retried instead of waiting for the device's next reconnect.
-            broadcast_epoch(&app, &workspace_id, epoch);
-        }
-        Err(error) => eprintln!(
-            "summrise-console: the grant epoch was not bumped after removing {device_id}: {error:?}"
-        ),
-    }
-
-    // A removal also revokes the machine's mesh peer id, in the snapshot's own epoch. The device
-    // id and the mesh peer id are one key only under the node identity check (P2-2), so without
-    // `SUMMRISE_NODE=1` the console cannot know the peer key and appends nothing rather than
-    // revoking the wrong id. A live device learns the snapshot now; a reconnect is owed it.
-    let workspace_id = app.workspace_id();
-    if node_mode_enabled() && is_canonical_peer_id(&device_id) {
-        match app.revocations().revoke(
-            &device_id,
-            (app.now)(),
-            &app.grant_key,
-            &workspace_id.to_string(),
-        ) {
-            Ok(Some(epoch)) => {
-                if let Some(frame) = app.revocations().frame() {
-                    app.channels
-                        .broadcast_revocation(&workspace_id, epoch, frame);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => eprintln!(
-                "summrise-console: the peer revocation was not recorded for {device_id}: {error}"
-            ),
-        }
-    } else if !node_mode_enabled() {
-        eprintln!(
-            "summrise-console: not revoking {device_id}'s peer id: SUMMRISE_NODE is not 1, so the \
-             device id and the mesh peer id are not known to be one key"
-        );
-    }
-
-    // The registration is gone, so the device's next connect is refused; closing the live channel
-    // makes the revocation immediate instead of waiting for a disconnect.
-    app.channels.disconnect(&device_id);
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Whether this deployment runs the node identity check (`SUMMRISE_NODE=1`), the rule that makes
-/// the console's device id and the mesh peer id one key (P2-2).
-fn node_mode_enabled() -> bool {
-    std::env::var_os("SUMMRISE_NODE").is_some_and(|value| value == "1")
-}
-
-/// Whether a value is a canonical mesh peer id: 64 lowercase hex characters.
-fn is_canonical_peer_id(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
-
 
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.
@@ -2462,6 +2022,7 @@ fn system_now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::runs::{run_body, run_evidence};
+    use super::middleware::not_found;
     use super::tools::catalogue_from_tools;
     use super::transport::{age_sentence, LinkState};
     use super::*;
