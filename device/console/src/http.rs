@@ -67,11 +67,19 @@ use summrise_protocol::{
     ServiceUriError, UriScheme,
 };
 
-use runs::{run_detail, run_evidence, run_failed, run_verdict, NO_ERROR_KIND};
+use begin::{begin_answer, begin_refusal, BeginAnswer};
+use capture::remember_capture;
+use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
+use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
+/// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
+mod begin;
+/// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
+/// `/activity/shot`: `http/capture.rs`.
+mod capture;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 mod installer;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
@@ -80,6 +88,8 @@ mod installer;
 mod ops;
 /// The page-host role's glue: the reads, the stamp and the `/events` gate.
 mod page_host;
+/// Reading a device's answer: the tool result, its text, the error detail and the refusal status.
+mod reply;
 /// The run answer's interpretation: its structured body, failure facts, audit detail, output
 /// evidence and live-frame verdict.
 mod runs;
@@ -720,33 +730,6 @@ impl Console {
         );
         router
     }
-}
-
-/// The base64 PNG a `screen.capture` answer carries, if it carries one at all.
-///
-/// The device's own tool answers a text content item holding `{format, data, width, height}`; an MCP
-/// image content item (`content[0].data`) is accepted too, because that is the shape the protocol
-/// names for an image and a future device may use it. The base64 is not decoded here: the capture
-/// store validates it against the PNG signature before the image gets an id or a URL.
-fn screen_png(reply: &Reply) -> Option<String> {
-    let Reply::Result(result) = reply else {
-        return None;
-    };
-    let body = result.get("result").unwrap_or(result);
-    if body
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let first = body.get("content")?.as_array()?.first()?;
-    if let Some(data) = first.get("data").and_then(Value::as_str) {
-        return Some(data.to_owned());
-    }
-    let text = first.get("text")?.as_str()?;
-    let parsed: Value = serde_json::from_str(text).ok()?;
-    parsed.get("data")?.as_str().map(str::to_owned)
 }
 
 /// The facts one audit line names. One shape, named at the call site: the `Option`s are different
@@ -1390,111 +1373,6 @@ impl Inner {
 /// something that is not a 32-byte id at all. The audit is not a place for an arbitrary string.
 fn audit_device_id(presented: &str) -> Option<String> {
     hex::decode_32(presented).map(|bytes| hex::encode(&bytes))
-}
-
-/// The only fact about a device answer the audit may keep: its numeric JSON-RPC error code.
-///
-/// A successful result says nothing beyond the `mcp` kind. An error envelope is a JSON-RPC answer
-/// and is forwarded whole to the operator, but only its code spans the "no payload body" line: the
-/// message and `data` are the operator's content.
-fn reply_detail(reply: &Reply) -> Option<String> {
-    match reply {
-        Reply::Result(_) => None,
-        Reply::Error(error) => Some(
-            match error
-                .get("error")
-                .and_then(|body| body.get("code"))
-                .and_then(Value::as_i64)
-            {
-                Some(code) => format!("jsonrpc error {code}"),
-                None => "device error".to_owned(),
-            },
-        ),
-    }
-}
-
-/// The tool result inside a device answer: MCP's `{content, isError}`.
-///
-/// A device's answer to `tools/call` is its JSON-RPC response envelope
-/// (`{"jsonrpc":"2.0","id":N,"result":{...}}`), and the console forwards that envelope unchanged to
-/// `/mcp`, where the page reads `body.result.isError` (`terminal.ts`). The audit must read the same
-/// nesting. An unwrapped result is accepted too, so a caller that already picked the result out does
-/// not have to rebuild the envelope.
-fn tool_result(reply: &Reply) -> Option<&Value> {
-    let Reply::Result(response) = reply else {
-        return None;
-    };
-    Some(response.get("result").unwrap_or(response))
-}
-
-/// The first text item of a tool result, when it carries one.
-///
-/// MCP's tool result is `{content, isError}`; a run puts its JSON body in the first text item, and
-/// every tool-level refusal puts its sentence there.
-fn tool_text(reply: &Reply) -> Option<&str> {
-    tool_result(reply)?
-        .get("content")?
-        .get(0)?
-        .get("text")?
-        .as_str()
-}
-
-/// The status the audit gives a tool that answered with a failure.
-///
-/// MCP carries a tool-level failure inside a successful exchange: the result has `isError: true`
-/// and the reason in its text, and it is still HTTP 200 because a non-2xx would look like a
-/// transport failure to an MCP client. A device that predates that rule answers a refused
-/// `tools/call` with a JSON-RPC error envelope instead. Both are a refusal here. **424 Failed
-/// Dependency** is this console's word for "the call reached the tool and the tool refused": not a
-/// transport answer (5xx), and not a green row.
-const TOOL_REFUSED_STATUS: StatusCode = StatusCode::FAILED_DEPENDENCY;
-
-/// Why a `tools/call` is a failure, when it is.
-///
-/// Two wire shapes mean the same thing and both must be recorded as a failure:
-///
-/// - MCP's tool-level error: a result with `isError: true`, reason in its text. The result sits
-///   inside the device's JSON-RPC response envelope.
-/// - An older device's answer: a JSON-RPC error envelope for a `tools/call`. A refusal is the only
-///   reason a device has to answer a well-formed tool call with an envelope, so it is a refusal
-///   too. A protocol error on `ping`/`initialize`/`tools/list` is not a tool call and keeps 200.
-///
-/// A `runs.exec` that exited non-zero (or that the timeout killed) is a failure even when a device
-/// predates `isError`: the run's own exit facts say so.
-///
-/// The reason is bounded exactly like the device messages other details keep — the audit never
-/// carries a payload body, and a tool's error text is the tool's content.
-fn tool_failure(reply: &Reply, tool: Option<&str>) -> Option<String> {
-    let tool = tool?;
-    if let Reply::Error(_) = reply {
-        // The envelope's message is the device's own sentence. Its `data` is still not the audit's:
-        // only the message, bounded, is kept.
-        return Some(
-            error_message(reply)
-                .map(bounded_detail)
-                .or_else(|| reply_detail(reply))
-                .unwrap_or_else(|| "the tool refused".to_owned()),
-        );
-    }
-    let result = tool_result(reply)?;
-    let marked = result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let failed_run = tool == "runs.exec" && run_failed(reply);
-    if !marked && !failed_run {
-        return None;
-    }
-    // A run's own metadata is the better reason when its body parses; otherwise the device's text
-    // is already the sentence a client would show.
-    let reason = if tool == "runs.exec" {
-        run_detail(reply)
-    } else {
-        None
-    }
-    .or_else(|| tool_text(reply).map(bounded_detail))
-    .unwrap_or_else(|| "the tool refused".to_owned());
-    Some(bounded_detail(&reason))
 }
 
 /// Who the console believes is asking: a session, or an Access identity.
@@ -4880,105 +4758,6 @@ fn request_arguments_mut(request: &mut Value) -> Option<&mut serde_json::Map<Str
     arguments.as_object_mut()
 }
 
-/// Whether a begin's refusal is a build that does not offer the transaction tools.
-///
-/// A device older than the tools answers the `txn.begin` call as a name it does not know. **The
-/// current gate treats an unknown name as `Required`**, so a build that has the gate but not the
-/// tools answers `txn_required` instead; both mean the same thing here and neither is a refusal the
-/// operator has to read.
-fn names_no_transaction_tool(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("unknown tool")
-        || lower.contains("no such tool")
-        || message.contains("txn_required")
-}
-
-/// The sentence inside a refused begin, bounded like every other detail the console keeps.
-fn begin_refusal(reply: &Reply) -> Option<String> {
-    match reply {
-        Reply::Error(error) => error
-            .get("error")
-            .and_then(|body| body.get("message"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        Reply::Result(_) => {
-            let result = tool_result(reply)?;
-            if result.get("isError").and_then(Value::as_bool) == Some(true) {
-                tool_text(reply).map(str::to_owned)
-            } else {
-                None
-            }
-        }
-    }
-}
-
-/// The open record an `txn_already_open` refusal names, when the device sent one.
-///
-/// **A CONSOLE'S HOLDER SURVIVES ITS OWN RESTART.** The device keeps the working record of
-/// `console·operator`, and the id is otherwise unrecoverable, so the refusal carries it (with the
-/// purpose it declared) in `structuredContent`. A refusal from a device too old to name the record
-/// has no data and is surfaced as a sentence.
-fn already_open_record(reply: &Reply) -> Option<(String, String)> {
-    let result = tool_result(reply)?;
-    if result.get("isError").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let data = result.get("structuredContent")?;
-    Some((
-        data.get("txn")?.as_str()?.to_owned(),
-        data.get("purpose")?.as_str()?.to_owned(),
-    ))
-}
-
-/// What a `txn.begin` answer was: a minted id, a device without the tools, the record already
-/// holding the slot, or a refusal.
-enum BeginAnswer {
-    Id(String),
-    NoTool,
-    /// The device holds an open record for this holder; its own sentence is already rendered for
-    /// the case where the console cannot use it.
-    AlreadyOpen {
-        txn: String,
-        purpose: String,
-        refusal: Box<Response>,
-    },
-    Refused(Box<Response>),
-}
-
-/// Parse one `txn.begin` answer into the id it minted, the fact that the device does not offer the
-/// tools, the record holding the slot, or the device's own refusal sentence.
-fn begin_answer(reply: &Reply) -> BeginAnswer {
-    if let Some(sentence) = begin_refusal(reply) {
-        if names_no_transaction_tool(&sentence) {
-            return BeginAnswer::NoTool;
-        }
-        let refusal = Box::new(
-            ApiError::bad_gateway("transaction_unavailable")
-                .saying(sentence)
-                .into_response(),
-        );
-        if let Some((txn, purpose)) = already_open_record(reply) {
-            return BeginAnswer::AlreadyOpen {
-                txn,
-                purpose,
-                refusal,
-            };
-        }
-        return BeginAnswer::Refused(refusal);
-    }
-    let id = tool_text(reply)
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .and_then(|answer| answer.get("txn").and_then(Value::as_str).map(str::to_owned));
-    match id {
-        Some(id) if !id.is_empty() => BeginAnswer::Id(id),
-        _ => BeginAnswer::Refused(Box::new(
-            ApiError::bad_gateway("transaction_unavailable")
-                .saying("the device answered txn.begin without a transaction id")
-                .into_response(),
-        )),
-    }
-}
-
 /// One console-origin call over the device's channel, under the operator's own scope.
 ///
 /// Not [`proxy_reply`]: the console's bookkeeping is not the operator's action, so it writes no
@@ -6412,21 +6191,8 @@ async fn proxy_reply(
         // in the console's memory, and the event names the path and the moment. A device answer
         // that is not a PNG is still the device's result, but it gets no `shot` it cannot serve.
         if ok && tool.as_deref() == Some("screen.capture") {
-            if let (Some(device), Some(encoded)) = (audit_id.as_deref(), screen_png(&reply)) {
-                let captured_at_ms = (app.now)();
-                if let Some(image_id) =
-                    app.captures
-                        .remember_for(device, &encoded, &app.principal().workspace)
-                {
-                    let evidence = evidence.get_or_insert_with(|| json!({}));
-                    if let Some(object) = evidence.as_object_mut() {
-                        object.insert(
-                            "shot".to_owned(),
-                            json!(format!("/activity/shot/{device}/{image_id}")),
-                        );
-                        object.insert("captured_at_ms".to_owned(), json!(captured_at_ms));
-                    }
-                }
+            if let Some(device) = audit_id.as_deref() {
+                remember_capture(app, device, &reply, &mut evidence);
             }
         }
         // **THE DEVICE'S VERDICT IS NOT THE TRANSPORT'S `ok`.** An `unknown` replay still answered,
@@ -9593,26 +9359,26 @@ mod tests {
             }],
             "isError": false,
         }));
-        assert_eq!(screen_png(&text).as_deref(), Some("QUJD"));
+        assert_eq!(capture::screen_png(&text).as_deref(), Some("QUJD"));
 
         let image = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD", "mimeType": "image/png" }],
         }));
-        assert_eq!(screen_png(&image).as_deref(), Some("QUJD"));
+        assert_eq!(capture::screen_png(&image).as_deref(), Some("QUJD"));
 
         let nested = Reply::Result(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": { "content": [{ "type": "image", "data": "QUJD" }] },
         }));
-        assert_eq!(screen_png(&nested).as_deref(), Some("QUJD"));
+        assert_eq!(capture::screen_png(&nested).as_deref(), Some("QUJD"));
 
-        assert_eq!(screen_png(&Reply::Error(json!({ "error": {} }))), None);
+        assert_eq!(capture::screen_png(&Reply::Error(json!({ "error": {} }))), None);
         let failed = Reply::Result(json!({
             "content": [{ "type": "image", "data": "QUJD" }],
             "isError": true,
         }));
-        assert_eq!(screen_png(&failed), None);
+        assert_eq!(capture::screen_png(&failed), None);
     }
 
     #[tokio::test]
