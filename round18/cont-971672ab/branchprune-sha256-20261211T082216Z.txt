@@ -1,0 +1,5 @@
+# branchprune sha256 ledger (incident archive persisted from /tmp/l1234-run on 2026-12-11T10:3xZ)
+# source run: L1234 accident, UTC=20261211T082216Z; cross-checked against l1253-report.md §4
+006c7026691de966a1b2f986f56e8e79b53ce236b6f2d9179f67f1e1c0ae2bcc  branchprune-archive-20261211T082216Z.tsv
+97737bb027a823c7b8e5770bf9a5643d7752f8ecb21f94e37eb339b5f2710301  branchprune-delete-20261211T082216Z.tsv
+28e8b6255b31a7551fca0d311ba2fced871fd05ea8611bdc82ed2089a7b54eb3  branchprune-exec-20261211T082216Z.log

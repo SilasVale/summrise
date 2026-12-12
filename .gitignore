@@ -9,3 +9,6 @@ landing/.wrangler/
 
 # Scratch workspace for dispatched plans, briefs and ledgers — never product files.
 .superpowers/
+
+# Dispatch scratch (lane reports/ledgers): archived out of tree 2026-12-12; evidence lives in the archive + git history.
+/round18/cont-*/

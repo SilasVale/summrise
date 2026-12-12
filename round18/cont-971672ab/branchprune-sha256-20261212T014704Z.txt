@@ -1,0 +1,5 @@
+# branchprune sha256 ledger  UTC=20261212T014704Z  PIN=92c4969c6465cb0a7df54142bd5e1d3c48037c86  MODE=partial  REMOTE_DELETE=none
+006c7026691de966a1b2f986f56e8e79b53ce236b6f2d9179f67f1e1c0ae2bcc  /home/zss/summrise-product/round18/cont-971672ab/branchprune-archive-20261212T014704Z.tsv
+97737bb027a823c7b8e5770bf9a5643d7752f8ecb21f94e37eb339b5f2710301  /home/zss/summrise-product/round18/cont-971672ab/branchprune-delete-20261212T014704Z.tsv
+bc67a8bd8176703cbfe430e8ee02c7139060c317ddf0239f2e102ce2d89b0b2e  /home/zss/summrise-product/round18/cont-971672ab/branchprune-upstream-20261212T014704Z.tsv
+871900eca72e32c09b17cf1c1f8dac0bf96f7dae49c60db0c6e21daf1df6d2f1  /home/zss/summrise-product/round18/cont-971672ab/branchprune-reflog-20261212T014704Z.txt
