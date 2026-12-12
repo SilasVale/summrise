@@ -12,8 +12,9 @@
 
 use std::collections::HashSet;
 
+use super::fail;
+use super::js_value::js_trim;
 use super::pattern::{is_js_line_terminator, is_js_space};
-use super::{fail, js_trim};
 
 pub(super) const ALLOWED_STD_MODULES: [&str; 16] = [
     "collections",

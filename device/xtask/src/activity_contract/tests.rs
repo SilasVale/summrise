@@ -2,6 +2,7 @@ use super::fixture_check::{
     activity_adapter_output, check_projection, manifest_name_form, validate_fixture,
     validate_manifest, workspace_adapter_output,
 };
+use super::js_value::{array_items, deep_equal, field, json_stringify};
 use super::pattern::pattern_matches;
 use super::schema_check::validate_schema;
 use super::source_guard::{reader_writer_methods_hit, ALLOWED_STD_MODULES, FORBIDDEN_IDENTIFIERS};
