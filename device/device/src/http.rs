@@ -767,12 +767,11 @@ impl AppState {
     /// The principal door this boot serves for one request target: this device's workspace
     /// pin, the pinned console root key and the process-wide replay log.
     fn principal_door<'a>(&'a self, target: &'a str) -> crate::remote::PrincipalDoor<'a> {
-        crate::remote::PrincipalDoor {
+        crate::remote::PrincipalDoor::new(
             target,
-            pin: crate::node::current_pin(),
-            replay: &self.console_auth.principal_replay,
-            root_key: self.console_auth.key,
-        }
+            &self.console_auth.principal_replay,
+            self.console_auth.key,
+        )
     }
 
     /// The panel gate: this boot's panel token, or a verified principal for this request.

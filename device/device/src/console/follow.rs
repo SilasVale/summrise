@@ -156,12 +156,7 @@ pub(super) fn spawn_follow(
             .cloned()
             .unwrap_or(Value::Null);
         let target = format!("mcp:{}", endpoint.device_id);
-        let principal = remote::PrincipalDoor {
-            target: &target,
-            pin: crate::node::current_pin(),
-            replay: server.principal_replay(),
-            root_key: key,
-        };
+        let principal = remote::PrincipalDoor::new(&target, server.principal_replay(), key);
         let admitted = match remote::admit_with_principal(
             &frame,
             &endpoint.device_id,
