@@ -347,6 +347,60 @@ export function recovery_story_json(device_json: string, console_started_at: num
 export function retry_sentence(attempts: number, reason: string): string;
 
 /**
+ * "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary.
+ */
+export function run_bytes(count: number): string;
+
+/**
+ * A history row's command line: the shell line as it was, or the argv array with each word
+ * quoted only where it would otherwise split (`/[\s"']/`).
+ */
+export function run_command_line_json(row_json: string): string;
+
+/**
+ * The chip that colours the same phrase: 0 is success, any other exit is a failure, and a run
+ * with no exit status is neither.
+ */
+export function run_exit_chip_json(run_json: string): string;
+
+/**
+ * The exit as one phrase: a timeout is named, a signal leaves no exit status.
+ */
+export function run_exit_sentence_json(run_json: string): string;
+
+/**
+ * Only an observed result, or the device saying the id does not exist, ends the search.
+ */
+export function run_is_terminal(state: string): boolean;
+
+/**
+ * A row's command, shortened for the table: whitespace runs collapse to one space, the line is
+ * trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
+ */
+export function run_short_command(line: string): string;
+
+/**
+ * "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count.
+ */
+export function run_spell_duration(ms: number): string;
+
+/**
+ * The matching chip: only an observed exit may claim `chip-ok`.
+ */
+export function run_state_chip(state: string): string;
+
+/**
+ * Read one device answer into the closed vocabulary. Strict: a shape that cannot be fully
+ * confirmed becomes `unknown`, never `succeeded`. `None` is JS `undefined` (not an object).
+ */
+export function run_state_of_json(value_json?: string | null): string;
+
+/**
+ * Fixed copy: no command, argument, path, secret, output body or invented exit code.
+ */
+export function run_state_sentence(state: string): string;
+
+/**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
  */
 export function session_activity_actor_json(line_json: string, names_json: string): string;
@@ -529,6 +583,16 @@ export interface InitOutput {
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly run_bytes: (a: number) => [number, number];
+    readonly run_command_line_json: (a: number, b: number) => [number, number];
+    readonly run_exit_chip_json: (a: number, b: number) => [number, number];
+    readonly run_exit_sentence_json: (a: number, b: number) => [number, number];
+    readonly run_is_terminal: (a: number, b: number) => number;
+    readonly run_short_command: (a: number, b: number) => [number, number];
+    readonly run_spell_duration: (a: number) => [number, number];
+    readonly run_state_chip: (a: number, b: number) => [number, number];
+    readonly run_state_of_json: (a: number, b: number) => [number, number];
+    readonly run_state_sentence: (a: number, b: number) => [number, number];
     readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly session_activity_outcome_json: (a: number, b: number) => [number, number];

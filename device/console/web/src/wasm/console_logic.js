@@ -1309,6 +1309,198 @@ export function retry_sentence(attempts, reason) {
 }
 
 /**
+ * "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary.
+ * @param {number} count
+ * @returns {string}
+ */
+export function run_bytes(count) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.run_bytes(count);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * A history row's command line: the shell line as it was, or the argv array with each word
+ * quoted only where it would otherwise split (`/[\s"']/`).
+ * @param {string} row_json
+ * @returns {string}
+ */
+export function run_command_line_json(row_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_command_line_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The chip that colours the same phrase: 0 is success, any other exit is a failure, and a run
+ * with no exit status is neither.
+ * @param {string} run_json
+ * @returns {string}
+ */
+export function run_exit_chip_json(run_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(run_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_exit_chip_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The exit as one phrase: a timeout is named, a signal leaves no exit status.
+ * @param {string} run_json
+ * @returns {string}
+ */
+export function run_exit_sentence_json(run_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(run_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_exit_sentence_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Only an observed result, or the device saying the id does not exist, ends the search.
+ * @param {string} state
+ * @returns {boolean}
+ */
+export function run_is_terminal(state) {
+    const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.run_is_terminal(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * A row's command, shortened for the table: whitespace runs collapse to one space, the line is
+ * trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
+ * @param {string} line
+ * @returns {string}
+ */
+export function run_short_command(line) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(line, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_short_command(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count.
+ * @param {number} ms
+ * @returns {string}
+ */
+export function run_spell_duration(ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.run_spell_duration(ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The matching chip: only an observed exit may claim `chip-ok`.
+ * @param {string} state
+ * @returns {string}
+ */
+export function run_state_chip(state) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_state_chip(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Read one device answer into the closed vocabulary. Strict: a shape that cannot be fully
+ * confirmed becomes `unknown`, never `succeeded`. `None` is JS `undefined` (not an object).
+ * @param {string | null} [value_json]
+ * @returns {string}
+ */
+export function run_state_of_json(value_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        var ptr0 = isLikeNone(value_json) ? 0 : passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_state_of_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Fixed copy: no command, argument, path, secret, output body or invented exit code.
+ * @param {string} state
+ * @returns {string}
+ */
+export function run_state_sentence(state) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.run_state_sentence(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
  * @param {string} line_json
  * @param {string} names_json
