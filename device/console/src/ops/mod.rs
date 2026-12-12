@@ -3,7 +3,7 @@
 //! This is a child module of [`crate::http`] (declared with a `#[path]` there so the console router
 //! stays the single owner of route registration). Every route in the table below is registered once
 //! by `Console::router` and its handler lives in exactly one sibling module. M0 registers the whole
-//! table; the live frame and replay modules return an explicit `not_implemented` rather than a
+//! table; the indexed frame-pack module still returns an explicit `not_implemented` rather than a
 //! silently empty answer, and later stages replace only their own module.
 //!
 //! Wire shapes match `ai-ops-backend-design.md` §2/§11 and the reviewed M0-T3 substrate: the
@@ -94,7 +94,7 @@ pub(crate) const OPS_ROUTES: &[OpsRoute] = &[
         path: "/ops/replay",
         methods: &["GET"],
         handler: "ops::replay",
-        status: "M2 stub",
+        status: "M2",
     },
     OpsRoute {
         path: "/ops/frames/pack",
@@ -573,6 +573,64 @@ impl OpsBuffer {
         }
     }
 
+    /// Replay one bounded seq slice of the retained rows, oldest first. `from_seq`/`to_seq` are
+    /// inclusive bounds over each row's own cursor seq (the same currency a gap's `from`/`to`
+    /// speak); either side may be open. A `from_seq` that starts before the oldest retained
+    /// in-scope row is an explicit `broadcast_lag` gap, never a silent short slice, and the
+    /// buffer's remembered gaps that overlap the slice ride along (the same merge `/ops/query`
+    /// makes). `more` says `limit` cut the slice, so the caller pages on with
+    /// `from_seq = last seq + 1` under the same device scope.
+    pub(crate) fn replay_slice(
+        &self,
+        device: Option<&str>,
+        from_seq: Option<u64>,
+        to_seq: Option<u64>,
+        limit: usize,
+    ) -> ReplaySlice {
+        let scoped = self.scoped(device);
+        let mut gaps: Vec<GapEvent> = self
+            .gaps()
+            .into_iter()
+            .filter(|gap| gap.to >= from_seq.unwrap_or(0) && gap.from <= to_seq.unwrap_or(u64::MAX))
+            .collect();
+        if let Some(from) = from_seq {
+            if let Some(first) = scoped.first().and_then(|row| Cursor::from_row(row)) {
+                if from < first.seq {
+                    let to = to_seq.map_or(first.seq - 1, |to| to.min(first.seq - 1));
+                    if from <= to {
+                        gaps.push(GapEvent::broadcast_lag(
+                            &first.source,
+                            first.device.as_deref(),
+                            from,
+                            to,
+                        ));
+                    }
+                }
+            }
+        }
+        let in_range: Vec<&Value> = scoped
+            .into_iter()
+            .filter(|row| {
+                Cursor::from_row(row).is_some_and(|cursor| {
+                    from_seq.is_none_or(|from| cursor.seq >= from)
+                        && to_seq.is_none_or(|to| cursor.seq <= to)
+                })
+            })
+            .collect();
+        let more = in_range.len() > limit;
+        let events: Vec<Value> = in_range.into_iter().take(limit).cloned().collect();
+        let last_cursor = events
+            .last()
+            .and_then(Cursor::from_row)
+            .map(|cursor| cursor.to_header());
+        ReplaySlice {
+            events,
+            gaps,
+            more,
+            last_cursor,
+        }
+    }
+
     /// Bound a live subscriber's queue: on overflow emit one gap, drop the oldest, keep the socket.
     #[allow(dead_code)]
     pub(crate) fn enqueue(queue: &mut VecDeque<OpsFrame>, frame: OpsFrame) -> Option<GapEvent> {
@@ -617,6 +675,16 @@ pub(crate) struct Resume {
     pub(crate) new_cursor: Option<String>,
     pub(crate) more: bool,
     pub(crate) rejected_cursor: bool,
+}
+
+/// What a seq-slice replay answers: the retained rows in the slice (oldest first), the gaps that
+/// bound or overlap it, whether `limit` cut it, and the last returned row's cursor.
+#[derive(Debug, Default)]
+pub(crate) struct ReplaySlice {
+    pub(crate) events: Vec<Value>,
+    pub(crate) gaps: Vec<GapEvent>,
+    pub(crate) more: bool,
+    pub(crate) last_cursor: Option<String>,
 }
 
 /// The authenticated principal behind an ops request, as the audit attributes it.

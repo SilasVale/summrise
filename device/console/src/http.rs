@@ -665,8 +665,9 @@ impl Console {
             // log holds what probing looks like, and it is surfaced read-only.
             .route("/denials", get(list_denials))
             // **THE AI OPS SURFACE — REGISTERED ONCE, OWNED HERE.** The whole table is in
-            // `ops::OPS_ROUTES`; M0 gives real query/events/capability/heartbeat/health handlers and
-            // explicit `not_implemented` for the frame/replay doors later stages implement. The
+            // `ops::OPS_ROUTES`; M0 gave real query/events/capability/heartbeat/health handlers, the
+            // replay door is implemented in its own module, and only the indexed frame-pack door
+            // still answers explicit `not_implemented`. The
             // capability layer below gates only `/ops/*`, so `/events` and every legacy route keep
             // their exact bytes and 1.5 s poll. Never reopen this table in a later stage: add or
             // replace the module under `ops/` instead.
@@ -16173,6 +16174,87 @@ mod ops_http_tests {
         assert!(legacy
             .get("error")
             .is_none_or(|e| e.as_str() != Some("capability_refused")));
+    }
+
+    /// `/ops/replay` through the real router sits behind the same ops gate as query/events:
+    /// anonymous is 401 before any slice logic runs, an operator session replays exactly the
+    /// requested seq slice, and a reversed range is an explicit 400.
+    #[tokio::test]
+    async fn real_router_replays_a_seq_slice_behind_the_ops_gate() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        {
+            let mut buffer = console.inner.ops.buffer.lock().unwrap();
+            for seq in 1..=4 {
+                buffer.push(&json!({
+                    "source":"device_journal","boot":"b1","device":"dev-a","seq":seq,
+                    "kind":"agent.step","args":"srm_secret"
+                }));
+            }
+        }
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: String| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+        let body = |response: Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+
+        let anonymous = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/ops/replay?device=dev-a&from_seq=2&to_seq=3")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let replay = router
+            .clone()
+            .oneshot(get(
+                "/ops/replay?device=dev-a&from_seq=2&to_seq=3".to_owned()
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay = body(replay).await;
+        let seqs: Vec<u64> = replay["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![2, 3]);
+        assert_eq!(replay["count"], 2);
+        assert_eq!(replay["last_cursor"], "ops:device_journal:-:b1:dev-a:3");
+        assert_eq!(
+            replay["frames"][0]["cursor"],
+            "ops:device_journal:-:b1:dev-a:2"
+        );
+
+        let reversed = router
+            .oneshot(get("/ops/replay?from_seq=3&to_seq=2".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
+        let reversed = body(reversed).await;
+        assert_eq!(reversed["error"], "invalid_range");
     }
 
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
