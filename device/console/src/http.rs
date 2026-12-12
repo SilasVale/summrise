@@ -71,6 +71,7 @@ use enrollment::{enroll, enroll_status};
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use fleet_views::list_devices;
 use health::health;
+use login_link::login_link;
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use registration::{device_channel, register_device};
@@ -127,6 +128,8 @@ mod forwarded;
 mod health;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 mod installer;
+/// The one surviving `/next` route (`GET /next`): `http/login_link.rs`.
+mod login_link;
 /// The MCP transports (`/mcp`, `/mcp/all`, `/mcp/:id`): `http/mcp.rs`.
 mod mcp;
 /// The MCP request/answer plumbing and the door/token vocabulary it refuses with:
@@ -1992,70 +1995,6 @@ struct RegisterResponse {
     mesh: Option<StoredMesh>,
 }
 
-#[derive(Deserialize)]
-struct LoginLinkQuery {
-    /// The one-time code `--login-link` put in the URL; spent, never displayed.
-    code: Option<String>,
-}
-
-/// `GET /next`: the one route of the deleted maud surface that still has a caller.
-///
-/// `--login-link` prints `<public-url>?code=…`, and `GET /` forwards that `code` query here
-/// because the React page does not redeem it. The redemption is the whole route now: it spends
-/// the code, sets the same cookie the React page reads, and lands on `/`. A request without a
-/// code (a stale bookmark) simply goes home. There is no page here, and nothing else under
-/// `/next` exists.
-async fn login_link(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<LoginLinkQuery>,
-) -> Response {
-    let Some(code) = query.code.as_deref() else {
-        return Redirect::to("/").into_response();
-    };
-    // CSRF-1 phase 2 (login CSRF): the legitimate entry is an emailed link's
-    // top-level navigation. A cross-site/site fetch marker refuses here,
-    // BEFORE the one-time code is spent, so the refusal cannot burn it.
-    if login_link_cross_site(&headers) {
-        return app
-            .refuse_as(
-                None,
-                ApiError::forbidden("csrf_origin_refused"),
-                "sign_in_cross_origin",
-            )
-            .await
-            .into_response();
-    }
-    if let Err(reason) = crate::store::spend_login_code(&app.data, code, (app.now)()) {
-        eprintln!("summrise-console: refused a login code: {reason}");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "That sign-in link was not accepted.",
-        )
-            .into_response();
-    }
-    let Ok(workspace) = local_workspace(&app) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The sign-in could not be completed.",
-        )
-            .into_response();
-    };
-    let (_session, token) = new_session(
-        &app,
-        "login-link",
-        &workspace.id,
-        Role::Admin,
-        PrincipalId::OWNER,
-    )
-    .await;
-    let mut response = Redirect::to("/").into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        session_cookie(&token, secure_cookie(&app, &headers)),
-    );
-    response
-}
 
 /// The capability layer over the ops namespace only.
 ///
