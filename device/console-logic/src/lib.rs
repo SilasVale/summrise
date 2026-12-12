@@ -1515,6 +1515,124 @@ pub fn terminal_tool_failure(from_device: bool, delivery: &str, sentence: &str) 
     sentence.to_string()
 }
 
+// ── API answer classification (the pure half of api.ts's `call`) ─────────────────────────────
+//
+// `call<T>` fetches, reads the text and still parses the success body for its generic `T`; what an
+// answer MEANS is decided here: a parse failure is `NoAnswer`, a non-2xx answer is `HttpError` with
+// the console's code and additive sentence, and the two special reads decide their own facts
+// (`/audit/day`'s counts guard, `/audit/export`'s error split and filename). Answers are JSON text
+// the seam parses once, as for entry identity and terminal delivery.
+
+/// `NoAnswer`'s sentence: the reason when a route answered with something unusable, else the
+/// edge-page sentence, with the status when one arrived.
+fn no_answer_message(status: f64, reason: Option<&str>) -> String {
+    if let Some(reason) = reason {
+        return reason.to_string();
+    }
+    if status > 0.0 {
+        format!(
+            "the edge answered this read with a web page, not the console (HTTP {})",
+            js_number_string(status)
+        )
+    } else {
+        "the edge answered this read with a web page, not the console".to_string()
+    }
+}
+
+/// Classify one `call` answer: `ok` (the shell parses the body for `T`), `no_answer` (the body was
+/// not JSON; the shell raises `NoAnswer` with this sentence), or `http_error` (the shell raises
+/// `HttpError` with this status, code and additive message).
+#[wasm_bindgen]
+pub fn api_call_decision_json(status: f64, ok: bool, status_text: &str, text: &str) -> String {
+    let parsed: Result<Value, _> = if text.is_empty() {
+        Ok(Value::Null)
+    } else {
+        serde_json::from_str(text)
+    };
+    let Ok(body) = parsed else {
+        return to_json_string(&json!({
+            "kind": "no_answer",
+            "message": no_answer_message(status, None),
+        }));
+    };
+    if ok {
+        return to_json_string(&json!({ "kind": "ok" }));
+    }
+    // `failure?.error ?? statusText`: a nullish error falls back, every other value is kept as it
+    // arrived (the console sends a string; the TS type says so without enforcing it).
+    let code = match json_field(&body, "error") {
+        Some(Value::Null) | None => Value::String(status_text.to_string()),
+        Some(value) => value.clone(),
+    };
+    let message = match json_field(&body, "message") {
+        Some(Value::Null) | None => Value::Null,
+        Some(value) => value.clone(),
+    };
+    to_json_string(&json!({
+        "kind": "http_error",
+        "status": status,
+        "code": code,
+        "message": message,
+    }))
+}
+
+/// `/audit/day`'s guard: a 200 whose body carries no `client_calls` number is not an answer.
+#[wasm_bindgen]
+pub fn api_audit_day_guard_json(day_json: &str) -> String {
+    let day: Value = serde_json::from_str(day_json).unwrap_or(Value::Null);
+    let has_counts = matches!(json_field(&day, "client_calls"), Some(Value::Number(_)));
+    to_json_string(&json!({
+        "ok": has_counts,
+        "reason": if has_counts {
+            Value::Null
+        } else {
+            Value::String("the day's answer carried no counts".to_string())
+        },
+    }))
+}
+
+/// `/audit/export`'s error split: the console's code and additive sentence when the refusal body is
+/// JSON, the status text alone when it is not. A JSON `null` body is the catch branch too, because
+/// the TS read `failure.error` on null and threw inside its own try.
+#[wasm_bindgen]
+pub fn api_audit_export_error_json(status_text: &str, body: &str) -> String {
+    let mut code = Value::String(status_text.to_string());
+    let mut message = Value::Null;
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Null) | Err(_) => {}
+        Ok(value) => {
+            if let Some(error) = json_field(&value, "error") {
+                if !error.is_null() {
+                    code = error.clone();
+                }
+            }
+            if let Some(m) = json_field(&value, "message") {
+                if !m.is_null() {
+                    message = m.clone();
+                }
+            }
+        }
+    }
+    to_json_string(&json!({ "code": code, "message": message }))
+}
+
+/// `/audit/export`'s filename: the first `filename="…"` with a non-empty value, else the default.
+#[wasm_bindgen]
+pub fn api_audit_export_filename(disposition: &str) -> String {
+    let prefix = "filename=\"";
+    let mut rest = disposition;
+    while let Some(start) = rest.find(prefix) {
+        let after = &rest[start + prefix.len()..];
+        if let Some(end) = after.find('"') {
+            if end > 0 {
+                return after[..end].to_string();
+            }
+        }
+        rest = &rest[start + 1..];
+    }
+    "summrise-audit.ndjson".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2819,5 +2937,110 @@ mod tests {
             "grant_expired"
         );
         assert_eq!(terminal_tool_failure(true, "not_sent", "nope"), "nope");
+    }
+
+    fn api_decision(status: f64, ok: bool, status_text: &str, text: &str) -> Value {
+        serde_json::from_str(&api_call_decision_json(status, ok, status_text, text))
+            .expect("decision is JSON text")
+    }
+
+    #[test]
+    fn api_call_decision_sentences_parse_failures_and_names_http_errors() {
+        // A body that is not JSON is NoAnswer, and the sentence names who answered.
+        let page = api_decision(401.0, false, "Unauthorized", "<!doctype html>");
+        assert_eq!(page["kind"], json!("no_answer"));
+        assert_eq!(
+            page["message"],
+            json!("the edge answered this read with a web page, not the console (HTTP 401)")
+        );
+        // Status 0 has no HTTP clause (a read that never got an answer).
+        let lost = api_decision(0.0, false, "", "<html>");
+        assert_eq!(lost["kind"], json!("no_answer"));
+        assert_eq!(
+            lost["message"],
+            json!("the edge answered this read with a web page, not the console")
+        );
+        // An empty body parses as null: ok returns ok, a non-2xx answer is an HttpError with the
+        // status text as its code.
+        let empty_ok = api_decision(200.0, true, "OK", "");
+        assert_eq!(empty_ok["kind"], json!("ok"));
+        let empty_failed = api_decision(500.0, false, "Server Error", "");
+        assert_eq!(empty_failed["code"], json!("Server Error"));
+        // A 200 with a JSON body is ok; the shell parses `T` itself.
+        assert_eq!(api_decision(200.0, true, "OK", r#"{"a":1}"#)["kind"], json!("ok"));
+        // A non-2xx answer extracts the console's code and additive sentence.
+        let refused = api_decision(
+            403.0,
+            false,
+            "Forbidden",
+            r#"{"error":"grant_expired","message":"ask the owner"}"#,
+        );
+        assert_eq!(refused["kind"], json!("http_error"));
+        // f64 crosses as 403.0 in JSON text; JS reads both spellings as the number 403.
+        assert_eq!(refused["status"].as_f64(), Some(403.0));
+        assert_eq!(refused["code"], json!("grant_expired"));
+        assert_eq!(refused["message"], json!("ask the owner"));
+        // A body with no error object keeps the status text as its code.
+        let bare = api_decision(500.0, false, "Internal Server Error", "null");
+        assert_eq!(bare["code"], json!("Internal Server Error"));
+        assert_eq!(bare["message"], Value::Null);
+        // `??` falls back only on nullish: a non-string error crosses as it arrived.
+        let odd = api_decision(400.0, false, "Bad Request", r#"{"error":5,"message":0}"#);
+        assert_eq!(odd["code"], json!(5));
+        assert_eq!(odd["message"], json!(0));
+        let nulled = api_decision(400.0, false, "Bad Request", r#"{"error":null}"#);
+        assert_eq!(nulled["code"], json!("Bad Request"));
+    }
+
+    #[test]
+    fn api_audit_day_guard_requires_a_numeric_client_calls() {
+        let guard = |body: &str| serde_json::from_str::<Value>(&api_audit_day_guard_json(body)).unwrap();
+        assert_eq!(guard(r#"{"client_calls":0}"#)["ok"], json!(true));
+        assert_eq!(guard(r#"{"client_calls":12}"#)["ok"], json!(true));
+        for body in ["null", "[]", "5", r#""x""#, r#"{}"#, r#"{"client_calls":"12"}"#, r#"{"client_calls":null}"#] {
+            let answer = guard(body);
+            assert_eq!(answer["ok"], json!(false), "body={body}");
+            assert_eq!(answer["reason"], json!("the day's answer carried no counts"), "body={body}");
+        }
+    }
+
+    #[test]
+    fn api_audit_export_error_splits_json_from_the_status_text() {
+        let split = |body: &str| serde_json::from_str::<Value>(&api_audit_export_error_json("Payload Too Large", body)).unwrap();
+        let json_refusal = split(r#"{"error":"too_big","message":"the window is too large"}"#);
+        assert_eq!(json_refusal["code"], json!("too_big"));
+        assert_eq!(json_refusal["message"], json!("the window is too large"));
+        // A non-JSON proxy refusal keeps the status text and has no message.
+        let proxy = split("<html>");
+        assert_eq!(proxy["code"], json!("Payload Too Large"));
+        assert_eq!(proxy["message"], Value::Null);
+        // A JSON `null` body threw inside the old try, so it is the catch branch too.
+        assert_eq!(split("null")["code"], json!("Payload Too Large"));
+        // Other JSON shapes have no error field.
+        assert_eq!(split("[1,2]")["code"], json!("Payload Too Large"));
+        // A null code falls back, a null message stays null.
+        let nulls = split(r#"{"error":null,"message":null}"#);
+        assert_eq!(nulls["code"], json!("Payload Too Large"));
+        assert_eq!(nulls["message"], Value::Null);
+    }
+
+    #[test]
+    fn api_audit_export_filename_takes_the_first_nonempty_quoted_name() {
+        assert_eq!(
+            api_audit_export_filename(r#"attachment; filename="summrise-audit-2026-12-01.ndjson""#),
+            "summrise-audit-2026-12-01.ndjson"
+        );
+        assert_eq!(api_audit_export_filename(""), "summrise-audit.ndjson");
+        assert_eq!(api_audit_export_filename("attachment"), "summrise-audit.ndjson");
+        assert_eq!(api_audit_export_filename(r#"filename="""#), "summrise-audit.ndjson");
+        assert_eq!(
+            api_audit_export_filename(r#"filename=""; filename="second.ndjson""#),
+            "second.ndjson"
+        );
+        assert_eq!(api_audit_export_filename(r#"filename="unterminated"#), "summrise-audit.ndjson");
+        assert_eq!(
+            api_audit_export_filename(r#"filename="first.ndjson"; filename="second.ndjson""#),
+            "first.ndjson"
+        );
     }
 }
