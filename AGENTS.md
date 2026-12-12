@@ -20,8 +20,9 @@ like a suite that passed silently. `.github/workflows/ci.yml` (header, lines 2â€
 because a vitest summary can print pass counts and still exit 1.
 
 **RUN THE COMMAND THE OTHER END RUNS.** A local check that is not CI's check is not the same check.
-`scripts/check.sh` reads the `device` job's single-line cargo and script steps out of `ci.yml` instead
-of copying them, so those cannot drift behind CI (multi-line `run: |` blocks are not replayed); for
+`scripts/check.sh` reads the `device` job's single-line cargo steps and its `./scripts/*` shell steps
+(plus `check-architecture`) out of `ci.yml` instead of copying them, so those cannot drift behind CI
+(multi-line `run: |` blocks are not replayed); for
 the console page the other end is the `console-web` job, including its real-browser gate
 (`npm run gate:browser`), not a jsdom run alone.
 

@@ -9,7 +9,7 @@ was moved out of `README.md` so the README can stay a product front page.
 Rust 1.98.1 (`rust-toolchain.toml`).
 
 ```bash
-scripts/check.sh              # the device job's single-line cargo and script steps, read out of ci.yml
+scripts/check.sh              # the device job's single-line cargo and ./scripts/* steps, read out of ci.yml
 scripts/check.sh --fast       # skip the cargo test run and the smokes; the other gates still run
 scripts/check.sh --windows    # also cross-compile the Windows target (needs cargo-xwin)
 ```
