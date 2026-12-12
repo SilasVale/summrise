@@ -4,7 +4,10 @@
 //! path and re-exports the public items so `capabilities::browser::{BrowseMode,
 //! BrowseHealth, ...}` keep their paths.
 
+use super::tools::refused;
 use super::*;
+use crate::mcp::{parse, ToolError};
+use serde_json::Map;
 
 // ---------------------------------------------------------------------------
 // Browse broker adapter (round 36, lane B)
@@ -898,6 +901,7 @@ mod broker_tests {
     use axum::{Json, Router};
     use serde_json::Map;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use summrise_core::capabilities::browser::CAPABILITY;
 
     const TOKEN: &str = "mock-broker-token";
     const MOCK_CAPABILITY: &str = "cap-mock";

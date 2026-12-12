@@ -832,7 +832,12 @@ pub(crate) fn ledger(facts: &ActivityFacts) -> Ledger {
 
 /// One call pair as a ledger step, with the audit's own outcome and duration.
 #[cfg(test)]
-pub(crate) fn ledger_step(tool: &str, begin: &Value, end: Option<&Value>, now_ms: u64) -> LedgerStep {
+pub(crate) fn ledger_step(
+    tool: &str,
+    begin: &Value,
+    end: Option<&Value>,
+    now_ms: u64,
+) -> LedgerStep {
     let at_ms = begin.get("ts_ms").and_then(Value::as_u64).unwrap_or(0);
     // Policy denies and unanswered approvals never dispatch. A parser failure also never starts a
     // process, but is an admitted failure rather than a policy refusal. Older runs used `refused`

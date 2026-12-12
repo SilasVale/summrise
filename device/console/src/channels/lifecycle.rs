@@ -1,12 +1,10 @@
-//! A device channel's lifecycle: open, close and disconnect.
+//! Channel lifecycle: the live socket's join, replacement, close and revocation.
 //!
-//! `open` registers one socket as the device's live channel and replaces any predecessor;
-//! `close` forgets it only if it is still the generation this task opened, and records the
-//! boundary the fleet derives absences from; `disconnect` is the operator's revocation, which
-//! removes the channel now rather than waiting for the socket to notice.
-//!
-//! The serve loop stays in [`super::serve`]; this module owns only what changes the registry's
-//! live set.
+//! Extracted from `channels.rs` as the next cut of splitting that module. These are the writes to
+//! the registry's live map and the boundary lines they append: `open` installs (or replaces) the
+//! channel, `close` forgets it when its task ends, `disconnect` is the operator's revocation, and
+//! `record_boundary` is the one audit writer both boundaries share. The socket loops stay in
+//! [`super::serve`], and the presence reads they feed stay in the parent.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -15,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use crate::audit;
+use crate::audit::Caller;
 
 use super::{
     lock, ChannelRegistry, Live, OpenChannel, Outbound, Pending, RequestError, CHANNEL_CAPACITY,
@@ -145,5 +144,31 @@ impl ChannelRegistry {
             self.record_boundary(device_id, audit::DEVICE_LEFT, left_at)
                 .await;
         }
+    }
+
+    /// Append one channel boundary to the audit, when the console gave the registry a sink.
+    ///
+    /// `kind: "device"` (not `mcp`), `caller: "console"` and the event in `tool`: the page's
+    /// client-call rule sees the console and never counts it, and the timeline drops the marker.
+    async fn record_boundary(&self, device_id: &str, tool: &'static str, ts_ms: u64) {
+        let Some(audit) = &self.audit else {
+            return;
+        };
+        audit
+            .append(&audit::Entry {
+                ts_ms,
+                kind: "device",
+                device_id: Some(device_id),
+                status: 200,
+                detail: None,
+                tool: Some(tool),
+                token_id: None,
+                caller: Some(Caller::Console),
+                trace: None,
+                txn: None,
+                machine_seq: None,
+                actor: None,
+            })
+            .await;
     }
 }
