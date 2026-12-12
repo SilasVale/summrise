@@ -605,6 +605,414 @@ pub fn format_span_text(span_ms: f64) -> String {
     span_text_value(span_ms)
 }
 
+// ── Recovery line (the pure decision of recovery.ts) ────────────────────────────────────────
+//
+// THE RECOVERY LINE: was this machine away, and for how long, before it came back? The page has
+// three records for one gap and one rule: the gap must be proven. The console's own channel pair
+// (`last_outage`, served with the winning source) wins; the device's boot journal is the fallback;
+// a console process that started inside the gap cannot vouch for it; and a gap under five minutes
+// is a blip, not news.
+//
+// The decision is here; the shell (`recovery.ts`) keeps what needs the platform: `Date.now()`'s
+// default, and the clock/date spellings in the sentence and title, which are themselves wasm
+// (`format_span_text`, `format_clock_time`, `format_exact_moment` through the `logic.ts` seam).
+// So this answers a decision as JSON text, mirroring the JS branch for branch: JSON has no NaN or
+// Infinity, and `Number.isFinite` is exactly "the field is a JSON number" (a string, null or
+// absent field is not a number the old code accepted either).
+
+/// A recovery shorter than this is a blip, not news (`RECOVERY_FLOOR_MS` in recovery.ts).
+const RECOVERY_FLOOR_MS: f64 = 5.0 * 60_000.0;
+
+/// How far the device's app start may sit from the host's boot and still be that boot's entry.
+const HOST_BOOT_MATCH_MS: f64 = 2.0 * 60_000.0;
+
+/// A journal entry before the host boot cannot be its app start; a few seconds of clock skew is not.
+const CLOCK_SLACK_MS: f64 = 5_000.0;
+
+/// JS `Number.isFinite(value)` on one JSON field: only a JSON number can be a finite number.
+fn json_number(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|number| number.is_finite())
+}
+
+/// A field of a JSON object, or `null` when the value is not an object or the field is absent.
+///
+/// JS reads a missing field and a field of a non-object as `undefined`, which every check in the
+/// old code treated like a non-number; `null` is that same absence here.
+fn json_field<'a>(object: &'a Value, key: &str) -> &'a Value {
+    object.get(key).unwrap_or(&Value::Null)
+}
+
+/// Whether this console process began inside `[began_at, back_at]` (upper end included).
+fn console_restarted_in(began_at: f64, back_at: f64, console_started_at: Option<f64>) -> bool {
+    match console_started_at {
+        Some(started) if started.is_finite() => started > began_at && started <= back_at,
+        _ => false,
+    }
+}
+
+/// The journal fallback: the gap between the app start at the host's own boot and the boot before.
+fn journal_recovery(
+    device: &Value,
+    console_started_at: Option<f64>,
+    now_ms: f64,
+) -> Value {
+    let host = json_field(device, "host");
+    let Some(restarts) = json_field(host, "restarts").as_array() else {
+        return Value::Null;
+    };
+    if restarts.len() < 2 {
+        return Value::Null;
+    }
+    let Some(uptime_seconds) = json_number(json_field(host, "uptime_s")) else {
+        return Value::Null;
+    };
+    if uptime_seconds < 0.0 {
+        return Value::Null;
+    }
+    // The frame carrying `uptime_s` is the closest clock the page has to the host boot; the shell
+    // passes the moment when it has no frame (`Date.now()` in the old code).
+    let reference = json_number(json_field(device, "last_frame_ms")).unwrap_or(now_ms);
+    let host_boot_at = reference - uptime_seconds * 1000.0;
+
+    // The OLDEST entry inside the match window is the first app start after the host boot; a newer
+    // entry in the same window is an app restart during that start, not the boot itself.
+    let mut boot_index: Option<usize> = None;
+    for (index, entry) in restarts.iter().enumerate() {
+        let Some(at) = json_number(json_field(entry, "at_ms")) else {
+            continue;
+        };
+        if at < host_boot_at - CLOCK_SLACK_MS {
+            continue;
+        }
+        if at - host_boot_at > HOST_BOOT_MATCH_MS {
+            continue;
+        }
+        boot_index = Some(index);
+    }
+    let Some(boot) = boot_index else {
+        return Value::Null;
+    };
+    if boot + 1 >= restarts.len() {
+        return Value::Null;
+    }
+    let (Some(back_at), Some(before_at)) = (
+        json_number(json_field(&restarts[boot], "at_ms")),
+        json_number(json_field(&restarts[boot + 1], "at_ms")),
+    ) else {
+        return Value::Null;
+    };
+    let gap = back_at - before_at;
+    if gap <= 0.0 {
+        return Value::Null;
+    }
+    if console_restarted_in(before_at, back_at, console_started_at) {
+        return json!({ "kind": "restart", "title_ms": back_at, "source": "journal" });
+    }
+    if gap < RECOVERY_FLOOR_MS {
+        return Value::Null;
+    }
+    json!({ "kind": "journal", "title_ms": back_at, "source": "journal", "gap_ms": gap })
+}
+
+/// The decision, mirroring `recoveryStory`: `null`, a restart, an outage pair or a journal gap.
+fn recovery_story_value(
+    device: &Value,
+    console_started_at: Option<f64>,
+    now_ms: f64,
+) -> Value {
+    if device.is_null() {
+        return Value::Null;
+    }
+    let outage = json_field(device, "last_outage");
+    if let (Some(away_ms), Some(back_at_ms)) = (
+        json_number(json_field(outage, "away_ms")),
+        json_number(json_field(outage, "back_at_ms")),
+    ) {
+        if away_ms > 0.0 {
+            // The console serves one outage with the winning source; an absent source is an older
+            // payload, whose pair was always the console's own.
+            let source = if json_field(outage, "source").as_str() == Some("device") {
+                "device"
+            } else {
+                "console"
+            };
+            let began_at = back_at_ms - away_ms;
+            if console_restarted_in(began_at, back_at_ms, console_started_at) {
+                return json!({ "kind": "restart", "title_ms": back_at_ms, "source": source });
+            }
+            if away_ms < RECOVERY_FLOOR_MS {
+                return Value::Null;
+            }
+            return json!({
+                "kind": "outage",
+                "title_ms": back_at_ms,
+                "source": source,
+                "away_ms": away_ms,
+            });
+        }
+    }
+    journal_recovery(device, console_started_at, now_ms)
+}
+
+/// The recovery line's decision as JSON text: `null` when no gap is proven, else
+/// `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
+///
+/// `device_json` is `JSON.stringify` of the fleet row's recovery fields (`null` for no row):
+/// `last_outage`, `last_frame_ms` and `host.{restarts,uptime_s}`. `console_started_at` is
+/// `/health`'s uptime turned into the moment the console process began, absent when that read
+/// failed; `now_ms` is the shell's clock, used only when the row carries no frame moment.
+#[wasm_bindgen]
+pub fn recovery_story_json(
+    device_json: &str,
+    console_started_at: Option<f64>,
+    now_ms: f64,
+) -> String {
+    let device: Value = serde_json::from_str(device_json).unwrap_or(Value::Null);
+    recovery_story_value(&device, console_started_at, now_ms).to_string()
+}
+
+// ── Activity channel buckets (the pure decisions of activitySummary.ts / auditFilter.ts) ─────
+//
+// THE CHANNEL'S OWN LINES ARE NOT WORK. The console writes a `device` line when a machine's channel
+// closes and opens (`device.left` / `device.joined`) and a `poll` line when its own read of the
+// screen failed. Neither is a call anyone made, and no count on the page may add them to the AI's.
+// This family decides one line's bucket, whether an exchange failed, and adds a day's window up.
+// `activitySummary.ts` keeps the local-midnight conversion (a JS `Date` calendar fact) and the
+// sentences; `auditFilter.ts` keeps its filter. Both delegate the shared predicates here.
+//
+// The console's own `audit.rs` states the same rule for the same rows; the shared table
+// (`docs/superpowers/specs/audit-buckets.json`) is what keeps the two sides honest.
+
+/// The two tool names the console writes when a device's channel closes and opens.
+const CHANNEL_BOUNDARIES: [&str; 2] = ["device.left", "device.joined"];
+
+/// Whether a tool name is one of the console's channel boundaries rather than a call.
+fn channel_boundary(tool: Option<&str>) -> bool {
+    tool.is_some_and(|tool| CHANNEL_BOUNDARIES.contains(&tool))
+}
+
+/// Whether a line's kind is the console's failed poll (a successful poll is not a line at all).
+fn poll_line(kind: Option<&str>) -> bool {
+    kind == Some("poll")
+}
+
+/// Whether a line is a client's call: the caller says so, a token proves it, or the machine's own
+/// `loopback` door does. A boundary and a failed poll are never one, whatever else they say.
+fn client_call(
+    caller: Option<&str>,
+    token_present: bool,
+    tool: Option<&str>,
+    kind: Option<&str>,
+    door: Option<&str>,
+) -> bool {
+    if channel_boundary(tool) {
+        return false;
+    }
+    if poll_line(kind) {
+        return false;
+    }
+    if caller == Some("client") {
+        return true;
+    }
+    if caller == Some("console") {
+        return false;
+    }
+    if door == Some("loopback") {
+        return true;
+    }
+    token_present
+}
+
+/// Whether a line is the console's own read of a machine (a boundary is in no bucket at all).
+fn console_read(caller: Option<&str>, kind: Option<&str>, tool: Option<&str>) -> bool {
+    if channel_boundary(tool) {
+        return false;
+    }
+    caller == Some("console") && !poll_line(kind)
+}
+
+/// Whether a line belongs to neither the AI nor the console, and is not a poll.
+fn unattributed_line(
+    caller: Option<&str>,
+    token_present: bool,
+    tool: Option<&str>,
+    kind: Option<&str>,
+    door: Option<&str>,
+) -> bool {
+    !channel_boundary(tool)
+        && !poll_line(kind)
+        && !client_call(caller, token_present, tool, kind, door)
+        && !console_read(caller, kind, tool)
+}
+
+/// Whether the exchange failed in the operator's sense: a 4xx/5xx status, the device's own
+/// `ok: false`, or a JSON-RPC error the console recorded under HTTP 200.
+fn audit_failed(status: f64, ok: Option<bool>, detail: Option<&str>) -> bool {
+    status >= 400.0
+        || ok == Some(false)
+        || detail.is_some_and(|detail| detail.starts_with("jsonrpc error"))
+}
+
+/// A string field of a JSON line: `None` where the field is absent, null or not a string.
+fn line_field<'a>(line: &'a Value, key: &str) -> Option<&'a str> {
+    line.get(key).and_then(Value::as_str)
+}
+
+/// `line.token_id != null` (JS loose inequality): present and not null, whatever its type.
+fn token_present(line: &Value) -> bool {
+    line.get("token_id").is_some_and(|token| !token.is_null())
+}
+
+/// The day's window in the four buckets, each with its failures.
+///
+/// `start_ms` is the shell's local midnight: a JS `Date` calendar conversion, which is why it is
+/// given rather than computed here. A boundary is skipped before anything is counted, and the
+/// bucket chain is the page's precedence: a poll is not a call, and a call is not unattributed.
+fn activity_counts(lines: &[Value], start_ms: f64) -> Value {
+    let mut client = 0u64;
+    let mut client_failed = 0u64;
+    let mut console = 0u64;
+    let mut console_failed = 0u64;
+    let mut poll = 0u64;
+    let mut poll_failed = 0u64;
+    let mut unattributed = 0u64;
+    let mut unattributed_failed = 0u64;
+    for line in lines {
+        // JS comparisons are false for NaN/undefined: a missing moment is not "before start".
+        let ts_ms = line.get("ts_ms").and_then(Value::as_f64).unwrap_or(f64::NAN);
+        if ts_ms < start_ms {
+            continue;
+        }
+        let tool = line_field(line, "tool");
+        // A channel boundary is a console fact, not a call: it belongs to none of the buckets.
+        if channel_boundary(tool) {
+            continue;
+        }
+        let kind = line_field(line, "kind");
+        let caller = line_field(line, "caller");
+        let door = line_field(line, "door");
+        let has_token = token_present(line);
+        let ok = match line.get("ok") {
+            Some(Value::Bool(ok)) => Some(*ok),
+            _ => None,
+        };
+        let status = line.get("status").and_then(Value::as_f64).unwrap_or(f64::NAN);
+        let failed = audit_failed(status, ok, line_field(line, "detail"));
+        if poll_line(kind) {
+            poll += 1;
+            if failed {
+                poll_failed += 1;
+            }
+        } else if client_call(caller, has_token, tool, kind, door) {
+            client += 1;
+            if failed {
+                client_failed += 1;
+            }
+        } else if console_read(caller, kind, tool) {
+            console += 1;
+            if failed {
+                console_failed += 1;
+            }
+        } else if unattributed_line(caller, has_token, tool, kind, door) {
+            unattributed += 1;
+            if failed {
+                unattributed_failed += 1;
+            }
+        }
+    }
+    json!({
+        "client": client,
+        "clientFailed": client_failed,
+        "console": console,
+        "consoleFailed": console_failed,
+        "poll": poll,
+        "pollFailed": poll_failed,
+        "unattributed": unattributed,
+        "unattributedFailed": unattributed_failed,
+    })
+}
+
+/// Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
+#[wasm_bindgen]
+pub fn activity_is_channel_boundary(tool: Option<String>) -> bool {
+    channel_boundary(tool.as_deref())
+}
+
+/// Whether a line's kind is the console's failed poll.
+#[wasm_bindgen]
+pub fn activity_is_poll(kind: Option<String>) -> bool {
+    poll_line(kind.as_deref())
+}
+
+/// Whether a line is a client's call. `token_present` is the shell's `line.token_id != null`.
+#[wasm_bindgen]
+pub fn activity_is_client_call(
+    caller: Option<String>,
+    token_present: bool,
+    tool: Option<String>,
+    kind: Option<String>,
+    door: Option<String>,
+) -> bool {
+    client_call(
+        caller.as_deref(),
+        token_present,
+        tool.as_deref(),
+        kind.as_deref(),
+        door.as_deref(),
+    )
+}
+
+/// Whether a line is the console's own read of a machine.
+#[wasm_bindgen]
+pub fn activity_is_console_read(
+    caller: Option<String>,
+    kind: Option<String>,
+    tool: Option<String>,
+) -> bool {
+    console_read(caller.as_deref(), kind.as_deref(), tool.as_deref())
+}
+
+/// Whether a line belongs to neither the AI nor the console, and is not a poll.
+#[wasm_bindgen]
+pub fn activity_is_unattributed(
+    caller: Option<String>,
+    token_present: bool,
+    tool: Option<String>,
+    kind: Option<String>,
+    door: Option<String>,
+) -> bool {
+    unattributed_line(
+        caller.as_deref(),
+        token_present,
+        tool.as_deref(),
+        kind.as_deref(),
+        door.as_deref(),
+    )
+}
+
+/// Whether an exchange failed. `ok_false` is the shell's strict `line.ok === false`.
+#[wasm_bindgen]
+pub fn activity_audit_failed(status: f64, ok_false: bool, detail: Option<String>) -> bool {
+    audit_failed(
+        status,
+        if ok_false { Some(false) } else { None },
+        detail.as_deref(),
+    )
+}
+
+/// A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
+///
+/// `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
+/// is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+#[wasm_bindgen]
+pub fn activity_counts_json(lines_json: &str, start_ms: f64) -> String {
+    let parsed: Value = serde_json::from_str(lines_json).unwrap_or(Value::Null);
+    match parsed.as_array() {
+        Some(lines) => activity_counts(lines, start_ms).to_string(),
+        None => activity_counts(&[], start_ms).to_string(),
+    }
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -1518,6 +1926,409 @@ mod tests {
         assert_eq!(span_text_value(-90_000.0), "-90s");
         assert_eq!(span_text_value(f64::NAN), "NaNh NaNm");
         assert_eq!(span_text_value(f64::INFINITY), "Infinityh NaNm");
+    }
+
+    // ── Recovery line ───────────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`recoveryWasm.test.ts`) drives through the wasm boundary
+    // and the verbatim pre-migration oracle. Absolute instants are arbitrary anchors: every
+    // decision is a difference, so no timezone enters them.
+
+    const HOUR: f64 = 3_600_000.0;
+    const MINUTE: f64 = 60_000.0;
+
+    /// The measured CPH shape: the host booted on return, after a 14 h 57 m 59 s boot gap.
+    const BACK_BOOT: f64 = 1_790_800_000_000.0;
+    const PREVIOUS_BOOT: f64 = BACK_BOOT - (14.0 * HOUR + 57.0 * MINUTE + 59_000.0);
+
+    fn recovery(device: Value, console_started_at: Option<f64>) -> Value {
+        recovery_story_value(&device, console_started_at, 0.0)
+    }
+
+    fn cph() -> Value {
+        json!({
+            "last_frame_ms": BACK_BOOT + 1_000.0,
+            "host": {
+                "uptime_s": 5,
+                "restarts": [
+                    { "at_ms": BACK_BOOT + 44.0 * MINUTE, "version": "0.3.292" },
+                    { "at_ms": BACK_BOOT, "version": "0.3.289" },
+                    { "at_ms": PREVIOUS_BOOT, "version": "0.3.289" }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn recovery_states_the_console_pairs_duration_and_prefers_it() {
+        let back_at = 1_790_700_000_000.0;
+        let pair = json!({ "last_outage": { "away_ms": 41.0 * MINUTE, "back_at_ms": back_at } });
+        assert_eq!(
+            recovery(pair.clone(), Some(back_at + HOUR)),
+            json!({ "kind": "outage", "title_ms": back_at, "source": "console", "away_ms": 41.0 * MINUTE })
+        );
+        // The pair wins over the journal even when the journal would name a longer gap.
+        let mut both = cph();
+        both["last_outage"] = json!({ "away_ms": 41.0 * MINUTE, "back_at_ms": back_at });
+        assert_eq!(
+            recovery(both, Some(back_at + HOUR)),
+            json!({ "kind": "outage", "title_ms": back_at, "source": "console", "away_ms": 41.0 * MINUTE })
+        );
+    }
+
+    #[test]
+    fn recovery_keeps_the_served_source_and_the_floor_boundary() {
+        let back_at = 1_790_700_000_000.0;
+        assert_eq!(
+            recovery(
+                json!({ "last_outage": { "away_ms": 41.0 * MINUTE, "back_at_ms": back_at, "source": "device" } }),
+                Some(back_at + HOUR)
+            ),
+            json!({ "kind": "outage", "title_ms": back_at, "source": "device", "away_ms": 41.0 * MINUTE })
+        );
+        // Exactly the floor is a recovery; one millisecond under it is a blip.
+        assert_eq!(
+            recovery(json!({ "last_outage": { "away_ms": RECOVERY_FLOOR_MS, "back_at_ms": back_at } }), None),
+            json!({ "kind": "outage", "title_ms": back_at, "source": "console", "away_ms": RECOVERY_FLOOR_MS })
+        );
+        assert_eq!(
+            recovery(
+                json!({ "last_outage": { "away_ms": RECOVERY_FLOOR_MS - 1.0, "back_at_ms": back_at } }),
+                None
+            ),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn recovery_withholds_a_gap_the_console_restarted_inside() {
+        let back_at = 1_790_700_000_000.0;
+        let away = 41.0 * MINUTE;
+        let pair = json!({ "last_outage": { "away_ms": away, "back_at_ms": back_at, "source": "device" } });
+        // Half-way through the silence: part of it is the console's own downtime.
+        assert_eq!(
+            recovery(pair.clone(), Some(back_at - away / 2.0)),
+            json!({ "kind": "restart", "title_ms": back_at, "source": "device" })
+        );
+        // A console that started exactly at the return missed the silence too.
+        assert_eq!(
+            recovery(pair, Some(back_at)),
+            json!({ "kind": "restart", "title_ms": back_at, "source": "device" })
+        );
+        // Started after the return, or the read failed: the pair can be stated.
+        assert_eq!(
+            recovery(
+                json!({ "last_outage": { "away_ms": away, "back_at_ms": back_at } }),
+                Some(back_at + 1.0)
+            )["kind"],
+            json!("outage")
+        );
+        assert_eq!(
+            recovery(json!({ "last_outage": { "away_ms": away, "back_at_ms": back_at } }), None)["kind"],
+            json!("outage")
+        );
+    }
+
+    #[test]
+    fn recovery_draws_nothing_without_a_usable_pair() {
+        assert_eq!(recovery(Value::Null, None), Value::Null);
+        assert_eq!(recovery(json!({}), None), Value::Null);
+        // A blip is not a recovery.
+        assert_eq!(
+            recovery(json!({ "last_outage": { "away_ms": 2_000.0, "back_at_ms": 1_790_700_000_000.0 } }), None),
+            Value::Null
+        );
+        // An unusable moment (the page's NaN becomes null across JSON).
+        assert_eq!(
+            recovery(json!({ "last_outage": { "away_ms": 41.0 * MINUTE, "back_at_ms": null } }), None),
+            Value::Null
+        );
+        // A non-positive duration falls through to the journal, which has none here.
+        assert_eq!(
+            recovery(json!({ "last_outage": { "away_ms": -1_000.0, "back_at_ms": 1_790_700_000_000.0 } }), None),
+            Value::Null
+        );
+        // A string is not a number the old code accepted.
+        assert_eq!(
+            recovery(json!({ "last_outage": { "away_ms": "2460000", "back_at_ms": 1_790_700_000_000.0 } }), None),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn recovery_reads_the_boot_journal_and_names_it() {
+        assert_eq!(
+            recovery(cph(), Some(BACK_BOOT + HOUR)),
+            json!({ "kind": "journal", "title_ms": BACK_BOOT, "source": "journal", "gap_ms": BACK_BOOT - PREVIOUS_BOOT })
+        );
+    }
+
+    #[test]
+    fn recovery_withholds_the_journals_gap_when_the_console_restarted_inside_it() {
+        assert_eq!(
+            recovery(cph(), Some(PREVIOUS_BOOT + MINUTE)),
+            json!({ "kind": "restart", "title_ms": BACK_BOOT, "source": "journal" })
+        );
+    }
+
+    #[test]
+    fn recovery_does_not_read_an_ordinary_app_restart_as_the_machines_boot() {
+        // The host has been up 45 minutes and the newest boot is the app's update restart 44
+        // minutes after it: not the boot the frame's uptime names.
+        assert_eq!(
+            recovery(
+                json!({
+                    "last_frame_ms": BACK_BOOT + 44.0 * MINUTE + MINUTE,
+                    "host": {
+                        "uptime_s": (44.0 * MINUTE + MINUTE) / 1000.0,
+                        "restarts": [
+                            { "at_ms": BACK_BOOT + 44.0 * MINUTE },
+                            { "at_ms": BACK_BOOT - 3.0 * HOUR }
+                        ]
+                    }
+                }),
+                Some(BACK_BOOT + HOUR)
+            ),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn recovery_draws_no_gap_under_the_floor_or_with_no_earlier_boot() {
+        assert_eq!(
+            recovery(
+                json!({
+                    "last_frame_ms": BACK_BOOT + 1_000.0,
+                    "host": {
+                        "uptime_s": 1,
+                        "restarts": [
+                            { "at_ms": BACK_BOOT },
+                            { "at_ms": BACK_BOOT - 2.0 * MINUTE }
+                        ]
+                    }
+                }),
+                Some(BACK_BOOT + HOUR)
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            recovery(
+                json!({
+                    "last_frame_ms": BACK_BOOT + 1_000.0,
+                    "host": { "uptime_s": 1, "restarts": [{ "at_ms": BACK_BOOT }] }
+                }),
+                Some(BACK_BOOT + HOUR)
+            ),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn recovery_requires_a_frame_uptime_and_journal() {
+        assert_eq!(recovery(json!({ "host": { "restarts": cph()["host"]["restarts"] } }), None), Value::Null);
+        assert_eq!(recovery(json!({ "host": { "uptime_s": 5 } }), None), Value::Null);
+        assert_eq!(recovery(json!({ "host": null }), None), Value::Null);
+        // A negative uptime is not a machine uptime.
+        assert_eq!(
+            recovery(
+                json!({
+                    "last_frame_ms": BACK_BOOT,
+                    "host": {
+                        "uptime_s": -5,
+                        "restarts": [
+                            { "at_ms": BACK_BOOT },
+                            { "at_ms": PREVIOUS_BOOT }
+                        ]
+                    }
+                }),
+                Some(BACK_BOOT + HOUR)
+            ),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn recovery_uses_the_shells_clock_when_the_row_has_no_frame() {
+        // now_ms is the reference: the host boot is now - 100 s, so the entry at it is the boot.
+        let now = 1_790_800_000_000.0;
+        let host_boot = now - 100_000.0;
+        assert_eq!(
+            recovery_story_value(
+                &json!({
+                    "host": {
+                        "uptime_s": 100,
+                        "restarts": [
+                            { "at_ms": host_boot + 44.0 * MINUTE },
+                            { "at_ms": host_boot },
+                            { "at_ms": host_boot - 10.0 * MINUTE }
+                        ]
+                    }
+                }),
+                Some(now + HOUR),
+                now
+            ),
+            json!({ "kind": "journal", "title_ms": host_boot, "source": "journal", "gap_ms": 10.0 * MINUTE })
+        );
+    }
+
+    #[test]
+    fn recovery_json_boundary_fails_closed() {
+        assert_eq!(recovery_story_json("null", None, 0.0), "null");
+        assert_eq!(
+            recovery_story_json(r#"{"last_outage":{"away_ms":2,"back_at_ms":3}}"#, None, 0.0),
+            "null"
+        );
+        // Unparseable text is treated as no row, never as a proven gap.
+        assert_eq!(recovery_story_json("not json", None, 0.0), "null");
+        let answered: Value = serde_json::from_str(&recovery_story_json(
+            r#"{"last_outage":{"away_ms":300000,"back_at_ms":1790700000000}}"#,
+            None,
+            0.0,
+        ))
+        .unwrap();
+        assert_eq!(
+            answered,
+            json!({ "kind": "outage", "title_ms": 1_790_700_000_000.0, "source": "console", "away_ms": 300_000.0 })
+        );
+    }
+
+    // ── Activity channel buckets ─────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`activitySummaryWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    #[test]
+    fn activity_boundary_and_poll_are_not_calls() {
+        assert!(!channel_boundary(None));
+        assert!(!channel_boundary(Some("mcp")));
+        assert!(channel_boundary(Some("device.left")));
+        assert!(channel_boundary(Some("device.joined")));
+        assert!(poll_line(Some("poll")));
+        assert!(!poll_line(Some("mcp")));
+        assert!(!poll_line(None));
+    }
+
+    #[test]
+    fn activity_client_call_reads_the_caller_then_the_token() {
+        // The caller's own word wins.
+        assert!(client_call(Some("client"), false, None, Some("mcp"), None));
+        assert!(!client_call(Some("console"), true, None, Some("mcp"), None));
+        // A caller-less line is proven by a token, or by the machine's loopback door (round 13).
+        assert!(client_call(None, true, None, Some("mcp"), None));
+        assert!(!client_call(None, false, None, Some("mcp"), None));
+        assert!(client_call(None, false, None, Some("mcp"), Some("loopback")));
+        assert!(!client_call(None, false, None, Some("mcp"), Some("panel")));
+        // A boundary and a failed poll are in no bucket, whatever else they say.
+        assert!(!client_call(
+            Some("client"),
+            true,
+            Some("device.left"),
+            Some("mcp"),
+            None
+        ));
+        assert!(!client_call(Some("client"), true, None, Some("poll"), None));
+    }
+
+    #[test]
+    fn activity_console_read_and_unattributed_are_disjoint() {
+        assert!(console_read(Some("console"), Some("mcp"), None));
+        assert!(!console_read(Some("console"), Some("poll"), None));
+        assert!(!console_read(
+            Some("console"),
+            Some("mcp"),
+            Some("device.joined")
+        ));
+        assert!(!console_read(Some("client"), Some("mcp"), None));
+        assert!(!console_read(None, Some("mcp"), None));
+
+        assert!(unattributed_line(None, false, None, Some("mcp"), None));
+        assert!(!unattributed_line(None, true, None, Some("mcp"), None));
+        assert!(!unattributed_line(
+            Some("client"),
+            false,
+            None,
+            Some("mcp"),
+            None
+        ));
+        assert!(!unattributed_line(
+            Some("console"),
+            false,
+            None,
+            Some("mcp"),
+            None
+        ));
+        assert!(!unattributed_line(None, false, None, Some("poll"), None));
+        assert!(!unattributed_line(
+            None,
+            false,
+            Some("device.left"),
+            Some("mcp"),
+            None
+        ));
+    }
+
+    #[test]
+    fn activity_audit_failed_reads_status_ok_and_jsonrpc() {
+        assert!(!audit_failed(200.0, Some(true), None));
+        assert!(audit_failed(400.0, None, None));
+        assert!(audit_failed(399.0, Some(false), None));
+        assert!(audit_failed(200.0, None, Some("jsonrpc error -32002")));
+        assert!(!audit_failed(200.0, None, Some("a tool refused")));
+    }
+
+    #[test]
+    fn activity_counts_splits_a_day_into_the_four_buckets() {
+        let start = 1_000.0;
+        let lines = vec![
+            // Yesterday's row: the header counts today, not the window's whole span.
+            json!({ "ts_ms": 999.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "a" }),
+            json!({ "ts_ms": 1_000.0, "kind": "mcp", "status": 200, "caller": "client", "tool": "b" }),
+            json!({ "ts_ms": 1_001.0, "kind": "mcp", "status": 500, "caller": "client", "tool": "c" }),
+            json!({ "ts_ms": 1_002.0, "kind": "mcp", "status": 200, "token_id": "t", "tool": "d" }),
+            json!({ "ts_ms": 1_003.0, "kind": "mcp", "status": 200, "caller": "console", "tool": "e" }),
+            json!({ "ts_ms": 1_004.0, "kind": "poll", "status": 504, "caller": "console", "tool": "p" }),
+            json!({ "ts_ms": 1_005.0, "kind": "mcp", "status": 200, "tool": "f" }),
+            json!({ "ts_ms": 1_006.0, "kind": "device", "status": 200, "caller": "console", "tool": "device.left" }),
+            json!({ "ts_ms": 1_007.0, "kind": "mcp", "status": 200, "detail": "jsonrpc error -1", "tool": "g" }),
+        ];
+        assert_eq!(
+            activity_counts(&lines, start),
+            json!({
+                "client": 3,
+                "clientFailed": 1,
+                "console": 1,
+                "consoleFailed": 0,
+                "poll": 1,
+                "pollFailed": 1,
+                "unattributed": 2,
+                "unattributedFailed": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn activity_counts_json_fails_closed_on_text_that_is_not_a_window() {
+        let empty = json!({
+            "client": 0,
+            "clientFailed": 0,
+            "console": 0,
+            "consoleFailed": 0,
+            "poll": 0,
+            "pollFailed": 0,
+            "unattributed": 0,
+            "unattributedFailed": 0,
+        })
+        .to_string();
+        assert_eq!(activity_counts_json("not json", 0.0), empty);
+        assert_eq!(activity_counts_json("null", 0.0), empty);
+        // A null token_id is no token; a string one is.
+        let counted: Value = serde_json::from_str(&activity_counts_json(
+            r#"[{"ts_ms":1,"kind":"mcp","status":200,"token_id":null},{"ts_ms":1,"kind":"mcp","status":200,"token_id":"t"}]"#,
+            0.0,
+        ))
+        .unwrap();
+        assert_eq!(counted["unattributed"], json!(1));
+        assert_eq!(counted["client"], json!(1));
     }
 
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────

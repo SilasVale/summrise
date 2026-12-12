@@ -1,19 +1,25 @@
-import { auditFailed } from "./auditFilter";
 import type { AuditDay, AuditLine } from "./api";
 import { coverageClause } from "./format";
+import {
+  activityCountsDecision,
+  isChannelBoundaryDecision,
+  isClientCallDecision,
+  isConsoleReadDecision,
+  isPollDecision,
+  isUnattributedDecision,
+} from "./logic";
 
 /**
- * The two tool names the console writes when a device's channel closes and opens.
+ * Whether an audit line is one of the console's channel boundaries rather than a call.
  *
- * They are console facts, not tool calls: a `device` line with `caller: "console"` records the
- * boundary the fleet's absence is measured from. The timeline keeps them out of its rows, and no
- * count on the page may treat them as work.
+ * The two tool names the console writes when a device's channel closes and opens
+ * (`device.left` / `device.joined`) are console facts, not tool calls: a `device` line with
+ * `caller: "console"` records the boundary the fleet's absence is measured from. The timeline
+ * keeps them out of its rows, and no count on the page may treat them as work. The list is Rust's
+ * (`activity_is_channel_boundary`), with the buckets.
  */
-const CHANNEL_BOUNDARIES = ["device.left", "device.joined"];
-
-/** Whether an audit line is one of the console's channel boundaries rather than a call. */
 export function isChannelBoundary(line: Pick<AuditLine, "tool">): boolean {
-  return line.tool != null && CHANNEL_BOUNDARIES.includes(line.tool);
+  return isChannelBoundaryDecision(line.tool);
 }
 
 /**
@@ -26,7 +32,7 @@ export function isChannelBoundary(line: Pick<AuditLine, "tool">): boolean {
  * day never treats it as a call.
  */
 export function isPoll(line: Pick<AuditLine, "kind">): boolean {
-  return line.kind === "poll";
+  return isPollDecision(line.kind);
 }
 
 /**
@@ -42,17 +48,12 @@ export function isPoll(line: Pick<AuditLine, "kind">): boolean {
 export function isClientCall(
   line: Pick<AuditLine, "caller" | "token_id" | "tool" | "kind" | "door">
 ): boolean {
-  if (isChannelBoundary(line)) return false;
-  if (isPoll(line)) return false;
-  if (line.caller === "client") return true;
-  if (line.caller === "console") return false;
   // **A MACHINE ROW HAS NO CALLER AND NO TOKEN, AND ITS DOOR IS ITS ONLY PROOF (round 13).** The
   // journal's summary carries neither field, so `loopback` — a call that arrived at the machine's
   // own endpoint — is the one door a client can have reached the machine by; `panel` is the
   // machine's own desktop and `mesh` a peer device. The audit the table partitions never has a
   // door, so the shared rule (`docs/superpowers/specs/audit-buckets.json`) is untouched.
-  if (line.door === "loopback") return true;
-  return line.token_id != null;
+  return isClientCallDecision(line);
 }
 
 /**
@@ -73,8 +74,7 @@ export function isConsoleRead(
   // console wrote; `activityCounts` tested the boundary first, so the day's numbers were right and
   // the predicate was wrong — which the shared table (docs/superpowers/specs/audit-buckets.json)
   // caught the moment both sides ran it.
-  if (isChannelBoundary(line)) return false;
-  return line.caller === "console" && !isPoll(line);
+  return isConsoleReadDecision(line);
 }
 
 /**
@@ -88,9 +88,7 @@ export function isConsoleRead(
 export function isUnattributed(
   line: Pick<AuditLine, "caller" | "token_id" | "tool" | "kind">
 ): boolean {
-  return (
-    !isChannelBoundary(line) && !isPoll(line) && !isClientCall(line) && !isConsoleRead(line)
-  );
+  return isUnattributedDecision(line);
 }
 
 /**
@@ -128,39 +126,8 @@ function startOfToday(now: number): number {
 
 /** Today's rows, split by who can be proven to have made them, with each bucket's failures. */
 export function activityCounts(lines: readonly AuditLine[], now = Date.now()): ActivityCounts {
-  const start = startOfToday(now);
-  const counts: ActivityCounts = {
-    client: 0,
-    clientFailed: 0,
-    console: 0,
-    consoleFailed: 0,
-    poll: 0,
-    pollFailed: 0,
-    unattributed: 0,
-    unattributedFailed: 0
-  };
-  for (const line of lines) {
-    if (line.ts_ms < start) continue;
-    // A channel boundary is a console fact, not a call: it belongs to none of the buckets.
-    if (isChannelBoundary(line)) continue;
-    const failed = auditFailed(line);
-    // A poll is the console retrying itself; it keeps its own count so no failure number can read
-    // a sleeping machine's retries as the AI's refusals. It is still a row in the table.
-    if (isPoll(line)) {
-      counts.poll += 1;
-      if (failed) counts.pollFailed += 1;
-    } else if (isClientCall(line)) {
-      counts.client += 1;
-      if (failed) counts.clientFailed += 1;
-    } else if (isConsoleRead(line)) {
-      counts.console += 1;
-      if (failed) counts.consoleFailed += 1;
-    } else if (isUnattributed(line)) {
-      counts.unattributed += 1;
-      if (failed) counts.unattributedFailed += 1;
-    }
-  }
-  return counts;
+  // The local midnight is the JS calendar fact this shell keeps; the buckets are Rust's.
+  return activityCountsDecision(lines, startOfToday(now));
 }
 
 /**

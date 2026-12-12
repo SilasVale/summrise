@@ -1,6 +1,130 @@
 /* @ts-self-types="./console_logic.d.ts" */
 
 /**
+ * Whether an exchange failed. `ok_false` is the shell's strict `line.ok === false`.
+ * @param {number} status
+ * @param {boolean} ok_false
+ * @param {string | null} [detail]
+ * @returns {boolean}
+ */
+export function activity_audit_failed(status, ok_false, detail) {
+    var ptr0 = isLikeNone(detail) ? 0 : passStringToWasm0(detail, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_audit_failed(status, ok_false, ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
+ *
+ * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
+ * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ * @param {string} lines_json
+ * @param {number} start_ms
+ * @returns {string}
+ */
+export function activity_counts_json(lines_json, start_ms) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.activity_counts_json(ptr0, len0, start_ms);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
+ * @param {string | null} [tool]
+ * @returns {boolean}
+ */
+export function activity_is_channel_boundary(tool) {
+    var ptr0 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_channel_boundary(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line is a client's call. `token_present` is the shell's `line.token_id != null`.
+ * @param {string | null | undefined} caller
+ * @param {boolean} token_present
+ * @param {string | null} [tool]
+ * @param {string | null} [kind]
+ * @param {string | null} [door]
+ * @returns {boolean}
+ */
+export function activity_is_client_call(caller, token_present, tool, kind, door) {
+    var ptr0 = isLikeNone(caller) ? 0 : passStringToWasm0(caller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    var ptr1 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    var ptr3 = isLikeNone(door) ? 0 : passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len3 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_client_call(ptr0, len0, token_present, ptr1, len1, ptr2, len2, ptr3, len3);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line is the console's own read of a machine.
+ * @param {string | null} [caller]
+ * @param {string | null} [kind]
+ * @param {string | null} [tool]
+ * @returns {boolean}
+ */
+export function activity_is_console_read(caller, kind, tool) {
+    var ptr0 = isLikeNone(caller) ? 0 : passStringToWasm0(caller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    var ptr1 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_console_read(ptr0, len0, ptr1, len1, ptr2, len2);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line's kind is the console's failed poll.
+ * @param {string | null} [kind]
+ * @returns {boolean}
+ */
+export function activity_is_poll(kind) {
+    var ptr0 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_poll(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line belongs to neither the AI nor the console, and is not a poll.
+ * @param {string | null | undefined} caller
+ * @param {boolean} token_present
+ * @param {string | null} [tool]
+ * @param {string | null} [kind]
+ * @param {string | null} [door]
+ * @returns {boolean}
+ */
+export function activity_is_unattributed(caller, token_present, tool, kind, door) {
+    var ptr0 = isLikeNone(caller) ? 0 : passStringToWasm0(caller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    var ptr1 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    var ptr3 = isLikeNone(door) ? 0 : passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len3 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_unattributed(ptr0, len0, token_present, ptr1, len1, ptr2, len2, ptr3, len3);
+    return ret !== 0;
+}
+
+/**
  * How long ago a device was last seen, in the fleet's one vocabulary.
  *
  * `ms` is NaN for "never" (the page maps its null to NaN at the seam), because a wasm-bindgen
@@ -497,6 +621,34 @@ export function format_span_text(span_ms) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The recovery line's decision as JSON text: `null` when no gap is proven, else
+ * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
+ *
+ * `device_json` is `JSON.stringify` of the fleet row's recovery fields (`null` for no row):
+ * `last_outage`, `last_frame_ms` and `host.{restarts,uptime_s}`. `console_started_at` is
+ * `/health`'s uptime turned into the moment the console process began, absent when that read
+ * failed; `now_ms` is the shell's clock, used only when the row carries no frame moment.
+ * @param {string} device_json
+ * @param {number | null | undefined} console_started_at
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function recovery_story_json(device_json, console_started_at, now_ms) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.recovery_story_json(ptr0, len0, !isLikeNone(console_started_at), isLikeNone(console_started_at) ? 0 : console_started_at, now_ms);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
 
