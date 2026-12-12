@@ -116,11 +116,7 @@ impl ChannelRegistry {
     ///
     /// `pub(super)` because its only callers are the presence tests beside the registry in
     /// `channels::tests`, outside this module.
-    pub(super) fn presence_view_capped(
-        &self,
-        workspace: &WorkspaceId,
-        cap: usize,
-    ) -> PresenceView {
+    pub(super) fn presence_view_capped(&self, workspace: &WorkspaceId, cap: usize) -> PresenceView {
         let window_ms = PRESENCE_WINDOW.as_millis() as u64;
         // The owner map is the registry's device set: it is written at connect from the verified
         // registry row and never from a frame. Sorted so the answer (and the cut) is deterministic.
