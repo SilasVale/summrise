@@ -361,8 +361,31 @@ cp "$ROOT/device/console/web/dist/index.html" "$FAKE/device/console/web/dist/"
 cp "$ROOT/device/console/assets/icon.png" "$FAKE/device/console/assets/"
 cat >"$FAKE/bin/cargo" <<'SH'
 #!/usr/bin/env bash
-# A stand-in for `cargo xwin build`: it writes the console exe the stage script expects, with the
-# page embedded like include_str! does. FAKE_STALE_PAGE embeds a page from another build.
+# A stand-in for the two cargo calls this tree makes. `cargo xwin build` writes the console exe the
+# stage script expects, with the page embedded like include_str! does; FAKE_STALE_PAGE embeds a page
+# from another build. `cargo run ... -p summrise-xtask -- console-logic` is the page-vs-source gate
+# build-web.sh --check runs: the real xtask byte-checks the wasm logic, which cannot run in a fake
+# tree with no wasm toolchain, so this branch asserts what it can (the expected manifest and
+# subcommand, and a committed page) instead of silently accepting any invocation.
+if [ "${1:-}" = run ]; then
+    manifest="" subcommand=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --manifest-path) manifest="$2"; shift 2 ;;
+            console-logic) subcommand=console-logic; shift ;;
+            *) shift ;;
+        esac
+    done
+    case "$manifest" in
+        */device/Cargo.toml) ;;
+        *) echo "fake cargo run: unexpected manifest path: $manifest" >&2; exit 1 ;;
+    esac
+    [ "$subcommand" = console-logic ] ||
+        { echo "fake cargo run: unsupported xtask subcommand" >&2; exit 1; }
+    page="${manifest%/device/Cargo.toml}/device/console/web/dist/index.html"
+    [ -f "$page" ] || { echo "console-logic: cannot read the committed page" >&2; exit 1; }
+    exit 0
+fi
 target=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
