@@ -6,6 +6,7 @@
 //! the parent is the shared seams every operator route uses: `AppState`, the `OperatorSession`
 //! gate and the channel/audit vocabulary.
 
+use super::c4::DeviceEpochView;
 use super::fleet_views::{
     channel_activity_view, day_view, last_outages_with_claims, outage_view, DeviceView, RetryView,
 };
@@ -108,13 +109,7 @@ pub(super) async fn rename_device(
         .presence_view(&app.principal().workspace)
         .with_last_lefts(&window.boundaries.last_lefts);
     let row = presence.row(&device.id);
-    let epoch = app.channels.applied_epoch(&device.id);
-    let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
-    // A fact is owed until the device reports applying the epoch or a newer one: the ledger
-    // clears it on `pending.epoch <= reported`, so a reported epoch above the workspace's owes
-    // nothing either.
-    let control_pending = app.channels.supports_control(&device.id)
-        && epoch.is_none_or(|applied| applied < app.workspace().grant_epoch);
+    let c4 = DeviceEpochView::read(&app, &device.id, row, app.workspace().grant_epoch);
     Ok(Json(DeviceView {
         online: row.is_some_and(|row| row.online),
         services: row
@@ -143,9 +138,9 @@ pub(super) async fn rename_device(
             window.read,
         ),
         last_frame_ms: row.and_then(|row| row.last_frame_ms),
-        epoch,
-        epoch_confirmed_at_ms,
-        control_pending,
+        epoch: c4.epoch,
+        epoch_confirmed_at_ms: c4.epoch_confirmed_at_ms,
+        control_pending: c4.control_pending,
         id: device.id,
         public_key: device.public_key,
         registered_at_ms: device.registered_at_ms,
