@@ -69,11 +69,16 @@ use summrise_protocol::{
 
 use begin::{begin_answer, begin_refusal, BeginAnswer};
 use capture::remember_capture;
+use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
+/// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
+mod access;
+/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
+mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -101,8 +106,17 @@ mod reply;
 mod runs;
 /// The terminal stream (`/terminal/:device/:session/stream`): `http/terminal_stream.rs`.
 mod terminal_stream;
+/// The console's own transaction book, its begin/commit/forget lifecycle and the terminal close
+/// path that ends a session's record: `http/txn.rs`.
+mod txn;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
+
+use txn::{
+    close_session_txn, device_txn, device_txn_label, forget_console_txn, forget_session_txn,
+    request_arguments_mut, session_txn, terminal_close_reports_txn_cleanup, TaggedExchange,
+    TaggedFailure, TxnBook, TxnUnavailable,
+};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -3329,344 +3343,6 @@ async fn register_device(
     }))
 }
 
-#[derive(Deserialize)]
-struct CreateGrant {
-    device_id: String,
-    tools: Vec<String>,
-    expires_in_s: u64,
-    /// The operator's explicit consent to destructive tools. Absent means `false`: consent is a
-    /// deliberate `true`, never a default.
-    #[serde(default)]
-    allow_destructive: bool,
-}
-
-/// `POST /grants`: the operator asks the console to sign what a request may do on one device.
-async fn create_grant(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<CreateGrant>,
-) -> Result<Json<GrantEnvelope>, ApiError> {
-    workspace::require_operator(&app, &session.principal).await?;
-    let device_id = audit_device_id(&request.device_id);
-    if let Err(error) = app.device_for(&app.principal(), &request.device_id, WS_DEVICE_DENIED) {
-        return Err(app.deny(device_id.as_deref(), error).await);
-    }
-
-    // A device that never advertised the epoch pin in its status frame verifies only the legacy
-    // five-line message; the compatibility branch keeps that grant readable. A device that did
-    // advertise the pin keeps the workspace epoch. Both paths keep one consent and one audit row.
-    let signed = grants::sign_for_device(
-        &app.grant_key,
-        &request.device_id,
-        request.tools,
-        request.expires_in_s,
-        request.allow_destructive,
-        (app.now)(),
-        app.channels
-            .supports_control(&request.device_id)
-            .then_some(app.workspace().grant_epoch),
-    );
-    let signed = match signed {
-        Ok(signed) => signed,
-        Err(error) => {
-            let refusal = match error {
-                GrantError::EmptyTools => ApiError::bad_request("empty_tools"),
-                GrantError::UnknownTool => ApiError::bad_request("unknown_tool"),
-                GrantError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
-                GrantError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
-                GrantError::EpochLifetimeTooLong => {
-                    ApiError::bad_request("epoch_lifetime_too_long")
-                }
-            };
-            return Err(app.deny(device_id.as_deref(), refusal).await);
-        }
-    };
-
-    app.record(
-        "grant",
-        Some(signed.grant.device_id.as_str()),
-        StatusCode::OK,
-        Some(consent_detail(signed.grant.allow_destructive)),
-    )
-    .await;
-
-    Ok(Json(GrantEnvelope {
-        grant: signed.grant,
-        signature: hex::encode(&signed.signature.to_bytes()),
-    }))
-}
-
-#[derive(Deserialize)]
-struct CreateToken {
-    name: String,
-    /// One device, for the per-device endpoint. Exactly one of this and `device_ids` is required.
-    #[serde(default)]
-    device_id: Option<String>,
-    /// Several devices, for the aggregate endpoint. Exactly one of this and `device_id` is required.
-    #[serde(default)]
-    device_ids: Option<Vec<String>>,
-    tools: Vec<String>,
-    /// The operator's explicit consent to destructive tools under this token. Absent means `false`:
-    /// consent is a deliberate `true`, never a default.
-    #[serde(default)]
-    allow_destructive: bool,
-    /// The optional lifetime in seconds. Absent (or `null`) means the token never expires, which is
-    /// the default and stays so.
-    #[serde(default)]
-    expires_in_s: Option<u64>,
-}
-
-/// The create answer: the public facts, plus the one and only copy of the secret a client gets.
-#[derive(Serialize)]
-struct CreatedToken {
-    #[serde(flatten)]
-    meta: TokenMeta,
-    /// The plaintext token. Shown once; the console stores only its SHA-256.
-    token: String,
-}
-
-/// `GET /tokens`: the operator's tokens, newest first, without hashes or secrets.
-async fn list_tokens(State(app): State<AppState>, _: OperatorSession) -> Json<Vec<TokenMeta>> {
-    Json(lock(&app.tokens).list_for(&app.principal().workspace))
-}
-
-/// `POST /tokens`: mint one token for one device and a fixed tool set, permanent unless the
-/// request gives it a lifetime.
-///
-/// The answer is the only time the plaintext exists outside the operator's client: the registry
-/// keeps its SHA-256, the list reports metadata only, and the audit line names the device and never
-/// the token.
-async fn create_token(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<CreateToken>,
-) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    let principal = workspace::admin_principal(&app, &session).await?;
-    // The failure audit names the requested device when the request named one; an aggregate token
-    // names none, so its refusal is a scope fact, not a device fact.
-    let audit_id = request.device_id.as_deref().and_then(audit_device_id);
-    let scope = match (request.device_id, request.device_ids) {
-        (Some(device_id), None) => crate::tokens::TokenScope::Device(device_id),
-        (None, Some(device_ids)) => crate::tokens::TokenScope::Devices(device_ids),
-        (Some(_), Some(_)) => {
-            return Err(app
-                .deny(
-                    audit_id.as_deref(),
-                    ApiError::bad_request("ambiguous_scope"),
-                )
-                .await)
-        }
-        (None, None) => {
-            return Err(app
-                .deny(
-                    audit_id.as_deref(),
-                    ApiError::bad_request("device_required"),
-                )
-                .await)
-        }
-    };
-    // Resolve the registry before taking the token lock: the closure must not hold a second lock.
-    // Only devices owned by the verified principal may be named in a minted token.
-    let known: std::collections::BTreeSet<String> = lock(&app.devices)
-        .list_for(&principal.workspace)
-        .into_iter()
-        .map(|device| device.id)
-        .collect();
-
-    // The static registry is accepted offline, exactly as before. A name outside it is a plugin
-    // tool, and a plugin tool is a device fact: only the device that advertises it can vouch for it.
-    let plugin_tools: Vec<String> = request
-        .tools
-        .iter()
-        .filter(|tool| summrise_core::registry::tool(tool).is_none())
-        .cloned()
-        .collect();
-    let mut advertised_tools = std::collections::BTreeSet::new();
-    if let Some(tool) = plugin_tools.first() {
-        match &scope {
-            // An aggregate token's scope is one list applied to every device, and v1 keeps it on
-            // the static registry. A plugin tool is per-device, so this refusal says so.
-            crate::tokens::TokenScope::Devices(_) => {
-                let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                    "plugin tools are per-device in v1; mint a token for the device that advertises \
-                     {tool}"
-                ));
-                return Err(app.deny(audit_id.as_deref(), refusal).await);
-            }
-            crate::tokens::TokenScope::Device(device_id) => {
-                if !known.contains(device_id) {
-                    return Err(app
-                        .deny(audit_id.as_deref(), ApiError::not_found("unknown_device"))
-                        .await);
-                }
-                // The same read the catalogue route makes: the device's own `tools/list`, with the
-                // operator's scope. No cache, so the check sees what the device advertises now.
-                let live = match read_live_tools(&app, device_id).await {
-                    Ok(live) => live,
-                    Err(LiveToolsError::Unavailable) => {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                            "the machine is not connected, so the console cannot check {tool}; \
-                             connect the machine, then mint the token"
-                        ));
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                    Err(LiveToolsError::Timeout) => {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                            "the device did not answer while the console checked {tool}; connect \
-                             the machine, then mint the token"
-                        ));
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                    Err(LiveToolsError::Malformed) => {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(
-                            "the device sent a tool list this console cannot read; update the \
-                             device, then mint the token",
-                        );
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                };
-                let advertised: std::collections::BTreeSet<&str> = live
-                    .iter()
-                    .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-                    .collect();
-                for tool in &plugin_tools {
-                    if !advertised.contains(tool.as_str()) {
-                        let refusal = ApiError::bad_request("unknown_tool").saying(format!(
-                            "the device does not advertise {tool}; connect it and try again"
-                        ));
-                        return Err(app.deny(audit_id.as_deref(), refusal).await);
-                    }
-                    advertised_tools.insert(tool.clone());
-                }
-            }
-        }
-    }
-
-    // Read the epoch before taking the token lock: one lock at a time, as every mutation here does.
-    let grant_epoch = app.workspace().grant_epoch;
-    let created = lock(&app.tokens).create_for(
-        crate::tokens::Draft {
-            name: request.name,
-            scope,
-            tools: request.tools,
-            advertised_tools,
-            allow_destructive: request.allow_destructive,
-            expires_in_s: request.expires_in_s,
-            // The record remembers the epoch it was minted under, so a later revocation can
-            // refuse it even before its own expiry.
-            grant_epoch: Some(grant_epoch),
-            // The claim is the minter's verified role, never a request field: a token cannot
-            // claim a role the session that minted it does not hold.
-            role: Some(principal.role),
-        },
-        |id| known.contains(id),
-        (app.now)(),
-        &principal.workspace,
-    );
-
-    let (meta, token) = match created {
-        Ok(created) => created,
-        Err(error) => {
-            let refusal = match error {
-                TokenError::NameEmpty => ApiError::bad_request("name_empty"),
-                TokenError::NameTooLong => ApiError::bad_request("invalid_name"),
-                TokenError::EmptyTools => ApiError::bad_request("empty_tools"),
-                TokenError::UnknownTool => ApiError::bad_request("unknown_tool").saying(
-                    "that tool is not in this build's registry; pick a tool the device advertises",
-                ),
-                TokenError::UnknownDevice => ApiError::not_found("unknown_device"),
-                TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
-                TokenError::EmptyDevices => ApiError::bad_request("empty_devices"),
-                TokenError::DuplicateDevice => ApiError::bad_request("duplicate_device"),
-                TokenError::TooManyTokens => ApiError::too_many("too_many_tokens"),
-                TokenError::ExpiryTooShort => ApiError::bad_request("expiry_too_short"),
-                TokenError::ExpiryTooLong => ApiError::bad_request("expiry_too_long"),
-                TokenError::Storage => ApiError::internal(),
-            };
-            return Err(app.deny(audit_id.as_deref(), refusal).await);
-        }
-    };
-
-    // The consent is an authorization fact, as it is on a grant: a later review must find it.
-    let created_device = (!meta.device_id.is_empty()).then_some(meta.device_id.as_str());
-    app.record(
-        "token",
-        created_device,
-        StatusCode::CREATED,
-        Some(consent_detail(meta.allow_destructive)),
-    )
-    .await;
-
-    Ok((StatusCode::CREATED, Json(CreatedToken { meta, token })))
-}
-
-/// `POST /tokens/:id/rotate`: replace one token's secret in one write, keeping its scope.
-///
-/// The answer is the create shape: the new record's public facts and the one and only copy of the
-/// new secret. The audit tells the replacement as two facts of the same action — a creation with the
-/// replacement's consent and a revocation of the old record (`rotated`) — both naming the device.
-async fn rotate_token(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    session: OperatorSession,
-) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    let principal = workspace::admin_principal(&app, &session).await?;
-    let rotated = lock(&app.tokens)
-        .rotate_for(&id, (app.now)(), &principal.workspace)
-        .map_err(|error| match error {
-            TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
-            _ => ApiError::internal(),
-        })?;
-    let Some((meta, token)) = rotated else {
-        return Err(ApiError::not_found("no_such_token"));
-    };
-
-    // The consent is an authorization fact, as it is on a creation: a later review must find it.
-    app.record(
-        "token",
-        Some(&meta.device_id),
-        StatusCode::CREATED,
-        Some(consent_detail(meta.allow_destructive)),
-    )
-    .await;
-    // The old record is gone from the file before this response is built: the same device's
-    // revocation is the withdrawal half of the replacement, not a second operator action.
-    app.record(
-        "token_revoke",
-        Some(&meta.device_id),
-        StatusCode::CREATED,
-        Some("rotated"),
-    )
-    .await;
-
-    Ok((StatusCode::CREATED, Json(CreatedToken { meta, token })))
-}
-
-/// `DELETE /tokens/:id`: revoke one token. The record is removed, so its next request is 401.
-async fn revoke_token(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    session: OperatorSession,
-) -> Result<StatusCode, ApiError> {
-    let principal = workspace::admin_principal(&app, &session).await?;
-    let removed = lock(&app.tokens)
-        .revoke_for_owner(&id, &principal.workspace)
-        .map_err(|error| match error {
-            TokenError::WorkspaceDenied(code) => ApiError::forbidden(code),
-            _ => ApiError::internal(),
-        })?;
-    let Some(token) = removed else {
-        return Err(ApiError::not_found("no_such_token"));
-    };
-    app.record(
-        "token_revoke",
-        Some(&token.device_id),
-        StatusCode::NO_CONTENT,
-        None,
-    )
-    .await;
-    Ok(StatusCode::NO_CONTENT)
-}
 
 /// `GET /devices/{id}/channel`: the device dials in, and this socket becomes its one live channel.
 ///
@@ -4078,351 +3754,6 @@ fn operator_scope(device_id: &str) -> crate::channels::TokenScope {
         allow_destructive: true,
         expires_at_ms: None,
         claims: None,
-    }
-}
-
-// ---- the console's own transactions -------------------------------------------------------------
-
-/// How long the console's own transaction may sit unused before the next call ends it.
-///
-/// The console keeps **one** device-scope transaction per machine and **one** session-bound
-/// transaction per session a person is using. A person who comes back after this gap starts a new
-/// record rather than extending one whose calls are already a closed stretch of work: the receipt is
-/// written by the next call that proves the gap. A console that never calls again leaves its record
-/// open, and both surfaces say "no end recorded" — the console never invents an ending.
-const CONSOLE_TXN_IDLE_MS: u64 = 15 * 60 * 1000;
-
-/// What a device has said about the transaction tools. A device absent from the book is "not asked".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TxnSupport {
-    /// The device answered `txn.begin` with an id: it has the tools.
-    Present,
-    /// The device answered as a build that does not offer them: no tag is sent to it again.
-    Absent,
-}
-
-/// One transaction the console holds open, and when it was last used.
-#[derive(Clone, Debug)]
-struct OpenTxn {
-    id: String,
-    used_ms: u64,
-}
-
-/// One device's transaction state: what it offers, and the one open record per scope.
-#[derive(Default)]
-struct DeviceTxns {
-    /// What this device said about the transaction tools; `None` is "not asked yet".
-    support: Option<TxnSupport>,
-    /// The one working device-scope transaction for this machine.
-    device: Option<OpenTxn>,
-    /// The one working session-bound transaction per session on this machine.
-    session: HashMap<String, OpenTxn>,
-}
-
-/// The console's transaction book: one entry per device, each with its **own** lock.
-///
-/// **THE OUTER MAP IS NEVER HELD ACROSS AN `await`.** It is a `std::sync::Mutex` touched only to
-/// find or insert a device's entry, and every entry is its own `tokio::sync::Mutex`. A begin or a
-/// commit waits on the device through that device's lock alone, so a connected but unresponsive
-/// machine cannot stall another machine's forwarding (review, 2026-11-17).
-#[derive(Default)]
-struct TxnBook {
-    devices: Mutex<HashMap<String, Arc<tokio::sync::Mutex<DeviceTxns>>>>,
-}
-
-impl TxnBook {
-    /// This device's entry, created on first use. The outer lock is released before it returns.
-    fn entry(&self, device_id: &str) -> Arc<tokio::sync::Mutex<DeviceTxns>> {
-        let mut devices = lock(&self.devices);
-        devices.entry(device_id.to_owned()).or_default().clone()
-    }
-}
-
-/// Why a console-owned transaction could not be attached to a call.
-enum TxnUnavailable {
-    /// The channel could not carry the frame: the same link failure any call maps.
-    Link(RequestError),
-    /// The device took the frame and did not answer inside the console's bound.
-    Timeout,
-    /// The device answered the begin with its own refusal, already rendered for the caller.
-    Refused(Box<Response>),
-}
-
-/// The one transaction a forwarded call rides, and the exchange that carried it.
-struct TaggedExchange {
-    answered: Answered,
-    trace: String,
-    txn: Option<String>,
-    /// The implicit session-bound transaction this call opened for itself, when it did.
-    one_shot: Option<OneShot>,
-}
-
-/// A tagged exchange that did not happen, with the transaction and trace the record names for it.
-struct TaggedFailure {
-    error: TxnUnavailable,
-    trace: String,
-    txn: Option<String>,
-}
-
-/// The name a device is called in the console's own purpose: the operator's name when it has one,
-/// otherwise the short id the rest of the console prints.
-fn device_txn_label(app: &AppState, device_id: &str) -> String {
-    lock(&app.devices)
-        .get(device_id)
-        .and_then(|device| device.name.clone())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| short_device_id(device_id))
-}
-
-/// The purpose of the device-scope transaction: the console's declaration, not the caller's.
-fn device_txn_purpose(app: &AppState, device_id: &str) -> String {
-    format!("your console on {}", device_txn_label(app, device_id))
-}
-
-/// The purpose of a session-bound transaction: a person typing is named as typing; any other
-/// session call is the person watching the same session. Never a client's claim.
-fn session_txn_purpose(tool: &str, session: &str) -> String {
-    if tool == "terminal.write" {
-        format!("your typing on {session}")
-    } else {
-        format!("your console on {session}")
-    }
-}
-
-/// The arguments object of a request, created when the call has none, or `None` when the request's
-/// shape cannot carry one (a malformed call the device refuses on its own).
-fn request_arguments_mut(request: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
-    let params = request.get_mut("params")?.as_object_mut()?;
-    let arguments = params
-        .entry("arguments")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    arguments.as_object_mut()
-}
-
-/// One console-origin call over the device's channel, under the operator's own scope.
-///
-/// Not [`proxy_reply`]: the console's bookkeeping is not the operator's action, so it writes no
-/// audit line and no live row. The device's journal still records the call, and the minted trace is
-/// what the console's relay uses to drop the device's copy rather than drawing it twice.
-async fn console_exchange(
-    app: &AppState,
-    device_id: &str,
-    tool: &str,
-    arguments: Value,
-) -> Result<Reply, TxnUnavailable> {
-    let scope = operator_scope(device_id);
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
-    });
-    let trace = app.channels.mint_trace();
-    let answer = tokio::time::timeout(
-        app.mcp_timeout,
-        app.channels
-            .request(device_id, request, &RequestAuth::Token(&scope), &trace),
-    )
-    .await;
-    match answer {
-        Err(_) => Err(TxnUnavailable::Timeout),
-        Ok(Err(error)) => Err(TxnUnavailable::Link(error)),
-        Ok(Ok(reply)) => Ok(reply),
-    }
-}
-
-/// Open a transaction on the device and answer its id, or say the device has no transaction tools.
-///
-/// **A RESTARTED CONSOLE RECOVERS ITS OWN SLOT, ONCE.** The console's holder is the same before and
-/// after its process restarts, so the device may answer `txn_already_open` with the record it kept.
-/// If that record declares this same purpose it is adopted — the calls continue the record the
-/// console itself opened earlier. A record with another purpose is ended once and one fresh begin
-/// is made; the second answer is either an id or the device's sentence, never another attempt.
-async fn begin_console_txn(
-    app: &AppState,
-    device_id: &str,
-    session: Option<&str>,
-    purpose: &str,
-) -> Result<Option<String>, TxnUnavailable> {
-    let arguments = match session {
-        Some(session) => json!({ "session": session, "purpose": purpose }),
-        None => json!({ "purpose": purpose }),
-    };
-    let reply = console_exchange(app, device_id, "txn.begin", arguments.clone()).await?;
-    match begin_answer(&reply) {
-        BeginAnswer::Id(id) => Ok(Some(id)),
-        BeginAnswer::NoTool => Ok(None),
-        BeginAnswer::AlreadyOpen {
-            txn, purpose: open, ..
-        } if open == purpose => Ok(Some(txn)),
-        BeginAnswer::AlreadyOpen { txn, .. } => {
-            // The open record is this holder's own, so the console may end it as its author. One
-            // abort, then one begin: a console that could loop here would end records it cannot
-            // explain, and the device's second answer is the one the caller reads.
-            abort_console_txn(app, device_id, &txn).await;
-            let reply = console_exchange(app, device_id, "txn.begin", arguments).await?;
-            match begin_answer(&reply) {
-                BeginAnswer::Id(id) => Ok(Some(id)),
-                BeginAnswer::NoTool => Ok(None),
-                BeginAnswer::AlreadyOpen { refusal, .. } | BeginAnswer::Refused(refusal) => {
-                    Err(TxnUnavailable::Refused(refusal))
-                }
-            }
-        }
-        BeginAnswer::Refused(response) => Err(TxnUnavailable::Refused(response)),
-    }
-}
-
-/// End one console-owned transaction this console no longer knows, before it begins a new one.
-///
-/// Best effort: a device that refuses the abort leaves the record working, and the following begin
-/// surfaces the device's own sentence. The reason is the console's declaration, not a guess.
-async fn abort_console_txn(app: &AppState, device_id: &str, txn: &str) {
-    let _ = console_exchange(
-        app,
-        device_id,
-        "txn.abort",
-        json!({
-            "txn": txn,
-            "reason": "the console no longer has this record; it ends it and begins a new one",
-        }),
-    )
-    .await;
-}
-
-/// End one console-owned transaction. Best effort: a device that does not answer leaves the record
-/// open, which is the honest state a reader sees; the console never pretends it ended.
-async fn commit_console_txn(app: &AppState, device_id: &str, txn: &str) {
-    let _ = console_exchange(app, device_id, "txn.commit", json!({ "txn": txn })).await;
-}
-
-/// Forget a cached id the device no longer holds, so the next call begins a fresh one.
-async fn forget_console_txn(app: &AppState, device_id: &str, txn: &str) {
-    let entry = app.txns.entry(device_id);
-    let mut book = entry.lock().await;
-    if book.device.as_ref().is_some_and(|open| open.id == txn) {
-        book.device = None;
-    }
-    let stale: Vec<String> = book
-        .session
-        .iter()
-        .filter(|(_, open)| open.id == txn)
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in stale {
-        book.session.remove(&key);
-    }
-}
-
-/// Whether a successful `terminal.close` answer carries the new cleanup fact.
-///
-/// The field's presence is the compatibility signal: `txn_aborted: null` still means the device
-/// owns session cleanup, so the console forgets its cache without sending a redundant commit. An
-/// older device omits the field and keeps the legacy post-close commit path.
-fn terminal_close_reports_txn_cleanup(reply: &Reply) -> bool {
-    tool_text(reply)
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .is_some_and(|body| body.get("txn_aborted").is_some())
-}
-
-/// End the session-bound transaction a closed session left open.
-async fn close_session_txn(app: &AppState, device_id: &str, session: &str) {
-    let entry = app.txns.entry(device_id);
-    let open = entry.lock().await.session.remove(session);
-    if let Some(open) = open {
-        commit_console_txn(app, device_id, &open.id).await;
-    }
-}
-
-/// Forget the session-bound transaction a new device already ended during `terminal.close`.
-async fn forget_session_txn(app: &AppState, device_id: &str, session: &str) {
-    app.txns
-        .entry(device_id)
-        .lock()
-        .await
-        .session
-        .remove(session);
-}
-
-/// The one working device-scope transaction for this machine, begun lazily.
-///
-/// Only this device's entry is locked while the begin/commit is in flight; another device's
-/// forwarding takes its own entry and never waits here.
-async fn device_txn(app: &AppState, device_id: &str) -> Result<Option<String>, TxnUnavailable> {
-    let now = (app.now)();
-    let entry = app.txns.entry(device_id);
-    let mut book = entry.lock().await;
-    if book.support == Some(TxnSupport::Absent) {
-        return Ok(None);
-    }
-    if let Some(open) = book.device.as_mut() {
-        if now.saturating_sub(open.used_ms) < CONSOLE_TXN_IDLE_MS {
-            open.used_ms = now;
-            return Ok(Some(open.id.clone()));
-        }
-    }
-    // The record was idle: end it before opening the next one, so a reader never sees two working
-    // records for one machine. A commit that fails leaves the old record open; the begin below then
-    // says what the device thinks of that slot.
-    if let Some(stale) = book.device.take() {
-        commit_console_txn(app, device_id, &stale.id).await;
-    }
-    let purpose = device_txn_purpose(app, device_id);
-    match begin_console_txn(app, device_id, None, &purpose).await? {
-        Some(id) => {
-            book.device = Some(OpenTxn {
-                id: id.clone(),
-                used_ms: now,
-            });
-            book.support = Some(TxnSupport::Present);
-            Ok(Some(id))
-        }
-        None => {
-            book.support = Some(TxnSupport::Absent);
-            Ok(None)
-        }
-    }
-}
-
-/// The one working session-bound transaction for this session, begun lazily.
-async fn session_txn(
-    app: &AppState,
-    device_id: &str,
-    session: &str,
-    tool: &str,
-) -> Result<Option<String>, TxnUnavailable> {
-    let now = (app.now)();
-    let entry = app.txns.entry(device_id);
-    let mut book = entry.lock().await;
-    if book.support == Some(TxnSupport::Absent) {
-        return Ok(None);
-    }
-    if let Some(open) = book.session.get_mut(session) {
-        if now.saturating_sub(open.used_ms) < CONSOLE_TXN_IDLE_MS {
-            open.used_ms = now;
-            return Ok(Some(open.id.clone()));
-        }
-    }
-    if let Some(stale) = book.session.remove(session) {
-        commit_console_txn(app, device_id, &stale.id).await;
-    }
-    let purpose = session_txn_purpose(tool, session);
-    match begin_console_txn(app, device_id, Some(session), &purpose).await? {
-        Some(id) => {
-            book.session.insert(
-                session.to_owned(),
-                OpenTxn {
-                    id: id.clone(),
-                    used_ms: now,
-                },
-            );
-            book.support = Some(TxnSupport::Present);
-            Ok(Some(id))
-        }
-        None => {
-            book.support = Some(TxnSupport::Absent);
-            Ok(None)
-        }
     }
 }
 
@@ -10643,6 +9974,82 @@ mod ops_http_tests {
         assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
         let reversed = body(reversed).await;
         assert_eq!(reversed["error"], "invalid_range");
+    }
+
+    /// A query string that does not deserialize is a named JSON 400 on both slice doors, never
+    /// axum's plain-text extractor rejection: the parameter shape is part of the route contract.
+    #[tokio::test]
+    async fn malformed_slice_query_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/replay?from_seq=abc",
+            "/ops/replay?to_seq=-1",
+            "/ops/replay?limit=1.5",
+            "/ops/frames/pack?from_seq=abc",
+            "/ops/frames/pack?to_seq=-1",
+            "/ops/frames/pack?limit=1.5",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
+    }
+
+    /// The same named JSON 400 covers the snapshot doors: a typed field that does not parse and a
+    /// parameter repeated where the shape names it once are refusals, not axum's plain text.
+    #[tokio::test]
+    async fn malformed_query_and_event_params_are_an_explicit_json_400() {
+        let mut console = real_console();
+        Arc::get_mut(&mut console.inner)
+            .expect("the test owns the only console handle")
+            .ops
+            .mode = ops::OpsMode::Relay;
+        let router = console.router();
+        let operator = session_bearer(&console).await;
+        let get = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", operator.clone())
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for uri in [
+            "/ops/query?limit=abc",
+            "/ops/query?limit=-1",
+            "/ops/query?limit=1&limit=2",
+            "/ops/events?device=a&device=b",
+        ] {
+            let response = router.clone().oneshot(get(uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("{uri}: a JSON refusal, not axum's plain text"));
+            assert_eq!(body["error"], "invalid_query", "{uri}");
+        }
     }
 
     /// The `mode` query is a pre-upgrade decision: an unsupported value is a 400 that echoes it,
