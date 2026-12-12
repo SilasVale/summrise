@@ -441,13 +441,29 @@ async fn health_advertises_the_service_uri_capability() {
     // The P4 router flag adds an optional member to this same answer; hold the process-wide
     // lock so this test pins the flag-off shape whatever else runs in parallel.
     let _env = router_env();
+    // The C1 mint flag is process-wide too: a parallel suite may hold it on (adding the
+    // `assertion` member), so this test pins it off under its own lock rather than
+    // asserting the whole features object.
+    let _c1 = c1_assertions(false);
     let fixture = Fixture::new("health-features");
     let (status, body) = send(fixture.app(), get("/health", None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["features"],
-        json!({ "service_uri": 1, "cutover": 0, "data_plane": 0, "presence_view": 1, "control_ack": 1 }),
-        "the page compares the versioned number: {body}"
+    for (field, want) in [
+        ("service_uri", 1),
+        ("cutover", 0),
+        ("data_plane", 0),
+        ("presence_view", 1),
+        ("control_ack", 1),
+    ] {
+        assert_eq!(
+            body["features"][field],
+            json!(want),
+            "the page compares the versioned number for {field}: {body}"
+        );
+    }
+    assert!(
+        body["features"].get("resolve").is_none(),
+        "the router member stays absent while its flag is explicitly off: {body}"
     );
     // Adding a member is the compatible direction: every field an older client reads is still
     // there, under the same name.
