@@ -90,6 +90,7 @@ pub(crate) use session::{
 };
 use tools::{live_tool_catalogue, tool_catalogue};
 
+use self::api_error::ApiError;
 use self::forwarded::{
     clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
@@ -108,6 +109,8 @@ use self::transport::{failure_for, LinkRefusal};
 mod access;
 /// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
 mod aggregate_resolution;
+/// The console's refusal shape and its HTTP rendering: `http/api_error.rs`.
+mod api_error;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -1731,223 +1734,6 @@ async fn mint_assertion(
     Ok(Json(minted.envelope))
 }
 
-/// A refusal the console renders as `{"error": "<code>"}`, plus an optional sentence a page can
-/// show verbatim. The sentence is additive: callers that switch on `error` are unchanged, and a
-/// refusal whose next step is not obvious from its code carries the action in words.
-pub(crate) struct ApiError {
-    status: StatusCode,
-    code: &'static str,
-    message: Option<String>,
-    /// Present only when nothing was written and a retry is safe: the body's `retry_after_ms`
-    /// and the HTTP `Retry-After` header carry the same fact.
-    retry_after_ms: Option<u64>,
-    /// Present only on the enrollment-cap refusal: live capacity, never a code or hash.
-    enrollment_status: Option<EnrollmentStatus>,
-    /// Set only by a transport failure that proved no frame was sent.
-    not_sent: bool,
-    /// The `WWW-Authenticate` challenge, on the 401s whose credential is a bearer.
-    challenge: Option<&'static str>,
-}
-
-/// The challenge for a door that wants a bearer and was given none.
-const BEARER_CHALLENGE: &str = "Bearer realm=\"summrise-console\"";
-
-/// The challenge for a door that was given a bearer it does not accept.
-const INVALID_BEARER_CHALLENGE: &str = "Bearer realm=\"summrise-console\", error=\"invalid_token\"";
-
-impl ApiError {
-    fn unauthorized() -> Self {
-        ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            code: "unauthorized",
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn forbidden(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::FORBIDDEN,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn bad_request(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::BAD_REQUEST,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn not_found(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::NOT_FOUND,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn too_many(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn unavailable(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn bad_gateway(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn gateway_timeout(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::GATEWAY_TIMEOUT,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn internal() -> Self {
-        ApiError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: "internal",
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    fn internal_code(code: &'static str) -> Self {
-        ApiError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code,
-            message: None,
-            retry_after_ms: None,
-            enrollment_status: None,
-            not_sent: false,
-            challenge: None,
-        }
-    }
-
-    /// Attach the sentence a person reads. It names the next action, never only the failure.
-    fn saying(mut self, message: impl Into<String>) -> Self {
-        self.message = Some(message.into());
-        self
-    }
-
-    /// Mark the refusal as safe to retry, and say how long the caller should wait.
-    fn retrying(mut self, retry_after_ms: u64) -> Self {
-        self.retry_after_ms = Some(retry_after_ms);
-        self
-    }
-
-    /// Attach the live code count and earliest expiry. The type has no code or hash field.
-    fn with_enrollment_status(mut self, status: EnrollmentStatus) -> Self {
-        self.enrollment_status = Some(status);
-        self
-    }
-
-    /// A channel refusal before send is proof independent of a status code or retry delay.
-    fn not_sent(mut self) -> Self {
-        self.not_sent = true;
-        self
-    }
-
-    /// The 401 for a bearer door that was given no bearer.
-    fn challenging(mut self) -> Self {
-        self.challenge = Some(BEARER_CHALLENGE);
-        self
-    }
-
-    /// The 401 for a bearer door that was given a bearer it does not accept.
-    fn with_invalid_bearer(mut self) -> Self {
-        self.challenge = Some(INVALID_BEARER_CHALLENGE);
-        self
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let mut body = json!({ "error": self.code });
-        if self.not_sent {
-            body["delivery"] = json!("not_sent");
-        }
-        if let Some(message) = self.message {
-            body["message"] = json!(message);
-        }
-        if let Some(retry_after_ms) = self.retry_after_ms {
-            body["retry_after_ms"] = json!(retry_after_ms);
-        }
-        if let Some(status) = self.enrollment_status {
-            body["outstanding_codes"] = json!(status.outstanding_codes);
-            body["earliest_expires_at_ms"] = json!(status.earliest_expires_at_ms);
-        }
-        let mut response = (self.status, Json(body)).into_response();
-        if let Some(retry_after_ms) = self.retry_after_ms {
-            // `Retry-After` is in seconds; round up so a 250 ms wait is not advertised as zero.
-            let seconds = retry_after_ms.div_ceil(1_000).max(1);
-            response.headers_mut().insert(
-                header::RETRY_AFTER,
-                HeaderValue::from_str(&seconds.to_string()).expect("a decimal Retry-After"),
-            );
-        }
-        if let Some(challenge) = self.challenge {
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static(challenge),
-            );
-        }
-        response
-    }
-}
-
 #[derive(Deserialize)]
 struct AuthRequest {
     /// The operator token, typed into the sign-in form.
@@ -2002,7 +1788,6 @@ struct RegisterResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     mesh: Option<StoredMesh>,
 }
-
 
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.
