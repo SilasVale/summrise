@@ -247,6 +247,10 @@ mod assets {
     /// The React build already points at `/assets/icon.png`, so this route is the page's, not the
     /// deleted surface's.
     pub(super) const ICON: &[u8] = include_bytes!("../../console/assets/icon.png");
+    /// The same mark at the two sizes a browser tab actually asks for. A 128 px file scaled down
+    /// to 16 px loses the ridges; these are rasterized at their own size.
+    pub(super) const ICON_16: &[u8] = include_bytes!("../../console/assets/icon-16.png");
+    pub(super) const ICON_32: &[u8] = include_bytes!("../../console/assets/icon-32.png");
 }
 
 /// The page role's static half: the built page, its icon and an optional operator directory.
@@ -311,6 +315,30 @@ impl StaticPage {
         std::fs::read(dir.join("icon.png"))
     }
 
+    /// A smaller face of the brand mark: `icon-<size>.png` from the directory when the operator
+    /// ships one, else the embedded PNG of exactly that size. A directory that predates these
+    /// faces keeps the embedded ones rather than turning the tab icon into a 404.
+    pub fn icon_at(&self, size: u16) -> std::io::Result<Vec<u8>> {
+        let embedded = match size {
+            16 => assets::ICON_16,
+            32 => assets::ICON_32,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "the console ships brand-mark faces at 16 and 32 px",
+                ))
+            }
+        };
+        let Some(dir) = &self.page_dir else {
+            return Ok(embedded.to_vec());
+        };
+        match std::fs::read(dir.join(format!("icon-{size}.png"))) {
+            Ok(bytes) => Ok(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(embedded.to_vec()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// A copy of this page pointing at another directory (the embedding and the stamp are kept;
     /// the compression cache is per-content and starts empty).
     fn rebuilt_with_page_dir(&self, dir: Option<PathBuf>) -> StaticPage {
@@ -364,6 +392,11 @@ impl Page {
         self.static_page.icon()
     }
 
+    /// A smaller face of the brand mark for this request (see [`StaticPage::icon_at`]).
+    pub fn icon_at(&self, size: u16) -> std::io::Result<Vec<u8>> {
+        self.static_page.icon_at(size)
+    }
+
     /// The page role's routes: the static page plus `/events`.
     ///
     /// The caller must still mount them behind the control role's operator gate for `/events`.
@@ -374,7 +407,7 @@ impl Page {
     }
 }
 
-/// The static page's routes and nothing else: exactly the four public paths the page owns.
+/// The static page's routes and nothing else: the public paths the page owns.
 ///
 /// This is the router a device-hosted door mounts. It carries no `/events`: the live stream needs
 /// a [`PageSource`], which is the console's state, not the page's.
@@ -385,6 +418,9 @@ pub fn static_router(page: Arc<StaticPage>) -> Router {
         // console error in every page that does not declare an icon. It is the same PNG.
         .route("/favicon.ico", get(favicon))
         .route("/assets/icon.png", get(icon))
+        // The tab-sized faces the page declares beside the 128 px one.
+        .route("/assets/icon-16.png", get(icon_16))
+        .route("/assets/icon-32.png", get(icon_32))
         .route("/app", get(react_page))
         .with_state(page)
 }
@@ -467,11 +503,16 @@ async fn favicon(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Res
     }
 }
 
-/// `GET /assets/icon.png`: the brand mark the built page points at.
-async fn icon(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
-    match page.icon() {
+/// A brand-mark PNG with the day-long cache the page's own assets carry, or the 500 that says the
+/// operator's icon is unreadable.
+fn cached_icon(
+    page: &StaticPage,
+    headers: &HeaderMap,
+    result: std::io::Result<Vec<u8>>,
+) -> Response {
+    match result {
         Ok(bytes) => {
-            let mut response = compression::respond(&page.variants, "image/png", &bytes, &headers);
+            let mut response = compression::respond(&page.variants, "image/png", &bytes, headers);
             // The page's own asset URL is immutable for a day; the console's global no-store
             // layer still wins over this where it is mounted.
             response.headers_mut().insert(
@@ -489,6 +530,21 @@ async fn icon(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Respon
                 .into_response()
         }
     }
+}
+
+/// `GET /assets/icon.png`: the brand mark the built page points at.
+async fn icon(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
+    cached_icon(&page, &headers, page.icon())
+}
+
+/// `GET /assets/icon-16.png`: the mark at the size a browser tab's smallest slot asks for.
+async fn icon_16(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
+    cached_icon(&page, &headers, page.icon_at(16))
+}
+
+/// `GET /assets/icon-32.png`: the mark at the size a tab or a task switcher asks for next.
+async fn icon_32(State(page): State<Arc<StaticPage>>, headers: HeaderMap) -> Response {
+    cached_icon(&page, &headers, page.icon_at(32))
 }
 
 /// `GET /events`: the audit as a stream of server-sent events.
@@ -1287,6 +1343,46 @@ mod tests {
         let page =
             Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
         assert_eq!(page.icon().expect("a readable icon"), b"PNG-FROM-DISK");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_small_icon_faces_come_from_the_directory_when_it_has_them() {
+        let dir = std::env::temp_dir().join(format!("console-small-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("index.html"), "PAGE").expect("write page");
+        std::fs::write(dir.join("icon-16.png"), b"PNG-16-FROM-DISK").expect("write icon");
+        std::fs::write(dir.join("icon-32.png"), b"PNG-32-FROM-DISK").expect("write icon");
+        let page =
+            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        assert_eq!(
+            page.icon_at(16).expect("a readable icon"),
+            b"PNG-16-FROM-DISK"
+        );
+        assert_eq!(
+            page.icon_at(32).expect("a readable icon"),
+            b"PNG-32-FROM-DISK"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_directory_without_small_faces_keeps_the_embedded_ones() {
+        let dir =
+            std::env::temp_dir().join(format!("console-no-small-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("index.html"), "PAGE").expect("write page");
+        std::fs::write(dir.join("icon.png"), b"PNG-FROM-DISK").expect("write icon");
+        let page =
+            Page::new(Arc::new(TestSource::empty()), "", "").with_page_dir(Some(dir.clone()));
+        assert_eq!(
+            page.icon_at(16).expect("the embedded icon"),
+            assets::ICON_16
+        );
+        assert_eq!(
+            page.icon_at(32).expect("the embedded icon"),
+            assets::ICON_32
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
