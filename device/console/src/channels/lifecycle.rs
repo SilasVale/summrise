@@ -59,7 +59,7 @@ impl ChannelRegistry {
     /// the fleet subtracts the previous `device.left` from, so it is recorded where a restart can
     /// read it. A replacement writes a second `device.joined` with no `device.left` between: the
     /// device was up the whole time, and the derivation reads that as no absence.
-    async fn open(&self, device_id: &str) -> OpenChannel {
+    pub(super) async fn open(&self, device_id: &str) -> OpenChannel {
         // A channel the legacy path opens belongs to this store's namespace. A real owner recorded
         // by Task 8 survives a reconnect, so a re-open never reclassifies an admitted device.
         let owner = *lock(&self.owners)
@@ -115,7 +115,7 @@ impl ChannelRegistry {
     ///
     /// A replaced channel never reaches the record: its generation is not the live one any more, and
     /// the replacement already announced the join that says the device stayed up.
-    async fn close(&self, device_id: &str, generation: u64, pending: &Pending) {
+    pub(super) async fn close(&self, device_id: &str, generation: u64, pending: &Pending) {
         let left_at = (self.now)();
         let closed = {
             let mut live = lock(&self.live);

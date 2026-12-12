@@ -3483,6 +3483,488 @@ pub fn live_activity_device_line_json(device: &str, event_json: &str, ts_ms: f64
     ))
 }
 
+// ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
+//
+// The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
+// entry identity) and these functions decide every byte: field order, `String(number)` and
+// `String(boolean)` spellings, the `services` join, canonical-JSON key sorting and escaping.
+// For typed inputs a missing field cannot occur except `services` (optional); the
+// missing/null handling below still mirrors JS for the untyped edges — a field read through
+// the array join spells missing/null as empty, a field read through `String(...)` spells
+// them `undefined`/`null`, and an array spells itself comma-joined with null/undefined empty.
+
+/// JS `String(value)` for a JSON value; `None` is a missing member (`undefined`).
+fn js_string_value(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => js_number_string(n.as_f64().unwrap_or(f64::NAN)),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| js_join_element(item))
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_string(),
+    }
+}
+
+/// One element inside a JS array-to-string join: null spells empty.
+fn js_join_element(value: &Value) -> String {
+    if value.is_null() {
+        String::new()
+    } else {
+        js_string_value(Some(value))
+    }
+}
+
+/// A field read through the canonical-message array join: missing/null spell empty.
+fn js_join_field(object: &Map<String, Value>, key: &str) -> String {
+    match object.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => js_string_value(Some(value)),
+    }
+}
+
+fn parse_json_object(text: &str) -> Map<String, Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+/// The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
+/// JSON text): one field per line, no trailing newline.
+#[wasm_bindgen]
+pub fn principal_assertion_message_json(claims_json: &str) -> String {
+    let claims = parse_json_object(claims_json);
+    let services = match claims.get("services") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(js_join_element)
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(other) => js_string_value(Some(other)),
+    };
+    [
+        "principal-assertion".to_string(),
+        js_string_value(claims.get("v")),
+        js_join_field(&claims, "workspace"),
+        js_join_field(&claims, "principal"),
+        js_join_field(&claims, "role"),
+        services,
+        js_string_value(claims.get("grant_epoch")),
+        js_string_value(claims.get("issued_at_ms")),
+        js_string_value(claims.get("expires_at_ms")),
+        js_join_field(&claims, "audience"),
+        js_join_field(&claims, "policy"),
+        js_join_field(&claims, "holder"),
+        js_string_value(claims.get("allow_destructive")),
+        js_join_field(&claims, "nonce"),
+    ]
+    .join("\n")
+}
+
+/// The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
+#[wasm_bindgen]
+pub fn principal_holder_proof_message_json(proof_json: &str) -> String {
+    let proof = parse_json_object(proof_json);
+    [
+        "holder-proof".to_string(),
+        js_string_value(proof.get("v")),
+        js_join_field(&proof, "assertion_hash"),
+        js_join_field(&proof, "nonce"),
+        js_string_value(proof.get("issued_at_ms")),
+        js_join_field(&proof, "target"),
+        js_join_field(&proof, "request_hash"),
+    ]
+    .join("\n")
+}
+
+fn push_json_string(text: &str, out: &mut String) {
+    // serde_json's string escaping is JSON.stringify's for every scalar a Rust String can
+    // hold: quote/backslash and controls escaped (`\b\f\n\r\t`, `\u00xx` otherwise), all
+    // else raw. A lone surrogate cannot exist in a Rust String (or in the JSON text the
+    // shell produced from a JS string that held one — serde would have rejected the parse).
+    match serde_json::to_string(text) {
+        Ok(quoted) => out.push_str(&quoted),
+        Err(_) => out.push_str("\"\""),
+    }
+}
+
+fn canonical_json_value(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(&b.to_string()),
+        Value::Number(n) => out.push_str(&js_number_string(n.as_f64().unwrap_or(f64::NAN))),
+        Value::String(s) => push_json_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json_value(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            // JS `Object.keys().sort()`: UTF-16 code-unit order. Rust's str order is by
+            // Unicode scalar, which puts every astral key after U+E000..U+FFFF; JS puts a
+            // high surrogate (D800..DBFF) before them. Sort by the UTF-16 units explicitly.
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            out.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                push_json_string(key, out);
+                out.push(':');
+                canonical_json_value(&map[*key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
+/// (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
+/// Object keys sort, arrays keep their order, no whitespace is written.
+#[wasm_bindgen]
+pub fn principal_canonical_json(value_json: &str) -> String {
+    match serde_json::from_str::<Value>(value_json) {
+        Ok(value) => {
+            let mut out = String::new();
+            canonical_json_value(&value, &mut out);
+            out
+        }
+        // The shell only ever sends JSON.stringify output; an unparseable text (a lone
+        // surrogate escape serde rejects and JS accepted) fails closed to "null".
+        Err(_) => "null".to_string(),
+    }
+}
+
+// ── Terminal delivery classification (the pure half of terminal.ts) ─────────────────────────
+//
+// The TypeScript shell fetches, reads the text and `JSON.parse`s it (keeping the parsed body
+// for `structuredContent` and for `JSON.stringify(body.error)` fallback spelling); everything
+// decided from (status, body) — which sentences, which delivery certainty, which JSON-RPC
+// code — is decided here. Answers are JSON text the seam parses once, as for entry identity.
+
+const PRE_SEND_CODES: [&str; 3] = ["device not connected", "device reconnecting", "device busy"];
+
+/// The console's safe recovery sentence for one of its stable string codes; an unknown
+/// code is echoed as itself (an additive `message` beside it is never echoed).
+fn terminal_console_failure(code: &str) -> String {
+    match code {
+        "device not connected" => {
+            "this machine is not connected; connect it, then try again".to_string()
+        }
+        "device reconnecting" => "this machine is reconnecting; try again in a moment".to_string(),
+        "device busy" => "this machine is busy; try again in a moment".to_string(),
+        "device disconnected" => {
+            "the machine disconnected before the console heard the result".to_string()
+        }
+        "device timeout" => "the console stopped waiting for the machine".to_string(),
+        "device did not answer" => {
+            "the machine accepted the request but did not answer before the console stopped waiting"
+                .to_string()
+        }
+        _ => code.to_string(),
+    }
+}
+
+/// `body?.result?.content?.[0]?.text` when it is a string, else `None`. JS index access
+/// reaches an array's first element or an object's `"0"` member; any other content shape
+/// has no string `text` to read.
+fn terminal_first_text(body: &Value) -> Option<String> {
+    let result = body.get("result")?;
+    let content = result.get("content")?;
+    let first = match content {
+        Value::Array(items) => items.first()?,
+        Value::Object(map) => map.get("0")?,
+        _ => return None,
+    };
+    match first.get("text") {
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn terminal_delivery_json(
+    kind: &str,
+    message: Option<String>,
+    code: Option<Value>,
+    delivery: &str,
+    text: Option<String>,
+) -> String {
+    to_json_string(&json!({
+        "kind": kind,
+        "message": message,
+        "code": code,
+        "delivery": delivery,
+        "text": text,
+    }))
+}
+
+/// Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
+/// `"null"` for an empty body) at one HTTP status. Answers one of:
+/// `result` (the text to return, or null), `device_error` (the machine's own refusal
+/// sentence), `string_error` (a console stable code: recovery sentence + delivery),
+/// `object_error` (JSON-RPC code + string message or null for the shell's
+/// `JSON.stringify(error)` fallback + delivery), or `http_error` (`"{status} {statusText}"`).
+///
+/// The shell has already `JSON.parse`d the same text successfully (a parse failure is the
+/// non-JSON branch, decided by `terminal_not_json`); a text serde rejects here — a
+/// lone-surrogate escape JS accepted — classifies as a null body rather than proceeding.
+#[wasm_bindgen]
+pub fn terminal_classify_body_json(status: f64, status_text: &str, body_json: &str) -> String {
+    let body: Value = serde_json::from_str(body_json).unwrap_or(Value::Null);
+    let first = terminal_first_text(&body);
+    let result_is_error = body.get("result")
+        .and_then(|result| result.get("isError"))
+        .map(js_truthy_value)
+        .unwrap_or(false);
+    if result_is_error {
+        return terminal_delivery_json(
+            "device_error",
+            Some(first.unwrap_or_else(|| "the machine refused".to_string())),
+            None,
+            "answered",
+            None,
+        );
+    }
+    if let Some(error) = body.get("error") {
+        if js_truthy_value(error) {
+            if let Value::String(code) = error {
+                // Delivery needs the explicit pre-send proof as well: only the console's
+                // own 503 + `delivery: "not_sent"` + a pre-send code proves not-sent.
+                let proven_not_sent = status == 503.0
+                    && matches!(body.get("delivery"), Some(Value::String(d)) if d == "not_sent")
+                    && PRE_SEND_CODES.contains(&code.as_str());
+                let delivery = if proven_not_sent {
+                    "not_sent"
+                } else if (400.0..500.0).contains(&status) {
+                    "answered"
+                } else {
+                    "outcome_unknown"
+                };
+                return terminal_delivery_json(
+                    "string_error",
+                    Some(terminal_console_failure(code)),
+                    None,
+                    delivery,
+                    None,
+                );
+            }
+            // The code crosses as the number it arrived as, spelled by serde_json;
+            // the shell's JSON.parse reads the same JS number either way.
+            let code = match error.get("code") {
+                Some(Value::Number(n)) => Some(Value::Number(n.clone())),
+                _ => None,
+            };
+            let message = match error.get("message") {
+                Some(Value::String(m)) => Some(m.clone()),
+                _ => None,
+            };
+            let delivery = if status < 500.0 {
+                "answered"
+            } else {
+                "outcome_unknown"
+            };
+            return terminal_delivery_json("object_error", message, code, delivery, None);
+        }
+    }
+    if !(200.0..300.0).contains(&status) {
+        // The shell raises this through ToolError's default delivery (from_device=false),
+        // which is the same derivation spelled here so the decision reads whole.
+        let delivery = if (400.0..500.0).contains(&status) {
+            "answered"
+        } else {
+            "outcome_unknown"
+        };
+        return terminal_delivery_json(
+            "http_error",
+            Some(format!("{} {}", js_number_string(status), status_text)),
+            None,
+            delivery,
+            None,
+        );
+    }
+    terminal_delivery_json("result", None, None, "answered", first)
+}
+
+/// The sentence for a non-JSON answer: a web page names who answered and the status (the
+/// page is never quoted); one short line of text is the proxy's own sentence, kept;
+/// anything else is bounded to the status.
+#[wasm_bindgen]
+pub fn terminal_not_json(text: &str, status: f64) -> String {
+    let trimmed = js_trim(text);
+    if trimmed.starts_with('<') {
+        return format!(
+            "the edge answered this call with a web page, not the console (HTTP {})",
+            js_number_string(status)
+        );
+    }
+    let first_line = js_trim(trimmed.split('\n').next().unwrap_or(""));
+    // JS `trimmed.length` counts UTF-16 code units.
+    if !first_line.is_empty() && trimmed.encode_utf16().count() <= 80 {
+        return first_line.to_string();
+    }
+    format!(
+        "the answer was not JSON (HTTP {})",
+        js_number_string(status)
+    )
+}
+
+/// `ToolError`'s default delivery: the device's own refusal, or any 4xx answer, is
+/// definitive; anything else may still be in flight.
+#[wasm_bindgen]
+pub fn terminal_default_delivery(from_device: bool, status: f64) -> String {
+    if from_device || (400.0..500.0).contains(&status) {
+        "answered".to_string()
+    } else {
+        "outcome_unknown".to_string()
+    }
+}
+
+/// The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
+/// an unknown-outcome call each get their prefix; a device refusal (or anything already
+/// answered) keeps its own sentence. The `instanceof` gate stays in the shell.
+#[wasm_bindgen]
+pub fn terminal_tool_failure(from_device: bool, delivery: &str, sentence: &str) -> String {
+    if !from_device && delivery == "not_sent" {
+        return format!("the console did not send this call to the machine: {sentence}");
+    }
+    if !from_device && delivery == "outcome_unknown" {
+        return format!(
+            "the call's outcome is unknown; the machine may still be working. Check the record before trying again. {sentence}"
+        );
+    }
+    sentence.to_string()
+}
+
+// ── API answer classification (the pure half of api.ts's `call`) ─────────────────────────────
+//
+// `call<T>` fetches, reads the text and still parses the success body for its generic `T`; what an
+// answer MEANS is decided here: a parse failure is `NoAnswer`, a non-2xx answer is `HttpError` with
+// the console's code and additive sentence, and the two special reads decide their own facts
+// (`/audit/day`'s counts guard, `/audit/export`'s error split and filename). Answers are JSON text
+// the seam parses once, as for entry identity and terminal delivery.
+
+/// `NoAnswer`'s sentence: the reason when a route answered with something unusable, else the
+/// edge-page sentence, with the status when one arrived.
+fn no_answer_message(status: f64, reason: Option<&str>) -> String {
+    if let Some(reason) = reason {
+        return reason.to_string();
+    }
+    if status > 0.0 {
+        format!(
+            "the edge answered this read with a web page, not the console (HTTP {})",
+            js_number_string(status)
+        )
+    } else {
+        "the edge answered this read with a web page, not the console".to_string()
+    }
+}
+
+/// Classify one `call` answer: `ok` (the shell parses the body for `T`), `no_answer` (the body was
+/// not JSON; the shell raises `NoAnswer` with this sentence), or `http_error` (the shell raises
+/// `HttpError` with this status, code and additive message).
+#[wasm_bindgen]
+pub fn api_call_decision_json(status: f64, ok: bool, status_text: &str, text: &str) -> String {
+    let parsed: Result<Value, _> = if text.is_empty() {
+        Ok(Value::Null)
+    } else {
+        serde_json::from_str(text)
+    };
+    let Ok(body) = parsed else {
+        return to_json_string(&json!({
+            "kind": "no_answer",
+            "message": no_answer_message(status, None),
+        }));
+    };
+    if ok {
+        return to_json_string(&json!({ "kind": "ok" }));
+    }
+    // `failure?.error ?? statusText`: a nullish error falls back, every other value is kept as it
+    // arrived (the console sends a string; the TS type says so without enforcing it).
+    let code = match body.get("error") {
+        Some(Value::Null) | None => Value::String(status_text.to_string()),
+        Some(value) => value.clone(),
+    };
+    let message = match body.get("message") {
+        Some(Value::Null) | None => Value::Null,
+        Some(value) => value.clone(),
+    };
+    to_json_string(&json!({
+        "kind": "http_error",
+        "status": status,
+        "code": code,
+        "message": message,
+    }))
+}
+
+/// `/audit/day`'s guard: a 200 whose body carries no `client_calls` number is not an answer.
+#[wasm_bindgen]
+pub fn api_audit_day_guard_json(day_json: &str) -> String {
+    let day: Value = serde_json::from_str(day_json).unwrap_or(Value::Null);
+    let has_counts = matches!(day.get("client_calls"), Some(Value::Number(_)));
+    to_json_string(&json!({
+        "ok": has_counts,
+        "reason": if has_counts {
+            Value::Null
+        } else {
+            Value::String("the day's answer carried no counts".to_string())
+        },
+    }))
+}
+
+/// `/audit/export`'s error split: the console's code and additive sentence when the refusal body is
+/// JSON, the status text alone when it is not. A JSON `null` body is the catch branch too, because
+/// the TS read `failure.error` on null and threw inside its own try.
+#[wasm_bindgen]
+pub fn api_audit_export_error_json(status_text: &str, body: &str) -> String {
+    let mut code = Value::String(status_text.to_string());
+    let mut message = Value::Null;
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Null) | Err(_) => {}
+        Ok(value) => {
+            if let Some(error) = value.get("error") {
+                if !error.is_null() {
+                    code = error.clone();
+                }
+            }
+            if let Some(m) = value.get("message") {
+                if !m.is_null() {
+                    message = m.clone();
+                }
+            }
+        }
+    }
+    to_json_string(&json!({ "code": code, "message": message }))
+}
+
+/// `/audit/export`'s filename: the first `filename="…"` with a non-empty value, else the default.
+#[wasm_bindgen]
+pub fn api_audit_export_filename(disposition: &str) -> String {
+    let prefix = "filename=\"";
+    let mut rest = disposition;
+    while let Some(start) = rest.find(prefix) {
+        let after = &rest[start + prefix.len()..];
+        if let Some(end) = after.find('"') {
+            if end > 0 {
+                return after[..end].to_string();
+            }
+        }
+        rest = &rest[start + 1..];
+    }
+    "summrise-audit.ndjson".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5697,5 +6179,439 @@ mod tests {
         assert!(!live_activity_running_not_outlived(1000.0, 91_001.0));
         assert!(!live_activity_running_not_outlived(f64::NAN, 0.0));
         assert!(!live_activity_running_not_outlived(0.0, f64::NAN));
+    }
+    #[test]
+    fn principal_assertion_message_matches_the_typed_join() {
+        let claims = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","services":["files","runs"],"grant_epoch":7,"issued_at_ms":1700000000000,"expires_at_ms":1700003600000,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":true,"nonce":"n-1"}"#;
+        assert_eq!(
+            principal_assertion_message_json(claims),
+            "principal-assertion\n1\nws\nop\nadmin\nfiles,runs\n7\n1700000000000\n1700003600000\nworkspace\np1\nab12\ntrue\nn-1"
+        );
+        // `services` is the one optional member: absent spells the empty line.
+        let no_services = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","grant_epoch":0,"issued_at_ms":0,"expires_at_ms":1,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":false,"nonce":"n-1"}"#;
+        assert_eq!(
+            principal_assertion_message_json(no_services),
+            "principal-assertion\n1\nws\nop\nadmin\n\n0\n0\n1\nworkspace\np1\nab12\nfalse\nn-1"
+        );
+        // JS number spelling behind String(...): exponential at 1e21, plain below it.
+        let big = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","services":[],"grant_epoch":1e21,"issued_at_ms":9007199254740991,"expires_at_ms":2,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":false,"nonce":"n-1"}"#;
+        assert_eq!(
+            principal_assertion_message_json(big),
+            "principal-assertion\n1\nws\nop\nadmin\n\n1e+21\n9007199254740991\n2\nworkspace\np1\nab12\nfalse\nn-1"
+        );
+    }
+
+    #[test]
+    fn principal_holder_proof_message_matches_the_typed_join() {
+        let proof = r#"{"v":1,"assertion_hash":"hash","nonce":"deadbeef","issued_at_ms":1700000000000,"target":"page:0123","request_hash":"req"}"#;
+        assert_eq!(
+            principal_holder_proof_message_json(proof),
+            "holder-proof\n1\nhash\ndeadbeef\n1700000000000\npage:0123\nreq"
+        );
+        let zero = r#"{"v":0,"assertion_hash":"","nonce":"","issued_at_ms":0,"target":"","request_hash":""}"#;
+        assert_eq!(
+            principal_holder_proof_message_json(zero),
+            "holder-proof\n0\n\n\n0\n\n"
+        );
+    }
+
+    #[test]
+    fn principal_canonical_json_sorts_keys_and_spells_scalars_like_js() {
+        // The pre-existing principal.test.ts expectation, verbatim.
+        assert_eq!(
+            principal_canonical_json(r#"{"b":[2,1],"a":{"d":null,"c":true}}"#),
+            r#"{"a":{"c":true,"d":null},"b":[2,1]}"#
+        );
+        // Arrays keep order; nested objects sort at every depth.
+        assert_eq!(
+            principal_canonical_json(r#"[{"y":1,"x":[3,{"b":0,"a":0}]},null]"#),
+            r#"[{"x":[3,{"a":0,"b":0}],"y":1},null]"#
+        );
+        // Scalars: JSON.stringify spellings, including -0, exponential thresholds, escapes.
+        for (input, expected) in [
+            ("null", "null"),
+            ("true", "true"),
+            ("false", "false"),
+            ("0", "0"),
+            ("-0", "0"),
+            ("123.5", "123.5"),
+            ("1e21", "1e+21"),
+            ("1e-7", "1e-7"),
+            ("0.000001", "0.000001"),
+            ("9007199254740991", "9007199254740991"),
+            (r#""a\"b\\c\nd""#, r#""a\"b\\c\nd""#),
+            (r#""é""#, "\"é\""),
+            ("[]", "[]"),
+            ("{}", "{}"),
+            ("[[null]]", "[[null]]"),
+        ] {
+            assert_eq!(principal_canonical_json(input), expected, "input={input}");
+        }
+        // An unparseable text fails closed to "null" (the seam never sends one).
+        assert_eq!(principal_canonical_json(""), "null");
+        assert_eq!(principal_canonical_json("{"), "null");
+    }
+
+    #[test]
+    fn principal_canonical_json_sorts_keys_by_utf16_code_units() {
+        // JS Object.keys().sort() compares UTF-16 units: an astral key (high surrogate
+        // U+D83D) sorts before U+E000, where Unicode-scalar order would put it last.
+        let input = "{\"\\uE000\":1,\"\\uD83D\\uDE00\":2,\"a\":3}";
+        assert_eq!(
+            principal_canonical_json(input),
+            "{\"a\":3,\"\u{1F600}\":2,\"\u{E000}\":1}"
+        );
+        // Duplicate keys in the JSON text collapse exactly as JSON.parse collapses them
+        // (last wins) before the shell could ever see the value.
+        assert_eq!(principal_canonical_json(r#"{"a":1,"a":2}"#), r#"{"a":2}"#);
+    }
+
+    fn classify(status: f64, status_text: &str, body: &str) -> Value {
+        serde_json::from_str(&terminal_classify_body_json(status, status_text, body))
+            .expect("decision is JSON text")
+    }
+
+    #[test]
+    fn terminal_classify_reads_results_and_device_refusals() {
+        let ok = classify(
+            200.0,
+            "OK",
+            r#"{"result":{"content":[{"type":"text","text":"hello"}]}}"#,
+        );
+        assert_eq!(ok["kind"], json!("result"));
+        assert_eq!(ok["text"], json!("hello"));
+        // No content at all still answers the empty string through the shell's `?? ""`.
+        let bare = classify(200.0, "OK", r#"{"result":{}}"#);
+        assert_eq!(bare["kind"], json!("result"));
+        assert_eq!(bare["text"], Value::Null);
+        let null_body = classify(200.0, "OK", "null");
+        assert_eq!(null_body["kind"], json!("result"));
+        assert_eq!(null_body["text"], Value::Null);
+        // Content reached by JS index access: an object's "0" member counts.
+        let obj_content = classify(
+            200.0,
+            "OK",
+            r#"{"result":{"content":{"0":{"text":"obj-content"}}}}"#,
+        );
+        assert_eq!(obj_content["text"], json!("obj-content"));
+        // A non-string text is no text.
+        let numeric = classify(200.0, "OK", r#"{"result":{"content":[{"text":7}]}}"#);
+        assert_eq!(numeric["text"], Value::Null);
+        // The device's own refusal passes through; empty objects are truthy in JS.
+        for body in [
+            r#"{"result":{"isError":true,"content":[{"text":"no such session"}]}}"#,
+            r#"{"result":{"isError":"yes","content":[{"text":"no such session"}]}}"#,
+            r#"{"result":{"isError":{},"content":[{"text":"no such session"}]}}"#,
+            r#"{"result":{"isError":1,"content":[{"text":"no such session"}]}}"#,
+        ] {
+            let refused = classify(200.0, "OK", body);
+            assert_eq!(refused["kind"], json!("device_error"), "body={body}");
+            assert_eq!(refused["message"], json!("no such session"), "body={body}");
+            assert_eq!(refused["delivery"], json!("answered"), "body={body}");
+        }
+        // isError with no readable text refuses with the machine-refused sentence.
+        let no_text = classify(
+            200.0,
+            "OK",
+            r#"{"result":{"isError":true,"content":[{"text":7}]}}"#,
+        );
+        assert_eq!(no_text["message"], json!("the machine refused"));
+        // isError false is a result, not a refusal.
+        let not_error = classify(
+            200.0,
+            "OK",
+            r#"{"result":{"isError":false,"content":[{"text":"fine"}]}}"#,
+        );
+        assert_eq!(not_error["kind"], json!("result"));
+        assert_eq!(not_error["text"], json!("fine"));
+        // A non-object result carries neither isError nor text.
+        let string_result = classify(200.0, "OK", r#"{"result":"oops"}"#);
+        assert_eq!(string_result["kind"], json!("result"));
+        assert_eq!(string_result["text"], Value::Null);
+    }
+
+    #[test]
+    fn terminal_classify_string_errors_need_the_explicit_pre_send_proof() {
+        // 503 + delivery:"not_sent" + a pre-send code is the only not-sent proof; the
+        // recovery sentence replaces the console's code and never echoes its message.
+        for code in ["device not connected", "device reconnecting", "device busy"] {
+            let body = format!(
+                r#"{{"error":"{code}","delivery":"not_sent","message":"private credential must stay hidden"}}"#
+            );
+            let decision = classify(503.0, "Service Unavailable", &body);
+            assert_eq!(decision["kind"], json!("string_error"), "code={code}");
+            assert_eq!(decision["delivery"], json!("not_sent"), "code={code}");
+            assert_eq!(
+                decision["message"],
+                json!(terminal_console_failure(code)),
+                "code={code}"
+            );
+        }
+        // The same code without the delivery proof is only unknown.
+        let unproven = classify(503.0, "Service Unavailable", r#"{"error":"device busy"}"#);
+        assert_eq!(unproven["delivery"], json!("outcome_unknown"));
+        assert_eq!(
+            unproven["message"],
+            json!("this machine is busy; try again in a moment")
+        );
+        // An unknown code carrying the label is not trusted, and echoes as itself.
+        let edge = classify(
+            503.0,
+            "Service Unavailable",
+            r#"{"error":"edge_unavailable","delivery":"not_sent"}"#,
+        );
+        assert_eq!(edge["delivery"], json!("outcome_unknown"));
+        assert_eq!(edge["message"], json!("edge_unavailable"));
+        // A 4xx string code is definitive but its additive message is never echoed.
+        let refused = classify(
+            403.0,
+            "Forbidden",
+            r#"{"error":"grant_expired","message":"private credential must stay hidden"}"#,
+        );
+        assert_eq!(refused["delivery"], json!("answered"));
+        assert_eq!(refused["message"], json!("grant_expired"));
+        // Each mapped sentence, verbatim.
+        for (code, sentence) in [
+            ("device disconnected", "the machine disconnected before the console heard the result"),
+            ("device timeout", "the console stopped waiting for the machine"),
+            (
+                "device did not answer",
+                "the machine accepted the request but did not answer before the console stopped waiting",
+            ),
+            (
+                "device not connected",
+                "this machine is not connected; connect it, then try again",
+            ),
+            (
+                "device reconnecting",
+                "this machine is reconnecting; try again in a moment",
+            ),
+        ] {
+            let body = format!(r#"{{"error":"{code}"}}"#);
+            let decision = classify(502.0, "Bad Gateway", &body);
+            assert_eq!(decision["message"], json!(sentence), "code={code}");
+            assert_eq!(decision["delivery"], json!("outcome_unknown"), "code={code}");
+        }
+    }
+
+    #[test]
+    fn terminal_classify_object_errors_and_http_fallback() {
+        let rpc = classify(
+            200.0,
+            "OK",
+            r#"{"error":{"code":-32003,"message":"the device is busy"}}"#,
+        );
+        assert_eq!(rpc["kind"], json!("object_error"));
+        assert_eq!(rpc["code"], json!(-32003));
+        assert_eq!(rpc["message"], json!("the device is busy"));
+        assert_eq!(rpc["delivery"], json!("answered"));
+        // A 5xx object error stays unknown; a missing/non-number code reads null, and a
+        // non-string message reads null (the shell spells JSON.stringify(error)).
+        let server = classify(
+            500.0,
+            "Internal Server Error",
+            r#"{"error":{"code":"x","message":5}}"#,
+        );
+        assert_eq!(server["kind"], json!("object_error"));
+        assert_eq!(server["code"], Value::Null);
+        assert_eq!(server["message"], Value::Null);
+        assert_eq!(server["delivery"], json!("outcome_unknown"));
+        // Empty string / zero errors are falsy in JS and fall through to the HTTP branch;
+        // the empty array is truthy and takes the object branch.
+        let empty_str = classify(500.0, "Internal Server Error", r#"{"error":""}"#);
+        assert_eq!(empty_str["kind"], json!("http_error"));
+        assert_eq!(empty_str["message"], json!("500 Internal Server Error"));
+        let empty_arr = classify(500.0, "Internal Server Error", r#"{"error":[]}"#);
+        assert_eq!(empty_arr["kind"], json!("object_error"));
+        assert_eq!(empty_arr["message"], Value::Null);
+        // No error at all on a non-2xx answer is the status line, delivery by default rule.
+        let nf = classify(404.0, "Not Found", r#"{}"#);
+        assert_eq!(nf["kind"], json!("http_error"));
+        assert_eq!(nf["message"], json!("404 Not Found"));
+        assert_eq!(nf["delivery"], json!("answered"));
+        let gw = classify(502.0, "Bad Gateway", "null");
+        assert_eq!(gw["delivery"], json!("outcome_unknown"));
+    }
+
+    #[test]
+    fn terminal_not_json_bounds_non_json_answers_to_sentences() {
+        // A web page names who answered; the markup is never quoted.
+        assert_eq!(
+            terminal_not_json("<!doctype html><html lang=\"en\">", 200.0),
+            "the edge answered this call with a web page, not the console (HTTP 200)"
+        );
+        // JS trim removes a BOM before the `<` test.
+        assert_eq!(
+            terminal_not_json("\u{FEFF}<html>", 200.0),
+            "the edge answered this call with a web page, not the console (HTTP 200)"
+        );
+        // One short line is the proxy's own sentence, kept verbatim (trimmed).
+        assert_eq!(
+            terminal_not_json(
+                "  upstream connect error or disconnect/reset before headers  ",
+                502.0
+            ),
+            "upstream connect error or disconnect/reset before headers"
+        );
+        // Longer than 80 UTF-16 units is bounded to the status.
+        assert_eq!(
+            terminal_not_json(&"x".repeat(200), 504.0),
+            "the answer was not JSON (HTTP 504)"
+        );
+        // The 80 bound counts UTF-16 units: 78 ASCII + one astral char is exactly 80.
+        let exactly = format!("{}😀", "x".repeat(78));
+        assert_eq!(terminal_not_json(&exactly, 504.0), exactly);
+        let over = format!("{}😀", "x".repeat(79));
+        assert_eq!(
+            terminal_not_json(&over, 504.0),
+            "the answer was not JSON (HTTP 504)"
+        );
+        // A short multi-line text still keeps only its first line.
+        assert_eq!(
+            terminal_not_json("first line\nsecond line here ok", 502.0),
+            "first line"
+        );
+        // Whitespace-only has no first line to keep.
+        assert_eq!(
+            terminal_not_json("  \n  ", 500.0),
+            "the answer was not JSON (HTTP 500)"
+        );
+    }
+
+    #[test]
+    fn terminal_default_delivery_and_tool_failure_keep_certainty_separate() {
+        assert_eq!(terminal_default_delivery(true, 200.0), "answered");
+        assert_eq!(terminal_default_delivery(true, 503.0), "answered");
+        assert_eq!(terminal_default_delivery(false, 404.0), "answered");
+        assert_eq!(terminal_default_delivery(false, 400.0), "answered");
+        assert_eq!(terminal_default_delivery(false, 499.0), "answered");
+        assert_eq!(terminal_default_delivery(false, 500.0), "outcome_unknown");
+        assert_eq!(terminal_default_delivery(false, 503.0), "outcome_unknown");
+        assert_eq!(terminal_default_delivery(false, 200.0), "outcome_unknown");
+        assert_eq!(terminal_default_delivery(false, 0.0), "outcome_unknown");
+
+        assert_eq!(
+            terminal_tool_failure(false, "not_sent", "this machine is busy; try again in a moment"),
+            "the console did not send this call to the machine: this machine is busy; try again in a moment"
+        );
+        assert_eq!(
+            terminal_tool_failure(false, "outcome_unknown", "device busy"),
+            "the call's outcome is unknown; the machine may still be working. Check the record before trying again. device busy"
+        );
+        // A device refusal keeps its sentence whatever the delivery says.
+        assert_eq!(
+            terminal_tool_failure(true, "outcome_unknown", "the machine refused"),
+            "the machine refused"
+        );
+        assert_eq!(
+            terminal_tool_failure(false, "answered", "grant_expired"),
+            "grant_expired"
+        );
+        assert_eq!(terminal_tool_failure(true, "not_sent", "nope"), "nope");
+    }
+
+    fn api_decision(status: f64, ok: bool, status_text: &str, text: &str) -> Value {
+        serde_json::from_str(&api_call_decision_json(status, ok, status_text, text))
+            .expect("decision is JSON text")
+    }
+
+    #[test]
+    fn api_call_decision_sentences_parse_failures_and_names_http_errors() {
+        // A body that is not JSON is NoAnswer, and the sentence names who answered.
+        let page = api_decision(401.0, false, "Unauthorized", "<!doctype html>");
+        assert_eq!(page["kind"], json!("no_answer"));
+        assert_eq!(
+            page["message"],
+            json!("the edge answered this read with a web page, not the console (HTTP 401)")
+        );
+        // Status 0 has no HTTP clause (a read that never got an answer).
+        let lost = api_decision(0.0, false, "", "<html>");
+        assert_eq!(lost["kind"], json!("no_answer"));
+        assert_eq!(
+            lost["message"],
+            json!("the edge answered this read with a web page, not the console")
+        );
+        // An empty body parses as null: ok returns ok, a non-2xx answer is an HttpError with the
+        // status text as its code.
+        let empty_ok = api_decision(200.0, true, "OK", "");
+        assert_eq!(empty_ok["kind"], json!("ok"));
+        let empty_failed = api_decision(500.0, false, "Server Error", "");
+        assert_eq!(empty_failed["code"], json!("Server Error"));
+        // A 200 with a JSON body is ok; the shell parses `T` itself.
+        assert_eq!(api_decision(200.0, true, "OK", r#"{"a":1}"#)["kind"], json!("ok"));
+        // A non-2xx answer extracts the console's code and additive sentence.
+        let refused = api_decision(
+            403.0,
+            false,
+            "Forbidden",
+            r#"{"error":"grant_expired","message":"ask the owner"}"#,
+        );
+        assert_eq!(refused["kind"], json!("http_error"));
+        // f64 crosses as 403.0 in JSON text; JS reads both spellings as the number 403.
+        assert_eq!(refused["status"].as_f64(), Some(403.0));
+        assert_eq!(refused["code"], json!("grant_expired"));
+        assert_eq!(refused["message"], json!("ask the owner"));
+        // A body with no error object keeps the status text as its code.
+        let bare = api_decision(500.0, false, "Internal Server Error", "null");
+        assert_eq!(bare["code"], json!("Internal Server Error"));
+        assert_eq!(bare["message"], Value::Null);
+        // `??` falls back only on nullish: a non-string error crosses as it arrived.
+        let odd = api_decision(400.0, false, "Bad Request", r#"{"error":5,"message":0}"#);
+        assert_eq!(odd["code"], json!(5));
+        assert_eq!(odd["message"], json!(0));
+        let nulled = api_decision(400.0, false, "Bad Request", r#"{"error":null}"#);
+        assert_eq!(nulled["code"], json!("Bad Request"));
+    }
+
+    #[test]
+    fn api_audit_day_guard_requires_a_numeric_client_calls() {
+        let guard = |body: &str| serde_json::from_str::<Value>(&api_audit_day_guard_json(body)).unwrap();
+        assert_eq!(guard(r#"{"client_calls":0}"#)["ok"], json!(true));
+        assert_eq!(guard(r#"{"client_calls":12}"#)["ok"], json!(true));
+        for body in ["null", "[]", "5", r#""x""#, r#"{}"#, r#"{"client_calls":"12"}"#, r#"{"client_calls":null}"#] {
+            let answer = guard(body);
+            assert_eq!(answer["ok"], json!(false), "body={body}");
+            assert_eq!(answer["reason"], json!("the day's answer carried no counts"), "body={body}");
+        }
+    }
+
+    #[test]
+    fn api_audit_export_error_splits_json_from_the_status_text() {
+        let split = |body: &str| serde_json::from_str::<Value>(&api_audit_export_error_json("Payload Too Large", body)).unwrap();
+        let json_refusal = split(r#"{"error":"too_big","message":"the window is too large"}"#);
+        assert_eq!(json_refusal["code"], json!("too_big"));
+        assert_eq!(json_refusal["message"], json!("the window is too large"));
+        // A non-JSON proxy refusal keeps the status text and has no message.
+        let proxy = split("<html>");
+        assert_eq!(proxy["code"], json!("Payload Too Large"));
+        assert_eq!(proxy["message"], Value::Null);
+        // A JSON `null` body threw inside the old try, so it is the catch branch too.
+        assert_eq!(split("null")["code"], json!("Payload Too Large"));
+        // Other JSON shapes have no error field.
+        assert_eq!(split("[1,2]")["code"], json!("Payload Too Large"));
+        // A null code falls back, a null message stays null.
+        let nulls = split(r#"{"error":null,"message":null}"#);
+        assert_eq!(nulls["code"], json!("Payload Too Large"));
+        assert_eq!(nulls["message"], Value::Null);
+    }
+
+    #[test]
+    fn api_audit_export_filename_takes_the_first_nonempty_quoted_name() {
+        assert_eq!(
+            api_audit_export_filename(r#"attachment; filename="summrise-audit-2026-12-01.ndjson""#),
+            "summrise-audit-2026-12-01.ndjson"
+        );
+        assert_eq!(api_audit_export_filename(""), "summrise-audit.ndjson");
+        assert_eq!(api_audit_export_filename("attachment"), "summrise-audit.ndjson");
+        assert_eq!(api_audit_export_filename(r#"filename="""#), "summrise-audit.ndjson");
+        assert_eq!(
+            api_audit_export_filename(r#"filename=""; filename="second.ndjson""#),
+            "second.ndjson"
+        );
+        assert_eq!(api_audit_export_filename(r#"filename="unterminated"#), "summrise-audit.ndjson");
+        assert_eq!(
+            api_audit_export_filename(r#"filename="first.ndjson"; filename="second.ndjson""#),
+            "first.ndjson"
+        );
     }
 }
