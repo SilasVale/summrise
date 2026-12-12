@@ -466,6 +466,12 @@ export function terminal_not_json(text: string, status: number): string;
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
 /**
+ * The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
+ * the release JSON and whether the release was read at all (`undefined` vs `null`).
+ */
+export function update_card_rows_json(device_json: string, now_ms: number, release_json: string, release_read: boolean): string;
+
+/**
  * The channel the running process started from as JSON (`null` when neither fact names one).
  */
 export function update_channel_json(device_json: string): string;
@@ -554,6 +560,7 @@ export interface InitOutput {
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

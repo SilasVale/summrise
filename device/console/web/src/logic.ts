@@ -36,6 +36,7 @@ import init, {
   session_activity_session_of_json,
   session_activity_tone_json,
   session_activity_write_actor_key_json,
+  update_card_rows_json,
   session_spine_build_json,
   session_spine_drift_json,
   session_spine_group_end_json,
@@ -1273,5 +1274,31 @@ export function sessionActivityDerive(
       namesJson(names),
       writeBurstMs,
     ),
+  );
+}
+
+/** One update-card row as the wasm reports it (structural copy of updateCard's `UpdateRow`). */
+export interface UpdateRowData {
+  key: string;
+  label: string;
+  text?: string;
+  exact?: string;
+  absent?: boolean;
+  /** A moment row: the shell spells its date, clock and exact instant from this. */
+  atMs?: number;
+}
+
+/**
+ * The Machine tab's update card rows, in reading order. `releaseRead` separates the release
+ * "not read yet" (`undefined`) from a console that knows it has none (`null`).
+ */
+export function updateCardRows(
+  device: unknown,
+  nowMs: number,
+  release: unknown,
+  releaseRead: boolean,
+): UpdateRowData[] {
+  return json<UpdateRowData[]>(
+    update_card_rows_json(frameJson(device), nowMs, frameJson(release), releaseRead),
   );
 }
