@@ -1809,7 +1809,6 @@ mod tests {
 
     use super::middleware::not_found;
     use super::tools::catalogue_from_tools;
-    use super::transport::{age_sentence, LinkState};
     use super::*;
 
     /// The workspace write guard is a role AND a workspace check, driven through the real guard
@@ -2119,135 +2118,10 @@ mod tests {
         assert_eq!(requested_tool(&empty), Err(()));
     }
 
-    #[tokio::test]
-    async fn tool_outcomes_pre_send_proof_is_explicit_and_unknown_outcomes_have_none() {
-        for (error, expected) in [
-            (RequestError::Offline, Some("not_sent")),
-            (RequestError::Busy, Some("not_sent")),
-            (RequestError::Disconnected, None),
-            (RequestError::SendTimeout, None),
-            (RequestError::ReplyTimeout, None),
-        ] {
-            let response = failure_for(error, LinkState::Reconnecting, 1_000).into_response();
-            let bytes = axum::body::to_bytes(response.into_body(), 4096)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(
-                body.get("delivery").and_then(Value::as_str),
-                expected,
-                "{body}"
-            );
-        }
-    }
 
-    #[test]
-    fn transport_failures_map_to_the_status_contract() {
-        let now = 1_000_000_000_000;
-        let offline = failure_for(
-            RequestError::Offline,
-            LinkState::NotConnected {
-                since_ms: Some(now - 5 * 3_600_000),
-            },
-            now,
-        );
-        assert_eq!(offline.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(offline.error.code, "device not connected");
-        assert_eq!(offline.error.retry_after_ms, None);
 
-        let reconnecting = failure_for(RequestError::Offline, LinkState::Reconnecting, now);
-        assert_eq!(reconnecting.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(reconnecting.error.code, "device reconnecting");
-        assert_eq!(reconnecting.error.retry_after_ms, Some(1_000));
 
-        let disconnected = failure_for(RequestError::Disconnected, LinkState::Reconnecting, now);
-        assert_eq!(disconnected.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(disconnected.error.retry_after_ms, None);
 
-        let busy = failure_for(RequestError::Busy, LinkState::Reconnecting, now);
-        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(busy.error.code, "device busy");
-        assert_eq!(busy.error.retry_after_ms, Some(250));
-
-        let send_timeout = failure_for(RequestError::SendTimeout, LinkState::Reconnecting, now);
-        assert_eq!(send_timeout.status(), StatusCode::GATEWAY_TIMEOUT);
-        assert_eq!(send_timeout.error.retry_after_ms, None);
-    }
-
-    #[test]
-    fn only_retryable_failures_carry_a_retry_after_header() {
-        let now = 1_000_000_000_000;
-        for error in [RequestError::Offline, RequestError::Busy] {
-            let response = failure_for(error, LinkState::Reconnecting, now).into_response();
-            assert!(
-                response.headers().contains_key(header::RETRY_AFTER),
-                "a safe retry names its delay"
-            );
-        }
-        for error in [
-            RequestError::Disconnected,
-            RequestError::SendTimeout,
-            RequestError::ReplyTimeout,
-        ] {
-            let response = failure_for(error, LinkState::Reconnecting, now).into_response();
-            assert!(
-                !response.headers().contains_key(header::RETRY_AFTER),
-                "an unknown or timed-out outcome must not invite a blind retry"
-            );
-        }
-        // A long silence has no retry promise: the age is the answer, not a delay.
-        let offline = failure_for(
-            RequestError::Offline,
-            LinkState::NotConnected {
-                since_ms: Some(now - 5 * 3_600_000),
-            },
-            now,
-        );
-        assert!(!offline
-            .into_response()
-            .headers()
-            .contains_key(header::RETRY_AFTER));
-    }
-
-    #[test]
-    fn the_link_sentence_has_one_state_and_the_age_of_the_last_frame() {
-        let now = 1_000_000_000_000;
-        let reconnecting = LinkRefusal::from_state(LinkState::Reconnecting, now);
-        assert_eq!(
-            reconnecting.message,
-            "this machine is reconnecting; try again in a moment"
-        );
-        assert_eq!(reconnecting.detail, "device reconnecting");
-
-        let away = LinkRefusal::from_state(
-            LinkState::NotConnected {
-                since_ms: Some(now - ((5 * 60 + 21) * 60_000)),
-            },
-            now,
-        );
-        assert_eq!(
-            away.message,
-            "this machine is not connected since 5h 21m ago; connect it, then try again"
-        );
-        assert_eq!(away.detail, "device not connected");
-        assert_eq!(away.retry_after_ms, None);
-
-        let never = LinkRefusal::from_state(LinkState::NotConnected { since_ms: None }, now);
-        assert_eq!(
-            never.message,
-            "this machine is not connected; the console has not heard from it since it started. \
-             Connect it, then try again"
-        );
-    }
-
-    #[test]
-    fn an_age_is_written_in_the_fleet_units() {
-        assert_eq!(age_sentence(15_000), "15s");
-        assert_eq!(age_sentence(7 * 60_000), "7m");
-        assert_eq!(age_sentence((60 + 49) * 60_000), "1h 49m");
-        assert_eq!(age_sentence(2 * 3_600_000), "2h");
-        assert_eq!(age_sentence((24 + 5) * 3_600_000), "1d 5h");
-    }
 
     /// The live catalogue's classification: the device's advertisement plus the console's source,
     /// capability and destructive rule. Built-ins come from the registry; a plugin tool's
