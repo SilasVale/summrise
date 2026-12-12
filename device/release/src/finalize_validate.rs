@@ -28,12 +28,16 @@ use crate::sign::sha256_hex;
 
 pub const ORIGIN: &str = "https://console.saisi.online/installers/releases";
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+// The trusted pins below are a port of `scripts/finalize-release.py`: that script is
+// the single authority for their values, and this side must never drift from it.
+// `trusted_pins_match_python_finalizer` in `tests/finalize_check_cli.rs` parses the
+// Python source and fails on any disagreement.
 pub const TRUSTED_HELPER: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/release-bundle-prep/revision-8/helper/stage-release-bundle.py";
 pub const TRUSTED_HELPER_SHA: &str =
     "6931397262940d2b86dc348c16cc25c2462b484858e1dea3d73f16ab30590282";
 pub const TRUSTED_CLI: &str = "/home/zss/summrise-product/.superpowers/sdd/continuation-cad0a3a9/full-product-ui-refactor/a3-redesign/continuation-e7a56696/trusted-cli-copy-2/summrise-release";
 pub const TRUSTED_CLI_SHA: &str =
-    "5188ef9832a28474e181962c235d6ffb6e493edf31f63eeed39af5b37c6117f3";
+    "699b07634285d39cb17d9d27b5bfe44b2182a125622bdedcc5f70fbf45f89764";
 pub const TRUSTED_CLI_BYTES: u64 = 1229752;
 
 pub const GENERIC_MESSAGE: &str = "invalid local configuration or operation";
