@@ -226,9 +226,10 @@ Optional `--release-before/--release-after/--bundle` additionally requires norma
 
 ## S2 · Config, HOLD smoke and the HOLD gate
 
-The config is built offline by the release lane's `build-finalize-config.py` (in `$E`, not in this
-tree). Its only writes are `$CFG` and `$CFG.sha256`. Create the release-source-root worktree first:
-the finalizer verifies that the trusted bundle's source pins are readable from it.
+The config is built offline by the checked-in `$WT/scripts/build-finalize-config.py` (it reads the
+trusted pins and validators from `$FIN`; it fetches nothing). Its only writes are `$CFG` and
+`$CFG.sha256`. Create the release-source-root worktree first: the finalizer verifies that the
+trusted bundle's source pins are readable from it.
 
 ```bash
 RSR=$WT-finalize
@@ -243,13 +244,16 @@ test "$(jq length "$EV/draft/draft-assets.json")" = 16 && echo "16 asset rows"
 
 INVENTORY_SHA256=$(sha256sum "$EV/draft/leaves/inventory.json" | cut -d' ' -f1)
 LAUNCHER_PUBKEY=<verified launcher public key>; RELEASE_PUBKEY=<verified release public key>
-python3 -B "$E/build-finalize-config.py" --finalizer "$FIN" \
+POINTER_PATH=<production channel pointer path>   # the file $POINTER serves; outside the artifact root
+python3 -B "$WT/scripts/build-finalize-config.py" --finalizer "$FIN" \
   --version "$VERSION" --tag "$TAG" --source-sha "$MAIN" --channel "$CHANNEL" \
+  --authority-from-source-sha \
   --release-id "$DRAFT_ID" --ci-run-id "$CI_RUN_ID" --installer-run-id "$INSTALLER_RUN_ID" \
   --inventory "$EV/draft/leaves/inventory.json" --inventory-sha256 "$INVENTORY_SHA256" \
   --assets "$EV/draft/draft-assets.json" --sha256-map "$EV/draft/leaves/SHA256SUMS" \
   --launcher-public-key "$LAUNCHER_PUBKEY" --release-public-key "$RELEASE_PUBKEY" \
-  --pointer-previous "$POINTER_PREV" --receipt "$E/mapping-receipt-2.0.27.json" \
+  --pointer-previous "$POINTER_PREV" --pointer-path "$POINTER_PATH" \
+  --publication-lock "$LOCK" --receipt "$E/mapping-receipt-2.0.27.json" \
   --checkout "$WT" --release-source-root "$RSR" \
   --check-mapping --config "$CFG" --config-sha256-out "$CFG.sha256"
 ```
@@ -258,18 +262,22 @@ python3 -B "$E/build-finalize-config.py" --finalizer "$FIN" \
 `config_sha256`, and `"checks":["trusted_pins","generator_crosschecks","validate_config",
 "validate_mapping"]`.
 
-Fill the authority tuple the finalizer reads (`authority.{main_sha,tag_sha,draft_target_commitish}`;
-the builder may leave them as `TODO:` text), then re-pin the sidecar **last** - it is the sha256 of the
-final raw bytes, just 64 hex and a newline:
+`--authority-from-source-sha` pins the authority tuple the finalizer reads
+(`authority.{main_sha,tag_sha,draft_target_commitish}`) to `$MAIN`; S1 already proved main,
+tag(peeled) and the draft target agree. Verify it rather than editing the config by hand, and confirm
+the sidecar still matches the final raw bytes - it is just 64 hex and a newline:
 
 ```bash
-jq --arg m "$MAIN" '.authority = {main_sha:$m, tag_sha:$m, draft_target_commitish:$m}' \
-  "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
-sha256sum "$CFG" | cut -d' ' -f1 > "$CFG.sha256"
+jq --arg m "$MAIN" -e '.authority == {main_sha:$m, tag_sha:$m, draft_target_commitish:$m}' \
+  "$CFG" >/dev/null && echo "authority pinned"
+test "$(sha256sum "$CFG" | cut -d' ' -f1)" = "$(cat "$CFG.sha256")" && echo "sidecar matches"
 grep -c 'TODO:' "$CFG" || true; grep -c 'TBD-' "$CFG" || true   # both 0 (count both spellings)
 python3 -m json.tool "$CFG" >/dev/null && echo "json ok"
 jq -r '[.authority.main_sha,.authority.tag_sha,.source_sha,.authority.draft_target_commitish]|unique|length' "$CFG"   # 1
 ```
+
+The artifact root comes from the mapping receipt; `--artifact-root` overrides it and must agree with
+the receipt. The publication lock is outside the public artifact root by contract.
 
 The HOLD gate (no `--execute`; never `--skip-authority-precheck`):
 

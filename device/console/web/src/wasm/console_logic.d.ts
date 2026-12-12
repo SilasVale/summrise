@@ -2,6 +2,44 @@
 /* eslint-disable */
 
 /**
+ * Whether an exchange failed. `ok_false` is the shell's strict `line.ok === false`.
+ */
+export function activity_audit_failed(status: number, ok_false: boolean, detail?: string | null): boolean;
+
+/**
+ * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
+ *
+ * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
+ * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ */
+export function activity_counts_json(lines_json: string, start_ms: number): string;
+
+/**
+ * Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
+ */
+export function activity_is_channel_boundary(tool?: string | null): boolean;
+
+/**
+ * Whether a line is a client's call. `token_present` is the shell's `line.token_id != null`.
+ */
+export function activity_is_client_call(caller: string | null | undefined, token_present: boolean, tool?: string | null, kind?: string | null, door?: string | null): boolean;
+
+/**
+ * Whether a line is the console's own read of a machine.
+ */
+export function activity_is_console_read(caller?: string | null, kind?: string | null, tool?: string | null): boolean;
+
+/**
+ * Whether a line's kind is the console's failed poll.
+ */
+export function activity_is_poll(kind?: string | null): boolean;
+
+/**
+ * Whether a line belongs to neither the AI nor the console, and is not a poll.
+ */
+export function activity_is_unattributed(caller: string | null | undefined, token_present: boolean, tool?: string | null, kind?: string | null, door?: string | null): boolean;
+
+/**
  * How long ago a device was last seen, in the fleet's one vocabulary.
  *
  * `ms` is NaN for "never" (the page maps its null to NaN at the seam), because a wasm-bindgen
@@ -151,6 +189,74 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
+ */
+export function join_counts_json(traces_json: string, kinds_json: string): string;
+
+/**
+ * What one answer says about one trace: `"one"`, `"console"` or `"unknown"`.
+ */
+export function join_kind(answer_json: string, trace: string): string;
+
+/**
+ * The sentence under the window as JSON text (`null` when there is nothing to say).
+ *
+ * Text that is not an object says nothing: the page has no counts to describe, never a guessed
+ * sentence.
+ */
+export function join_sentence_json(counts_json: string, error?: string | null): string;
+
+/**
+ * The traces a window asks about, as a JSON array.
+ */
+export function join_traces_json(lines_json: string, cap: number): string;
+
+/**
+ * One relayed device event from a frame JSON value (`"null"` when unreadable).
+ */
+export function live_activity_as_device_event_json(frame_json: string): string;
+
+/**
+ * One activity line from a frame JSON value (`"null"` when it is not one).
+ */
+export function live_activity_as_line_json(value_json: string): string;
+
+/**
+ * One journal reset from a frame JSON value (`"null"` when unreadable).
+ */
+export function live_activity_as_reset_json(frame_json: string): string;
+
+/**
+ * One started call from a frame JSON value and its caller JSON value.
+ */
+export function live_activity_as_started_json(value_json: string, caller_json: string): string;
+
+/**
+ * The sentence one call's outcome earns, over the wasm scalar seam.
+ */
+export function live_activity_call_sentence(device: string, ty: string, tool: string, reason?: string | null): string;
+
+/**
+ * One device event as a row, from the device name, the event JSON and the shell's `ts_ms`.
+ */
+export function live_activity_device_line_json(device: string, event_json: string, ts_ms: number): string;
+
+/**
+ * The dropped-line count a `lagged` frame carries, from a frame JSON value.
+ */
+export function live_activity_dropped_count_json(frame_json: string): string;
+
+/**
+ * The id a `finished` frame clears, from a frame JSON value (a JSON string or `"null"`).
+ */
+export function live_activity_finished_id_json(frame_json: string): string;
+
+/**
+ * Whether a started call has not outlived the proxy's cut at `now` (`runningAt`).
+ */
+export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
+
+/**
  * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
  * JSON text): one field per line, no trailing newline.
  */
@@ -169,9 +275,56 @@ export function principal_canonical_json(value_json: string): string;
 export function principal_holder_proof_message_json(proof_json: string): string;
 
 /**
+ * The moment the running process started as JSON (`null` when the journal has no entry).
+ */
+export function process_start_ms_json(device_json: string): string;
+
+/**
+ * The recovery line's decision as JSON text: `null` when no gap is proven, else
+ * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
+ *
+ * `device_json` is `JSON.stringify` of the fleet row's recovery fields (`null` for no row):
+ * `last_outage`, `last_frame_ms` and `host.{restarts,uptime_s}`. `console_started_at` is
+ * `/health`'s uptime turned into the moment the console process began, absent when that read
+ * failed; `now_ms` is the shell's clock, used only when the row carries no frame moment.
+ */
+export function recovery_story_json(device_json: string, console_started_at: number | null | undefined, now_ms: number): string;
+
+/**
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
+
+/**
+ * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
+ * result with rows and groups referenced by index (see `spine_build`).
+ */
+export function session_spine_build_json(rows_json: string): string;
+
+/**
+ * The drift sentence, from the group JSON text (a JSON string, or `"null"`).
+ */
+export function session_spine_drift_json(group_json: string): string;
+
+/**
+ * The sentence under a group, from the group JSON text.
+ */
+export function session_spine_group_end_json(group_json: string): string;
+
+/**
+ * What one group's header says, from the group JSON text.
+ */
+export function session_spine_group_header_json(group_json: string): string;
+
+/**
+ * Whether the spine cannot place this row (`isUnknownRow`).
+ */
+export function session_spine_is_unknown_row_json(row_json: string): boolean;
+
+/**
+ * The receipt's two parts, from the group JSON text (`"null"` when no receipt retained).
+ */
+export function session_spine_receipt_parts_json(group_json: string): string;
 
 /**
  * The first twelve UTF-16 code units of an id, with an ellipsis only when something was cut.
@@ -181,6 +334,15 @@ export function retry_sentence(attempts: number, reason: string): string;
  * that only matches on the easy input is a guess.
  */
 export function short_id(id: string): string;
+
+/**
+ * The start/update line as JSON: `null`, or `{"text":S,"title_ms":N|null}`.
+ *
+ * `update_json` is `JSON.stringify` of the device's update section (`null` for none);
+ * `context_json` carries `startedAtMs`, `shownVersion`, `versionElsewhere`, `nowMs` (the shell's
+ * clock) and `updateShown`.
+ */
+export function started_story_json(update_json: string, context_json: string): string;
 
 /**
  * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
@@ -216,10 +378,22 @@ export function terminal_not_json(text: string, status: number): string;
  */
 export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
 
+/**
+ * The channel the running process started from as JSON (`null` when neither fact names one).
+ */
+export function update_channel_json(device_json: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly activity_audit_failed: (a: number, b: number, c: number, d: number) => number;
+    readonly activity_counts_json: (a: number, b: number, c: number) => [number, number];
+    readonly activity_is_channel_boundary: (a: number, b: number) => number;
+    readonly activity_is_client_call: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
+    readonly activity_is_console_read: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly activity_is_poll: (a: number, b: number) => number;
+    readonly activity_is_unattributed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly age: (a: number, b: number) => [number, number];
     readonly api_audit_day_guard_json: (a: number, b: number) => [number, number];
     readonly api_audit_export_error_json: (a: number, b: number, c: number, d: number) => [number, number];
@@ -247,15 +421,38 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly join_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly join_kind: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly join_sentence_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly join_traces_json: (a: number, b: number, c: number) => [number, number];
+    readonly live_activity_as_device_event_json: (a: number, b: number) => [number, number];
+    readonly live_activity_as_line_json: (a: number, b: number) => [number, number];
+    readonly live_activity_as_reset_json: (a: number, b: number) => [number, number];
+    readonly live_activity_as_started_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly live_activity_call_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly live_activity_device_line_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
+    readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
+    readonly live_activity_running_not_outlived: (a: number, b: number) => number;
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
     readonly principal_canonical_json: (a: number, b: number) => [number, number];
     readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];
+    readonly process_start_ms_json: (a: number, b: number) => [number, number];
+    readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly session_spine_build_json: (a: number, b: number) => [number, number];
+    readonly session_spine_drift_json: (a: number, b: number) => [number, number];
+    readonly session_spine_group_end_json: (a: number, b: number) => [number, number];
+    readonly session_spine_group_header_json: (a: number, b: number) => [number, number];
+    readonly session_spine_is_unknown_row_json: (a: number, b: number) => number;
+    readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
+    readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly terminal_default_delivery: (a: number, b: number) => [number, number];
     readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;

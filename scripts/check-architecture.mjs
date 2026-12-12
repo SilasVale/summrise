@@ -142,6 +142,11 @@ const RULES = {
   // handler needs. It names no other workspace crate; that is the boundary the split exists for.
   "summrise-console-page": { mayUse: [] },
 
+  // The Electron shell's wasm policies: leaf crates over the browser APIs only, and the shell
+  // policy deliberately does not link the url policy.
+  "summrise-shell-policy": { mayUse: [] },
+  "summrise-url-policy": { mayUse: [] },
+
   // The desktop shell: the OS boundary only. It is a surface, not a library the app links.
   "summrise-shell": { mayUse: ["summrise-winsys"] }
 };

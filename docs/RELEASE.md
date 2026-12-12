@@ -921,8 +921,9 @@ identity: a redeploy replaces the **binary**, never the script.
 ::  the pin is the broker's Ed25519 key; there is no CA fallback
 ```
 
-- `--data` holds `devices.json`, `codes.json`, `audit.jsonl` and `denials.jsonl`: the registry and the audit
-  are that directory, so a redeploy that changes it is a different console, not an upgrade.
+- `--data` holds `devices.json`, `codes.json`, `audit.db` and `denials.db`: the registry and the audit
+  are that directory, so a redeploy that changes it is a different console, not an upgrade. A legacy
+  `audit.jsonl`/`denials.jsonl` is imported once on first open and never updated afterwards.
 - `--operator-token-file` (64 hex characters) and `--grant-key-file` (a 32-byte seed as hex) are runtime
   secrets, mode 0600, not build inputs.
 - `--bind 0.0.0.0` is what the tunnel needs to reach port 19000; the Windows firewall and Cloudflare Access
@@ -978,9 +979,9 @@ The console binary carries the page and, for every registered device, the standa
    **Home → Connect a client** (or the account menu) and use the **Tokens** section's **Create token**; it shows the endpoint and the header once.
    A session grant is the same call through `POST /grants`, not a page.
 3. The endpoint: use the card's header (or a grant minted through the loopback `/grants`) and send
-   `initialize`, `tools/list` and one `tools/call`. The data directory's `audit.jsonl` records
-   `{"kind":"mcp","tool":"<tool>","status":200}` for the call; `initialize`/`tools/list` are not a tool
-   call and carry no tool name.
+   `initialize`, `tools/list` and one `tools/call`. The data directory's `audit.db` records
+   `{"kind":"mcp","tool":"<tool>","status":200}` for the call (read it through `GET /audit` or with
+   sqlite); `initialize`/`tools/list` are not a tool call and carry no tool name.
 
 An AI client on another machine also has to cross the console's edge. The endpoint needs its **own
 Cloudflare Access application at `/mcp/*`** — a bypass, or a service token scoped to that application —

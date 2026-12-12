@@ -273,6 +273,7 @@ def build_config(args, finalizer):
     need(all(candidate == min_candidates[0] for candidate in min_candidates),
          'explicit --min-version and inventory minVersion disagree')
     min_version = min_candidates[0]
+    need(isinstance(min_version, str), f'invalid minimum version: {min_version!r}')
     need(re.fullmatch(SEMVER, min_version), f'invalid minimum version: {min_version!r}')
 
     cli_candidates = []

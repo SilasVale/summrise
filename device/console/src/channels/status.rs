@@ -1,0 +1,119 @@
+//! Status storage: what a device's own frames leave in the registry.
+//!
+//! These are the writers behind the host facts, the update story, the service-directory
+//! registrations, the journal cursor and the first-gap claim. Each is guarded by the live channel
+//! generation where a stale socket could otherwise speak for its replacement, and each stores an
+//! observed fact or an honest absence - never a guess.
+//!
+//! The readers stay in [`super`]; this module owns only the storing.
+
+use serde_json::Value;
+
+use summrise_protocol::ServiceName;
+
+use crate::audit::DeviceGapClaim;
+
+use super::{lock, ChannelRegistry};
+
+impl ChannelRegistry {
+    /// Record the host facts a device sent on its channel.
+    pub(crate) fn announce_host(&self, device_id: &str, facts: serde_json::Value) {
+        let caps: Vec<String> = facts
+            .get("caps")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.announce_caps(device_id, caps);
+        lock(&self.hosts).insert(device_id.to_owned(), facts);
+    }
+
+    /// Record the update story a device sent in its host frame.
+    ///
+    /// The section is opaque here: the console does not rename its fields, fill in a missing one or
+    /// decide what an outcome means. It holds the device's own words for the page, and the newest
+    /// frame replaces the previous story whole. A frame without the section is not stored as an
+    /// empty one — a device that sends nothing must read as "never said", not "said nothing".
+    pub(crate) fn announce_update(&self, device_id: &str, update: serde_json::Value) {
+        if update.is_object() {
+            lock(&self.updates).insert(device_id.to_owned(), update);
+        }
+    }
+
+    /// Record the services a frame from `generation`'s channel registered.
+    ///
+    /// The live generation is the guard, like [`Self::record_frame`]'s: a frame racing in from a
+    /// socket that has already been replaced cannot register for the replacement. A registration
+    /// the directory's ceilings refuse is logged and changes nothing.
+    pub(super) fn register_services(
+        &self,
+        device_id: &str,
+        generation: u64,
+        names: &[ServiceName],
+    ) {
+        // The live lock is held across the directory write so a replacement cannot slip between
+        // "this generation is live" and "store its names": [`Self::open`] takes the same lock to
+        // replace the channel and clear the row, so either this registration lands first (and the
+        // open clears it) or the open lands first (and this returns).
+        let live = lock(&self.live);
+        match live.get(device_id) {
+            Some(channel) if channel.generation == generation => {}
+            _ => return,
+        }
+        // The row belongs to the workspace that owns the channel, recorded at connect from the
+        // registry - never to a workspace the frame could name.
+        let owner = lock(&self.owners)
+            .get(device_id)
+            .copied()
+            .unwrap_or(self.local);
+        if let Err(error) = lock(&self.directory).replace(&owner, device_id, names) {
+            eprintln!("summrise-console: refused {device_id}'s service registration: {error:?}");
+        }
+    }
+
+    /// Remember the last journal sequence a device pushed, so its next channel resumes after it.
+    ///
+    /// The sequence is monotonic, so a late frame from a replaced socket cannot move the cursor
+    /// backwards.
+    pub(super) fn record_event_seq(&self, device_id: &str, seq: u64) {
+        let mut seqs = lock(&self.event_seqs);
+        let entry = seqs.entry(device_id.to_owned()).or_insert(seq);
+        if *entry < seq {
+            *entry = seq;
+        }
+    }
+
+    /// Claim a device-reported gap for one join generation, at most once.
+    ///
+    /// The live generation is the guard: a frame racing in from a socket that has been replaced
+    /// cannot claim a gap for the new one. A second frame on the same socket cannot revise the
+    /// first measurement, and a new join clears the old claim in [`Self::open`].
+    pub(crate) fn record_channel_gap(&self, device_id: &str, generation: u64, gap_ms: u64) {
+        let joined_at_ms = {
+            let live = lock(&self.live);
+            match live.get(device_id) {
+                Some(channel) if channel.generation == generation => channel.joined_at_ms,
+                _ => return,
+            }
+        };
+        let mut claims = lock(&self.device_gaps);
+        if claims
+            .get(device_id)
+            .is_some_and(|claim| claim.generation == generation)
+        {
+            return;
+        }
+        claims.insert(
+            device_id.to_owned(),
+            DeviceGapClaim {
+                generation,
+                gap_ms,
+                joined_at_ms,
+            },
+        );
+    }
+}
