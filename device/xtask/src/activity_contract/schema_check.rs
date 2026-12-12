@@ -12,11 +12,12 @@
 
 use serde_json::Value;
 
-use super::pattern::{pattern_compile, pattern_matches};
-use super::{
-    array_items, as_integer_i128, deep_equal, fail, is_js_integer, is_object, js_interp,
-    json_stringify, present, property_path, NULL_VALUE,
+use super::fail;
+use super::js_value::{
+    array_items, as_integer_i128, deep_equal, is_js_integer, is_object, js_interp, json_stringify,
+    present, property_path, NULL_VALUE,
 };
+use super::pattern::{pattern_compile, pattern_matches};
 
 const SUPPORTED_SCHEMA_KEYWORDS: [&str; 16] = [
     "$defs",
