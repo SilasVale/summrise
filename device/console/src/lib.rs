@@ -6,11 +6,12 @@
 //! grant key, so a compromised console can mint grants, and the only thing that keeps that key
 //! meaningful is that this service stays the operator's own. Storage is the atomic JSON files
 //! (`devices.json`, `codes.json`, `tokens.json`, `connections.json` and the short-lived `login.code`)
-//! plus two append-only JSONL indexes (`audit.jsonl` for authenticated actions and `denials.jsonl`
-//! for failed authentication); there is still no database.
+//! plus two append-only SQLite records (`audit.db` for authenticated actions and `denials.db` for
+//! failed authentication); a legacy `audit.jsonl`/`denials.jsonl` is imported once on first open.
 //!
-//! It also serves one embedded page at `/` (`page.html`, no build step): the operator's face on the
-//! same routes. The page holds no secret and keeps the session it is given in memory.
+//! It also serves one embedded page at `/` (the React page in `device/console/web`, built by Vite
+//! into `dist/index.html` and embedded at compile time): the operator's face on the same routes. The
+//! page holds no secret and keeps the session it is given in memory.
 //!
 //! Everything testable is here in the library; `main.rs` is only the command line and the listener.
 
