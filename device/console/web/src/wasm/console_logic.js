@@ -306,6 +306,39 @@ export function cap_activity_json(lines_json, limit) {
 }
 
 /**
+ * The cap sentence: the window, the rows withheld from it, and the filter's count.
+ *
+ * `machine` names the window's machine when it is one machine's; `fact` is `"capped"` or
+ * `"at-limit"`; `counts_json` and `match_json` are the page's objects or `null`.
+ * @param {number} limit
+ * @param {string | null | undefined} machine
+ * @param {string} fact
+ * @param {string} counts_json
+ * @param {string} match_json
+ * @returns {string}
+ */
+export function cap_sentence(limit, machine, fact, counts_json, match_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        var ptr0 = isLikeNone(machine) ? 0 : passStringToWasm0(machine, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(fact, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(counts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(match_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.cap_sentence(limit, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  * @param {string} device_id
  * @param {string} mode
@@ -784,6 +817,26 @@ export function format_span_text(span_ms) {
 }
 
 /**
+ * The hub's one window sentence from its bucket counts.
+ * @param {string} counts_json
+ * @returns {string}
+ */
+export function hub_window_sentence(counts_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(counts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hub_window_sentence(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
  * @param {string} traces_json
  * @param {string} kinds_json
@@ -1061,6 +1114,26 @@ export function live_activity_finished_id_json(frame_json) {
 export function live_activity_running_not_outlived(at_ms, now_ms) {
     const ret = wasm.live_activity_running_not_outlived(at_ms, now_ms);
     return ret !== 0;
+}
+
+/**
+ * The filter's count beside the window's as JSON text (`null` when every line matches).
+ * @param {string} match_json
+ * @returns {string}
+ */
+export function match_clause_json(match_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(match_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.match_clause_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
 }
 
 /**
@@ -1772,6 +1845,26 @@ export function update_channel_json(device_json) {
         const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.update_channel_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The line shown while a scope change's window is being read; `machine` is null for the fleet.
+ * @param {string | null} [machine]
+ * @returns {string}
+ */
+export function window_loading_sentence(machine) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        var ptr0 = isLikeNone(machine) ? 0 : passStringToWasm0(machine, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.window_loading_sentence(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

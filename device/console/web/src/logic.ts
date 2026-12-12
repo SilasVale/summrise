@@ -92,6 +92,10 @@ import init, {
   recovery_story_json,
   started_story_json,
   update_channel_json,
+  cap_sentence,
+  hub_window_sentence,
+  match_clause_json,
+  window_loading_sentence,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -406,6 +410,68 @@ export function mergeActivityWindowDecision<T>(
   return json<ActivityWindowData<T>>(
     merge_activity_window_json(JSON.stringify(audit), JSON.stringify(live), limit),
   );
+}
+
+// ── Activity sentence decisions ─────────────────────────────────────────────────────────────
+//
+// The Rust side words the window sentences; this seam parses its JSON. `activityMerge.ts` and
+// `auditTime.ts` keep the public signatures and the defaults.
+
+/** The filter's count beside a window (structural copy of auditTime.ts's `MatchCounts`). */
+export interface MatchCountsData {
+  matched: number;
+  drawn: number;
+}
+
+/** What a surface withheld from a fetched window (structural copy of activityMerge.ts's). */
+export interface WindowCountsData {
+  fetched: number;
+  drawn: number;
+  boundaries: number;
+  repeats: number;
+}
+
+/** The hub window's bucket counts (structural copy of activityMerge.ts's `HubWindowCounts`). */
+export interface HubWindowCountsData {
+  client: number;
+  console: number;
+  unattributed: number;
+  polls: number;
+  boundaries: number;
+  repeats: number;
+  shown: number;
+}
+
+/** The filter's count beside the window's, or `null` when every drawn line matches. */
+export function matchClauseDecision(match: MatchCountsData | null): string | null {
+  return json<string | null>(match_clause_json(JSON.stringify(match)));
+}
+
+/** The one sentence a capped or full list shows. */
+export function capSentenceDecision(
+  limit: number,
+  machine: string | null,
+  fact: "capped" | "at-limit",
+  counts: WindowCountsData | null,
+  match: MatchCountsData | null,
+): string {
+  return cap_sentence(
+    limit,
+    machine ?? undefined,
+    fact,
+    JSON.stringify(counts),
+    JSON.stringify(match),
+  );
+}
+
+/** The hub's one window sentence. */
+export function hubWindowSentenceDecision(counts: HubWindowCountsData): string {
+  return hub_window_sentence(JSON.stringify(counts));
+}
+
+/** The line shown while a scope change's window is being read. */
+export function windowLoadingSentenceDecision(machine: string | null): string {
+  return window_loading_sentence(machine ?? undefined);
 }
 
 // ── Join marks decisions ──────────────────────────────────────────────────────────────────
