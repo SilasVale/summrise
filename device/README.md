@@ -5,7 +5,7 @@ The two-runtime architecture
 through the phase-5 cutover: the supervisor, the app, the capability layer, the console and the
 update path. The legacy `agent/` tree is gone.
 
-Seventeen workspace members, six of which own decisions and files:
+The workspace has eighteen members (`device/Cargo.toml`), six of which own decisions and files:
 
 | crate | what it owns | what it may write |
 |---|---|---|
@@ -13,7 +13,7 @@ Seventeen workspace members, six of which own decisions and files:
 | `release` | the signed release document and its channels; **the one update decision** (`select`); the offline `summrise-release sign` tool | nothing at runtime |
 | `launch` | the app binary and its baseline; the SCM service; the swap; the repair log | `<install>/summrise-device.exe`, `<install>/baseline/{current,previous,pending}/*`, `<install>/versions/<version>/*`, `<install>/current.txt`, `<install>/previous.txt`, `<install>/swap.result.json`, `<install>/repair.log`, `<data>/token`, `<data>/console.json` (console **and** mesh facts), `<data>/launcher.pid`, `<data>/app.pid` |
 | `device` | the running app: sessions, HTTP/MCP, console and mesh channels, update staging | `<data>/state.json`, `<data>/device.lock`, `<data>/device.pid`, `<data>/identity.key`, `<data>/console-token.json`, `<data>/console.json` (the console half; mesh fields are preserved), `<install>/summrise-device.new.exe`, `<install>/summrise-device.new.json`, `<install>/versions/<version>/*` (the versioned stage), `<install>/swap.request.json`, `<data>/events.jsonl`, `<data>/memory.jsonl`, `<data>/runs.jsonl`, `<data>/known_hosts.json`, `<data>/monitors.json`, `<data>/workspace/` |
-| `console` | the operator's control plane: the embedded operator page, auth, device registry, grant signing, the device channel, the `/mcp` proxy and `/mcp/all` aggregate, the audit index | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.jsonl`, `<data>/denials.jsonl` |
+| `console` | the operator's control plane: the embedded operator page, auth, device registry, grant signing, the device channel, the `/mcp` proxy and `/mcp/all` aggregate, the audit index | `<data>/devices.json`, `<data>/codes.json`, `<data>/audit.db`, `<data>/denials.db` (a legacy `audit.jsonl`/`denials.jsonl` is imported once) |
 | `mesh` | the broker/relay library and its two binaries | nothing under the device's install or data directory |
 
 The other members are libraries and surfaces: `protocol` (the wire), `record` and `bus` (the record
@@ -38,6 +38,10 @@ The baseline is three generation directories, never a flat pair:
 ```
 
 ## Run it
+
+The full local sweep over every workspace member. CI's `device` job runs an explicit `-p` list
+instead (`.github/workflows/ci.yml`), so this is wider than CI and heavier on a small machine; for
+the CI-equal gate run `scripts/check.sh` from the repository root.
 
 ```bash
 cd device
