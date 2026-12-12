@@ -1701,10 +1701,12 @@
         };
 
         // No session: the page API is behind the operator gate, and the refusal is the bare 401.
-        let (status, body) =
-            json_body(router.clone().oneshot(get("/audit", None)).await.unwrap()).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body, json!({ "error": "unauthorized" }));
+        for uri in ["/audit", "/audit/source", "/denials"] {
+            let (status, body) =
+                json_body(router.clone().oneshot(get(uri, None)).await.unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(body, json!({ "error": "unauthorized" }), "{uri}");
+        }
 
         for (uri, expected) in [
             ("/audit?limit=abc", json!({ "error": "invalid_limit" })),
@@ -1712,6 +1714,7 @@
             ("/audit?from=abc&to=2", json!({ "error": "invalid_range" })),
             ("/audit?from=2&to=2", json!({ "error": "invalid_range" })),
             ("/audit/export", json!({ "error": "invalid_range" })),
+            ("/denials?limit=abc", json!({ "error": "invalid_limit" })),
         ] {
             let (status, body) = json_body(
                 router
