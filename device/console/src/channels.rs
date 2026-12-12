@@ -52,9 +52,12 @@ mod request;
 mod serve;
 mod status;
 mod subscribe;
+mod types;
 
 use control::{ControlDelivery, RevocationDelivery};
 use inbound::query_target;
+use types::{Answer, OpenChannel, Outbound, Pending};
+pub(crate) use types::{Answered, PumpItem, Reply, RequestError};
 
 /// What authorizes one request on the wire: the legacy signed grant, the console's permanent token
 /// scope, or the C1 portable principal credential. The device accepts all three
@@ -119,13 +122,6 @@ pub(crate) const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 /// How many outbound frames may wait for one device's socket.
 pub(crate) const CHANNEL_CAPACITY: usize = 64;
 
-/// One item the stream pump carries from a spawned stream task to the serve loop: a downstream
-/// frame under its call's frame id, or the one unary reply an unopened stream answers.
-pub(crate) enum PumpItem {
-    Stream(EntryStreamFrame),
-    Reply(summrise_protocol::EntryReply),
-}
-
 /// What one inbound text frame was: intercepted by the entry door, or left to the answer parser.
 pub(crate) enum EntryIngress {
     Handled,
@@ -157,15 +153,6 @@ pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// the proxied call; the answer is a 504 that says the device may still be working.
 pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// What a device can answer a proxied request with.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reply {
-    /// The device's `result` value.
-    Result(Value),
-    /// The device's `error` value.
-    Error(Value),
-}
-
 /// Why a follow on a device's channel was refused before it could reach the device.
 ///
 /// `Copy + Eq` so Task 8 can match it in a handler and map only the workspace arm to
@@ -176,57 +163,6 @@ pub(crate) enum StreamDenied {
     WorkspaceDenied(&'static str),
     /// The channel could not serve the follow for an existing transport reason.
     Request(RequestError),
-}
-
-/// Why a device exchange ended without an answer.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RequestError {
-    /// No live channel for this device; nothing was written, so a retry is safe.
-    Offline,
-    /// The channel failed during or after writing the frame, so delivery is uncertain. The device
-    /// may have executed the request; a blind retry could execute it twice.
-    Disconnected,
-    /// The device's outbound queue or in-flight cap is full; nothing was written.
-    Busy,
-    /// The socket did not accept the frame inside [`SEND_TIMEOUT`]; the channel was closed.
-    SendTimeout,
-    /// The socket accepted the frame, but the device did not answer inside [`REPLY_TIMEOUT`].
-    ///
-    /// Without this bound the operator's request waits forever behind a device that took the frame
-    /// and stopped working — the canary hit exactly that: an `/mcp` call that never returned while
-    /// the device's process was wedged. The device may still be working on it, so a blind retry
-    /// could execute the request twice; the answer says so rather than pretending it failed cleanly.
-    ReplyTimeout,
-}
-
-/// The answer a waiter receives: the device's reply, or the reason it will never arrive.
-/// One machine answer, with the position it names for this call's outcome half.
-///
-/// The device puts the journal `seq` on the frame (never inside the JSON-RPC body, which an MCP
-/// client sees). The console's proxied path writes it on its audit line, so a row can be read back
-/// from the machine by its own sequence instead of guessed from two clocks.
-#[derive(Debug)]
-pub(crate) struct Answered {
-    pub(crate) reply: Reply,
-    /// The machine journal's `seq` for the outcome half, when the device named one.
-    pub(crate) journal_seq: Option<u64>,
-}
-
-type Answer = Result<Answered, RequestError>;
-
-/// A frame queued for the socket.
-enum Outbound {
-    Text {
-        id: u64,
-        frame: String,
-        /// Completed once the socket accepts the frame, with the transport error if it does not.
-        accepted: oneshot::Sender<Result<(), RequestError>>,
-    },
-    /// A control-only fact: no correlation id, no pending waiter, no answer expected.
-    Control {
-        frame: String,
-    },
-    Close(&'static str),
 }
 
 /// One live channel, as the registry sees it.
@@ -242,9 +178,6 @@ struct Live {
     /// old socket's last frame is not evidence that the new one is alive.
     last_frame_ms: Option<u64>,
 }
-
-/// The requests waiting for an answer, keyed by the envelope id.
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Answer>>>>;
 
 /// Milliseconds since the Unix epoch, for a registry with no console clock of its own.
 fn system_now_ms() -> u64 {
@@ -809,13 +742,6 @@ impl ChannelRegistry {
                 StreamDenied::Request(error) => error,
             })
     }
-}
-
-/// The receiver half a serving task keeps while its socket is live.
-struct OpenChannel {
-    generation: u64,
-    commands: mpsc::Receiver<Outbound>,
-    pending: Pending,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
