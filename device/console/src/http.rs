@@ -7442,6 +7442,18 @@ mod ops_http_tests {
             ),
             (
                 "GET",
+                "/ops/query?limit=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/query?limit=1&limit=2",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
                 "/ops/events?device=a&device=b",
                 None,
                 json!({ "error": "invalid_query" }),
@@ -7454,7 +7466,31 @@ mod ops_http_tests {
             ),
             (
                 "GET",
+                "/ops/replay?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/replay?limit=1.5",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
                 "/ops/frames/pack?from_seq=abc",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?to_seq=-1",
+                None,
+                json!({ "error": "invalid_query" }),
+            ),
+            (
+                "GET",
+                "/ops/frames/pack?limit=1.5",
                 None,
                 json!({ "error": "invalid_query" }),
             ),
