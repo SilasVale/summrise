@@ -421,25 +421,18 @@ impl DeviceServer {
             .await
         {
             Ok(text) => {
-                let facts = end_line_facts(name, &text);
-                let ended_txn = Self::ended_txn(name, &text, resolution.carried.as_ref());
-                self.audit_end(
-                    id,
-                    facts.ok,
-                    facts.error_kind,
-                    arrival,
-                    peer,
-                    token_id,
-                    facts.outcome.as_deref(),
-                    facts.run_id.as_deref(),
-                    ended_txn.as_ref(),
-                )
-                .await;
-                // The real transaction end path: a session-bound `txn.commit`/`txn.abort` closes
-                // the broker contexts that session owns right here, not on a later browser call.
-                if matches!(name, "txn.commit" | "txn.abort") {
-                    close_browser_session_on_end(&self.browser, session.as_deref()).await;
-                }
+                let (facts, ended_txn) = self
+                    .finish_call(
+                        id,
+                        name,
+                        &text,
+                        session.as_deref(),
+                        arrival,
+                        peer,
+                        token_id,
+                        resolution.carried.as_ref(),
+                    )
+                    .await;
                 let payload = Self::finished_payload(
                     name,
                     action.as_deref(),
@@ -716,6 +709,44 @@ impl DeviceServer {
             carried,
         )
         .await;
+    }
+
+    /// The successful call's end line and the cleanup its transaction end owns.
+    ///
+    /// Returns the same facts the end line was written from, so the journal half cannot disagree
+    /// with the audit half.
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_call(
+        &self,
+        id: u64,
+        name: &str,
+        text: &str,
+        session: Option<&str>,
+        arrival: Arrival,
+        peer: Option<&str>,
+        token_id: Option<&str>,
+        carried: Option<&TxnId>,
+    ) -> (EndLineFacts, Option<TxnId>) {
+        let facts = end_line_facts(name, text);
+        let ended_txn = Self::ended_txn(name, text, carried);
+        self.audit_end(
+            id,
+            facts.ok,
+            facts.error_kind,
+            arrival,
+            peer,
+            token_id,
+            facts.outcome.as_deref(),
+            facts.run_id.as_deref(),
+            ended_txn.as_ref(),
+        )
+        .await;
+        // The real transaction end path: a session-bound `txn.commit`/`txn.abort` closes
+        // the broker contexts that session owns right here, not on a later browser call.
+        if matches!(name, "txn.commit" | "txn.abort") {
+            close_browser_session_on_end(&self.browser, session).await;
+        }
+        (facts, ended_txn)
     }
 
     /// The refusal when the authorization line could not be written.
