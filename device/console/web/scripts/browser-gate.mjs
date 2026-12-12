@@ -8633,6 +8633,9 @@ try {
     await page.locator('.account').getByRole('button', { name: 'Tokens', exact: true }).click();
     const quickTokens = page.getByRole('dialog', { name: 'Connect a client', exact: true });
     await quickTokens.getByRole('button', { name: 'New token', exact: true }).click();
+    // The quick-token form renders a beat after the click; read its label association only once
+    // its first field exists, so a late mount is a wait and not a short `labels` count.
+    await quickTokens.getByLabel('Name', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
     const association = await page.evaluate(() => {
       const ids = new Map();
       for (const node of document.querySelectorAll('[id]')) ids.set(node.id, (ids.get(node.id) ?? 0) + 1);
@@ -9109,6 +9112,10 @@ try {
       await viewport.waitFor({ state: 'visible', timeout: 10_000 });
       await viewport.locator('img[src^="blob:"]').waitFor({ state: 'visible', timeout: 10_000 });
       await page.waitForTimeout(1_000);
+      // The stats line and the frame box mount with the first painted frame; read their
+      // attributes only once both nodes exist, so a late mount is a wait and not "no measured fps".
+      await page.locator('.ops-artifact-pane .m1t2-stats').waitFor({ state: 'attached', timeout: 10_000 });
+      await page.locator('.ops-artifact-pane .m1t2-viewport-frame').waitFor({ state: 'attached', timeout: 10_000 });
       const stats = await page.evaluate(() => {
         const node = document.querySelector('.ops-artifact-pane .m1t2-stats');
         const frameBox = document.querySelector('.ops-artifact-pane .m1t2-viewport-frame');
@@ -9166,6 +9173,7 @@ try {
       if (await receipt.getAttribute('data-receipt-trace') !== o1.takeover.receipt.receipt.trace) throw new Error('o1: shown trace is not the audited receipt from the wire');
       if (await receipt.getAttribute('data-audited') !== 'true') throw new Error('o1: receipt not marked audited');
       const ack = card.locator('.ops-takeover-confirm-state');
+      await ack.waitFor({ state: 'attached', timeout: 10_000 });
       if (await ack.getAttribute('data-device-ack') !== 'pending') throw new Error('o1: device acknowledgement not pending');
       const text = await card.innerText();
       if (text.toLowerCase().includes(o1.takeover.no_applied_claim)) throw new Error('o1: takeover claimed applied');
