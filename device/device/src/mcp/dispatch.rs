@@ -15,6 +15,7 @@ use summrise_core::{
     TxnPolicy, WORKING_TXN_ARG,
 };
 
+use super::audit_summary::EndLineFacts;
 #[cfg(test)]
 use super::record_authorize_call;
 use super::{
@@ -387,28 +388,17 @@ impl DeviceServer {
             )
             .await
         {
-            if let Some(txn) = &admitted {
-                self.txns.touch(txn, crate::http::now_ms());
-                self.txns.record_refusal(txn);
-            }
-            let seq = self.publish_call_event(
-                "call.denied",
-                &trace,
-                subject,
-                Self::denied_payload(
+            return self
+                .refuse_unwritable_audit(
                     name,
                     action.as_deref(),
                     arrival,
-                    "audit_unwritable",
+                    &trace,
+                    subject,
                     resolution.carried.as_ref(),
-                ),
-            );
-            return (
-                Err(CallFailure::Internal(
-                    "the audit log is not writable; the capability was not run".to_owned(),
-                )),
-                seq,
-            );
+                    admitted.as_ref(),
+                )
+                .await;
         }
         if let Some(txn) = &admitted {
             self.txns.touch(txn, crate::http::now_ms());
@@ -432,17 +422,7 @@ impl DeviceServer {
         {
             Ok(text) => {
                 let facts = end_line_facts(name, &text);
-                // A `txn.begin` mints its id during dispatch: its end line is the first row that
-                // can carry it. Every other call already knows its transaction.
-                let ended_txn = if name == "txn.begin" {
-                    serde_json::from_str::<Value>(&text)
-                        .ok()
-                        .and_then(|answer| {
-                            answer.get("txn").and_then(Value::as_str).map(TxnId::new)
-                        })
-                } else {
-                    resolution.carried.clone()
-                };
+                let ended_txn = Self::ended_txn(name, &text, resolution.carried.as_ref());
                 self.audit_end(
                     id,
                     facts.ok,
@@ -460,36 +440,15 @@ impl DeviceServer {
                 if matches!(name, "txn.commit" | "txn.abort") {
                     close_browser_session_on_end(&self.browser, session.as_deref()).await;
                 }
-                let mut payload = json!({
-                    "tool": name,
-                    "door": arrival.as_str(),
-                    "ok": facts.ok,
-                    "txn": ended_txn.as_ref().map(TxnId::as_str),
-                    "row_kind": row_kind_name(RowKind::of_row(name, action.as_deref(), "call.finished")),
-                });
-                // The same verdict the audit end line just wrote, from the same `end_line_facts`.
-                // A closed-set name only: never an answer, argument, path or secret.
-                if let Some(kind) = facts.error_kind {
-                    payload["error_kind"] = json!(kind);
-                }
-                // The bounded outcome and run id come from the same facts the audit end line just
-                // used, so a journal-only reader cannot invent either. `summarize_outcome` and
-                // `run_id_of` are `runs.exec`-gated (the transaction state words are the one
-                // exception already sourced there); no answer text is copied onto this row.
-                if let Some(outcome) = facts.outcome {
-                    payload["outcome"] = json!(outcome);
-                }
-                if let Some(run_id) = facts.run_id {
-                    payload["run_id"] = json!(run_id);
-                }
-                if let Some(purpose) = purpose {
-                    payload["purpose"] = json!(purpose);
-                }
-                if matches!(name, "txn.commit" | "txn.abort") {
-                    if let Ok(receipt) = serde_json::from_str::<Value>(&text) {
-                        payload["receipt"] = receipt;
-                    }
-                }
+                let payload = Self::finished_payload(
+                    name,
+                    action.as_deref(),
+                    arrival,
+                    &facts,
+                    ended_txn.as_ref(),
+                    purpose.as_deref(),
+                    &text,
+                );
                 let seq = self.publish_call_event("call.finished", &trace, subject, payload);
                 (
                     Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
@@ -757,6 +716,96 @@ impl DeviceServer {
             carried,
         )
         .await;
+    }
+
+    /// The refusal when the authorization line could not be written.
+    ///
+    /// I1: no side effect runs without its audit line, so the call is refused and the transaction
+    /// it would have counted against records the refusal. The journal still gets the denied half.
+    #[allow(clippy::too_many_arguments)]
+    async fn refuse_unwritable_audit(
+        &self,
+        name: &str,
+        action: Option<&str>,
+        arrival: Arrival,
+        trace: &str,
+        subject: Option<Value>,
+        carried: Option<&TxnId>,
+        admitted: Option<&TxnId>,
+    ) -> (Result<CallToolResult, CallFailure>, Option<u64>) {
+        if let Some(txn) = admitted {
+            self.txns.touch(txn, crate::http::now_ms());
+            self.txns.record_refusal(txn);
+        }
+        let seq = self.publish_call_event(
+            "call.denied",
+            trace,
+            subject,
+            Self::denied_payload(name, action, arrival, "audit_unwritable", carried),
+        );
+        (
+            Err(CallFailure::Internal(
+                "the audit log is not writable; the capability was not run".to_owned(),
+            )),
+            seq,
+        )
+    }
+
+    /// The transaction a successful call's end line names.
+    ///
+    /// A `txn.begin` mints its id during dispatch: its end line is the first row that can carry it.
+    /// Every other call already knows its transaction.
+    fn ended_txn(name: &str, text: &str, carried: Option<&TxnId>) -> Option<TxnId> {
+        if name == "txn.begin" {
+            serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|answer| answer.get("txn").and_then(Value::as_str).map(TxnId::new))
+        } else {
+            carried.cloned()
+        }
+    }
+
+    /// The `call.finished` journal row: the same closed-set facts the end line carries.
+    fn finished_payload(
+        name: &str,
+        action: Option<&str>,
+        arrival: Arrival,
+        facts: &EndLineFacts,
+        ended_txn: Option<&TxnId>,
+        purpose: Option<&str>,
+        text: &str,
+    ) -> Value {
+        let mut payload = json!({
+            "tool": name,
+            "door": arrival.as_str(),
+            "ok": facts.ok,
+            "txn": ended_txn.map(TxnId::as_str),
+            "row_kind": row_kind_name(RowKind::of_row(name, action, "call.finished")),
+        });
+        // The same verdict the audit end line just wrote, from the same `end_line_facts`.
+        // A closed-set name only: never an answer, argument, path or secret.
+        if let Some(kind) = facts.error_kind {
+            payload["error_kind"] = json!(kind);
+        }
+        // The bounded outcome and run id come from the same facts the audit end line just used, so
+        // a journal-only reader cannot invent either. `summarize_outcome` and `run_id_of` are
+        // `runs.exec`-gated (the transaction state words are the one exception already sourced
+        // there); no answer text is copied onto this row.
+        if let Some(outcome) = facts.outcome.as_deref() {
+            payload["outcome"] = json!(outcome);
+        }
+        if let Some(run_id) = facts.run_id.as_deref() {
+            payload["run_id"] = json!(run_id);
+        }
+        if let Some(purpose) = purpose {
+            payload["purpose"] = json!(purpose);
+        }
+        if matches!(name, "txn.commit" | "txn.abort") {
+            if let Ok(receipt) = serde_json::from_str::<Value>(text) {
+                payload["receipt"] = receipt;
+            }
+        }
+        payload
     }
 
     async fn invoke(

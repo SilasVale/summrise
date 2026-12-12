@@ -72,6 +72,11 @@ export function api_audit_export_filename(disposition: string): string;
 export function api_call_decision_json(status: number, ok: boolean, status_text: string, text: string): string;
 
 /**
+ * The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
+ */
+export function cap_activity_json(lines_json: string, limit: number): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -257,10 +262,32 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The merged window as JSON: `{"lines":[…],"repeats":N}`.
+ */
+export function merge_activity_report_json(audit_json: string, live_json: string): string;
+
+/**
+ * The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
+ */
+export function merge_activity_window_json(audit_json: string, live_json: string, limit: number): string;
+
+/**
+ * The acceptance chain for a freshly minted assertion: the page must have a ready holder,
+ * the assertion must name it, and it must not already be expired.
+ */
+export function principal_accept_assertion_json(holder_ready: boolean, holder_public_hex: string, envelope_holder: string | null | undefined, expires_at_ms: number | null | undefined, now: number): string;
+
+/**
  * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
  * JSON text): one field per line, no trailing newline.
  */
 export function principal_assertion_message_json(claims_json: string): string;
+
+/**
+ * Whether the held assertion is close enough to expiry to be re-minted first:
+ * only an absent expiry is never stale (`expires !== undefined && now >= expires - skew`).
+ */
+export function principal_assertion_stale(expires_at_ms: number | null | undefined, now: number, skew_ms: number): boolean;
 
 /**
  * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
@@ -268,6 +295,14 @@ export function principal_assertion_message_json(claims_json: string): string;
  * Object keys sort, arrays keep their order, no whitespace is written.
  */
 export function principal_canonical_json(value_json: string): string;
+
+/**
+ * The per-request credential gate: what the holder/assertion state allows right now.
+ * `holder_refused` and `none` are returned to the caller as its own typed states; a
+ * `refused` answer carries the code and sentence, and `clear` says the expired assertion
+ * must be dropped.
+ */
+export function principal_credential_gate_json(holder_kind: string, assertion_present: boolean, expires_at_ms: number | null | undefined, now: number): string;
 
 /**
  * The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
@@ -294,6 +329,36 @@ export function recovery_story_json(device_json: string, console_started_at: num
  * The one sentence both surfaces use for a link that came back.
  */
 export function retry_sentence(attempts: number, reason: string): string;
+
+/**
+ * The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
+ */
+export function session_activity_actor_json(line_json: string, names_json: string): string;
+
+/**
+ * A holder in words a person reads (`holderLabel`), from the holder JSON and the name map JSON.
+ */
+export function session_activity_holder_label_json(holder_json: string, names_json: string): string;
+
+/**
+ * What a row says happened (`outcomeOf`), from the line JSON.
+ */
+export function session_activity_outcome_json(line_json: string): string;
+
+/**
+ * The session a row names (`sessionOf`), from the row JSON.
+ */
+export function session_activity_session_of_json(value_json: string): string;
+
+/**
+ * A finished row's tone (`toneOf`), from the line JSON.
+ */
+export function session_activity_tone_json(line_json: string): string;
+
+/**
+ * The identity two writes must share to be one typed line (`writeActorKey`).
+ */
+export function session_activity_write_actor_key_json(line_json: string): string;
 
 /**
  * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
@@ -399,6 +464,7 @@ export interface InitOutput {
     readonly api_audit_export_error_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly api_audit_export_filename: (a: number, b: number) => [number, number];
     readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -434,12 +500,23 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
+    readonly principal_assertion_stale: (a: number, b: number, c: number, d: number) => number;
     readonly principal_canonical_json: (a: number, b: number) => [number, number];
+    readonly principal_credential_gate_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
+    readonly session_activity_actor_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_activity_holder_label_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly session_activity_outcome_json: (a: number, b: number) => [number, number];
+    readonly session_activity_session_of_json: (a: number, b: number) => [number, number];
+    readonly session_activity_tone_json: (a: number, b: number) => [number, number];
+    readonly session_activity_write_actor_key_json: (a: number, b: number) => [number, number];
     readonly session_spine_build_json: (a: number, b: number) => [number, number];
     readonly session_spine_drift_json: (a: number, b: number) => [number, number];
     readonly session_spine_group_end_json: (a: number, b: number) => [number, number];

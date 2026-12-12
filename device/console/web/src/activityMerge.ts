@@ -1,7 +1,11 @@
 import type { AuditLine } from "./api";
 import { matchClause, type MatchCounts } from "./auditTime";
 import type { LiveLine } from "./liveActivity";
-import { isChannelBoundary } from "./activitySummary";
+import {
+  capActivityDecision,
+  mergeActivityReportDecision,
+  mergeActivityWindowDecision
+} from "./logic";
 
 /** The merged window, and how many lines one read (or the other) had already carried. */
 export type MergedActivity = {
@@ -21,19 +25,7 @@ export type MergedActivity = {
  * difference between fetched and drawn unexplained.
  */
 export function mergeActivityReport(audit: AuditLine[], live: LiveLine[]): MergedActivity {
-  const seen = new Set<string>();
-  const merged: AuditLine[] = [];
-  let repeats = 0;
-  for (const line of [...live, ...audit]) {
-    const key = `${line.ts_ms}-${line.tool ?? ""}-${line.status}`;
-    if (seen.has(key)) {
-      repeats += 1;
-      continue;
-    }
-    seen.add(key);
-    merged.push(line);
-  }
-  return { lines: merged, repeats };
+  return mergeActivityReportDecision<AuditLine>(audit, live);
 }
 
 /** The merged window alone; callers that need the withheld count use [`mergeActivityReport`]. */
@@ -247,9 +239,7 @@ export function windowLoadingSentence(machine: string | null = null): string {
 /** The newest `limit` lines, and whether anything older was dropped to get there. */
 export function capActivity(lines: AuditLine[], limit = ACTIVITY_LIMIT): CappedActivity {
   // `atLimit` is the fetch's fact, not the merged list's: this function only knows the list.
-  if (lines.length <= limit) return { lines, capped: false };
-  // Both sources arrive newest first and the merge keeps that order, so the tail is the older end.
-  return { lines: lines.slice(0, limit), capped: true };
+  return capActivityDecision<AuditLine>(lines, limit);
 }
 
 /**
@@ -265,13 +255,5 @@ export function mergeActivityWindow(
   live: LiveLine[],
   limit = ACTIVITY_LIMIT
 ): ActivityWindow {
-  const merged = mergeActivityReport(audit, live);
-  const cut = capActivity(merged.lines, limit);
-  return {
-    ...cut,
-    atLimit: audit.length >= limit,
-    fetched: audit.length + live.length,
-    boundaries: cut.lines.filter(isChannelBoundary).length,
-    repeats: merged.repeats
-  };
+  return mergeActivityWindowDecision<AuditLine>(audit, live, limit);
 }

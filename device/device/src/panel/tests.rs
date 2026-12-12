@@ -1,4 +1,5 @@
 use super::*;
+use crate::console::RetryNote;
 use serde_json::json;
 
 pub(super) fn facts() -> PanelFacts {

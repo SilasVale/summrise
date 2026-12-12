@@ -130,7 +130,7 @@ where
     let (outgoing, mut answers) = tokio::sync::mpsc::channel::<Outbound>(OUTGOING_FRAMES);
     // The entry door's two bootstrap calls ride this same socket: install the request half so a
     // browser sign-in can reach the control plane while this channel is live.
-    crate::console_entry::install(crate::console_entry::EntryLink::new(outgoing.clone()));
+    install_entry_link(&outgoing);
     // The stop signal of every live subscription on this socket. Dropping a sender stops its task;
     // dropping the whole map (the socket closed) stops them all.
     let streams: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>> =
@@ -207,12 +207,12 @@ where
                         // made: route it to its registered stream by id and nothing else. The
                         // stream route goes first so a malformed frame carrying both members is
                         // delivered exactly once.
-                        if crate::console_entry::deliver_stream(&text) {
+                        if deliver_entry_stream(&text) {
                             continue;
                         }
                         // An entry reply is the answer to a call this device made, not a frame to
                         // serve: route it to its waiter by id and nothing else.
-                        if crate::console_entry::deliver_reply(&text) {
+                        if deliver_entry_reply(&text) {
                             continue;
                         }
                         match parsed {
@@ -355,6 +355,30 @@ where
     // push. Dropping the senders is the whole mechanism.
     lock_streams(&streams).clear();
     served
+}
+
+/// Install the entry door's request half on this channel.
+///
+/// The door's two bootstrap calls (a browser sign-in and its answer) ride the same socket as the
+/// console's own frames, so the link is installed once per connection and dropped with it.
+fn install_entry_link(outgoing: &tokio::sync::mpsc::Sender<Outbound>) {
+    crate::console_entry::install(crate::console_entry::EntryLink::new(outgoing.clone()));
+}
+
+/// Route one entry stream frame to its registered stream by id; true when the frame was one.
+///
+/// This is the downstream half of a call this device made: it is delivered by id and nothing
+/// else, and it is tried before the reply route so a malformed frame carrying both members is
+/// delivered exactly once.
+fn deliver_entry_stream(text: &str) -> bool {
+    crate::console_entry::deliver_stream(text)
+}
+
+/// Route one entry reply to its waiter by id; true when the frame was one.
+///
+/// This is the answer to a call this device made, not a frame to serve.
+fn deliver_entry_reply(text: &str) -> bool {
+    crate::console_entry::deliver_reply(text)
 }
 
 /// Handle one socket frame; `None` means the frame was malformed and cannot be correlated.

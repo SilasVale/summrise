@@ -1451,6 +1451,123 @@ pub fn process_start_ms_json(device_json: &str) -> String {
     to_json_string(&json!(process_start_value(&device)))
 }
 
+// ── The Activity window (the pure decisions of activityMerge.ts) ────────────────────────────
+//
+// ONE LIST OUT OF TWO READS OF THE SAME FILE. The activity page fetches `/audit` (a window of the
+// index) and follows `/events` (the newest lines, live). The live lines are the newest of the same
+// lines, so they come first and the fetched window fills in behind them; a line seen through both
+// is drawn once, keyed by the facts that make it the same line — its instant, the tool it named
+// and the status it returned. `activityMerge.ts` keeps the public types and the sentences; the
+// merge, the cap and the window's counts are decided here.
+
+/// A JSON value as JS spells it in a template literal (`${value}`): `undefined` for an absent
+/// field, `null` for a null one, and a number in JS's own number spelling.
+fn js_template_text(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(true)) => "true".to_string(),
+        Some(Value::Bool(false)) => "false".to_string(),
+        Some(Value::Number(number)) => js_number_string(number.as_f64().unwrap_or(f64::NAN)),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// The merge's identity for one line: `${ts_ms}-${tool ?? ""}-${status}`.
+fn activity_key(line: &Value) -> String {
+    let tool = match line.get("tool") {
+        None | Some(Value::Null) => String::new(),
+        other => js_template_text(other),
+    };
+    format!(
+        "{}-{}-{}",
+        js_template_text(line.get("ts_ms")),
+        tool,
+        js_template_text(line.get("status"))
+    )
+}
+
+/// The merged window (live lines first, then the fetched ones), and how many repeats it dropped.
+fn merge_activity_report(audit: &[Value], live: &[Value]) -> (Vec<Value>, u64) {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut merged: Vec<Value> = Vec::with_capacity(audit.len() + live.len());
+    let mut repeats = 0u64;
+    for line in live.iter().chain(audit.iter()) {
+        if !seen.insert(activity_key(line)) {
+            repeats += 1;
+            continue;
+        }
+        merged.push(line.clone());
+    }
+    (merged, repeats)
+}
+
+/// The newest `limit` lines, and whether anything older was dropped to get there.
+fn cap_activity(mut lines: Vec<Value>, limit: usize) -> (Vec<Value>, bool) {
+    if lines.len() <= limit {
+        (lines, false)
+    } else {
+        lines.truncate(limit);
+        (lines, true)
+    }
+}
+
+/// The merged list, capped, with the one fact only the fetch can supply (`atLimit`) and the counts
+/// the cap sentence names: fetched, channel boundaries and repeats.
+fn merge_activity_window(audit: &[Value], live: &[Value], limit: usize) -> Value {
+    let (mut lines, repeats) = merge_activity_report(audit, live);
+    let capped = lines.len() > limit;
+    if capped {
+        lines.truncate(limit);
+    }
+    let boundaries = lines
+        .iter()
+        .filter(|line| channel_boundary(line_field(line, "tool")))
+        .count();
+    json!({
+        "lines": lines,
+        "capped": capped,
+        "atLimit": audit.len() >= limit,
+        "fetched": audit.len() + live.len(),
+        "boundaries": boundaries,
+        "repeats": repeats,
+    })
+}
+
+/// A JSON array of lines; text that is not one is no lines (the page has nothing to merge).
+fn parse_line_array(text: &str) -> Vec<Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Array(lines)) => lines,
+        _ => Vec::new(),
+    }
+}
+
+/// The merged window as JSON: `{"lines":[…],"repeats":N}`.
+#[wasm_bindgen]
+pub fn merge_activity_report_json(audit_json: &str, live_json: &str) -> String {
+    let audit = parse_line_array(audit_json);
+    let live = parse_line_array(live_json);
+    let (lines, repeats) = merge_activity_report(&audit, &live);
+    to_json_string(&json!({ "lines": lines, "repeats": repeats }))
+}
+
+/// The newest `limit` lines as JSON: `{"lines":[…],"capped":bool}`.
+#[wasm_bindgen]
+pub fn cap_activity_json(lines_json: &str, limit: usize) -> String {
+    let lines = parse_line_array(lines_json);
+    let (lines, capped) = cap_activity(lines, limit);
+    to_json_string(&json!({ "lines": lines, "capped": capped }))
+}
+
+/// The merged, capped window as JSON (the shape of `activityMerge.ts`'s `ActivityWindow`).
+#[wasm_bindgen]
+pub fn merge_activity_window_json(audit_json: &str, live_json: &str, limit: usize) -> String {
+    let audit = parse_line_array(audit_json);
+    let live = parse_line_array(live_json);
+    to_json_string(&merge_activity_window(&audit, &live, limit))
+}
+
 // ── Entry identity (brief C3-7 web half; the pure decisions of entryIdentity.ts) ──────────────
 //
 // The TypeScript shell (`device/console/web/src/entryIdentity.ts`) keeps every side effect: the
@@ -3483,6 +3600,222 @@ pub fn live_activity_device_line_json(device: &str, event_json: &str, ts_ms: f64
     ))
 }
 
+// ── Session activity (sessionActivity.ts) ───────────────────────────────────────────────────
+
+/// `tokenLabel`: the operator's name for a token id, else the id's short form.
+fn token_label(id: &str, names: &Value) -> String {
+    match names.get(id).and_then(Value::as_str) {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => short_id(id),
+    }
+}
+
+fn actor_value(label: &str, kind: &str, title: String) -> Value {
+    json!({ "label": label, "kind": kind, "title": title })
+}
+
+/// The actor a call's record proves (`actorOf`): the console is You, a client is its token or a
+/// bare Client, and an absent caller is Unattributed rather than a guessed side.
+fn actor_of(line: &Value, names: &Value) -> Value {
+    match str_field(line, "caller") {
+        Some("console") => actor_value(
+            "You",
+            "you",
+            "This console made the call on your operator session.".to_string(),
+        ),
+        Some("client") => {
+            let label = str_field(line, "token_id")
+                .filter(|token| !token.is_empty())
+                .map(|token| token_label(token, names));
+            match &label {
+                Some(label) => actor_value(
+                    label,
+                    "client",
+                    format!(
+                        "A client made this call with the token {label}; a token is not proof of a person or a model."
+                    ),
+                ),
+                None => actor_value(
+                    "Client",
+                    "client",
+                    "A client made this call with a signed grant; the record names no token, so it is not proof of a person or a model."
+                        .to_string(),
+                ),
+            }
+        }
+        _ => actor_value(
+            "Not recorded",
+            "unknown",
+            "Attribution is not recorded for this call; the record names no caller.".to_string(),
+        ),
+    }
+}
+
+/// The session a row names (`sessionOf`): its own field first, then the call's evidence.
+fn session_of(value: &Value) -> Value {
+    if let Some(session) = str_field(value, "session") {
+        if !session.is_empty() {
+            return Value::String(session.to_string());
+        }
+    }
+    let Some(evidence) = value.get("evidence").filter(|item| is_record(item)) else {
+        return Value::Null;
+    };
+    match str_field(evidence, "session") {
+        Some(session) if !session.is_empty() => Value::String(session.to_string()),
+        _ => Value::Null,
+    }
+}
+
+/// The actor identity two writes must share to be one typed line (`writeActorKey`).
+fn write_actor_key(line: &Value) -> Value {
+    match str_field(line, "caller") {
+        Some("console") => json!("console"),
+        Some("client") => match str_field(line, "token_id") {
+            Some(token) if !token.is_empty() => json!(format!("client\u{0}{token}")),
+            _ => Value::Null,
+        },
+        _ => Value::Null,
+    }
+}
+
+/// The transport's own failed test, shared by `toneOf` and `outcomeOf`.
+fn answered_failed(line: &Value) -> bool {
+    matches!(line.get("ok"), Some(Value::Bool(false)))
+        || num_field(line, "status").is_some_and(|status| status >= 400.0)
+}
+
+/// A finished row's tone (`toneOf`): session event, device verdict, then the transport answer.
+fn tone_of(line: &Value) -> &'static str {
+    if str_field(line, "kind") == Some("session") {
+        return "session";
+    }
+    match str_field(line, "error_kind") {
+        Some("unknown_result") => return "unknown",
+        Some("run_failed" | "executed_failure") => return "failed",
+        _ => {}
+    }
+    if answered_failed(line) {
+        "failed"
+    } else {
+        "ok"
+    }
+}
+
+/// What a row says happened, in the spine's closed vocabulary (`outcomeOf`).
+fn outcome_of(line: &Value) -> &'static str {
+    if str_field(line, "kind") == Some("session") {
+        return "session";
+    }
+    match str_field(line, "error_kind") {
+        Some("unknown_result") => return "unknown_result",
+        Some("run_failed" | "executed_failure") => return "failed",
+        _ => {}
+    }
+    // A kind that is present but cannot be placed is `unknown`; only an absent one falls through.
+    if let Some(kind) = line.get("row_kind") {
+        return match kind.as_str() {
+            Some("txn.started") => "working",
+            Some("txn.committed") => "committed",
+            Some("txn.aborted") => "aborted",
+            Some("call.denied") => "refused",
+            Some(
+                "goal.set" | "goal.cleared" | "call" | "call.started" | "call.finished"
+                | "session.opened" | "session.closed",
+            ) => {
+                if answered_failed(line) {
+                    "failed"
+                } else {
+                    "ok"
+                }
+            }
+            _ => "unknown",
+        };
+    }
+    match str_field(line, "tool") {
+        Some("txn.begin") => "working",
+        Some("txn.commit") => "committed",
+        Some("txn.abort") => "aborted",
+        _ => {
+            if answered_failed(line) {
+                "failed"
+            } else {
+                "ok"
+            }
+        }
+    }
+}
+
+/// A door in words a person reads beside a goal (`holderLabel`), never proof of a person.
+fn holder_label(holder: &Value, names: &Value) -> String {
+    let Some(kind) = str_field(holder, "kind").filter(|kind| !kind.is_empty()) else {
+        return "an unrecorded author".to_string();
+    };
+    let id = str_field(holder, "token_id").filter(|token| !token.is_empty());
+    match kind {
+        // The console's own operator session is the one caller the page can name as the reader.
+        "console" => match id {
+            None | Some("operator") => "you".to_string(),
+            Some(id) => token_label(id, names),
+        },
+        "token" => match id {
+            None => "a client".to_string(),
+            Some(id) => token_label(id, names),
+        },
+        "install" => "the install door".to_string(),
+        "panel" => "the panel".to_string(),
+        "grant" => "a grant".to_string(),
+        "mesh" => "a paired machine".to_string(),
+        _ => "an unrecorded author".to_string(),
+    }
+}
+
+/// The session a row names (`sessionOf`), from the row JSON.
+#[wasm_bindgen]
+pub fn session_activity_session_of_json(value_json: &str) -> String {
+    to_json_string(&session_of(&parse_json_or_null(value_json)))
+}
+
+/// The actor a call's record proves (`actorOf`), from the line JSON and the token-name map JSON.
+#[wasm_bindgen]
+pub fn session_activity_actor_json(line_json: &str, names_json: &str) -> String {
+    to_json_string(&actor_of(
+        &parse_json_or_null(line_json),
+        &parse_json_or_null(names_json),
+    ))
+}
+
+/// The identity two writes must share to be one typed line (`writeActorKey`).
+#[wasm_bindgen]
+pub fn session_activity_write_actor_key_json(line_json: &str) -> String {
+    to_json_string(&write_actor_key(&parse_json_or_null(line_json)))
+}
+
+/// A finished row's tone (`toneOf`), from the line JSON.
+#[wasm_bindgen]
+pub fn session_activity_tone_json(line_json: &str) -> String {
+    to_json_string(&Value::String(
+        tone_of(&parse_json_or_null(line_json)).to_string(),
+    ))
+}
+
+/// What a row says happened (`outcomeOf`), from the line JSON.
+#[wasm_bindgen]
+pub fn session_activity_outcome_json(line_json: &str) -> String {
+    to_json_string(&Value::String(
+        outcome_of(&parse_json_or_null(line_json)).to_string(),
+    ))
+}
+
+/// A holder in words a person reads (`holderLabel`), from the holder JSON and the name map JSON.
+#[wasm_bindgen]
+pub fn session_activity_holder_label_json(holder_json: &str, names_json: &str) -> String {
+    to_json_string(&Value::String(holder_label(
+        &parse_json_or_null(holder_json),
+        &parse_json_or_null(names_json),
+    )))
+}
+
 // ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
 //
 // The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
@@ -3963,6 +4296,89 @@ pub fn api_audit_export_filename(disposition: &str) -> String {
         rest = &rest[start + 1..];
     }
     "summrise-audit.ndjson".to_string()
+}
+
+// ── Principal gating (the pure decisions of principal.ts) ────────────────────────────────────
+//
+// The shell keeps the holder key, the assertion and its hash in module memory and performs every
+// side effect (WebCrypto generation/signing/hashing, randomness, the state writes). Which
+// refusal a state deserves, whether the held assertion is stale, and whether an accepted one
+// may be kept are decided here. Typed edges are the contract: an `Option<f64>` treats a JSON
+// `null` like an absent value, where the old untyped `!== undefined` read would have coerced it.
+
+/// Whether the held assertion is close enough to expiry to be re-minted first:
+/// only an absent expiry is never stale (`expires !== undefined && now >= expires - skew`).
+#[wasm_bindgen]
+pub fn principal_assertion_stale(expires_at_ms: Option<f64>, now: f64, skew_ms: f64) -> bool {
+    matches!(expires_at_ms, Some(expires) if now >= expires - skew_ms)
+}
+
+/// The acceptance chain for a freshly minted assertion: the page must have a ready holder,
+/// the assertion must name it, and it must not already be expired.
+#[wasm_bindgen]
+pub fn principal_accept_assertion_json(
+    holder_ready: bool,
+    holder_public_hex: &str,
+    envelope_holder: Option<String>,
+    expires_at_ms: Option<f64>,
+    now: f64,
+) -> String {
+    let refusal = |code: &str, reason: &str| {
+        to_json_string(&json!({ "kind": "refused", "code": code, "reason": reason }))
+    };
+    if !holder_ready {
+        return refusal(
+            "holder_mismatch",
+            "the page has no holder key to match the assertion against",
+        );
+    }
+    // `envelope.assertion?.holder !== key.publicHex`: a missing holder is a mismatch, and a
+    // non-string one never equals a string.
+    if envelope_holder.as_deref() != Some(holder_public_hex) {
+        return refusal("holder_mismatch", "the assertion names a different holder key");
+    }
+    if matches!(expires_at_ms, Some(expires) if now >= expires) {
+        return refusal(
+            "assertion_expired",
+            "the console answered with an assertion that has expired",
+        );
+    }
+    to_json_string(&json!({ "kind": "ok" }))
+}
+
+/// The per-request credential gate: what the holder/assertion state allows right now.
+/// `holder_refused` and `none` are returned to the caller as its own typed states; a
+/// `refused` answer carries the code and sentence, and `clear` says the expired assertion
+/// must be dropped.
+#[wasm_bindgen]
+pub fn principal_credential_gate_json(
+    holder_kind: &str,
+    assertion_present: bool,
+    expires_at_ms: Option<f64>,
+    now: f64,
+) -> String {
+    match holder_kind {
+        "refused" => return to_json_string(&json!({ "kind": "holder_refused" })),
+        "absent" => return to_json_string(&json!({ "kind": "none" })),
+        _ => {}
+    }
+    if !assertion_present {
+        return to_json_string(&json!({
+            "kind": "refused",
+            "code": "no_assertion",
+            "reason": "the page has a holder key but no assertion to present",
+            "clear": false,
+        }));
+    }
+    if matches!(expires_at_ms, Some(expires) if now >= expires) {
+        return to_json_string(&json!({
+            "kind": "refused",
+            "code": "assertion_expired",
+            "reason": "the assertion expired; the page must ask for another",
+            "clear": true,
+        }));
+    }
+    to_json_string(&json!({ "kind": "proceed" }))
 }
 
 #[cfg(test)]
@@ -5161,6 +5577,122 @@ mod tests {
         );
     }
 
+    // ── The Activity window ─────────────────────────────────────────────────────────────────
+    //
+    // The same tables the TS dual-run (`activityMergeWasm.test.ts`) drives through the wasm
+    // boundary and the verbatim pre-migration oracle.
+
+    fn audit_line(ts_ms: f64, tool: &str, status: f64) -> Value {
+        json!({ "ts_ms": ts_ms, "kind": "mcp", "tool": tool, "status": status })
+    }
+
+    #[test]
+    fn activity_merge_puts_live_first_and_draws_a_repeated_line_once() {
+        let audit = vec![
+            audit_line(30.0, "terminal.list", 200.0),
+            audit_line(20.0, "files.read", 200.0),
+        ];
+        let live = vec![json!({
+            "ts_ms": 30.0,
+            "kind": "mcp",
+            "tool": "terminal.list",
+            "status": 200.0,
+            "sentence": "Listed the terminal sessions",
+        })];
+        let (lines, repeats) = merge_activity_report(&audit, &live);
+        assert_eq!(repeats, 1);
+        assert_eq!(lines.len(), 2);
+        // The live line won the key: it is first and carries the sentence.
+        assert_eq!(lines[0]["sentence"], json!("Listed the terminal sessions"));
+        assert_eq!(lines[1]["ts_ms"], json!(20.0));
+
+        // Two different calls that share a millisecond are two lines.
+        let same_ms = vec![
+            json!({ "ts_ms": 10.0, "kind": "mcp", "tool": "files.read", "status": 200.0 }),
+            json!({ "ts_ms": 10.0, "kind": "mcp", "tool": "files.write", "status": 200.0 }),
+        ];
+        assert_eq!(merge_activity_report(&same_ms, &[]).0.len(), 2);
+    }
+
+    #[test]
+    fn activity_cap_keeps_exactly_the_limit_and_reports_only_a_real_cut() {
+        let lines: Vec<Value> = (0..5)
+            .map(|index| audit_line(index as f64, "files.read", 200.0))
+            .collect();
+        let (kept, capped) = cap_activity(lines.clone(), 5);
+        assert_eq!(kept.len(), 5);
+        assert!(!capped);
+        let (kept, capped) = cap_activity(lines, 3);
+        assert!(capped);
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0]["ts_ms"], json!(0.0));
+    }
+
+    #[test]
+    fn activity_window_keeps_the_fetchs_own_facts() {
+        let fetched: Vec<Value> = (0..1000)
+            .map(|index| audit_line((1000 - index) as f64, "files.read", 200.0))
+            .collect();
+        let window = merge_activity_window(&fetched, &[], 1000);
+        assert_eq!(window["capped"], json!(false));
+        assert_eq!(window["atLimit"], json!(true));
+        assert_eq!(window["fetched"], json!(1000));
+
+        let short: Vec<Value> = (0..999)
+            .map(|index| audit_line((1000 - index) as f64, "files.read", 200.0))
+            .collect();
+        assert_eq!(merge_activity_window(&short, &[], 1000)["atLimit"], json!(false));
+
+        // A duplicate collapses before the cap: the request still filled the window.
+        let mut duplicated = fetched.clone();
+        duplicated[1] = duplicated[0].clone();
+        duplicated[2] = duplicated[0].clone();
+        duplicated[3] = duplicated[0].clone();
+        let window = merge_activity_window(&duplicated, &[], 1000);
+        assert_eq!(window["lines"].as_array().unwrap().len(), 997);
+        assert_eq!(window["capped"], json!(false));
+        assert_eq!(window["atLimit"], json!(true));
+        assert_eq!(window["repeats"], json!(3));
+    }
+
+    #[test]
+    fn activity_window_counts_boundaries_and_repeats() {
+        // The measured Activity window: 1000 fetched, 34 channel boundaries and 17 repeated keys.
+        let mut lines: Vec<Value> = (0..34)
+            .map(|index| audit_line((10_000 - index) as f64, "device.left", 200.0))
+            .collect();
+        for index in 0..949 {
+            lines.push(audit_line(
+                (9_000 - index) as f64,
+                &format!("tool.{index}"),
+                200.0,
+            ));
+        }
+        for index in 0..17 {
+            lines.push(lines[34 + index].clone());
+        }
+        let window = merge_activity_window(&lines, &[], 1000);
+        assert_eq!(window["lines"].as_array().unwrap().len(), 983);
+        assert_eq!(window["fetched"], json!(1000));
+        assert_eq!(window["boundaries"], json!(34));
+        assert_eq!(window["repeats"], json!(17));
+    }
+
+    #[test]
+    fn activity_merge_json_boundaries_fail_closed() {
+        let empty = json!({ "lines": [], "repeats": 0 }).to_string();
+        assert_eq!(merge_activity_report_json("not json", "null"), empty);
+        assert_eq!(
+            cap_activity_json("not json", 1000),
+            json!({ "lines": [], "capped": false }).to_string()
+        );
+        let window: Value =
+            serde_json::from_str(&merge_activity_window_json("not json", "[]", 1000)).unwrap();
+        assert_eq!(window["lines"], json!([]));
+        assert_eq!(window["atLimit"], json!(false));
+        assert_eq!(window["fetched"], json!(0));
+    }
+
     // ── Entry identity ─────────────────────────────────────────────────────────────────────────
     //
     // The same tables the TS dual-run (`entryIdentityWasm.test.ts`) drives through the wasm
@@ -6180,6 +6712,140 @@ mod tests {
         assert!(!live_activity_running_not_outlived(f64::NAN, 0.0));
         assert!(!live_activity_running_not_outlived(0.0, f64::NAN));
     }
+
+    fn session_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("test session value is JSON")
+    }
+
+    #[test]
+    fn session_activity_actor_names_the_proven_caller_only() {
+        let names = session_json(r#"{"tok":"Token Name"}"#);
+        let actor = |line: &str| actor_of(&session_json(line), &names);
+        assert_eq!(actor(r#"{"caller":"console"}"#)["label"], json!("You"));
+        assert_eq!(actor(r#"{"caller":"console"}"#)["kind"], json!("you"));
+        assert_eq!(
+            actor(r#"{"caller":"client","token_id":"tok"}"#)["label"],
+            json!("Token Name")
+        );
+        // An unknown token is its short id, never a guess at a person.
+        assert_eq!(
+            actor(r#"{"caller":"client","token_id":"abcdefghijklmnop"}"#)["label"],
+            json!("abcdefghijkl…")
+        );
+        assert_eq!(
+            actor(r#"{"caller":"client"}"#)["title"],
+            json!("A client made this call with a signed grant; the record names no token, so it is not proof of a person or a model.")
+        );
+        assert_eq!(
+            actor(r#"{"caller":"client","token_id":""}"#)["label"],
+            json!("Client")
+        );
+        assert_eq!(actor("{}")["label"], json!("Not recorded"));
+    }
+
+    #[test]
+    fn session_activity_session_reads_the_row_then_its_evidence() {
+        let session = |value: &str| session_of(&session_json(value));
+        assert_eq!(session(r#"{"session":"s1"}"#), json!("s1"));
+        assert_eq!(
+            session(r#"{"session":"","evidence":{"session":"s2"}}"#),
+            json!("s2")
+        );
+        assert_eq!(session(r#"{"evidence":{"session":""}}"#), Value::Null);
+        assert_eq!(session(r#"{"evidence":[]}"#), Value::Null);
+        assert_eq!(session("{}"), Value::Null);
+    }
+
+    #[test]
+    fn session_activity_write_key_coalesces_only_a_proven_identity() {
+        let key = |line: &str| write_actor_key(&session_json(line));
+        assert_eq!(key(r#"{"caller":"console"}"#), json!("console"));
+        assert_eq!(
+            key(r#"{"caller":"client","token_id":"t"}"#),
+            json!("client\u{0}t")
+        );
+        assert_eq!(key(r#"{"caller":"client"}"#), Value::Null);
+        assert_eq!(key("{}"), Value::Null);
+    }
+
+    #[test]
+    fn session_activity_tone_reads_the_verdict_before_the_transport() {
+        let tone = |line: &str| tone_of(&session_json(line));
+        assert_eq!(tone(r#"{"kind":"session"}"#), "session");
+        assert_eq!(
+            tone(r#"{"kind":"mcp","error_kind":"unknown_result","ok":true,"status":200}"#),
+            "unknown"
+        );
+        assert_eq!(
+            tone(r#"{"kind":"mcp","error_kind":"run_failed","ok":true,"status":200}"#),
+            "failed"
+        );
+        assert_eq!(
+            tone(r#"{"kind":"mcp","error_kind":"executed_failure","ok":true,"status":200}"#),
+            "failed"
+        );
+        assert_eq!(tone(r#"{"kind":"mcp","ok":false,"status":200}"#), "failed");
+        assert_eq!(tone(r#"{"kind":"mcp","ok":true,"status":500}"#), "failed");
+        assert_eq!(tone(r#"{"kind":"mcp","ok":true,"status":200}"#), "ok");
+        assert_eq!(tone(r#"{"kind":"mcp"}"#), "ok");
+    }
+
+    #[test]
+    fn session_activity_outcome_places_the_published_kind_first() {
+        let outcome = |line: &str| outcome_of(&session_json(line));
+        assert_eq!(outcome(r#"{"kind":"session"}"#), "session");
+        assert_eq!(
+            outcome(r#"{"kind":"mcp","error_kind":"unknown_result","ok":true,"status":200}"#),
+            "unknown_result"
+        );
+        assert_eq!(outcome(r#"{"row_kind":"txn.started"}"#), "working");
+        assert_eq!(outcome(r#"{"row_kind":"txn.committed"}"#), "committed");
+        assert_eq!(outcome(r#"{"row_kind":"txn.aborted"}"#), "aborted");
+        assert_eq!(outcome(r#"{"row_kind":"call.denied"}"#), "refused");
+        assert_eq!(
+            outcome(r#"{"row_kind":"call","ok":false,"status":200}"#),
+            "failed"
+        );
+        assert_eq!(outcome(r#"{"row_kind":"goal.set","status":500}"#), "failed");
+        assert_eq!(outcome(r#"{"row_kind":"call.finished"}"#), "ok");
+        assert_eq!(outcome(r#"{"row_kind":"future.kind"}"#), "unknown");
+        // A present-but-null kind is present: the switch ran and placed nothing.
+        assert_eq!(
+            outcome(r#"{"row_kind":null,"tool":"txn.begin"}"#),
+            "unknown"
+        );
+        // With no published kind, the transaction's own tools answer their declaration.
+        assert_eq!(outcome(r#"{"tool":"txn.begin"}"#), "working");
+        assert_eq!(outcome(r#"{"tool":"txn.commit"}"#), "committed");
+        assert_eq!(outcome(r#"{"tool":"txn.abort"}"#), "aborted");
+        assert_eq!(outcome(r#"{"tool":"files.read","ok":false}"#), "failed");
+        assert_eq!(outcome(r#"{"tool":"files.read"}"#), "ok");
+    }
+
+    #[test]
+    fn session_activity_holder_label_names_the_door_not_a_person() {
+        let names = session_json(r#"{"tok":"Token Name"}"#);
+        let label = |holder: &str| holder_label(&session_json(holder), &names);
+        assert_eq!(label("null"), "an unrecorded author");
+        assert_eq!(label(r#"{"kind":""}"#), "an unrecorded author");
+        assert_eq!(label(r#"{"kind":"console"}"#), "you");
+        assert_eq!(label(r#"{"kind":"console","token_id":"operator"}"#), "you");
+        assert_eq!(
+            label(r#"{"kind":"console","token_id":"tok"}"#),
+            "Token Name"
+        );
+        assert_eq!(label(r#"{"kind":"token"}"#), "a client");
+        assert_eq!(
+            label(r#"{"kind":"token","token_id":"abcdefghijklmnop"}"#),
+            "abcdefghijkl…"
+        );
+        assert_eq!(label(r#"{"kind":"install"}"#), "the install door");
+        assert_eq!(label(r#"{"kind":"panel"}"#), "the panel");
+        assert_eq!(label(r#"{"kind":"grant"}"#), "a grant");
+        assert_eq!(label(r#"{"kind":"mesh"}"#), "a paired machine");
+        assert_eq!(label(r#"{"kind":"future"}"#), "an unrecorded author");
+    }
+
     #[test]
     fn principal_assertion_message_matches_the_typed_join() {
         let claims = r#"{"v":1,"workspace":"ws","principal":"op","role":"admin","services":["files","runs"],"grant_epoch":7,"issued_at_ms":1700000000000,"expires_at_ms":1700003600000,"audience":"workspace","policy":"p1","holder":"ab12","allow_destructive":true,"nonce":"n-1"}"#;
@@ -6613,5 +7279,62 @@ mod tests {
             api_audit_export_filename(r#"filename="first.ndjson"; filename="second.ndjson""#),
             "first.ndjson"
         );
+    }
+
+    #[test]
+    fn principal_assertion_stale_only_when_an_expiry_is_known() {
+        let skew = 300_000.0;
+        assert!(!principal_assertion_stale(None, 1_000_000.0, skew));
+        assert!(!principal_assertion_stale(Some(1_000_000.0), 699_999.0, skew));
+        assert!(principal_assertion_stale(Some(1_000_000.0), 700_000.0, skew));
+        assert!(principal_assertion_stale(Some(1_000_000.0), 1_000_001.0, skew));
+    }
+
+    #[test]
+    fn principal_accept_assertion_keeps_the_order_of_the_chain() {
+        let accept = |ready: bool, holder: &str, envelope: Option<&str>, expires: Option<f64>, now: f64| {
+            serde_json::from_str::<Value>(&principal_accept_assertion_json(
+                ready,
+                holder,
+                envelope.map(str::to_string),
+                expires,
+                now,
+            ))
+            .expect("decision is JSON text")
+        };
+        let no_holder = accept(false, "aa", Some("aa"), Some(0.0), 1.0);
+        assert_eq!(no_holder["kind"], json!("refused"));
+        assert_eq!(no_holder["code"], json!("holder_mismatch"));
+        let other = accept(true, "aa", Some("bb"), Some(0.0), 1.0);
+        assert_eq!(other["code"], json!("holder_mismatch"));
+        // A missing holder is a mismatch even when the ready holder exists.
+        let missing = accept(true, "aa", None, Some(0.0), 1.0);
+        assert_eq!(missing["code"], json!("holder_mismatch"));
+        let expired = accept(true, "aa", Some("aa"), Some(10.0), 10.0);
+        assert_eq!(expired["code"], json!("assertion_expired"));
+        let fresh = accept(true, "aa", Some("aa"), Some(10.0), 9.0);
+        assert_eq!(fresh["kind"], json!("ok"));
+        // Typed edge: an absent expiry is never expired (`now >= undefined` is false).
+        let no_expiry = accept(true, "aa", Some("aa"), None, 10.0);
+        assert_eq!(no_expiry["kind"], json!("ok"));
+    }
+
+    #[test]
+    fn principal_credential_gate_answers_each_state() {
+        let gate = |kind: &str, present: bool, expires: Option<f64>, now: f64| {
+            serde_json::from_str::<Value>(&principal_credential_gate_json(kind, present, expires, now))
+                .expect("decision is JSON text")
+        };
+        assert_eq!(gate("refused", false, None, 0.0)["kind"], json!("holder_refused"));
+        assert_eq!(gate("absent", false, None, 0.0)["kind"], json!("none"));
+        let missing = gate("ready", false, None, 0.0);
+        assert_eq!(missing["code"], json!("no_assertion"));
+        assert_eq!(missing["clear"], json!(false));
+        let expired = gate("ready", true, Some(5.0), 5.0);
+        assert_eq!(expired["code"], json!("assertion_expired"));
+        assert_eq!(expired["clear"], json!(true));
+        assert_eq!(gate("ready", true, Some(5.0), 4.0)["kind"], json!("proceed"));
+        // A present assertion with no expiry proceeds (`now >= undefined` is false).
+        assert_eq!(gate("ready", true, None, 5.0)["kind"], json!("proceed"));
     }
 }
