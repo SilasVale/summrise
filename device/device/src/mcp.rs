@@ -27,10 +27,6 @@ use crate::plugins::host::PluginHost;
 use crate::restart;
 use crate::store::Store;
 use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
-use axum::body::{Body, Bytes};
-use axum::http::{header, Request, StatusCode};
-use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
     Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
@@ -50,6 +46,7 @@ use summrise_core::{
 
 mod audit;
 mod audit_summary;
+mod body_limit;
 mod dispatch;
 
 pub(crate) use audit::Audit;
@@ -57,6 +54,7 @@ use audit_summary::audit_tool;
 #[cfg(test)]
 use audit_summary::forward_list_keys;
 pub(crate) use audit_summary::{end_line_facts, summarize_args};
+pub(crate) use body_limit::{limit_request_body, MAX_BODY_BYTES};
 
 /// The base64 engine the file tools use: the standard alphabet, padded, as every client library emits.
 pub(crate) const BASE64: base64::engine::general_purpose::GeneralPurpose =
@@ -67,13 +65,6 @@ pub(crate) const BASE64: base64::engine::general_purpose::GeneralPurpose =
 /// The surface gives the capability this cap and the capability enforces it — a read from
 /// metadata, before the file is opened. There is no second size check here.
 pub(crate) const MAX_FILE_BYTES: usize = 1024 * 1024;
-
-/// The largest request body `/mcp` accepts, before rmcp parses any JSON.
-///
-/// 8 MiB leaves room for JSON escaping: a 1 MiB text can serialize to ~6 MiB, so every payload the
-/// per-tool caps admit fits. A 10 GB `Content-Length` is refused from the header, and an oversized
-/// chunked body fails while it is collected; neither reaches serde or a capability.
-pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 /// The exact declaration an idle reap writes on the receipt and its owner-abort audit pair.
 const TXN_IDLE_REASON: &str = "the transaction was idle for 24 hours";
@@ -569,36 +560,6 @@ pub(crate) async fn record_owner_abort(audit: &Audit, receipt: &Receipt, reason:
             Some(receipt.txn.as_str()),
         )
         .await;
-}
-
-pub(crate) async fn limit_request_body(request: Request<Body>, next: Next) -> Response {
-    if let Some(declared) = request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-    {
-        if declared > MAX_BODY_BYTES as u64 {
-            return payload_too_large(declared);
-        }
-    }
-
-    let (parts, body) = request.into_parts();
-    let bytes: Bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => return payload_too_large(0),
-    };
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
-}
-
-fn payload_too_large(declared: u64) -> Response {
-    let detail = if declared > 0 {
-        format!("the request body is {declared} bytes; the MCP limit is {MAX_BODY_BYTES}")
-    } else {
-        format!("the request body exceeds the MCP limit of {MAX_BODY_BYTES} bytes")
-    };
-    (StatusCode::PAYLOAD_TOO_LARGE, detail).into_response()
 }
 
 /// The gate's refusal for a client credential that is not working inside a session.
