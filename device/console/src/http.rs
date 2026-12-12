@@ -73,8 +73,11 @@ use fleet::{list_connections, remove_connection, rename_device, save_connection}
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
 use registration::{device_channel, register_device};
-use reply::{reply_detail, tool_failure, TOOL_REFUSED_STATUS};
-use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
+use reply::{
+    error_code, error_message, reply_detail, tool_failure,
+    TOOL_REFUSED_STATUS,
+};
+use runs::{merge_run_evidence, run_detail, run_verdict, NO_ERROR_KIND};
 use tools::{live_tool_catalogue, tool_catalogue};
 
 use self::forwarded::{
@@ -3124,32 +3127,6 @@ fn mint_aggregate_scope_from(
     Ok(token_scope(app, record, device_id))
 }
 
-/// The JSON-RPC code a device's error envelope carries, when it is one.
-fn error_code(reply: &Reply) -> Option<i64> {
-    match reply {
-        Reply::Error(error) => error
-            .get("error")
-            .and_then(|body| body.get("code"))
-            .and_then(Value::as_i64),
-        Reply::Result(_) => None,
-    }
-}
-
-/// The message a device's JSON-RPC error carries, when it is one.
-///
-/// The console forwards the error envelope whole, so the message sits under `error`; the direct
-/// shape is accepted too, because a caller reading only the message should not depend on the wrap.
-fn error_message(reply: &Reply) -> Option<&str> {
-    let Reply::Error(error) = reply else {
-        return None;
-    };
-    error
-        .get("error")
-        .and_then(|body| body.get("message"))
-        .or_else(|| error.get("message"))
-        .and_then(Value::as_str)
-}
-
 /// A device's message, bounded for one row's evidence: a panel is not a log.
 fn bounded_detail(message: &str) -> String {
     message.chars().take(64).collect()
@@ -3570,7 +3547,7 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::runs::run_body;
+    use super::runs::{run_body, run_evidence};
     use super::tools::catalogue_from_tools;
     use super::transport::{age_sentence, LinkState};
     use super::*;

@@ -9,7 +9,7 @@
 //! generic tool-result readers (`tool_result`, `tool_text`) and the error detail
 //! (`reply_detail`) live in `reply.rs` because other tools read them too, and are imported.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::channels::Reply;
 
@@ -70,6 +70,28 @@ pub(super) fn run_evidence(reply: &Reply) -> Option<RunEvidence> {
         exit_code,
         timed_out,
     })
+}
+
+/// Fold a run's evidence into the row's evidence object: its output tail and exit facts.
+///
+/// The evidence object is the page's, not the audit's: a run with no arguments still gets one so
+/// its exit facts have somewhere to live.
+pub(super) fn merge_run_evidence(reply: &Reply, evidence: &mut Option<Value>) {
+    let Some(run) = run_evidence(reply) else {
+        return;
+    };
+    let evidence = evidence.get_or_insert_with(|| json!({}));
+    if let Some(object) = evidence.as_object_mut() {
+        if let Some(output) = run.tail {
+            object.insert("output".to_owned(), json!(output));
+        }
+        if let Some(exit_code) = run.exit_code {
+            object.insert("exit_code".to_owned(), json!(exit_code));
+        }
+        if let Some(timed_out) = run.timed_out {
+            object.insert("timed_out".to_owned(), json!(timed_out));
+        }
+    }
 }
 
 /// Completed failures carry structured facts; older devices put the same object in text.
