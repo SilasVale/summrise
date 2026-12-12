@@ -880,7 +880,7 @@ fn console_none_mesh_startup_marks_present_pin_unreadable() {
         !server.revocations().is_revoked(&"ab".repeat(32)),
         "before the unconditional startup arming, nothing has been marked"
     );
-    super::super::arm_revocation_pin_from_disk(&server);
+    super::super::service::arm_revocation_pin_from_disk(&server);
     assert!(
         server.revocations().is_revoked(&"ab".repeat(32)),
         "the startup arming marks a present pin file unreadable with no console link"
