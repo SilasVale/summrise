@@ -105,7 +105,10 @@ impl LiveToolsError {
 /// Send `tools/list` over the device's channel with the operator's own scope and return the raw
 /// tool objects. The same helper answers the token form's plugin-tool check, so both read the one
 /// list the device actually advertises.
-pub(super) async fn read_live_tools(app: &AppState, device_id: &str) -> Result<Vec<Value>, LiveToolsError> {
+pub(super) async fn read_live_tools(
+    app: &AppState,
+    device_id: &str,
+) -> Result<Vec<Value>, LiveToolsError> {
     // A registered but disconnected device is offline now; asking the channel would wait out the
     // reconnect bound before saying the same thing.
     if !app
