@@ -6019,6 +6019,124 @@ pub fn epoch_aggregate_control_json(counts_json: Option<String>) -> String {
     "[]".to_string()
 }
 
+// ── Frame parsing (the pure half of frame.ts) ───────────────────────────────────────────────
+//
+// The `/ops/frames` envelope is the wire's own JSON shape: these functions only recognise it
+// and copy the fields the viewport reads, never inventing one. The socket, the object URL and
+// the DOM stay in the TypeScript shell.
+
+/// JS `value !== null && typeof value === "object" && !Array.isArray(value)`.
+fn frame_record(value: &Value) -> Option<&Map<String, Value>> {
+    match value {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+fn parse_raw(raw_json: &str) -> Value {
+    serde_json::from_str(raw_json).unwrap_or(Value::Null)
+}
+
+/// The envelope as the stream reads it, or nothing when the message is not an object at all.
+#[wasm_bindgen]
+pub fn frame_parse_envelope_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    frame_record(&raw).map(|_| to_json_string(&raw))
+}
+
+/// A target list: a redacted viewer's entries keep their id and gain no fabricated title or url.
+#[wasm_bindgen]
+pub fn frame_parse_targets_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    let envelope = frame_record(&raw)?;
+    let inner = envelope
+        .get("targets")
+        .and_then(frame_record)
+        .unwrap_or(envelope);
+    if let Some(Value::String(error)) = inner.get("error") {
+        if !error.is_empty() {
+            return Some(to_json_string(&json!({ "available": [], "error": error })));
+        }
+    }
+    let rows: &[Value] = match inner.get("available") {
+        Some(Value::Array(rows)) => rows,
+        _ => &[],
+    };
+    let mut available: Vec<Value> = Vec::new();
+    for row in rows {
+        let Some(entry) = frame_record(row) else {
+            continue;
+        };
+        let Some(Value::String(id)) = entry.get("id") else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let mut target = Map::new();
+        target.insert("id".to_string(), Value::String(id.clone()));
+        if let Some(Value::String(title)) = entry.get("title") {
+            target.insert("title".to_string(), Value::String(title.clone()));
+        }
+        if let Some(Value::String(url)) = entry.get("url") {
+            target.insert("url".to_string(), Value::String(url.clone()));
+        }
+        available.push(Value::Object(target));
+    }
+    let current = match inner.get("current") {
+        Some(Value::String(current)) if !current.is_empty() => Some(current.clone()),
+        _ => None,
+    };
+    Some(match current {
+        None => to_json_string(&json!({ "available": available })),
+        Some(current) => to_json_string(&json!({ "available": available, "current": current })),
+    })
+}
+
+/// `{"error":"capability_refused","required":"ops:takeover"}` -> a typed refusal, or nothing.
+#[wasm_bindgen]
+pub fn frame_parse_error_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    let envelope = frame_record(&raw)?;
+    let Some(Value::String(code)) = envelope.get("error") else {
+        return None;
+    };
+    if code.is_empty() {
+        return None;
+    }
+    let mut error = Map::new();
+    error.insert("code".to_string(), Value::String(code.clone()));
+    if let Some(Value::String(required)) = envelope.get("required") {
+        error.insert("required".to_string(), Value::String(required.clone()));
+    }
+    Some(to_json_string(&Value::Object(error)))
+}
+
+/// `{"control":"target","applied":true,...}` -> a typed control ack, or nothing.
+#[wasm_bindgen]
+pub fn frame_parse_control_json(raw_json: &str) -> Option<String> {
+    let raw = parse_raw(raw_json);
+    let envelope = frame_record(&raw)?;
+    if !matches!(envelope.get("control"), Some(Value::String(control)) if control == "target") {
+        return None;
+    }
+    let mut control = Map::new();
+    control.insert(
+        "applied".to_string(),
+        Value::Bool(matches!(envelope.get("applied"), Some(Value::Bool(true)))),
+    );
+    if let Some(Value::String(target)) = envelope.get("target") {
+        control.insert("target".to_string(), Value::String(target.clone()));
+    }
+    if let Some(Value::Number(gen)) = envelope.get("gen") {
+        control.insert("gen".to_string(), Value::Number(gen.clone()));
+    }
+    if let Some(Value::String(reason)) = envelope.get("reason") {
+        control.insert("reason".to_string(), Value::String(reason.clone()));
+    }
+    Some(to_json_string(&Value::Object(control)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9431,6 +9549,76 @@ mod tests {
             r#"["2 epoch facts stuck past the delivery gate"]"#
         );
         assert_eq!(control(Some(r#"{"control_stuck":1.5}"#)), "[]");
+    }
+
+    #[test]
+    fn frame_parsers_recognise_only_the_documented_shapes() {
+        // Only an object is an envelope.
+        for raw in ["null", "[]", "\"x\"", "5", "true"] {
+            assert_eq!(frame_parse_envelope_json(raw), None, "raw={raw}");
+        }
+        let envelope: Value =
+            serde_json::from_str(&frame_parse_envelope_json(r#"{"a":1}"#).unwrap()).unwrap();
+        assert_eq!(envelope["a"], json!(1));
+    }
+
+    #[test]
+    fn frame_targets_keep_ids_and_drop_invented_fields() {
+        let targets = |text: &str| {
+            serde_json::from_str::<Value>(
+                &frame_parse_targets_json(text).unwrap_or_else(|| "null".to_string()),
+            )
+            .unwrap()
+        };
+        let parsed = targets(
+            r#"{"targets":{"available":[{"id":"a","title":"T","url":"u"},{"id":""},{"id":7},{"title":"only"}],"current":"a"}}"#,
+        );
+        assert_eq!(parsed["available"], json!([{"id":"a","title":"T","url":"u"}]));
+        assert_eq!(parsed["current"], json!("a"));
+        // An empty current is not a current.
+        let no_current = targets(r#"{"targets":{"available":[],"current":""}}"#);
+        assert_eq!(no_current.get("current"), None);
+        // An error names the failed fetch and is never an empty success.
+        let failed = targets(r#"{"targets":{"error":"boom","available":[{"id":"a"}]}}"#);
+        assert_eq!(failed["available"], json!([]));
+        assert_eq!(failed["error"], json!("boom"));
+        // No `targets` member: the envelope itself is the payload.
+        assert_eq!(
+            targets(r#"{"available":[{"id":"x"}]}"#)["available"],
+            json!([{"id":"x"}])
+        );
+        assert_eq!(frame_parse_targets_json("[]"), None);
+    }
+
+    #[test]
+    fn frame_error_and_control_envelopes_are_typed() {
+        let error = |text: &str| {
+            frame_parse_error_json(text).map(|json| serde_json::from_str::<Value>(&json).unwrap())
+        };
+        assert_eq!(
+            error(r#"{"error":"capability_refused","required":"ops:takeover"}"#),
+            Some(json!({"code":"capability_refused","required":"ops:takeover"}))
+        );
+        // A required member is kept as a string even when empty; other shapes are dropped.
+        assert_eq!(error(r#"{"error":"x","required":""}"#), Some(json!({"code":"x","required":""})));
+        assert_eq!(error(r#"{"error":"x","required":5}"#), Some(json!({"code":"x"})));
+        assert_eq!(error(r#"{"error":""}"#), None);
+        assert_eq!(error(r#"{"error":5}"#), None);
+        assert_eq!(error("{}"), None);
+
+        let control = |text: &str| {
+            frame_parse_control_json(text)
+                .map(|json| serde_json::from_str::<Value>(&json).unwrap())
+        };
+        assert_eq!(
+            control(r#"{"control":"target","applied":true,"target":"cdp-2","gen":43,"reason":"r"}"#),
+            Some(json!({"applied":true,"target":"cdp-2","gen":43,"reason":"r"}))
+        );
+        // `applied` is strictly true; a non-target control is not an ack.
+        assert_eq!(control(r#"{"control":"target"}"#), Some(json!({"applied":false})));
+        assert_eq!(control(r#"{"control":"target","applied":"yes"}"#), Some(json!({"applied":false})));
+        assert_eq!(control(r#"{"control":"other","applied":true}"#), None);
+        assert_eq!(control("null"), None);
     }
 
     fn sa_json(text: &str) -> Value {
