@@ -11,6 +11,7 @@ assert.ok(script, 'the current Rust page must supply its production VIEW_SCRIPT'
 // M0-T6: the same gate also pins the device panel's Ops-workspace parity. These are source-level
 // contract checks (the renderer and its closed vocabularies), complementary to the painted gates.
 const panelSource = readFileSync(new URL('../device/device/src/panel.rs', import.meta.url), 'utf8');
+const panelViewSource = readFileSync(new URL('../device/device/src/panel/view.rs', import.meta.url), 'utf8');
 const workspaceSource = readFileSync(new URL('../device/device/src/panel_workspace.rs', import.meta.url), 'utf8');
 
 // Drain only finite promise continuations. Timers and HTTP remain manually driven;
@@ -318,11 +319,13 @@ test('device panel typed cards switch on the closed ten-value ui_card set only',
 });
 
 test('device panel has one four-destination nav, one version tile and the Activity preset', () => {
-  const renderer = panelSource.split('#[cfg(test)]')[0];
+  // The panel split moved the nav and the Activity preset into view.rs: the renderer is both
+  // modules, each cut at its test gate.
+  const renderer = [panelSource, panelViewSource].map((source) => source.split('#[cfg(test)]')[0]).join('\n');
   // One nav surface, mirrored in the desktop rail and the phone disclosure. The runtime JS keeps
   // exactly one `page` marker per document (the rendered nav); the phone tab bar uses data-active-view.
   const currentExpr = /aria-current=\[\(\*name == current\)\.then_some\("page"\)\]/g;
-  assert.equal((panelSource.match(currentExpr) || []).length, 2,
+  assert.equal((panelViewSource.match(currentExpr) || []).length, 2,
     'the rail and the phone disclosure each own exactly one current-route token');
   assert.equal(renderer.includes('aria-current=[(*name == view).then_some("page")]'), false,
     'view selection is not a second page token');
