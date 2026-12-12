@@ -1,12 +1,12 @@
 //! router resolve: workspace-scoped service routing.
 
-use crate::revocation::{seed_revoked_snapshot, stored_revocations};
 use crate::common::{
     aggregate_call, aggregate_request, aggregate_token_for, answer, audit_lines, connected_device,
     frame_tool, get, next_json, next_json_raw, open_channel, ping_request, post_json_bearer,
     post_token, register_services, router_env, send, signing_key, wait_for_services, DeviceSocket,
     Fixture, TestServer, START_MS,
 };
+use crate::revocation::{seed_revoked_snapshot, stored_revocations};
 use axum::body::Body;
 use axum::http::Request;
 use axum::http::StatusCode;

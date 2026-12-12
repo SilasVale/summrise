@@ -1,8 +1,8 @@
 //! the documented-routes matrix against docs/CONSOLE-ROUTES.md.
 
 use crate::common::{
-    c1_assertions, http_status, matrix_request, probe, registration_body,
-    signing_key, BodyRead, Fixture, TestServer,
+    c1_assertions, http_status, matrix_request, probe, registration_body, signing_key, BodyRead,
+    Fixture, TestServer,
 };
 use axum::http::header;
 use axum::http::StatusCode;

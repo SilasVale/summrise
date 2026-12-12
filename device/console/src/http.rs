@@ -50,22 +50,20 @@ use crate::connections;
 use crate::control_plane;
 use crate::denials::{CredentialFacts, Denials};
 use crate::devices::{self, Device, DeviceRegistry, RegisterError};
-use crate::directory::D2dResolution;
 use crate::grants::{self, GrantEnvelope, GrantError, VerifyError};
 use crate::hex;
-use crate::joins::{IssueError as JoinIssueError, JoinCodes, RedeemError as JoinRedeemError};
+use crate::joins::JoinCodes;
 use crate::mcp::{DeviceRef, McpWorkspaceDenied};
 use crate::tokens::{Token, TokenError, TokenKind, TokenMeta, Tokens};
 use crate::workspace::{
-    owns, Member, MemberError, MeshRecordError, MeshTrust, PolicyError, Principal, PrincipalId,
-    Role, StoredMesh, Workspace, WorkspaceId, WorkspacePolicy, WS_AUDIT_DENIED, WS_CAPTURE_DENIED,
-    WS_DEVICE_DENIED, WS_STREAM_DENIED,
+    owns, MeshTrust, Principal, PrincipalId, Role, StoredMesh, Workspace, WorkspaceId,
+    WS_AUDIT_DENIED, WS_CAPTURE_DENIED, WS_DEVICE_DENIED, WS_STREAM_DENIED,
 };
 use summrise_console_page::Page;
 use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceName, ServiceRef, ServiceUri,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
     ServiceUriError, UriScheme,
 };
 
@@ -77,6 +75,8 @@ mod installer;
 mod ops;
 /// The page-host role's glue: the reads, the stamp and the `/events` gate.
 mod page_host;
+/// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
+mod workspace;
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -558,33 +558,48 @@ impl Console {
             // The workspace's trust profile: one read for any member, two admin-only writes. The
             // profile never widens a token's own allow-list; it narrows what a workspace member may
             // reach (see the aggregate MCP door).
-            .route("/workspace", get(read_workspace))
-            .route("/workspace/policy", post(set_workspace_policy))
-            .route("/workspace/grants", post(grant_workspace_device))
+            .route("/workspace", get(workspace::read_workspace))
+            .route("/workspace/policy", post(workspace::set_workspace_policy))
+            .route("/workspace/grants", post(workspace::grant_workspace_device))
             // The service ACL narrows the same-workspace default, and a share is the only
             // cross-workspace path: four admin writes, each one audit row.
-            .route("/workspace/services", post(grant_workspace_service))
-            .route("/workspace/services/revoke", post(revoke_workspace_service))
-            .route("/workspace/shares", post(share_workspace_service))
-            .route("/workspace/shares/revoke", post(revoke_workspace_share))
+            .route(
+                "/workspace/services",
+                post(workspace::grant_workspace_service),
+            )
+            .route(
+                "/workspace/services/revoke",
+                post(workspace::revoke_workspace_service),
+            )
+            .route(
+                "/workspace/shares",
+                post(workspace::share_workspace_service),
+            )
+            .route(
+                "/workspace/shares/revoke",
+                post(workspace::revoke_workspace_share),
+            )
             // The peer door: one node asks to reach a service another node registered. One
             // authentication, one tenancy decision, one audit row.
-            .route("/peer/resolve", post(resolve_peer))
+            .route("/peer/resolve", post(workspace::resolve_peer))
             // T4: the one mesh broker record a workspace provisions to its devices. Any operator
             // reads it; an admin sets or clears it (the audited `workspace_policy_denied` shape).
             .route(
                 "/workspace/mesh",
-                get(read_workspace_mesh)
-                    .post(set_workspace_mesh)
-                    .delete(clear_workspace_mesh),
+                get(workspace::read_workspace_mesh)
+                    .post(workspace::set_workspace_mesh)
+                    .delete(workspace::clear_workspace_mesh),
             )
             // P3-5 principals: one read for any member, admin-only member writes, and a join code
             // that needs no prior session. The flag off answers 404, as if none were registered.
-            .route("/members", get(list_members))
-            .route("/members/join-codes", post(issue_member_join_code))
-            .route("/join", post(join_workspace))
-            .route("/members/:id/role", post(set_member_role))
-            .route("/members/:id/remove", post(remove_member))
+            .route("/members", get(workspace::list_members))
+            .route(
+                "/members/join-codes",
+                post(workspace::issue_member_join_code),
+            )
+            .route("/join", post(workspace::join_workspace))
+            .route("/members/:id/role", post(workspace::set_member_role))
+            .route("/members/:id/remove", post(workspace::remove_member))
             .route("/mcp", post(proxy_mcp))
             .route("/mcp/all", post(aggregate_mcp))
             .route("/mcp/:id", post(standard_mcp))
@@ -3569,7 +3584,7 @@ async fn terminal_stream(
     Path((device_id, session_id)): Path<(String, String)>,
     Query(query): Query<TerminalStreamQuery>,
 ) -> Response {
-    if let Err(error) = require_operator(&app, &session.principal).await {
+    if let Err(error) = workspace::require_operator(&app, &session.principal).await {
         return error.into_response();
     }
     let Some(session_id) = as_session_id(&session_id) else {
@@ -4194,7 +4209,7 @@ async fn create_grant(
     session: OperatorSession,
     Json(request): Json<CreateGrant>,
 ) -> Result<Json<GrantEnvelope>, ApiError> {
-    require_operator(&app, &session.principal).await?;
+    workspace::require_operator(&app, &session.principal).await?;
     let device_id = audit_device_id(&request.device_id);
     if let Err(error) = app.device_for(&app.principal(), &request.device_id, WS_DEVICE_DENIED) {
         return Err(app.deny(device_id.as_deref(), error).await);
@@ -4278,1143 +4293,6 @@ async fn list_tokens(State(app): State<AppState>, _: OperatorSession) -> Json<Ve
     Json(lock(&app.tokens).list_for(&app.principal().workspace))
 }
 
-/// The grant list's bound. `workspace.json` is written whole on every change, so the list is capped
-/// rather than allowed to grow with whatever an operator types.
-const MAX_WORKSPACE_GRANTS: usize = 64;
-
-/// The workspace as the page reads it: the profile in force (an explicit choice or the
-/// principal-count default), the count it was computed from, and the explicit grants.
-#[derive(Serialize)]
-struct WorkspaceView {
-    id: String,
-    name: String,
-    policy: &'static str,
-    principals: usize,
-    granted: Vec<String>,
-    /// The service ACL: one row per admitted `(device, service)` pair.
-    service_grants: Vec<ServiceGrantView>,
-    /// The explicit cross-workspace shares. The peer workspace id is deliberately absent: the
-    /// admin entered it, and the wire answer never repeats a foreign workspace id.
-    shares: Vec<ShareView>,
-}
-
-/// One service ACL row on the wire: the local device and the service it may serve.
-#[derive(Serialize)]
-struct ServiceGrantView {
-    device_id: String,
-    service: String,
-}
-
-/// One share on the wire: its opaque revocation id and what it admits.
-#[derive(Serialize)]
-struct ShareView {
-    id: String,
-    device_id: String,
-    service: String,
-}
-
-fn workspace_view(workspace: &Workspace) -> WorkspaceView {
-    WorkspaceView {
-        id: workspace.id.as_hex(),
-        name: workspace.name.clone(),
-        policy: workspace.effective_policy().as_str(),
-        principals: workspace.principals,
-        granted: workspace.granted.clone(),
-        service_grants: workspace
-            .service_grants
-            .iter()
-            .map(|grant| ServiceGrantView {
-                device_id: grant.device_id.clone(),
-                service: grant.service.clone(),
-            })
-            .collect(),
-        shares: workspace
-            .shares
-            .iter()
-            .map(|share| ShareView {
-                id: share.id.clone(),
-                device_id: share.device_id.clone(),
-                service: share.service.clone(),
-            })
-            .collect(),
-    }
-}
-
-/// The admin guard shared by the two workspace writes.
-///
-/// A member of this workspace and an admin of another one get the same audited refusal, and the
-/// wire never names the other workspace. A session's role is the first line and this is the second:
-/// the check lives beside the write, not only in the setter.
-fn may_administer(principal: &Principal, workspace: WorkspaceId) -> bool {
-    principal.role.may_administer() && principal.workspace == workspace
-}
-
-/// The service-call guard: a member may read the console but may not invoke a device service.
-///
-/// The spec gives an operator "may call the services it is granted"; the admin's extra power is
-/// over members, tokens and policy, not over tools. The workspace line is the same one the admin
-/// guard draws: a foreign principal gets no service either.
-fn may_call_services(principal: &Principal, workspace: WorkspaceId) -> bool {
-    principal.role.may_call_services() && principal.workspace == workspace
-}
-
-async fn admin_principal(app: &AppState, session: &OperatorSession) -> Result<Principal, ApiError> {
-    let principal = session.principal;
-    require_admin(app, &principal).await?;
-    Ok(principal)
-}
-
-/// The admin guard for one principal: the write's second line beside the setter's own check.
-///
-/// A member or operator session now reaches the refusal, and
-/// `a_non_admin_workspace_write_is_refused_and_audited` drives it against a real console and a
-/// real audit, so this is not a predicate no caller can fail.
-async fn require_admin(app: &AppState, principal: &Principal) -> Result<(), ApiError> {
-    if may_administer(principal, app.workspace_id()) {
-        return Ok(());
-    }
-    Err(app
-        .deny(None, ApiError::forbidden("workspace_policy_denied"))
-        .await)
-}
-
-/// The service guard for one principal: an operator or admin of this workspace may call.
-///
-/// A member is authenticated but read-only, so the refusal is audited like the admin guard's: the
-/// role, not the credential, is the fact a review needs.
-async fn require_operator(app: &AppState, principal: &Principal) -> Result<(), ApiError> {
-    if may_call_services(principal, app.workspace_id()) {
-        return Ok(());
-    }
-    Err(app
-        .deny(None, ApiError::forbidden("operator_required"))
-        .await)
-}
-
-/// `GET /workspace`: any authenticated member of the workspace may read its profile and grants.
-async fn read_workspace(State(app): State<AppState>, _: OperatorSession) -> Json<WorkspaceView> {
-    Json(workspace_view(&app.workspace()))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetPolicy {
-    policy: String,
-}
-
-/// `POST /workspace/policy`: an admin sets the profile explicitly. The stored value wins over the
-/// principal-count default from then on, so a workspace never silently flips profile.
-async fn set_workspace_policy(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<SetPolicy>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    // Strict: the two stored names exactly, no case folding and no synonyms.
-    let policy = match request.policy.as_str() {
-        "open" => WorkspacePolicy::Open,
-        "strict" => WorkspacePolicy::Strict,
-        _ => {
-            return Err(app
-                .deny(None, ApiError::bad_request("invalid_policy"))
-                .await)
-        }
-    };
-    let principal = admin_principal(&app, &session).await?;
-    // The write lock is held across the persist + audit await; the read state is locked only to
-    // clone it and only again to commit, so no lock is held across an await.
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    match workspace
-        .set_policy(&principal, policy, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the workspace policy was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-/// The workspace's mesh record as the admin API answers it: not configured, or the broker and
-/// the pins a client would trust. Pins are public keys, so naming them is safe.
-#[derive(Serialize)]
-struct WorkspaceMeshView {
-    configured: bool,
-    broker: Option<String>,
-    pins: Vec<String>,
-}
-
-fn workspace_mesh_view(mesh: Option<&MeshTrust>) -> WorkspaceMeshView {
-    match mesh {
-        Some(mesh) => WorkspaceMeshView {
-            configured: true,
-            broker: Some(mesh.broker.clone()),
-            pins: mesh.pins_hex(),
-        },
-        None => WorkspaceMeshView {
-            configured: false,
-            broker: None,
-            pins: Vec::new(),
-        },
-    }
-}
-
-/// `GET /workspace/mesh`: any operator reads the record devices are provisioned from.
-async fn read_workspace_mesh(
-    State(app): State<AppState>,
-    _: OperatorSession,
-) -> Json<WorkspaceMeshView> {
-    Json(workspace_mesh_view(app.workspace().mesh.as_ref()))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetMesh {
-    broker: String,
-    #[serde(default)]
-    pins: Vec<String>,
-}
-
-/// `POST /workspace/mesh`: an admin writes the one record devices are provisioned from. The
-/// record has no insecure escape - a public plaintext broker is refused by the mesh policy.
-async fn set_workspace_mesh(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<SetMesh>,
-) -> Result<Json<WorkspaceMeshView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    // The write lock is held across persist + audit, exactly like the policy write: two admin
-    // changes cannot interleave their read-modify-write of the one workspace file.
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    match workspace
-        .set_mesh(
-            &principal,
-            &request.broker,
-            &request.pins,
-            &app.data,
-            (app.now)(),
-            &app.audit,
-        )
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_mesh_view(workspace.mesh.as_ref())))
-        }
-        Err(MeshRecordError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(MeshRecordError::Invalid(code)) => {
-            Err(app.deny(None, ApiError::bad_request(code)).await)
-        }
-        Err(MeshRecordError::Persist(source)) => {
-            eprintln!("summrise-console: the workspace mesh record was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-/// `DELETE /workspace/mesh`: an admin clears the record; devices keep their last file until an
-/// operator edits it (the rotation runbook in docs/OPERATIONS.md).
-async fn clear_workspace_mesh(
-    State(app): State<AppState>,
-    session: OperatorSession,
-) -> Result<Json<WorkspaceMeshView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    match workspace
-        .clear_mesh(&principal, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_mesh_view(workspace.mesh.as_ref())))
-        }
-        Err(MeshRecordError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(MeshRecordError::Invalid(code)) => {
-            Err(app.deny(None, ApiError::bad_request(code)).await)
-        }
-        Err(MeshRecordError::Persist(source)) => {
-            eprintln!("summrise-console: the workspace mesh record was not cleared: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GrantDevice {
-    device_id: String,
-}
-
-/// `POST /workspace/grants`: an admin records an explicit grant for one device of this workspace.
-/// Under `strict` that grant is what admits the device; under `open` it changes nothing yet.
-async fn grant_workspace_device(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<GrantDevice>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    // Strict: canonical lowercase 32-byte hex is the only form the audit may record.
-    let Some(device_id) = audit_device_id(&request.device_id) else {
-        return Err(app
-            .deny(None, ApiError::bad_request("invalid_device_id"))
-            .await);
-    };
-    // Only a device this workspace owns can be granted: a foreign id is refused with a bare wire
-    // code and no device content.
-    if let Err(error) = app.device_for(&principal, &device_id, WS_DEVICE_DENIED) {
-        return Err(app.deny(Some(&device_id), error).await);
-    }
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    if workspace.granted.len() >= MAX_WORKSPACE_GRANTS && !workspace.has_grant(&device_id) {
-        return Err(app
-            .deny(
-                Some(&device_id),
-                ApiError::bad_request("grant_limit_reached"),
-            )
-            .await);
-    }
-    match workspace
-        .grant_device(&principal, &device_id, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the workspace grant was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-/// The most service ACL rows one workspace may record.
-const MAX_WORKSPACE_SERVICE_GRANTS: usize = 64;
-
-/// The most cross-workspace shares one workspace may record.
-const MAX_WORKSPACE_SHARES: usize = 32;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServiceAclRequest {
-    device_id: String,
-    service: String,
-}
-
-/// The one validated `(device, service)` pair a service-ACL write names.
-///
-/// The device must be this workspace's own row - a foreign id is refused with a bare wire code
-/// and no device content - and the service is the protocol's validated name, so an ACL row can
-/// never hold a traversal-shaped or unbounded string.
-async fn service_acl_target(
-    app: &AppState,
-    principal: &Principal,
-    request: &ServiceAclRequest,
-) -> Result<(String, ServiceName), ApiError> {
-    let Some(device_id) = audit_device_id(&request.device_id) else {
-        return Err(app
-            .deny(None, ApiError::bad_request("invalid_device_id"))
-            .await);
-    };
-    let Ok(service) = ServiceName::parse(&request.service) else {
-        return Err(app
-            .deny(None, ApiError::bad_request("invalid_service"))
-            .await);
-    };
-    if let Err(error) = app.device_for(principal, &device_id, WS_DEVICE_DENIED) {
-        return Err(app.deny(Some(&device_id), error).await);
-    }
-    Ok((device_id, service))
-}
-
-/// `POST /workspace/services`: an admin narrows the same-workspace default with one ACL row.
-/// Under `strict` exactly the recorded services are callable; under `open` the row changes nothing
-/// yet and is kept for the profile that will read it.
-async fn grant_workspace_service(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<ServiceAclRequest>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    let (device_id, service) = service_acl_target(&app, &principal, &request).await?;
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    if workspace.service_grants.len() >= MAX_WORKSPACE_SERVICE_GRANTS
-        && !workspace.has_service_grant(&device_id, service.as_str())
-    {
-        return Err(app
-            .deny(
-                Some(&device_id),
-                ApiError::bad_request("grant_limit_reached"),
-            )
-            .await);
-    }
-    match workspace
-        .grant_service(
-            &principal,
-            &device_id,
-            service.as_str(),
-            &app.data,
-            (app.now)(),
-            &app.audit,
-        )
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the service grant was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-/// `POST /workspace/services/revoke`: an admin removes one ACL row. The epoch is not bumped: the
-/// decision reads the ACL on every call, so the next call already sees the removal.
-async fn revoke_workspace_service(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<ServiceAclRequest>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    let (device_id, service) = service_acl_target(&app, &principal, &request).await?;
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    match workspace
-        .revoke_service(
-            &principal,
-            &device_id,
-            service.as_str(),
-            &app.data,
-            (app.now)(),
-            &app.audit,
-        )
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the service grant was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShareRequest {
-    peer: String,
-    device_id: String,
-    service: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShareRevokeRequest {
-    id: String,
-}
-
-/// The peer workspace a share names: a canonical id that is not this workspace.
-fn share_peer(app: &AppState, value: &str) -> Result<WorkspaceId, ApiError> {
-    match WorkspaceId::from_hex(value) {
-        Some(peer) if peer != app.workspace_id() => Ok(peer),
-        // A malformed id and a share to oneself are the same refusal: neither names a peer.
-        _ => Err(ApiError::bad_request("invalid_peer")),
-    }
-}
-
-/// `POST /workspace/shares`: an admin records one explicit cross-workspace share. It is the only
-/// way a foreign workspace is admitted, and it admits exactly one service.
-async fn share_workspace_service(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<ShareRequest>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    let peer = match share_peer(&app, &request.peer) {
-        Ok(peer) => peer,
-        Err(error) => return Err(app.deny(None, error).await),
-    };
-    let (device_id, service) = service_acl_target(
-        &app,
-        &principal,
-        &ServiceAclRequest {
-            device_id: request.device_id,
-            service: request.service,
-        },
-    )
-    .await?;
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    let already = workspace.shares.iter().any(|share| {
-        share.peer == peer && share.device_id == device_id && share.service == service.as_str()
-    });
-    if workspace.shares.len() >= MAX_WORKSPACE_SHARES && !already {
-        return Err(app
-            .deny(
-                Some(&device_id),
-                ApiError::bad_request("share_limit_reached"),
-            )
-            .await);
-    }
-    match workspace
-        .share_service(
-            &principal,
-            peer,
-            &device_id,
-            service.as_str(),
-            &app.data,
-            (app.now)(),
-            &app.audit,
-        )
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the share was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-/// `POST /workspace/shares/revoke`: an admin revokes one share by its opaque id.
-async fn revoke_workspace_share(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<ShareRevokeRequest>,
-) -> Result<Json<WorkspaceView>, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
-    if request.id.len() != 16
-        || !request
-            .id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    {
-        return Err(app
-            .deny(None, ApiError::bad_request("invalid_share_id"))
-            .await);
-    }
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    match workspace
-        .revoke_share(&principal, &request.id, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(_) => {
-            *lock(&app.workspace) = workspace.clone();
-            Ok(Json(workspace_view(&workspace)))
-        }
-        Err(PolicyError::NotAdmin) => Err(app
-            .deny(None, ApiError::forbidden("workspace_policy_denied"))
-            .await),
-        Err(PolicyError::Persist(source)) => {
-            eprintln!("summrise-console: the share was not persisted: {source}");
-            Err(app
-                .deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await)
-        }
-    }
-}
-
-/// The caller of the peer door: the one node a device token names, or an operator session.
-struct PeerCaller {
-    /// The workspace the caller acts in. A token's is this console's; a session carries its own
-    /// (which the session store already refused unless it is this workspace's).
-    workspace: WorkspaceId,
-    /// The role the credential carries: a member may not call a service.
-    role: Role,
-    /// The calling node, when the credential is a device token scoped to exactly one machine.
-    node: Option<String>,
-    /// The permanent token record that authenticated the call, when one did.
-    token_id: Option<String>,
-    /// The token's own tool list: it narrows the services this caller may ask for. `None` for a
-    /// session, whose role is the whole question.
-    tools: Option<Vec<String>>,
-}
-
-#[axum::async_trait]
-impl axum::extract::FromRequestParts<AppState> for PeerCaller {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        if let Some(token) = crate::mcp::bearer_value(&parts.headers) {
-            if token.starts_with(crate::tokens::TOKEN_PREFIX) {
-                let record = match live_token(state, token) {
-                    Ok(record) => record,
-                    Err(TokenRefusal::Unauthenticated(detail)) => {
-                        return Err(state
-                            .refuse_as(None, ApiError::unauthorized(), detail)
-                            .await)
-                    }
-                    Err(_) => {
-                        return Err(state
-                            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
-                            .await)
-                    }
-                };
-                let ids = record
-                    .device_ids
-                    .clone()
-                    .unwrap_or_else(|| vec![record.device_id.clone()]);
-                // A node is exactly one machine. An aggregate token is an operator credential,
-                // not a caller that could be told apart from the node it names.
-                if ids.len() != 1 {
-                    return Err(state
-                        .deny(None, ApiError::forbidden("caller_not_a_node"))
-                        .await);
-                }
-                return Ok(Self {
-                    workspace: state.workspace_id(),
-                    role: record.role.unwrap_or(Role::Operator),
-                    node: ids.into_iter().next(),
-                    token_id: Some(record.id),
-                    tools: Some(record.tools),
-                });
-            }
-        }
-        if let Some(session) = state.session_from(&parts.headers) {
-            return Ok(Self {
-                workspace: session.workspace,
-                role: session.role,
-                node: None,
-                token_id: None,
-                tools: None,
-            });
-        }
-        Err(state
-            .refuse_as(None, ApiError::unauthorized(), "unauthorized")
-            .await)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PeerResolve {
-    service: String,
-}
-
-/// `POST /peer/resolve`: one node asks to reach a service another node registered.
-///
-/// One authentication, one tenancy decision ([`Workspace::admits_service`]), one audit row. The
-/// directory resolves the name inside this console's workspace only; the workspace admits the
-/// caller by profile and service ACL (same workspace) or by exactly one explicit share (another
-/// workspace); the credential's own tool list narrows either. A refusal is a bare wire code - it
-/// names no node, no service it did not receive and no workspace.
-async fn resolve_peer(
-    State(app): State<AppState>,
-    caller: PeerCaller,
-    Json(request): Json<PeerResolve>,
-) -> Response {
-    let Ok(service) = ServiceName::parse(&request.service) else {
-        return app
-            .deny(None, ApiError::bad_request("invalid_service"))
-            .await
-            .into_response();
-    };
-    let tool_allows = caller
-        .tools
-        .as_ref()
-        .is_none_or(|tools| tools.iter().any(|tool| tool == service.as_str()));
-    let workspace = app.workspace();
-    // Each refusal is (wire code, audit detail): a revoked target collapses to the same wire
-    // answer as an unknown name, while the door's one row still says why.
-    let decided: Result<String, (&'static str, &'static str)> = if !caller.role.may_call_services()
-    {
-        Err(("operator_required", "operator_required"))
-    } else if !tool_allows {
-        Err(("tool_not_permitted", "tool_not_permitted"))
-    } else {
-        match app
-            .channels
-            .resolve_peer(&workspace.id, &service, |device_id| {
-                workspace.admits_service(&caller.workspace, device_id, service.as_str())
-            }) {
-            // A revoked identity is no route at all: same wire answer as an unknown name, its
-            // own denial detail, and no device id or RouteGrant leaves this door.
-            D2dResolution::Resolved(device_id) if app.revocations().is_revoked(&device_id) => {
-                Err(("workspace_policy_denied", "revoked_peer"))
-            }
-            D2dResolution::Resolved(device_id) => Ok(device_id),
-            D2dResolution::Ambiguous(_) => Err(("ambiguous_service", "ambiguous_service")),
-            // An unadmitted holder and an unknown name are the same answer.
-            D2dResolution::Unknown => Err(("workspace_policy_denied", "workspace_policy_denied")),
-        }
-    };
-    match decided {
-        Ok(device_id) => {
-            app.record_facts(AuditFacts {
-                kind: "peer.resolve",
-                device_id: Some(&device_id),
-                status: StatusCode::OK,
-                detail: Some("resolved"),
-                tool: Some(service.as_str()),
-                token_id: caller.token_id.as_deref(),
-                caller: Some(if caller.node.is_some() {
-                    Caller::Client
-                } else {
-                    Caller::Console
-                }),
-                trace: None,
-                txn: None,
-                machine_seq: None,
-            })
-            .await;
-            // The route is additive: the same one decision and the same one row, plus a signed
-            // routing fact when this console can name the target's way in.
-            let route = if crate::router::route_grant_on() {
-                peer_route(&app, &caller, &service, &device_id).await
-            } else {
-                None
-            };
-            let mut answer = json!({ "resolution": "resolved", "device": device_id });
-            if let Some(route) = route {
-                match serde_json::to_value(&route) {
-                    Ok(value) => answer["route"] = value,
-                    Err(_) => eprintln!("summrise-console: the peer route did not serialize"),
-                }
-            }
-            Json(answer).into_response()
-        }
-        Err((code, detail)) => {
-            app.record_facts(AuditFacts {
-                kind: "denied",
-                device_id: None,
-                status: StatusCode::FORBIDDEN,
-                detail: Some(detail),
-                tool: Some(service.as_str()),
-                token_id: caller.token_id.as_deref(),
-                caller: Some(if caller.node.is_some() {
-                    Caller::Client
-                } else {
-                    Caller::Console
-                }),
-                trace: None,
-                txn: None,
-                machine_seq: None,
-            })
-            .await;
-            ApiError::forbidden(code).into_response()
-        }
-    }
-}
-
-/// The signed route for one resolved peer, when this console can name a way in.
-///
-/// This is not a second decision: the peer door already resolved and admitted the target and
-/// writes its one row either way. The grant only says *where* the admitted caller may dial it, and
-/// the target still runs its one admission pass. `None` - no node identity, no broker view, no
-/// candidate, or a value the wire reader refuses - leaves the door's existing answer exactly as it
-/// was, so no new refusal code and no name is ever invented here.
-async fn peer_route(
-    app: &AppState,
-    caller: &PeerCaller,
-    service: &ServiceName,
-    target: &str,
-) -> Option<summrise_protocol::route::RouteGrantEnvelope> {
-    use summrise_protocol::route::{
-        CandidateKind as RouteCandidateKind, RouteCandidate, MAX_ROUTE_CANDIDATES,
-    };
-
-    use crate::router::{issue_route_for, TargetGrantInput, PEER_ROUTE_TTL_MS};
-
-    // An operator session is not a node: a route names the peer id the mesh authenticates, and
-    // only a device token carries one.
-    let caller_peer = caller.node.as_deref()?;
-    // No RouteGrant to a revoked target, whatever resolved it: the snapshot is checked at the
-    // one minting site as well as at the door that resolved the name.
-    if app.revocations().is_revoked(target) {
-        return None;
-    }
-    let broker = app.mesh_broker.as_deref()?;
-    let now_ms = (app.now)();
-    // The broker is candidate liveness, never presence: the directory already said the target is
-    // online, and this only reads the addresses a dial would try.
-    let registered = summrise_mesh::lookup_candidates(
-        broker,
-        target,
-        now_ms,
-        Duration::from_secs(3),
-        &app.mesh_broker_trust,
-    )
-    .await
-    .ok()?;
-    let candidates: Vec<RouteCandidate> = registered
-        .iter()
-        .take(MAX_ROUTE_CANDIDATES)
-        .map(|candidate| {
-            let kind = match candidate.kind {
-                summrise_mesh::rendezvous::CandidateKind::Udp => RouteCandidateKind::Udp,
-                summrise_mesh::rendezvous::CandidateKind::Tcp => RouteCandidateKind::Tcp,
-            };
-            RouteCandidate::new(kind, &candidate.addr)
-        })
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if candidates.is_empty() {
-        return None;
-    }
-    // One-shot id from the console's one CSPRNG: a route is a routing fact, not a bearer secret,
-    // but a second use of the same id must still be refusable.
-    let id = hex::encode(&random_32()[..8]);
-    let workspace = caller.workspace.as_hex();
-    issue_route_for(
-        TargetGrantInput {
-            target,
-            service: ServiceRef::new(UriScheme::Mcp, service.clone()),
-            workspace: &workspace,
-            caller: caller_peer,
-            grant_epoch: app.workspace().grant_epoch,
-            id: &id,
-            candidates: &candidates,
-            now_ms,
-            ttl_ms: PEER_ROUTE_TTL_MS,
-        },
-        &app.grant_key,
-    )
-    .ok()
-}
-
-/// The members list the page reads. Every field is server-derived: no request chooses a role.
-#[derive(Serialize)]
-struct MemberView {
-    principal: String,
-    role: &'static str,
-    joined_at_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
-}
-
-#[derive(Serialize)]
-struct MembersView {
-    members: Vec<MemberView>,
-    principals: usize,
-}
-
-fn members_view(workspace: &Workspace) -> MembersView {
-    MembersView {
-        principals: workspace.principal_count(),
-        members: workspace
-            .effective_members()
-            .into_iter()
-            .map(|member| MemberView {
-                principal: member.principal.as_hex(),
-                role: member.role.as_str(),
-                joined_at_ms: member.joined_at_ms,
-                label: member.label,
-            })
-            .collect(),
-    }
-}
-
-/// The flag-off answer for a P3 route: as if it were never registered. Nothing is written.
-async fn p3_disabled(app: &AppState) -> ApiError {
-    app.deny(None, ApiError::not_found("not_found")).await
-}
-
-/// `POST /members/join-codes`: an admin mints a one-time code for a member or operator to join.
-/// `admin` is refused: it stays the operator token's gift.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IssueJoinCode {
-    role: String,
-}
-
-async fn issue_member_join_code(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Json(request): Json<IssueJoinCode>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    if !app.p3_principals {
-        return Err(p3_disabled(&app).await);
-    }
-    let principal = admin_principal(&app, &session).await?;
-    let role = match request.role.as_str() {
-        "member" => Role::Member,
-        "operator" => Role::Operator,
-        _ => return Err(app.deny(None, ApiError::bad_request("invalid_role")).await),
-    };
-    let issued = {
-        let mut codes = lock(&app.joins);
-        codes.issue((app.now)(), &principal.workspace, role)
-    };
-    let (code, expires_at_ms) = match issued {
-        Ok(issued) => issued,
-        Err(JoinIssueError::TooMany) => {
-            return Err(app
-                .deny(None, ApiError::too_many("join_code_limit_reached"))
-                .await)
-        }
-        Err(JoinIssueError::Storage) => {
-            return Err(app
-                .deny(None, ApiError::internal_code("join_code_persist_failed"))
-                .await)
-        }
-    };
-    app.record(
-        "workspace.join_code",
-        None,
-        StatusCode::OK,
-        Some("join-code-issued"),
-    )
-    .await;
-    Ok(Json(serde_json::json!({
-        "code": code,
-        "expires_at_ms": expires_at_ms,
-    })))
-}
-
-/// `POST /join`: a bearer code, with no workspace and no prior session. It mints a fresh principal
-/// id and one session at the role the code carried; the one audit row is written by `new_session`
-/// with `via = join-code` and no principal id.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JoinWorkspace {
-    code: String,
-}
-
-async fn join_workspace(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<JoinWorkspace>,
-) -> Result<Response, ApiError> {
-    // CSRF-1 phase 2 (login CSRF): the same source check as `/auth`.
-    if sign_in_origin_refused(&headers, app.allowed_origins.as_deref()) {
-        return Err(app
-            .refuse_as(
-                None,
-                ApiError::forbidden("csrf_origin_refused"),
-                "sign_in_cross_origin",
-            )
-            .await);
-    }
-    if !app.p3_principals {
-        return Err(p3_disabled(&app).await);
-    }
-    let workspace = app.workspace();
-    let redeemed = {
-        let mut codes = lock(&app.joins);
-        codes.redeem(&request.code, (app.now)(), &workspace.id)
-    };
-    let role = match redeemed {
-        Ok(role) => role,
-        Err(JoinRedeemError::Denied(code)) => {
-            return Err(app.deny(None, ApiError::bad_request(code)).await)
-        }
-        Err(JoinRedeemError::Storage) => {
-            return Err(app
-                .deny(None, ApiError::internal_code("join_code_persist_failed"))
-                .await)
-        }
-    };
-    let member = Member {
-        principal: PrincipalId::mint(),
-        role,
-        joined_at_ms: (app.now)(),
-        label: None,
-    };
-    {
-        let mut current = app.workspace();
-        if let Err(error) = current.join_member(member.clone(), &app.data) {
-            return Err(match error {
-                MemberError::Persist(source) => {
-                    eprintln!("summrise-console: the join was not persisted: {source}");
-                    app.deny(None, ApiError::internal_code("workspace_persist_failed"))
-                        .await
-                }
-                _ => {
-                    app.deny(None, ApiError::bad_request("join_code_denied"))
-                        .await
-                }
-            });
-        }
-        *lock(&app.workspace) = current;
-    }
-    let (session, token) =
-        new_session(&app, "join-code", &workspace.id, role, member.principal).await;
-    let mut response = Json(AuthResponse {
-        token: hex::encode(&token),
-        expires_at_ms: session.expires_at_ms,
-    })
-    .into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        session_cookie(&token, secure_cookie(&app, &headers)),
-    );
-    Ok(response)
-}
-
-/// `GET /members`: any authenticated member of this workspace reads the members list.
-async fn list_members(
-    State(app): State<AppState>,
-    _: OperatorSession,
-) -> Result<Json<MembersView>, ApiError> {
-    if !app.p3_principals {
-        return Err(p3_disabled(&app).await);
-    }
-    Ok(Json(members_view(&app.workspace())))
-}
-
-fn member_target(id: &str) -> Result<PrincipalId, ApiError> {
-    PrincipalId::from_hex(id).ok_or_else(|| ApiError::bad_request("invalid_principal_id"))
-}
-
-/// Map a member-write refusal to its bare wire code. No id from another workspace is disclosed.
-async fn member_refusal(app: &AppState, error: MemberError) -> ApiError {
-    match error {
-        MemberError::NotAdmin => {
-            app.deny(None, ApiError::forbidden("workspace_policy_denied"))
-                .await
-        }
-        MemberError::NoSuchMember => app.deny(None, ApiError::not_found("no_such_member")).await,
-        MemberError::OwnerImmutable => app.deny(None, ApiError::forbidden("owner_immutable")).await,
-        MemberError::AlreadyJoined => {
-            app.deny(None, ApiError::bad_request("already_joined"))
-                .await
-        }
-        MemberError::Persist(source) => {
-            eprintln!("summrise-console: the member change was not persisted: {source}");
-            app.deny(None, ApiError::internal_code("workspace_persist_failed"))
-                .await
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetMemberRole {
-    role: String,
-}
-
-/// `POST /members/:id/role`: admin-only. One audited row (the epoch bump), no principal id.
-async fn set_member_role(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Path(id): Path<String>,
-    Json(request): Json<SetMemberRole>,
-) -> Result<Json<MembersView>, ApiError> {
-    if !app.p3_principals {
-        return Err(p3_disabled(&app).await);
-    }
-    let target = member_target(&id)?;
-    let role = match request.role.as_str() {
-        "member" => Role::Member,
-        "operator" => Role::Operator,
-        "admin" => Role::Admin,
-        _ => return Err(app.deny(None, ApiError::bad_request("invalid_role")).await),
-    };
-    let principal = admin_principal(&app, &session).await?;
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    let workspace_id = workspace.id.to_string();
-    match workspace
-        .set_member_role(
-            &principal,
-            &target,
-            role,
-            &app.data,
-            (app.now)(),
-            &app.audit,
-        )
-        .await
-    {
-        Ok(epoch) => {
-            *lock(&app.workspace) = workspace.clone();
-            broadcast_epoch(&app, &workspace_id, epoch);
-            drop_sessions_for(&app, &target);
-            Ok(Json(members_view(&workspace)))
-        }
-        Err(error) => Err(member_refusal(&app, error).await),
-    }
-}
-
-/// `POST /members/:id/remove`: admin-only, bumps the epoch and drops that member's sessions.
-async fn remove_member(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    if !app.p3_principals {
-        return Err(p3_disabled(&app).await);
-    }
-    let target = member_target(&id)?;
-    let principal = admin_principal(&app, &session).await?;
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    let workspace_id = workspace.id.to_string();
-    match workspace
-        .remove_member(&principal, &target, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(epoch) => {
-            *lock(&app.workspace) = workspace;
-            broadcast_epoch(&app, &workspace_id, epoch);
-            drop_sessions_for(&app, &target);
-            Ok(StatusCode::NO_CONTENT)
-        }
-        Err(error) => Err(member_refusal(&app, error).await),
-    }
-}
-
-/// The one revocation mechanism: a member's old sessions stop being credentials. No audit row here -
-/// the epoch row written by the member change is the only row.
-fn drop_sessions_for(app: &AppState, target: &PrincipalId) {
-    let mut sessions = lock(&app.sessions);
-    sessions.retain(|session| session.principal != *target);
-    if let Err(error) = crate::auth::save_sessions(&app.data, &sessions) {
-        eprintln!("summrise-console: the dropped sessions could not be persisted: {error}");
-    }
-}
-
 /// `POST /tokens`: mint one token for one device and a fixed tool set, permanent unless the
 /// request gives it a lifetime.
 ///
@@ -5426,7 +4304,7 @@ async fn create_token(
     session: OperatorSession,
     Json(request): Json<CreateToken>,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    let principal = admin_principal(&app, &session).await?;
+    let principal = workspace::admin_principal(&app, &session).await?;
     // The failure audit names the requested device when the request named one; an aggregate token
     // names none, so its refusal is a scope fact, not a device fact.
     let audit_id = request.device_id.as_deref().and_then(audit_device_id);
@@ -5595,7 +4473,7 @@ async fn rotate_token(
     Path(id): Path<String>,
     session: OperatorSession,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    let principal = admin_principal(&app, &session).await?;
+    let principal = workspace::admin_principal(&app, &session).await?;
     let rotated = lock(&app.tokens)
         .rotate_for(&id, (app.now)(), &principal.workspace)
         .map_err(|error| match error {
@@ -5633,7 +4511,7 @@ async fn revoke_token(
     Path(id): Path<String>,
     session: OperatorSession,
 ) -> Result<StatusCode, ApiError> {
-    let principal = admin_principal(&app, &session).await?;
+    let principal = workspace::admin_principal(&app, &session).await?;
     let removed = lock(&app.tokens)
         .revoke_for_owner(&id, &principal.workspace)
         .map_err(|error| match error {
@@ -7848,7 +6726,7 @@ async fn proxy_mcp(
     headers: HeaderMap,
     Json(body): Json<McpProxy>,
 ) -> Response {
-    if let Err(error) = require_operator(&app, &session.principal).await {
+    if let Err(error) = workspace::require_operator(&app, &session.principal).await {
         return error.into_response();
     }
     let audit_id = audit_device_id(&body.device_id);
@@ -11995,7 +10873,9 @@ mod tests {
         let here = app.workspace_id();
 
         assert!(
-            require_admin(&app, &Principal::admin(here)).await.is_ok(),
+            workspace::require_admin(&app, &Principal::admin(here))
+                .await
+                .is_ok(),
             "this workspace's admin may write"
         );
 
@@ -12005,7 +10885,7 @@ mod tests {
             Principal::admin(Workspace::fixture(0x22).id),
             Principal::operator(Workspace::fixture(0x22).id),
         ] {
-            let refusal = require_admin(&app, &principal)
+            let refusal = workspace::require_admin(&app, &principal)
                 .await
                 .expect_err("only this workspace's admin may write");
             assert_eq!(refusal.code, "workspace_policy_denied");
@@ -12030,7 +10910,7 @@ mod tests {
 
         for principal in [Principal::operator(here), Principal::admin(here)] {
             assert!(
-                require_operator(&app, &principal).await.is_ok(),
+                workspace::require_operator(&app, &principal).await.is_ok(),
                 "{principal:?} may call"
             );
         }
@@ -12038,7 +10918,7 @@ mod tests {
             Principal::member(here),
             Principal::operator(Workspace::fixture(0x22).id),
         ] {
-            let refusal = require_operator(&app, &principal)
+            let refusal = workspace::require_operator(&app, &principal)
                 .await
                 .expect_err("a member and a foreign operator may not call");
             assert_eq!(refusal.code, "operator_required");
@@ -17154,7 +16034,7 @@ mod ops_http_tests {
         assert!(
             lock(&console.inner.workspace)
                 .join_member(
-                    Member {
+                    crate::workspace::Member {
                         principal: target,
                         role: Role::Member,
                         joined_at_ms: 1_000,

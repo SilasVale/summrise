@@ -1468,4 +1468,3 @@ pub(crate) fn router_env() -> RouterEnv {
     std::env::set_var("SUMMRISE_P4_ROUTER", "0");
     RouterEnv { _lock: lock }
 }
-
