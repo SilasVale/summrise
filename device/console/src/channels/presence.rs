@@ -1,15 +1,17 @@
 //! Presence: what "online" means for a device channel, and the bounded view a workspace reads.
 //!
-//! Extracted from `channels.rs` as the first cut of splitting that module: the report interval,
-//! the presence window it defines, and the row/view types a presence answer is built from. The
-//! registry in the parent module still produces these views (`presence_view` and its capped
-//! helper); moving that production is a later cut at the same seam. Every name here is
-//! re-exported from the parent, so `crate::channels::…` paths are unchanged.
+//! Extracted from `channels.rs` as cuts of splitting that module: the report interval, the
+//! presence window it defines, the row/view types a presence answer is built from, and the
+//! registry read that produces those views (`presence_view` and its capped helper). Every name
+//! the crate uses is re-exported from the parent, so `crate::channels::…` paths are unchanged.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use summrise_protocol::ServiceName;
+
+use super::{lock, ChannelRegistry};
+use crate::workspace::WorkspaceId;
 
 /// How often a connected device reports on its channel.
 ///
@@ -93,5 +95,72 @@ impl PresenceView {
             row.last_left_ms = last_lefts.get(&row.id).copied();
         }
         self
+    }
+}
+
+impl ChannelRegistry {
+    /// One workspace's presence view: the fleet-wide read of the presence authority.
+    ///
+    /// Only channels this workspace owns are read, so a device of another workspace is absent
+    /// exactly like one that does not exist - never a row marked offline, which would confirm it
+    /// exists somewhere. A row's services are its online registration and nothing else: an offline
+    /// channel's directory row is dropped here, the same read-time rule [`Self::services`] and
+    /// [`Self::route_service`] apply. The answer is bounded by [`MAX_PRESENCE_ROWS`]; a larger
+    /// fleet says so with `truncated` rather than growing or silently dropping rows.
+    pub(crate) fn presence_view(&self, workspace: &WorkspaceId) -> PresenceView {
+        self.presence_view_capped(workspace, MAX_PRESENCE_ROWS)
+    }
+
+    /// [`Self::presence_view`] with the row bound injected, so a test proves the cut without
+    /// building a thousand channels.
+    ///
+    /// `pub(super)` because its only callers are the presence tests beside the registry in
+    /// `channels::tests`, outside this module.
+    pub(super) fn presence_view_capped(
+        &self,
+        workspace: &WorkspaceId,
+        cap: usize,
+    ) -> PresenceView {
+        let window_ms = PRESENCE_WINDOW.as_millis() as u64;
+        // The owner map is the registry's device set: it is written at connect from the verified
+        // registry row and never from a frame. Sorted so the answer (and the cut) is deterministic.
+        let mut ids: Vec<String> = lock(&self.owners)
+            .iter()
+            .filter(|(_, owner)| *owner == workspace)
+            .map(|(device_id, _)| device_id.clone())
+            .collect();
+        ids.sort();
+        let truncated = ids.len() > cap;
+        ids.truncate(cap);
+
+        let mut devices = Vec::with_capacity(ids.len());
+        for device_id in ids {
+            // Re-read the owner: a reconnect may have moved the id to another workspace since the
+            // candidate list was taken, and then this workspace does not own its channel - so the
+            // id is left out of the answer entirely, never listed as this workspace's offline row.
+            if lock(&self.owners).get(&device_id) != Some(workspace) {
+                continue;
+            }
+            // The same authority [`Self::online_for`] is: the owner re-read above already left
+            // only this workspace's ids, and presence is the frame window on the live channel.
+            let online = self.online_for(workspace, &device_id);
+            // The one services read: online it is the registration, offline the stale row expires
+            // here. The id is already this workspace's, so the read cannot cross a workspace.
+            let services = self.services(workspace, &device_id);
+            devices.push(PresenceRow {
+                last_frame_ms: lock(&self.last_frames).get(&device_id).copied(),
+                last_left_ms: None,
+                id: device_id,
+                online,
+                services,
+                epoch: None,
+                epoch_confirmed_at_ms: None,
+            });
+        }
+        PresenceView {
+            window_ms,
+            devices,
+            truncated,
+        }
     }
 }
