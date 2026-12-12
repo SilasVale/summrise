@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -331,6 +331,280 @@ async function foreignRequest(cdp, url, websocket = false) {
   await cdp.evaluate(expression);
   await cdp.until('foreignDone===true', 'the foreign request was neither refused nor completed');
 }
+
+// Static, no-browser module-graph check for the R5 split: a name exported by one
+// scripts/browser module can be used by another without an import, and neither
+// node --check nor importing the module catches it because the use sits inside a
+// function body (26659e3c fixed exactly that for openedPageLabelMatches and
+// FILES_DOCS_ROWS). So parse imports and exports as text and compare the sets.
+
+// Strip comments, string literals and template text while keeping template
+// `${...}` expressions as code, so an identifier scan cannot match prose.
+function codeOnly(source) {
+  let out = '';
+  let i = 0;
+  const stack = [{ kind: 'code', templateExpression: false, depth: 0 }];
+  while (i < source.length) {
+    const frame = stack[stack.length - 1];
+    const c = source[i];
+    if (frame.kind === 'template') {
+      if (c === '\\') { out += '  '; i += 2; continue; }
+      if (c === '`') { stack.pop(); out += ' '; i += 1; continue; }
+      if (c === '$' && source[i + 1] === '{') {
+        stack.push({ kind: 'code', templateExpression: true, depth: 0 });
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      out += c === '\n' ? '\n' : ' ';
+      i += 1;
+      continue;
+    }
+    if (c === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') { out += ' '; i += 1; }
+      continue;
+    }
+    if (c === '/' && source[i + 1] === '*') {
+      i += 2;
+      out += '  ';
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        out += source[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      if (i < source.length) { out += '  '; i += 2; }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const quote = c;
+      out += ' ';
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === '\\') { out += '  '; i += 2; continue; }
+        const d = source[i];
+        out += d === '\n' ? '\n' : ' ';
+        i += 1;
+        if (d === quote) break;
+      }
+      continue;
+    }
+    if (c === '`') {
+      stack.push({ kind: 'template' });
+      out += ' ';
+      i += 1;
+      continue;
+    }
+    if (frame.templateExpression) {
+      if (c === '{') { frame.depth += 1; out += c; i += 1; continue; }
+      if (c === '}') {
+        if (frame.depth === 0) { stack.pop(); out += ' '; i += 1; continue; }
+        frame.depth -= 1;
+        out += c;
+        i += 1;
+        continue;
+      }
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+function parseImportClause(clause) {
+  const bindings = [];
+  let rest = clause.trim();
+  const braces = rest.match(/\{([\s\S]*?)\}/);
+  if (braces) {
+    for (const item of braces[1].split(',')) {
+      const text = item.trim();
+      if (!text) continue;
+      const [imported, local = imported] = text.split(/\s+as\s+/).map(part => part.trim());
+      bindings.push({ imported, local, kind: 'named' });
+    }
+    rest = (rest.slice(0, braces.index) + ' ' + rest.slice(braces.index + braces[0].length)).trim();
+  }
+  const namespace = rest.match(/\*\s+as\s+([\w$]+)/);
+  if (namespace) {
+    bindings.push({ imported: '*', local: namespace[1], kind: 'namespace' });
+    rest = rest.replace(namespace[0], '').trim();
+  }
+  rest = rest.replace(/,/g, ' ').trim();
+  if (rest) bindings.push({ imported: 'default', local: rest, kind: 'default' });
+  return bindings;
+}
+
+function moduleImports(source) {
+  const imports = [];
+  for (const match of source.matchAll(/^import\s+([^;]*?)\s+from\s+(['"])([^'"]+)\2\s*;?/gm)) {
+    imports.push({ specifier: match[3], bindings: parseImportClause(match[1]) });
+  }
+  for (const match of source.matchAll(/^import\s+(['"])([^'"]+)\1\s*;?/gm)) {
+    imports.push({ specifier: match[2], bindings: [] });
+  }
+  return imports;
+}
+
+function moduleExports(source) {
+  const names = new Set();
+  const reExports = [];
+  const starReExports = [];
+  for (const match of source.matchAll(/^export\s+(?:async\s+)?(?:const|let|var|function\*?|class)\s+([\w$]+)/gm)) names.add(match[1]);
+  for (const match of source.matchAll(/^export\s*\{([\s\S]*?)\}\s*(?:from\s+(['"])([^'"]+)\2)?/gm)) {
+    const from = match[3] || null;
+    for (const item of match[1].split(',')) {
+      const text = item.trim();
+      if (!text) continue;
+      const [imported, exported = imported] = text.split(/\s+as\s+/).map(part => part.trim());
+      names.add(exported);
+      if (from) reExports.push({ imported, exported, from });
+    }
+  }
+  for (const match of source.matchAll(/^export\s+\*\s+from\s+(['"])([^'"]+)\1/gm)) starReExports.push(match[2]);
+  if (/^export\s+default\b/m.test(source)) names.add('default');
+  return { names, reExports, starReExports };
+}
+
+function siblingFile(specifier) {
+  const match = specifier.match(/^\.\/(.+\.mjs)$/);
+  return match ? match[1] : null;
+}
+
+function resolvedExports(fileName, files, ancestors = new Set()) {
+  const result = new Set();
+  if (ancestors.has(fileName)) return result;
+  const next = new Set(ancestors).add(fileName);
+  const parsed = moduleExports(files[fileName]);
+  for (const name of parsed.names) result.add(name);
+  for (const reExport of parsed.reExports) {
+    const target = siblingFile(reExport.from);
+    if (!target || !files[target]) continue;
+    if (resolvedExports(target, files, next).has(reExport.imported)) result.add(reExport.exported);
+  }
+  for (const specifier of parsed.starReExports) {
+    const target = siblingFile(specifier);
+    if (!target || !files[target]) continue;
+    for (const name of resolvedExports(target, files, next)) result.add(name);
+  }
+  return result;
+}
+
+function localDeclarations(code) {
+  const names = new Set();
+  for (const match of code.matchAll(/\b(?:const|let|var)\s+([\w$]+)/g)) names.add(match[1]);
+  for (const match of code.matchAll(/\b(?:async\s+)?function\s*\*?\s*([\w$]+)/g)) names.add(match[1]);
+  for (const match of code.matchAll(/\bclass\s+([\w$]+)/g)) names.add(match[1]);
+  for (const match of code.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}/g)) {
+    for (const item of match[1].split(',')) {
+      const text = item.trim().replace(/=.*$/s, '').trim();
+      if (!text) continue;
+      const local = (text.split(':').pop() || text).trim().replace(/^\.\.\./, '');
+      if (/^[\w$]+$/.test(local)) names.add(local);
+    }
+  }
+  for (const match of code.matchAll(/\b(?:const|let|var)\s*\[([^\]]*)\]/g)) {
+    for (const item of match[1].split(',')) {
+      const local = item.trim().replace(/=.*$/s, '').trim().replace(/^\.\.\./, '');
+      if (/^[\w$]+$/.test(local)) names.add(local);
+    }
+  }
+  return names;
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Module-scope declarations only: a nested local (a parameter, a loop variable)
+// is not a name another module could mean, and treating it as one floods the
+// check with false positives. The R5 regression was a helper defined at module
+// scope but never exported, which an export-only candidate set can never see.
+function moduleDeclarations(code) {
+  const names = new Set();
+  for (const line of code.split('\n')) {
+    if (!line || /^\s/.test(line)) continue;
+    const simple = line.match(/^(?:export\s+)?(?:async\s+)?(?:const|let|var|function\*?|class)\s+([\w$]+)/);
+    if (simple) names.add(simple[1]);
+    const destructured = line.match(/^(?:export\s+)?(?:const|let|var)\s*[\[{]([^\]}]*)/);
+    if (!destructured) continue;
+    for (const item of destructured[1].split(',')) {
+      const text = item.trim().replace(/=.*$/s, '').trim();
+      if (!text) continue;
+      const local = (text.split(':').pop() || text).trim().replace(/^\.\.\./, '');
+      if (/^[\w$]+$/.test(local)) names.add(local);
+    }
+  }
+  return names;
+}
+
+function importConsistencyProblems(files) {
+  const problems = [];
+  const exportSets = new Map(Object.keys(files).map(name => [name, resolvedExports(name, files)]));
+  const declared = Object.values(files).flatMap(source => [...moduleDeclarations(codeOnly(source))]);
+  const candidates = new Set([...exportSets.values()].flatMap(names => [...names]).concat(declared).filter(name => name !== 'default'));
+  for (const [fileName, source] of Object.entries(files)) {
+    const imports = moduleImports(source);
+    const imported = new Set(imports.flatMap(entry => entry.bindings.map(binding => binding.local)));
+    const seen = new Set();
+    for (const entry of imports) {
+      for (const binding of entry.bindings) {
+        if (seen.has(binding.local)) problems.push(`${fileName} imports ${binding.local} more than once`);
+        seen.add(binding.local);
+      }
+      const target = siblingFile(entry.specifier);
+      if (!target || !files[target]) continue;
+      const exported = exportSets.get(target);
+      for (const binding of entry.bindings) {
+        if (binding.kind === 'namespace') continue;
+        if (!exported.has(binding.imported)) {
+          problems.push(`${fileName} imports ${binding.imported} from ${entry.specifier} but ${target} does not export it`);
+        }
+      }
+    }
+    const code = codeOnly(source);
+    const defined = localDeclarations(code);
+    for (const name of candidates) {
+      if (imported.has(name) || defined.has(name)) continue;
+      if (new RegExp(`(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`).test(code)) {
+        problems.push(`${fileName} uses ${name} without importing or defining it`);
+      }
+    }
+  }
+  // A duplicated import repeats the same missing-export problem; report each cause once.
+  return [...new Set(problems)];
+}
+
+test('browser modules import every name they use and export every name they import', () => {
+  const dir = fileURLToPath(new URL('./browser/', import.meta.url));
+  const files = Object.fromEntries(readdirSync(dir)
+    .filter(name => name.endsWith('.mjs') && !name.startsWith('.'))
+    .map(name => [name, readFileSync(join(dir, name), 'utf8')]));
+  assert.deepEqual(Object.keys(files).sort(), ['cdp.mjs', 'chrome.mjs', 'expectations.mjs', 'scenarios.mjs']);
+  assert.deepEqual(importConsistencyProblems(files), []);
+
+  // The check earns its keep only if it still catches the R5 regression it was
+  // written for: expectations exports openedPageLabelMatches, scenarios uses it.
+  const fixture = {
+    'expectations.mjs': 'export const openedPageLabelMatches = () => true;\n',
+    'scenarios.mjs': "import { other } from './expectations.mjs';\nimport { other } from './expectations.mjs';\nconst label = openedPageLabelMatches('a', 'b');\n",
+  };
+  assert.deepEqual(importConsistencyProblems(fixture).sort(), [
+    'scenarios.mjs imports other from ./expectations.mjs but expectations.mjs does not export it',
+    'scenarios.mjs imports other more than once',
+    'scenarios.mjs uses openedPageLabelMatches without importing or defining it',
+  ]);
+
+  // The actual R5 shape: expectations defines a helper and a constant at module
+  // scope without exporting them, and scenarios uses both without importing
+  // them. An export-only candidate set reports nothing here and lets the
+  // regression through, which is exactly what happened on 0717a91b.
+  const unexportedFixture = {
+    'expectations.mjs': 'function openedPageLabelMatches() { return true; }\nconst FILES_DOCS_ROWS = 3;\n',
+    'scenarios.mjs': 'export const filesDocs = () => [FILES_DOCS_ROWS, openedPageLabelMatches()];\n',
+  };
+  assert.deepEqual(importConsistencyProblems(unexportedFixture).sort(), [
+    'scenarios.mjs uses FILES_DOCS_ROWS without importing or defining it',
+    'scenarios.mjs uses openedPageLabelMatches without importing or defining it',
+  ]);
+});
 
 test('CLI help works without an installed browser', () => {
   const result = runCli(['--help'], { CHROME: join(cliOutput, 'no-browser') });
