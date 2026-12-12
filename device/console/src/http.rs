@@ -71,7 +71,7 @@ use begin::{begin_answer, begin_refusal, BeginAnswer};
 use capture::remember_capture;
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use reply::{reply_detail, tool_failure, tool_result, tool_text, TOOL_REFUSED_STATUS};
-use runs::{run_detail, run_evidence, run_failed, run_verdict, NO_ERROR_KIND};
+use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
 
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
