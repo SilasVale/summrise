@@ -40,6 +40,10 @@ impl AuthorityShas {
 /// `c.get(key, '')` fed to `re.fullmatch`: a missing key yields `''`, a
 /// present non-string is a `TypeError` in Python -> generic.
 
+/// `authority_shas(c, snapshot)`: live snapshot wins over the nested
+/// `authority` object, which wins over top-level keys; source is always
+/// `c.source_sha`. Python `or` fallthrough (empty string falls back) is
+/// reproduced via [`py_or3`].
 pub fn authority_shas(
     config: &Value,
     snapshot: Option<&Value>,

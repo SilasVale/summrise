@@ -28,6 +28,7 @@ mod repair_task;
 mod rollback;
 mod self_check;
 mod swap;
+mod token;
 mod update_validation;
 mod version;
 
@@ -66,6 +67,7 @@ pub use swap::{
     now_ms, parse_swap_request, read_swap_request, write_swap_result, ReasonKind, SwapOutcome,
     SwapRequest, SwapRequestState, SwapResult,
 };
+pub use token::{token_action, token_text, TokenAction};
 pub use update_validation::{
     parse_health_response, probe_health, validate_install_version, validate_install_version_with,
     validate_staged_pair, validate_staged_update, wait_healthy, HealthDocument, HealthError,
@@ -1439,34 +1441,6 @@ pub fn next_action(attempts: u8, child_exited: bool) -> Action {
         .get(attempts as usize)
         .map(|backoff| Action::RetryAfterMs(*backoff))
         .unwrap_or(Action::GiveUp)
-}
-
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// The install token
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// What the installer should do with `<data>/token`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenAction {
-    /// The file is absent: mint 32 random bytes, hex + newline, and protect its DACL.
-    Create,
-    /// The file exists: leave its bytes and ACL untouched (an operator may have rotated it).
-    Keep,
-}
-
-/// The mint-once decision. It is a pure function so the idempotence rule is testable without an
-/// elevated installer; the Windows half owns the CSPRNG and the DACL.
-pub fn token_action(exists: bool) -> TokenAction {
-    if exists {
-        TokenAction::Keep
-    } else {
-        TokenAction::Create
-    }
-}
-
-/// The token file's exact contents: 32 random bytes as 64 lower-hex characters and a newline.
-pub fn token_text(bytes: &[u8; TOKEN_BYTES]) -> String {
-    format!("{}\n", hex_encode(bytes))
 }
 
 /// **THE PORT THE PRODUCT PRINTS IS THE PORT THE PRODUCT SHIPS (the eighty-fourth list).**

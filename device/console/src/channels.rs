@@ -110,7 +110,7 @@ pub(crate) use summrise_protocol::TokenScope;
 
 mod presence;
 
-pub(crate) use presence::{MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
+pub(crate) use presence::{PresenceRow, MAX_PRESENCE_ROWS, PRESENCE_WINDOW};
 // Kept at this path for the presence tests and the `presence_view_capped` doc, which are its
 // only readers in this module; nothing in the lib build reads it directly.
 #[allow(unused_imports)]

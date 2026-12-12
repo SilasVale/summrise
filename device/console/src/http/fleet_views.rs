@@ -6,6 +6,7 @@
 //! the parent is the shared seams every operator route uses: `AppState`, the `OperatorSession`
 //! gate, the audit window vocabulary and the mutex helper.
 
+use super::c4::DeviceEpochView;
 use super::*;
 
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
@@ -37,14 +38,7 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
             // One row read per device: every presence-derived member below is that row's, never a
             // second walk of the authority.
             let row = presence.row(&device.id);
-            // The applied epoch is the delivery ledger's, not the presence row's: the row's copy
-            // is rebuilt on reconnect while the ledger remembers the last ack.
-            let epoch = app.channels.applied_epoch(&device.id);
-            let epoch_confirmed_at_ms = row.and_then(|row| row.epoch_confirmed_at_ms);
-            // The ledger owes a capable device the workspace's epoch until it reports applying
-            // it (or a newer one); a device that never advertised control state is never sent one.
-            let control_pending = app.channels.supports_control(&device.id)
-                && epoch.is_none_or(|applied| applied < workspace_epoch);
+            let c4 = DeviceEpochView::read(app, &device.id, row, workspace_epoch);
             DeviceView {
                 online: row.is_some_and(|row| row.online),
                 services: row
@@ -78,11 +72,9 @@ async fn device_views(app: &AppState) -> Vec<DeviceView> {
                     window.read,
                 ),
                 last_frame_ms: row.and_then(|row| row.last_frame_ms),
-                // The applied epoch is the ledger's; the confirmation moment is the presence
-                // row's, and stays absent until something records one.
-                epoch,
-                epoch_confirmed_at_ms,
-                control_pending,
+                epoch: c4.epoch,
+                epoch_confirmed_at_ms: c4.epoch_confirmed_at_ms,
+                control_pending: c4.control_pending,
                 // A name given at registration wins; the machine's own name is a fallback for the
                 // devices that never gave one, which is all of them so far.
                 name: device.name.or_else(|| app.channels.name(&device.id)),
