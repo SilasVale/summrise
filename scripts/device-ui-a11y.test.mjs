@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as audit from './device-ui-a11y.mjs';
+import { browserProfileRoot, browserSharedMemoryArgs, browserCandidates } from './device-ui-browser.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ function describeFetchError(error) {
 }
 
 async function waitForPageTarget({
-  port, deadlineMs = 30000, fetchImpl = fetch, now = Date.now, sleep = delay,
+  port, deadlineMs = 60000, fetchImpl = fetch, now = Date.now, sleep = delay,
   requestTimeoutMs = 5000, abort = () => null,
 }) {
   const started = now();
@@ -120,14 +121,21 @@ function chromeWorks(command) {
 
 async function captureInChrome(markup, { loopback = false, expression = `(${audit.captureDeviceUiSnapshot.toString()})()` } = {}) {
   const explicit = process.env.CHROME;
-  const chrome = [process.env.CHROME, 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']
+  // The same resolution the driver uses: an explicit CHROME wins, then the newest intact
+  // Playwright Chromium, then the PATH names. The corrupted system Chrome is not first anymore.
+  // Only the candidate source changes: the probe below keeps main's semantics (an explicit
+  // existing path is taken at its word, everything else goes through chromeWorks' 3x15s retry),
+  // not the staged single 5s probe.
+  const chrome = browserCandidates()
     .find(command => command && ((command === explicit && existsSync(command)) || chromeWorks(command)));
   assert.ok(chrome, 'Chromium is required for serialized DOM capture regression');
-  const profile = mkdtempSync(join(process.env.DEVICE_UI_A11Y_TEST_OUT || tmpdir(), 'a11y-capture-'));
+  // An owned output root (artifact) stays authoritative; otherwise the roomiest tmpfs wins.
+  const profileRoot = process.env.DEVICE_UI_A11Y_TEST_OUT || browserProfileRoot();
+  const profile = mkdtempSync(join(profileRoot, 'a11y-capture-'));
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;color:#000;background:#fff;font:13px sans-serif} .secondary,footer{font-size:12px} .secondary *{font-size:inherit}</style></head><body>${markup}</body></html>`;
   // stderr is kept (a bounded tail) rather than discarded: a CDP timeout with no browser log is
   // what made F05 unattributable. The pipe is drained on every chunk so Chrome never blocks on it.
-  const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-zygote', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-zygote', ...browserSharedMemoryArgs(profileRoot), '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderrTail = '';
   browser.stderr.setEncoding('utf8');
   browser.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000); });
