@@ -7,6 +7,7 @@
 //! response shapes, and the channel/audit vocabulary.
 
 use super::*;
+use super::c4::signed_control_frame;
 
 /// `POST /devices`: a device proves possession of a key and a one-time code, then receives the token
 /// its channel uses.
