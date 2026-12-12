@@ -1778,7 +1778,13 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       return clipped;
     };
     const measuredShadowRegions = (node, kind) => {
-      const cs = getComputedStyle(node), zoom = shadowZoom(node), box = rectValue(node.getBoundingClientRect(), node, kind, 'measured border box');
+      const cs = getComputedStyle(node), zoom = shadowZoom(node);
+      const rawBox = node.getBoundingClientRect();
+      // A text node flexed/clipped to zero area paints nothing: there is no shadow region to
+      // prove, and the range-rects filter below already treats zero rects as absent. Only a
+      // zero-area TEXT node skips; controls/focus on an empty box stay hard errors.
+      if (kind === 'text' && Object.values(rawBox.toJSON()).every(Number.isFinite) && (rawBox.right <= rawBox.left || rawBox.bottom <= rawBox.top)) return [];
+      const box = rectValue(rawBox, node, kind, 'measured border box');
       let regions;
       if (kind === 'focus') {
         const width = cssPixels(cs.outlineWidth) * zoom, offset = cssPixels(cs.outlineOffset) * zoom;
@@ -2381,7 +2387,13 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       return clipped;
     };
     const measuredShadowRegions = (node, kind) => {
-      const cs = getComputedStyle(node), zoom = shadowZoom(node), box = rectValue(node.getBoundingClientRect(), node, kind, 'measured border box');
+      const cs = getComputedStyle(node), zoom = shadowZoom(node);
+      const rawBox = node.getBoundingClientRect();
+      // A text node flexed/clipped to zero area paints nothing: there is no shadow region to
+      // prove, and the range-rects filter below already treats zero rects as absent. Only a
+      // zero-area TEXT node skips; controls/focus on an empty box stay hard errors.
+      if (kind === 'text' && Object.values(rawBox.toJSON()).every(Number.isFinite) && (rawBox.right <= rawBox.left || rawBox.bottom <= rawBox.top)) return [];
+      const box = rectValue(rawBox, node, kind, 'measured border box');
       let regions;
       if (kind === 'focus') {
         const width = cssPixels(cs.outlineWidth) * zoom, offset = cssPixels(cs.outlineOffset) * zoom;
