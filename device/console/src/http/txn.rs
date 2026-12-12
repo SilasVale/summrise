@@ -20,9 +20,9 @@ use summrise_core::{session_arg, txn_policy, TxnPolicy, WORKING_TXN_ARG};
 
 use super::begin::{begin_answer, begin_refusal, BeginAnswer};
 use super::reply::{tool_failure, tool_result, tool_text};
+use super::wait::WAIT_BACKSTOP_GRACE;
 use super::{
     lock, operator_scope, requested_arguments, requested_tool, short_device_id, ApiError, AppState,
-    WAIT_BACKSTOP_GRACE,
 };
 
 /// How long the console's own transaction may sit unused before the next call ends it.
@@ -263,14 +263,14 @@ pub(super) async fn forget_console_txn(app: &AppState, device_id: &str, txn: &st
 /// The field's presence is the compatibility signal: `txn_aborted: null` still means the device
 /// owns session cleanup, so the console forgets its cache without sending a redundant commit. An
 /// older device omits the field and keeps the legacy post-close commit path.
-pub(super) fn terminal_close_reports_txn_cleanup(reply: &Reply) -> bool {
+fn terminal_close_reports_txn_cleanup(reply: &Reply) -> bool {
     tool_text(reply)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .is_some_and(|body| body.get("txn_aborted").is_some())
 }
 
 /// End the session-bound transaction a closed session left open.
-pub(super) async fn close_session_txn(app: &AppState, device_id: &str, session: &str) {
+async fn close_session_txn(app: &AppState, device_id: &str, session: &str) {
     let entry = app.txns.entry(device_id);
     let open = entry.lock().await.session.remove(session);
     if let Some(open) = open {
@@ -279,13 +279,32 @@ pub(super) async fn close_session_txn(app: &AppState, device_id: &str, session: 
 }
 
 /// Forget the session-bound transaction a new device already ended during `terminal.close`.
-pub(super) async fn forget_session_txn(app: &AppState, device_id: &str, session: &str) {
+async fn forget_session_txn(app: &AppState, device_id: &str, session: &str) {
     app.txns
         .entry(device_id)
         .lock()
         .await
         .session
         .remove(session);
+}
+
+/// End the transaction a successfully closed terminal session left behind.
+///
+/// The proxy calls this once it knows the `terminal.close` answer was a success: new devices
+/// abort the session-bound record themselves and say so in the first text JSON, so the console
+/// only forgets its cached id; an older device omits that fact and keeps the legacy post-close
+/// commit.
+pub(super) async fn finish_closed_session(
+    app: &AppState,
+    device_id: &str,
+    session: &str,
+    reply: &Reply,
+) {
+    if terminal_close_reports_txn_cleanup(reply) {
+        forget_session_txn(app, device_id, session).await;
+    } else {
+        close_session_txn(app, device_id, session).await;
+    }
 }
 
 /// The one working device-scope transaction for this machine, begun lazily.

@@ -18,7 +18,7 @@
 //!   `cannot read {path}: {error}` (Slice 1 D1 precedent); Node's libuv
 //!   sentences necessarily differ.
 //! - C-A4 (adopted, = D-A4): violation sorting uses byte order. Verified:
-//!   for every pair of the 19 RULES names, byte order and JS `localeCompare`
+//!   for every pair of the 21 RULES names, byte order and JS `localeCompare`
 //!   agree in sign (checked against node over the full name set). Names
 //!   outside the set could theoretically diverge (hyphen weighting) and are
 //!   an accepted risk registered below.
@@ -173,7 +173,7 @@ const fn perm_kinds(name: &'static str, kinds: &'static [&'static str]) -> Permi
     }
 }
 
-/// RULES, row for row as in the source (`:45-147`), including the
+/// RULES, row for row as in the source (`:45-152`), including the
 /// `summrise-xtask` row that anticipated this port ("the row moves with it").
 const RULES: &[(&str, &[PermissionSpec])] = &[
     ("summrise-core", &[]),
@@ -245,6 +245,10 @@ const RULES: &[(&str, &[PermissionSpec])] = &[
         ],
     ),
     ("summrise-console-page", &[]),
+    // The Electron shell's wasm policies: leaf crates over the browser APIs, and the shell
+    // policy deliberately does not link the url policy.
+    ("summrise-shell-policy", &[]),
+    ("summrise-url-policy", &[]),
     ("summrise-shell", &[perm("summrise-winsys")]),
 ];
 

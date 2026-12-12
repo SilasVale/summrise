@@ -55,9 +55,16 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  join_counts_json,
+  join_kind,
+  join_sentence_json,
+  join_traces_json,
+  process_start_ms_json,
   recovery_story_json,
   retry_sentence,
   short_id,
+  started_story_json,
+  update_channel_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -317,6 +324,128 @@ export function activityCountsDecision(
   startMs: number,
 ): ActivityCountsData {
   return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+}
+
+// ── Join marks decisions ──────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which traces a window asks about, what one answer says about one trace,
+// the counts and the sentence; this seam maps the page's shapes onto the wasm's JSON.
+// `joinMarks.ts` keeps the public types, the wording constants and the map lookup the rows read.
+
+/** The fields `joinTraces` reads from one audit line (structural copy of api.ts's AuditLine). */
+export interface JoinLineData {
+  kind?: string;
+  trace?: string | null;
+}
+
+/** One join answer as the decision reads it (structural copy of api.ts's JoinAnswer fields). */
+export interface JoinAnswerData {
+  joined?: readonly string[] | null;
+  missing?: readonly string[] | null;
+  unknown?: boolean;
+  journal?: boolean;
+  bounded?: boolean;
+}
+
+/** The join's three counts and how many calls were asked about. */
+export interface JoinCountsData {
+  one: number;
+  console: number;
+  unknown: number;
+  asked: number;
+}
+
+/** The traces a window asks about: `mcp` rows' own, in draw order, deduplicated, capped. */
+export function joinTracesDecision(lines: readonly JoinLineData[], cap: number): string[] {
+  return json<string[]>(join_traces_json(JSON.stringify(lines), cap));
+}
+
+/** What one answer says about one trace: `one`, `console` or `unknown`. */
+export function joinKindDecision(
+  answer: JoinAnswerData | null,
+  trace: string,
+): "one" | "console" | "unknown" {
+  return join_kind(JSON.stringify(answer), trace) as "one" | "console" | "unknown";
+}
+
+/** The window's counts from its traces and the trace-to-kind map. */
+export function joinCountsDecision(
+  traces: readonly string[],
+  kinds: ReadonlyMap<string, string>,
+): JoinCountsData {
+  return json<JoinCountsData>(
+    join_counts_json(JSON.stringify(traces), JSON.stringify(Object.fromEntries(kinds))),
+  );
+}
+
+/** The sentence under the window, or `null` when there is nothing to say. */
+export function joinSentenceDecision(
+  counts: JoinCountsData,
+  error: string | null = null,
+): string | null {
+  return json<string | null>(join_sentence_json(JSON.stringify(counts), error ?? undefined));
+}
+
+// ── Start/update story decisions ─────────────────────────────────────────────────────────────
+//
+// The Rust side decides the start line, the channel the running process started from and the
+// process start; this seam parses its JSON. `updateStory.ts` keeps the public types and the
+// `exactMoment` title (a JS `Date` conversion), and `Date.now()`'s default.
+
+/** The start story's context as the decision reads it (structural copy of updateStory.ts's). */
+export interface StartStoryContextData {
+  startedAtMs?: number | null;
+  shownVersion?: string | null;
+  versionElsewhere?: boolean;
+  /** The clock the age is read against; the adapter supplies `Date.now()` when absent. */
+  nowMs: number;
+  updateShown?: boolean;
+}
+
+/** The line the start story draws, before the page turns its moment into a title. */
+export interface StartStoryData {
+  text: string;
+  title_ms: number | null;
+}
+
+/** The device's update section as the decision reads it (structural copy of api.ts's DeviceUpdate). */
+export interface DeviceUpdateData {
+  verdict?: { outcome?: string; detail?: string | null } | null;
+  last_update?: { to?: string | null; outcome?: string; at_ms?: number } | null;
+  rolled_back_to?: string | null;
+}
+
+/** The fields `updateChannel` reads from a device (structural copy of updateStory.ts's input). */
+export interface UpdateChannelDeviceData {
+  host?: {
+    restarts?: Array<{ channel?: string | null } | null> | null;
+    update?: { current?: { channel?: string | null } | null } | null;
+  } | null;
+}
+
+/** The fields `processStartMs` reads from a device (structural copy of updateStory.ts's input). */
+export interface ProcessStartDeviceData {
+  host?: { restarts?: Array<{ at_ms?: number } | null> | null } | null;
+}
+
+/** The start/update line, or `null` when the device gave nothing to draw. */
+export function startedStoryDecision(
+  update: DeviceUpdateData | null | undefined,
+  context: StartStoryContextData,
+): StartStoryData | null {
+  return json<StartStoryData | null>(
+    started_story_json(JSON.stringify(update ?? null), JSON.stringify(context)),
+  );
+}
+
+/** The channel the running process started from, or `null` when neither fact names one. */
+export function updateChannelDecision(device: UpdateChannelDeviceData): string | null {
+  return json<string | null>(update_channel_json(JSON.stringify(device)));
+}
+
+/** The moment the running process started, or `null` when the journal has no entry. */
+export function processStartDecision(device: ProcessStartDeviceData): number | null {
+  return json<number | null>(process_start_ms_json(JSON.stringify(device)));
 }
 
 // ── Recovery line decisions ────────────────────────────────────────────────────────────────

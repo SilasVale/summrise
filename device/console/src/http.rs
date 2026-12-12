@@ -63,8 +63,7 @@ use summrise_console_page::Page;
 use summrise_core::session_arg;
 use summrise_protocol::enrollment::EnrollmentEnvelope;
 use summrise_protocol::{
-    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceRef, ServiceUri,
-    ServiceUriError, UriScheme,
+    AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
 };
 
 use capture::remember_capture;
@@ -80,9 +79,12 @@ use self::forwarded::{
     parse_secure_cookie, secure_cookie, session_cookie, sign_in_origin_refused, SecureCookieMode,
 };
 use self::proxy::{access_sign_in, origin_gate, proxy_reply};
+use self::transport::{failure_for, LinkRefusal};
 
 /// The access credential routes (`/grants`, `/tokens*`): `http/access.rs`.
 mod access;
+/// The aggregate `device` argument's resolution: `http/aggregate_resolution.rs`.
+mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
@@ -118,20 +120,25 @@ mod reply;
 mod runs;
 /// The terminal stream (`/terminal/:device/:session/stream`): `http/terminal_stream.rs`.
 mod terminal_stream;
+/// The transport-failure mapping (status, sentence, audit detail): `http/transport.rs`.
+mod transport;
 /// The console's own transaction book, its begin/commit/forget lifecycle and the terminal close
 /// path that ends a session's record: `http/txn.rs`.
 mod txn;
+/// How long a parked call may take: the wait bounds for `runs.exec` and `terminal.read`:
+/// `http/wait.rs`.
+mod wait;
 /// The workspace routes (`/workspace*`, `/peer/resolve`, `/members*`, `/join`): `http/workspace.rs`.
 mod workspace;
 
 use txn::{
-    add_refusal_next_hint, attach_one_shot_ids, close_session_txn, device_txn, exchange_tagged,
-    forget_console_txn, forget_session_txn, request_arguments_mut, tag_request,
-    terminal_close_reports_txn_cleanup, transaction_gone, TaggedExchange, TaggedFailure, TxnBook,
-    TxnUnavailable,
+    add_refusal_next_hint, attach_one_shot_ids, device_txn, exchange_tagged, finish_closed_session,
+    forget_console_txn, request_arguments_mut, tag_request, transaction_gone, TaggedExchange,
+    TaggedFailure, TxnBook, TxnUnavailable,
 };
 #[cfg(test)]
 use txn::{bare_runs_exec, OneShot};
+use wait::{call_wait, RUNS_MAX_PROXY_WAIT};
 
 /// How far a device's clock may be from the console's when it registers: five minutes.
 const REGISTRATION_SKEW_MS: u64 = 5 * 60 * 1000;
@@ -3177,78 +3184,6 @@ fn jsonrpc_error(
         .into_response()
 }
 
-/// How long a call that legitimately parks on the device may take, above the general `/mcp` bound.
-///
-/// Two tools park by design. `runs.exec` runs the command, and the console's own 30-second bound
-/// would turn every run longer than that into a 504 while the command kept running and its history
-/// row was still written. `terminal.read` waits `wait_ms` for output, and the device's own cap on
-/// that wait is 30 seconds — exactly the console's general bound, so a legal long poll would race
-/// the device's deadline and be cut by the console instead of returning its wait. In both cases the
-/// bound follows the argument the client sent, plus a grace for the frame and the answer, so a
-/// client sees the answer it asked to wait for. Every other tool answers in milliseconds, and
-/// `None` leaves the general bound in charge.
-fn call_wait(request: &Value) -> Option<Duration> {
-    let name = request
-        .get("params")
-        .and_then(|params| params.get("name"))
-        .and_then(|name| name.as_str())?;
-    let arguments = request
-        .get("params")
-        .and_then(|params| params.get("arguments"));
-    match name {
-        "runs.exec" => {
-            let requested = arguments
-                .and_then(|arguments| arguments.get("timeout_ms"))
-                .and_then(|timeout| timeout.as_u64())
-                .unwrap_or(60_000);
-            let clamped = requested.clamp(1, RUNS_MAX_TIMEOUT_MS);
-            // **THE CONSOLE MUST ANSWER BEFORE THE PROXY IN FRONT OF IT GIVES UP.** The operator's
-            // console is reached through Cloudflare Access, whose origin timeout is about a hundred
-            // seconds: a run that is proxied for ten minutes is cut there and the operator sees
-            // Cloudflare's HTML error instead of this console's answer (measured 2026-10-28: two
-            // `browser.eval`/`runs.exec` calls, CF 504 pages with ray ids). Ninety seconds leaves
-            // room for the frame's round trip and the answer's write; a run that needs longer keeps
-            // running on the device and is collected through `runs.list`.
-            Some((Duration::from_millis(clamped) + RUNS_WAIT_GRACE).min(RUNS_MAX_PROXY_WAIT))
-        }
-        "terminal.read" => {
-            // **THE DEVICE CAPS THE WAIT, SO THE CONSOLE MUST MIRROR THE CAP.** A `wait_ms` larger
-            // than the device honours would otherwise make the console wait longer than any answer
-            // can take; clamping keeps the console's bound tied to the wait that can actually
-            // happen. Zero (or an absent/other-typed field) is not a long poll and keeps the
-            // general bound.
-            let requested = arguments
-                .and_then(|arguments| arguments.get("wait_ms"))
-                .and_then(|wait| wait.as_u64())
-                .unwrap_or(0);
-            let wait = requested.min(TERMINAL_MAX_WAIT_MS);
-            (wait > 0).then(|| Duration::from_millis(wait) + TERMINAL_WAIT_GRACE)
-        }
-        _ => None,
-    }
-}
-
-/// The device's own cap on `runs.exec`, mirrored so the wait cannot exceed it.
-const RUNS_MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
-
-/// The longest a proxied call may hold the operator's HTTP request open.
-const RUNS_MAX_PROXY_WAIT: Duration = Duration::from_secs(90);
-
-/// The round-trip grace added to a run's wait: the channel gets this much longer than the run itself.
-const RUNS_WAIT_GRACE: Duration = Duration::from_secs(5);
-
-/// The device's own cap on `terminal.read`'s `wait_ms`, mirrored so the bound cannot exceed the
-/// wait the device will ever honour (device/device/src/mcp.rs clamps `wait_ms` to 30 s).
-const TERMINAL_MAX_WAIT_MS: u64 = 30_000;
-
-/// The round-trip grace added to a read's wait: the ring copy and the answer's return must fit
-/// inside the channel's bound as well as the proxy's.
-const TERMINAL_WAIT_GRACE: Duration = Duration::from_secs(10);
-
-/// The proxy's backstop around a call that parks: the channel's bound plus room for the frame's
-/// round trip and the answer's write.
-const WAIT_BACKSTOP_GRACE: Duration = Duration::from_secs(10);
-
 /// Verify a presented grant: its signature, the device it names and its expiry.
 ///
 /// It records nothing on purpose. The custom route's caller has already proved an operator session,
@@ -4239,184 +4174,6 @@ fn channel_activity_view(
     })
 }
 
-/// How a transport failure is answered, and whether the operator may retry.
-struct TransportFailure {
-    error: ApiError,
-    /// The audit detail: the same fact the wire error names.
-    detail: &'static str,
-}
-
-/// What the console can prove about a device it could not reach, from the device's last frame.
-///
-/// This is the ONE derivation both the operator's tool read and the MCP door use, so the two
-/// never tell different stories about the same silence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LinkState {
-    /// The device was heard inside [`crate::channels::PRESENCE_WINDOW`]: its channel is between
-    /// connections, and the next reconnect attempt is still recent. Nothing is known to be lost.
-    Reconnecting,
-    /// The last frame (or, after a console restart, the last accepted channel) is older than that
-    /// window. The silence is the fact, and an age can be stated. `None` is a device the console
-    /// has never heard: there is no moment to age.
-    NotConnected { since_ms: Option<u64> },
-}
-
-/// How long after its last frame the console still calls a missing device "reconnecting".
-///
-/// It is the presence window itself: that is the moment the fleet stops counting the device as
-/// online, so it is also the longest the console can say "it was just here" without inventing a
-/// recovery it cannot observe. Past it, the sentence is the age of the silence.
-const RECONNECT_GRACE_MS: u64 = crate::channels::PRESENCE_WINDOW.as_millis() as u64;
-
-impl Inner {
-    /// What the console can say about this device's link now, from its last frame.
-    ///
-    /// The frame is the evidence. A console restarted mid-outage has none, so the registry's last
-    /// accepted channel is the fallback: the device's first frame arrives on the channel it opened,
-    /// and the open is a known moment. A device the console has never seen has no moment; it reads
-    /// as not connected since the console started rather than inventing a frame time.
-    fn link_state(&self, device_id: &str, now_ms: u64) -> LinkState {
-        let since_ms = self.channels.last_frame(device_id).or_else(|| {
-            lock(&self.devices)
-                .get(device_id)
-                .map(|device| device.last_seen_ms)
-        });
-        match since_ms {
-            Some(since_ms) if now_ms.saturating_sub(since_ms) <= RECONNECT_GRACE_MS => {
-                LinkState::Reconnecting
-            }
-            since_ms => LinkState::NotConnected { since_ms },
-        }
-    }
-}
-
-/// One refusal for a missing device, as both doors render it.
-struct LinkRefusal {
-    error: &'static str,
-    message: String,
-    retry_after_ms: Option<u64>,
-    /// The audit detail: the same fact the wire error names.
-    detail: &'static str,
-}
-
-impl LinkRefusal {
-    fn from_state(state: LinkState, now_ms: u64) -> Self {
-        match state {
-            LinkState::Reconnecting => LinkRefusal {
-                error: "device reconnecting",
-                message: "this machine is reconnecting; try again in a moment".to_owned(),
-                retry_after_ms: Some(RETRY_AFTER_MS),
-                detail: "device reconnecting",
-            },
-            LinkState::NotConnected { since_ms: None } => LinkRefusal {
-                error: "device not connected",
-                message: "this machine is not connected; the console has not heard from it since \
-                          it started. Connect it, then try again"
-                    .to_owned(),
-                retry_after_ms: None,
-                detail: "device not connected",
-            },
-            LinkState::NotConnected {
-                since_ms: Some(since_ms),
-            } => LinkRefusal {
-                error: "device not connected",
-                message: format!(
-                    "this machine is not connected since {} ago; connect it, then try again",
-                    age_sentence(now_ms.saturating_sub(since_ms))
-                ),
-                retry_after_ms: None,
-                detail: "device not connected",
-            },
-        }
-    }
-
-    fn into_api_error(self) -> ApiError {
-        let error = ApiError::unavailable(self.error).saying(self.message);
-        match self.retry_after_ms {
-            Some(retry_after_ms) => error.retrying(retry_after_ms),
-            None => error,
-        }
-    }
-}
-
-/// A silence in the fleet's own units: seconds, minutes, then hours and minutes, then days.
-///
-/// The page's `seenAgo` uses the same units; a console sentence and the row above it must not
-/// disagree about how long five hours is.
-fn age_sentence(elapsed_ms: u64) -> String {
-    let seconds = (elapsed_ms + 500) / 1_000;
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let minutes = (elapsed_ms + 30_000) / 60_000;
-    if minutes < 60 {
-        return format!("{minutes}m");
-    }
-    let hours = minutes / 60;
-    let rest = minutes % 60;
-    if hours < 24 {
-        return if rest == 0 {
-            format!("{hours}h")
-        } else {
-            format!("{hours}h {rest:02}m")
-        };
-    }
-    let days = hours / 24;
-    let rest = hours % 24;
-    if rest == 0 {
-        format!("{days}d")
-    } else {
-        format!("{days}d {rest}h")
-    }
-}
-
-/// Map the channel's failure onto the proxy's status contract.
-///
-/// `503` is reserved for "nothing was written": a device between channels, or a full queue. A
-/// disconnect after send is `502`; a send or reply timeout is `504`. These unknown outcomes carry
-/// no retry hint, because the device may have executed the request.
-///
-/// `link` is read only for [`RequestError::Offline`]; every other failure has its own state.
-fn failure_for(error: RequestError, link: LinkState, now_ms: u64) -> TransportFailure {
-    let (error, detail) = match error {
-        RequestError::Offline => {
-            let refusal = LinkRefusal::from_state(link, now_ms);
-            let detail = refusal.detail;
-            (refusal.into_api_error().not_sent(), detail)
-        }
-        RequestError::Disconnected => (
-            ApiError::bad_gateway("device disconnected"),
-            "device disconnected",
-        ),
-        RequestError::Busy => (
-            ApiError::unavailable("device busy")
-                .retrying(BUSY_RETRY_AFTER_MS)
-                .not_sent(),
-            "device busy",
-        ),
-        RequestError::SendTimeout => (
-            ApiError::gateway_timeout("device timeout"),
-            "device timeout",
-        ),
-        RequestError::ReplyTimeout => (
-            ApiError::gateway_timeout("device did not answer"),
-            "the device accepted the request and did not answer inside the console's bound; \
-             it may still be working on it",
-        ),
-    };
-    TransportFailure { error, detail }
-}
-
-impl TransportFailure {
-    fn status(&self) -> StatusCode {
-        self.error.status
-    }
-
-    fn into_response(self) -> Response {
-        self.error.into_response()
-    }
-}
-
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -4434,12 +4191,8 @@ fn system_now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::mcp::{
-        aggregate_call_device, aggregate_service_uri, resolve_aggregate_device,
-        resolve_service_uri, take_aggregate_device, with_service_ref, AggregateDeviceArgument,
-        DeviceResolution,
-    };
     use super::runs::run_body;
+    use super::transport::{age_sentence, LinkState};
     use super::*;
 
     /// The workspace write guard is a role AND a workspace check, driven through the real guard
@@ -4981,268 +4734,10 @@ mod tests {
         assert_eq!(age_sentence((24 + 5) * 3_600_000), "1d 5h");
     }
 
-    fn device(id: &str, name: Option<&str>) -> DeviceRef {
-        DeviceRef {
-            id: id.to_owned(),
-            name: name.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn a_device_name_resolves_only_within_the_scope() {
-        let fleet = vec![
-            device("a", Some("ALPHA")),
-            device("b", Some("BETA")),
-            device("c", Some("GAMMA")),
-        ];
-        let allowed = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "b", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "BETA", &[]),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "GAMMA", &[]),
-            DeviceResolution::OutOfScope
-        );
-        assert_eq!(
-            resolve_aggregate_device(&allowed, &fleet[..2], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-    }
-
-    #[test]
-    fn an_unknown_machine_is_not_a_scope_refusal() {
-        let fleet = vec![device("a", Some("ALPHA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet, &fleet, "deadbeef", &[]),
-            DeviceResolution::Unknown
-        );
-        // A machine that exists outside the token is the scope's refusal, not a typo.
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "BETA", &[]),
-            DeviceResolution::OutOfScope
-        );
-    }
-
-    #[test]
-    fn a_shared_device_name_is_ambiguous() {
-        let fleet = vec![device("a", Some("SAME")), device("b", Some("SAME"))];
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "SAME", &[]),
-            DeviceResolution::Ambiguous
-        );
-        // The same name outside the scope is not a match at all.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "SAME", &[]),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
     /// A service name is a routing hint only after ids and device names: one in-scope device that
     /// registered it is the answer, and none stays the unknown-device refusal.
-    #[test]
-    fn a_service_name_routes_to_the_one_machine_offering_it() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", None)];
-        let offering = vec![fleet[1].clone()];
-
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "files",
-                &offering
-            ),
-            DeviceResolution::Resolved("b".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "files", &[]),
-            DeviceResolution::Unknown,
-            "no machine registered it, so it is the unknown-device refusal"
-        );
-        // An explicit id or device name wins over a service with the same spelling.
-        assert_eq!(
-            resolve_aggregate_device(&["a".into(), "b".into()], &fleet, &fleet, "a", &offering),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(
-                &["a".into(), "b".into()],
-                &fleet,
-                &fleet,
-                "ALPHA",
-                &offering
-            ),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-    }
-
     /// Several machines offering one service are never resolved by order: the candidates are
     /// carried back so the refusal can name them, and the sentence stays bounded.
-    #[test]
-    fn a_service_offered_by_several_machines_is_ambiguous_and_bounded() {
-        let fleet: Vec<DeviceRef> = (0..12)
-            .map(|index| device(&format!("d{index:02}"), None))
-            .collect();
-        let offering = fleet.clone();
-
-        let DeviceResolution::AmbiguousService(candidates) =
-            resolve_aggregate_device(&[], &fleet, &fleet, "files", &offering)
-        else {
-            panic!("twelve machines offering one name is ambiguous");
-        };
-        assert_eq!(candidates.len(), 12);
-        let listed = crate::mcp::device_list_bounded(&candidates);
-        assert!(listed.contains("d00") && listed.contains("d09"), "{listed}");
-        assert!(
-            !listed.contains("d10") && listed.contains("and 2 more"),
-            "the list is capped and the rest counted: {listed}"
-        );
-    }
-
-    #[test]
-    fn a_device_argument_without_the_marker_stays_the_legacy_path() {
-        assert_eq!(aggregate_service_uri("files"), Ok(None));
-        assert_eq!(aggregate_service_uri("ALPHA"), Ok(None));
-        assert_eq!(aggregate_service_uri(&"ab".repeat(32)), Ok(None));
-    }
-
-    #[test]
-    fn a_device_argument_with_the_marker_is_a_uri_or_a_refusal() {
-        let mcp = aggregate_service_uri("mcp://files")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(mcp.scheme(), UriScheme::Mcp);
-        assert_eq!(mcp.authority().as_str(), "files");
-        let panel = aggregate_service_uri("panel://deadbeef")
-            .expect("parses")
-            .expect("a URI");
-        assert_eq!(panel.scheme(), UriScheme::Panel);
-
-        assert_eq!(
-            aggregate_service_uri("http://files"),
-            Err(ServiceUriError::UnknownScheme {
-                scheme: "http".to_owned()
-            })
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://"),
-            Err(ServiceUriError::MissingAuthority)
-        );
-        assert_eq!(
-            aggregate_service_uri("mcp://files/read"),
-            Err(ServiceUriError::ReservedPart { part: '/' })
-        );
-    }
-
-    #[test]
-    fn a_service_uri_resolves_only_the_holders() {
-        assert_eq!(resolve_service_uri(&[]), DeviceResolution::Unknown);
-        let one = vec![device("a", None)];
-        assert_eq!(
-            resolve_service_uri(&one),
-            DeviceResolution::Resolved("a".to_owned())
-        );
-        let two = vec![device("a", None), device("b", None)];
-        assert_eq!(
-            resolve_service_uri(&two),
-            DeviceResolution::AmbiguousService(two.clone())
-        );
-    }
-
-    #[test]
-    fn a_uri_refusal_carries_the_versioned_service_ref() {
-        let uri = ServiceUri::parse("mcp://files").expect("parses");
-        assert_eq!(
-            with_service_ref(json!({ "device": "mcp://files" }), Some(&uri)),
-            json!({
-                "device": "mcp://files",
-                "service": { "v": 1, "scheme": "mcp", "name": "files" }
-            })
-        );
-        // A bare argument's data is unchanged: no member is invented for it.
-        assert_eq!(
-            with_service_ref(json!({ "device": "files" }), None),
-            json!({ "device": "files" })
-        );
-    }
-
-    #[test]
-    fn the_aggregate_strips_the_device_before_forwarding() {
-        let mut request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "files.read", "arguments": {"path": "C:\\x", "device": "a"}}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Named("a".to_owned())
-        );
-        assert!(request["params"]["arguments"].get("device").is_none());
-        assert_eq!(request["params"]["arguments"]["path"], json!("C:\\x"));
-    }
-
-    #[test]
-    fn a_malformed_device_is_refused_and_an_absent_one_is_told_apart() {
-        let mut request = json!({"method": "tools/call", "params": {"name": "x"}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Absent
-        );
-        let mut request = json!({"method": "tools/call", "params": {"name": "x", "arguments": {}}});
-        assert_eq!(
-            take_aggregate_device(&mut request),
-            AggregateDeviceArgument::Absent
-        );
-        for arguments in [json!({"device": ""}), json!({"device": 7})] {
-            let mut request =
-                json!({"method": "tools/call", "params": {"name": "x", "arguments": arguments}});
-            assert_eq!(
-                take_aggregate_device(&mut request),
-                AggregateDeviceArgument::Invalid
-            );
-        }
-    }
-
-    #[test]
-    fn an_omitted_device_defaults_only_when_one_is_in_scope() {
-        let fleet = vec![device("a", Some("ALPHA")), device("b", Some("BETA"))];
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Absent, &fleet[..1]),
-            Ok("a".to_owned())
-        );
-        let none = aggregate_call_device(AggregateDeviceArgument::Absent, &[])
-            .expect_err("no device is not a default");
-        assert!(none.contains("no device"), "{none}");
-        assert!(none.contains("params.arguments.device"), "{none}");
-        let several = aggregate_call_device(AggregateDeviceArgument::Absent, &fleet)
-            .expect_err("several devices are not a default");
-        assert!(several.contains("a (ALPHA)"), "{several}");
-        assert!(several.contains("b (BETA)"), "{several}");
-        assert!(several.contains("2 devices"), "{several}");
-        // An explicit value is used exactly as sent, known or not: the existing resolution owns
-        // the rest of the story.
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Named("b".to_owned()), &fleet),
-            Ok("b".to_owned())
-        );
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Named("nope".to_owned()), &fleet),
-            Ok("nope".to_owned())
-        );
-        assert_eq!(
-            resolve_aggregate_device(&["a".into()], &fleet[..1], &fleet, "nope", &[]),
-            DeviceResolution::Unknown
-        );
-        // A malformed argument is still the old refusal even when a default exists.
-        assert_eq!(
-            aggregate_call_device(AggregateDeviceArgument::Invalid, &fleet[..1]),
-            Err("invalid params: tools/call requires params.arguments.device".to_owned())
-        );
-    }
-
     #[test]
     fn a_run_records_its_outcome_in_the_audit_detail() {
         // The wire shape: the tool result is inside the device's JSON-RPC response.
@@ -7113,7 +6608,7 @@ mod tests {
 /// declared handler, and the capability layer leaves legacy paths alone.
 #[cfg(test)]
 mod ops_http_tests {
-    use super::mcp::{device_resolution_refusal, DeviceResolution};
+    use super::aggregate_resolution::{device_resolution_refusal, DeviceResolution};
     use super::mesh::{join_in_order, readiness_body, Readiness};
     use super::ops::{self, capability::Refusal};
     use super::*;
