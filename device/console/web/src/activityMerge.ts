@@ -1,10 +1,13 @@
 import type { AuditLine } from "./api";
-import { matchClause, type MatchCounts } from "./auditTime";
+import type { MatchCounts } from "./auditTime";
 import type { LiveLine } from "./liveActivity";
 import {
   capActivityDecision,
+  capSentenceDecision,
+  hubWindowSentenceDecision,
   mergeActivityReportDecision,
-  mergeActivityWindowDecision
+  mergeActivityWindowDecision,
+  windowLoadingSentenceDecision
 } from "./logic";
 
 /** The merged window, and how many lines one read (or the other) had already carried. */
@@ -108,44 +111,7 @@ export function capSentence(
   counts: WindowCounts | null = null,
   match: MatchCounts | null = null
 ): string {
-  const kept = matchClause(match);
-  const withKept = (sentence: string) => (kept === null ? sentence : `${sentence} ${kept}.`);
-  const withheld = withheldClause(counts);
-  if (counts !== null && withheld !== null) {
-    const from = machine === null ? "" : ` from ${machine}`;
-    const tail = fact === "capped" ? "; older ones are not on this page." : ".";
-    return withKept(
-      `Showing the newest ${counts.drawn} records of ${counts.fetched} fetched${from} (${withheld})${tail}`
-    );
-  }
-  if (fact === "at-limit") {
-    return withKept(`Showing the newest ${limit} records — the window's limit.`);
-  }
-  const from = machine === null ? "" : ` from ${machine}`;
-  return withKept(`Showing the newest ${limit} records${from}; older ones are not on this page.`);
-}
-
-/**
- * The parenthetical's content: how many channel events and repeated lines were not drawn.
- *
- * Only the kinds that exist are named — a window with no boundary must not claim one — and "not
- * drawn" is stated once at the end because it applies to both counts.
- */
-function withheldClause(counts: WindowCounts | null): string | null {
-  if (counts === null) return null;
-  const parts: string[] = [];
-  if (counts.boundaries > 0) {
-    parts.push(`${counts.boundaries} channel ${counts.boundaries === 1 ? "event" : "events"}`);
-  }
-  if (counts.repeats > 0) {
-    parts.push(`${counts.repeats} ${counts.repeats === 1 ? "repeat" : "repeats"}`);
-  }
-  return parts.length === 0 ? null : `${parts.join(", ")} not drawn`;
-}
-
-/** "3 console reads", "1 channel event": the number and the noun it keeps. */
-function countOf(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
+  return capSentenceDecision(limit, machine, fact, counts, match);
 }
 
 /**
@@ -190,37 +156,7 @@ export type HubWindowCounts = {
  * 974"; `shown` is the list's current length, so it moves with the chips and the fold.
  */
 export function hubWindowSentence(counts: HubWindowCounts): string {
-  const drawable = counts.client + counts.console + counts.unattributed;
-  const shown = Math.max(0, Math.min(counts.shown, drawable));
-  const buckets: string[] = [];
-  if (counts.client > 0) buckets.push(countOf(counts.client, "client call", "client calls"));
-  if (counts.console > 0) buckets.push(countOf(counts.console, "console read", "console reads"));
-  if (counts.unattributed > 0) {
-    buckets.push(countOf(counts.unattributed, "caller not recorded", "callers not recorded"));
-  }
-  const withheld: string[] = [];
-  if (counts.polls > 0) withheld.push(countOf(counts.polls, "poll", "polls"));
-  if (counts.boundaries > 0) {
-    withheld.push(countOf(counts.boundaries, "channel event", "channel events"));
-  }
-  if (counts.repeats > 0) {
-    withheld.push(countOf(counts.repeats, "repeat", "repeats"));
-  }
-  // The bucket clauses add up to the total the sentence leads with; the withheld ones are the only
-  // rows it names without a control, so they carry the qualifier that says so.
-  const parenthetical = [
-    buckets.join(", "),
-    withheld.length > 0 ? `${withheld.join(", ")} not drawn` : ""
-  ]
-    .filter((part) => part !== "")
-    .join("; ");
-  const head =
-    drawable === 0
-      ? "No record on this page can be drawn"
-      : shown >= drawable
-        ? `Showing all ${countOf(drawable, "record", "records")}`
-        : `Showing the newest ${shown} of ${countOf(drawable, "record", "records")}`;
-  return `${head}${parenthetical === "" ? "" : ` (${parenthetical})`}; older ones are not on this page.`;
+  return hubWindowSentenceDecision(counts);
 }
 
 /**
@@ -231,9 +167,7 @@ export function hubWindowSentence(counts: HubWindowCounts): string {
  * instead; the rows return when the read answers.
  */
 export function windowLoadingSentence(machine: string | null = null): string {
-  return machine === null
-    ? "Reading the fleet's window…"
-    : `Reading ${machine}'s window…`;
+  return windowLoadingSentenceDecision(machine);
 }
 
 /** The newest `limit` lines, and whether anything older was dropped to get there. */

@@ -9,6 +9,7 @@
  */
 
 import { grouped } from "./format";
+import { matchClauseDecision } from "./logic";
 
 /** A half-open local interval, `[from, to)`, in Unix milliseconds. */
 export type AuditRange = { from: number; to: number };
@@ -130,9 +131,7 @@ export type MatchCounts = { matched: number; drawn: number };
  * line matches, because that is not a fact worth restating.
  */
 export function matchClause(match: MatchCounts | null): string | null {
-  if (match === null || match.matched === match.drawn) return null;
-  const noun = match.drawn === 1 ? "call matches" : "calls match";
-  return `${grouped(match.matched)} of the ${grouped(match.drawn)} ${noun} the filters`;
+  return matchClauseDecision(match);
 }
 
 /**
