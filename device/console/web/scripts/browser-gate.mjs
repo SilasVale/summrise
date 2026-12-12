@@ -8230,6 +8230,9 @@ try {
     const topbar720 = await topbarWidths();
     if (!(topbar720.label > 0)) throw new Error(`720 px viewport: .machine-menu-label is zero-width ${JSON.stringify(topbar720)}`);
     if (!(topbar720.version > 0)) throw new Error(`720 px viewport: .machine-menu-version is zero-width ${JSON.stringify(topbar720)}`);
+    // The leg exists to exercise the narrow topbar (the 720 px rule hides the chip's notify
+    // toggle); if the media query stops matching it would silently measure the wide one.
+    if (!topbar720.narrowQuery) throw new Error('the 720 px leg no longer exercises the narrow topbar');
     step(`at 720 px (a 200% zoom's CSS viewport) the machine label is ${topbar720.label} px and the build ${topbar720.version} px wide (the 720 px rule matched: ${topbar720.narrowQuery})`);
     // Media is set before composing each scene. CSS zoom is a layout simulation, not native browser zoom/AT.
     for (const mode of ['forced-colors', 'css-zoom-200-layout-simulation']) {
