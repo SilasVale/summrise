@@ -36,13 +36,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, Notify};
 
 use crate::audit::{Audit, DeviceGapClaim};
 use crate::directory::ServiceDirectory;
 use crate::grants::GrantEnvelope;
 use crate::workspace::WorkspaceId;
-use summrise_protocol::{EntryStreamFrame, EntryStreamUp, PrincipalCredential, ServiceName};
+use summrise_protocol::{EntryStreamUp, PrincipalCredential, ServiceName};
 
 mod control;
 mod guards;

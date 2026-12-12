@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use summrise_protocol::{EntryReply, EntryStreamFrame};
+use summrise_protocol::EntryStreamFrame;
 
 /// What a device can answer a proxied request with.
 #[derive(Debug, PartialEq, Eq)]
