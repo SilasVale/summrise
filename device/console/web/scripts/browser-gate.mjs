@@ -6716,10 +6716,15 @@ try {
   // Home). The version has its own element now; the status word is what the phone drops.
   const topbarBuild390 = await page.evaluate(() => {
     const version = document.querySelector('.machine-menu-version');
+    const label = document.querySelector('.machine-menu-label');
     const box = version?.getBoundingClientRect();
+    const labelBox = label?.getBoundingClientRect();
     return {
+      label: label?.textContent?.trim() ?? null,
+      labelWidth: Math.round((labelBox?.width ?? 0) * 100) / 100,
       text: version?.textContent?.trim() ?? null,
       visible: version !== null && version.getClientRects().length > 0,
+      width: Math.round((box?.width ?? 0) * 100) / 100,
       right: Math.round(box?.right ?? 0),
       viewport: document.documentElement.clientWidth
     };
@@ -6730,8 +6735,16 @@ try {
   if (topbarBuild390.right > topbarBuild390.viewport) {
     throw new Error(`the 390 topbar's build is outside the viewport: ${topbarBuild390.right}`);
   }
+  // A zero-width label or build passes both checks above; it must not pass these.
+  if (!(topbarBuild390.labelWidth > 0)) {
+    throw new Error(`the 390 topbar's machine label is zero-width: ${JSON.stringify(topbarBuild390)}`);
+  }
+  if (!(topbarBuild390.width > 0)) {
+    throw new Error(`the 390 topbar's build is zero-width: ${JSON.stringify(topbarBuild390)}`);
+  }
   step(
-    `at 390 the topbar keeps the build (${topbarBuild390.text}) beside the machine, as 1440 does`
+    `at 390 the topbar keeps the machine (${topbarBuild390.label}, ${topbarBuild390.labelWidth} px) ` +
+      `and the build (${topbarBuild390.text}, ${topbarBuild390.width} px) beside it, as 1440 does`
   );
   // **THE PHONE KEEPS THE MACHINE'S CONNECT DOOR (audit 25 F6).** At 390 the old rule removed the
   // button outright (`display: none`, `offsetParent === null`). The same button now sits on the
