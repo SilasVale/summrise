@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[tokio::test]
 async fn initialize_negotiates_the_protocol_version() {
@@ -368,11 +369,11 @@ async fn pipe_capture_nonzero_keeps_unfinished_capture_and_private_metadata() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "pipe-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(
@@ -408,11 +409,11 @@ async fn pipe_capture_nonzero_keeps_unfinished_capture_and_private_metadata() {
                 .unwrap()
                 .block_on(call_as(
                     &worker_server,
-                    super::super::Caller::Console {
+                    Caller::Console {
                         token_id: "pipe-diagnostics",
                         scopes: &worker_scopes,
                         allow_destructive: true,
-                        arrival: super::super::Arrival::Console,
+                        arrival: Arrival::Console,
                         trace: None,
                     },
                     "runs.exec",
@@ -1032,7 +1033,7 @@ async fn a_loopback_context_is_still_the_owner_through_the_console_handler() {
                     "arguments": { "path": "owner.txt", "content": "owner", "txn": txn }
                 }
             }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
 
@@ -1060,13 +1061,13 @@ async fn a_console_token_call_records_its_token_id_on_the_allow_line() {
         "txn.begin".to_owned(),
         "files.read".to_owned(),
     ];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-9",
         scopes: &scopes,
         // `terminal.create` is destructive, so the token that opens the session consents to
         // it; the read this test is about is not.
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;

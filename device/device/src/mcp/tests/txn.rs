@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[tokio::test]
 async fn a_goal_round_trips_and_clears_through_the_goal_tool() {
@@ -207,11 +208,11 @@ async fn a_strict_no_argument_plugin_advertises_and_accepts_a_client_session_tra
         .expect("the strict no-argument plugin starts");
     let server = server.with_plugins(Arc::new(host));
     let scopes = vec!["*".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "plugin-client",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let discovered = server
@@ -434,11 +435,11 @@ async fn a_call_on_the_transactions_session_inherits_it() {
 async fn a_console_operators_session_less_call_rides_its_device_scope_transaction() {
     let (server, config, _dir) = console_server("mcp-gate-device-scope");
     let scopes = vec!["txn.begin".to_owned(), "files.write".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
 
@@ -481,11 +482,11 @@ async fn a_console_operators_session_less_call_rides_its_device_scope_transactio
 async fn a_clients_begin_without_a_session_is_refused_session_required() {
     let (server, config, _dir) = console_server("mcp-client-begin-no-session");
     let scopes = vec!["txn.begin".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-begins",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
 
@@ -534,11 +535,11 @@ async fn a_clients_session_bound_txn_rides_a_tool_that_names_no_session() {
         "txn.commit".to_owned(),
         "files.write".to_owned(),
     ];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-session",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
 
@@ -601,11 +602,11 @@ async fn a_client_cannot_ride_a_device_scope_transaction() {
         "the fixture left a working device-scope record"
     );
     let scopes = vec!["files.write".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-rides-machine",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
 
@@ -975,11 +976,11 @@ async fn the_receipt_puts_declaration_beside_observation() {
 async fn a_denied_call_still_counts_against_its_transaction() {
     let (server, config, _dir) = console_server("mcp-gate-denied-counts");
     let scopes = vec!["txn.begin".to_owned(), "txn.commit".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-denied",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     // The token is a client credential, so its transaction is session-bound (round 27). The
@@ -1039,11 +1040,11 @@ async fn an_old_shaped_token_begins_works_and_commits() {
     // makes, never the control plane. A client's work is session-bound (round 27), so the
     // session comes first; the begin still needs no `txn.begin` row in the list.
     let scopes = vec!["terminal.create".to_owned(), "files.write".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-old",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
@@ -1093,11 +1094,11 @@ async fn a_token_narrowed_to_one_tool_begins_a_transaction_and_nothing_else() {
         "txn.begin".to_owned(),
         "files.read".to_owned(),
     ];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-narrow",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(&server, caller, "terminal.create", json!({ "kind": "pty" })).await;
@@ -1174,34 +1175,34 @@ async fn every_door_begins_a_transaction_from_a_credential_that_predates_it() {
         nonce: String::new(),
         grant_epoch: 0,
     };
-    let console = super::super::Caller::Console {
+    let console = Caller::Console {
         token_id: "operator",
         scopes: &tools,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
-    let token = super::super::Caller::Console {
+    let token = Caller::Console {
         token_id: "tok-bound",
         scopes: &tools,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
-    let grant_door = super::super::Caller::Granted {
+    let grant_door = Caller::Granted {
         grant: &grant,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         peer: None,
         trace: None,
     };
-    let mesh = super::super::Caller::Granted {
+    let mesh = Caller::Granted {
         grant: &grant,
-        arrival: super::super::Arrival::Mesh,
+        arrival: Arrival::Mesh,
         peer: None,
         trace: None,
     };
-    let doors: [(&str, super::super::Caller<'_>); 5] = [
-        ("install", super::super::Caller::Owner),
+    let doors: [(&str, Caller<'_>); 5] = [
+        ("install", Caller::Owner),
         ("console", console),
         ("token", token),
         ("grant", grant_door),
@@ -1397,7 +1398,7 @@ async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
         .attach_txn_cleanup(Arc::clone(&server.txns), Arc::clone(&server.audit));
     let created = call_as(
         &server,
-        super::super::Caller::Owner,
+        Caller::Owner,
         "terminal.create",
         json!({ "kind": "pty" }),
     )
@@ -1408,7 +1409,7 @@ async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
         .to_owned();
     let begun = call_as(
         &server,
-        super::super::Caller::Owner,
+        Caller::Owner,
         "txn.begin",
         json!({
             "session": id,
@@ -1420,7 +1421,7 @@ async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
     let txn = txn_id_of(&begun);
     let closed = call_as(
         &server,
-        super::super::Caller::Owner,
+        Caller::Owner,
         "terminal.close",
         json!({ "id": id, "txn": txn }),
     )
@@ -1443,13 +1444,7 @@ async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
         "the aborted record keeps its start snapshot"
     );
 
-    let committed = call_as(
-        &server,
-        super::super::Caller::Owner,
-        "txn.commit",
-        json!({ "txn": txn }),
-    )
-    .await;
+    let committed = call_as(&server, Caller::Owner, "txn.commit", json!({ "txn": txn })).await;
     assert_eq!(committed["result"]["isError"], true, "{committed}");
     assert!(
         text_of(&committed).contains("txn_ended"),
@@ -1460,11 +1455,11 @@ async fn a_close_aborts_the_transaction_and_preserves_its_start_goal() {
 async fn a_goal_refused_for_the_wrong_writer_is_a_typed_decline() {
     let (server, config, bus, _dir) = journaled_server("mcp-gate-goal-writer");
     let creator_scopes = vec!["terminal.create".to_owned()];
-    let creator = super::super::Caller::Console {
+    let creator = Caller::Console {
         token_id: "tok-creator",
         scopes: &creator_scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(
@@ -1480,11 +1475,11 @@ async fn a_goal_refused_for_the_wrong_writer_is_a_typed_decline() {
         .to_owned();
 
     let writer_scopes = vec!["terminal.goal".to_owned()];
-    let writer = super::super::Caller::Console {
+    let writer = Caller::Console {
         token_id: "tok-writer",
         scopes: &writer_scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let refused = call_as(
@@ -1530,11 +1525,11 @@ async fn a_goal_refused_for_the_wrong_writer_is_a_typed_decline() {
 async fn an_already_open_refusal_names_the_open_transaction() {
     let (server, _config, _dir) = console_server("mcp-already-open-names-the-record");
     let scopes = vec!["*".to_owned()];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let first = server
