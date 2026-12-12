@@ -9185,6 +9185,9 @@ try {
   {
     try {
       await o1LocalReady();
+      // The card mounts a beat after the ops workspace's wired attributes (the artifact pane is
+      // part of a later commit), so measuring it without waiting is a paint race, not a fact.
+      await page.locator('.ops-takeover-confirm').waitFor({ state: 'visible', timeout: 10_000 });
       const tokens = await page.evaluate(() => {
         const card = document.querySelector('.ops-takeover-confirm');
         const cs = card ? getComputedStyle(card) : null;
