@@ -45,6 +45,21 @@ async fn forward(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct McpProxy {
+    device_id: String,
+    /// The legacy signed grant. When absent, the operator's session is the authorization: the full
+    /// tool set on the named device, destructive allowed.
+    #[serde(default)]
+    grant: Option<GrantEnvelope>,
+    /// True when the console's own page is polling, not a person: a read of the same screen the
+    /// console already shows. Honored only on the operator route and only when no grant is
+    /// presented, so an older client that sends a grant cannot hide its call behind the marker.
+    #[serde(default)]
+    poll: bool,
+    request: Value,
+}
+
 /// `POST /mcp`: verify the operator's grant, enforce the tool it permits, then forward one MCP
 /// exchange over the device channel.
 ///

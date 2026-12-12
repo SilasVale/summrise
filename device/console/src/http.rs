@@ -71,7 +71,7 @@ use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token
 use c4::broadcast_epoch;
 use capture::remember_capture;
 use enrollment::{enroll, enroll_status};
-use fleet::{list_connections, remove_connection, rename_device, save_connection};
+use fleet::{list_connections, remove_connection, remove_device, rename_device, save_connection};
 use fleet_views::list_devices;
 use health::health;
 use login_link::login_link;
@@ -2003,132 +2003,6 @@ struct RegisterResponse {
     mesh: Option<StoredMesh>,
 }
 
-
-#[derive(Deserialize)]
-struct McpProxy {
-    device_id: String,
-    /// The legacy signed grant. When absent, the operator's session is the authorization: the full
-    /// tool set on the named device, destructive allowed.
-    #[serde(default)]
-    grant: Option<GrantEnvelope>,
-    /// True when the console's own page is polling, not a person: a read of the same screen the
-    /// console already shows. Honored only on the operator route and only when no grant is
-    /// presented, so an older client that sends a grant cannot hide its call behind the marker.
-    #[serde(default)]
-    poll: bool,
-    request: Value,
-}
-
-/// `DELETE /devices/:id`: revoke a machine. The operator's answer to a stolen or retired box.
-async fn remove_device(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-) -> Result<StatusCode, ApiError> {
-    let removed = {
-        let mut devices = lock(&app.devices);
-        devices
-            .remove_for(&device_id, &app.principal().workspace)
-            .map_err(|error| match error {
-                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
-                _ => ApiError::bad_request("registry_unwritable"),
-            })?
-    };
-    if !removed {
-        return Err(ApiError::not_found("no_such_device"));
-    }
-    // The device's permanent tokens are scoped to it; a removed machine leaves no token that only a
-    // hand-edit could clear. A failed write is logged rather than failing the removal: the tokens can
-    // no longer reach a registered device either way.
-    let revoked = lock(&app.tokens).revoke_for_device_for(&device_id, &app.principal().workspace);
-    match revoked {
-        Ok(revoked) => {
-            for _ in revoked {
-                app.record(
-                    "token_revoke",
-                    Some(&device_id),
-                    StatusCode::NO_CONTENT,
-                    Some("device_removed"),
-                )
-                .await;
-            }
-        }
-        Err(_) => eprintln!(
-            "summrise-console: the tokens of removed device {device_id} could not be revoked"
-        ),
-    }
-
-    // A removal is a revocation event: the workspace's grant epoch moves, so every token and
-    // signed grant minted before it is stale even inside its own expiry. The device is already
-    // removed and its tokens revoked, so a bump that cannot be persisted is logged, not returned.
-    let principal = app.principal();
-    let _write = app.workspace_write.lock().await;
-    let mut workspace = app.workspace();
-    let workspace_id = workspace.id.to_string();
-    match workspace
-        .bump_grant_epoch(&principal, &app.data, (app.now)(), &app.audit)
-        .await
-    {
-        Ok(epoch) => {
-            *lock(&app.workspace) = workspace;
-            // The one bump path: a live device learns the epoch now, and an unacknowledged fact
-            // is retried instead of waiting for the device's next reconnect.
-            broadcast_epoch(&app, &workspace_id, epoch);
-        }
-        Err(error) => eprintln!(
-            "summrise-console: the grant epoch was not bumped after removing {device_id}: {error:?}"
-        ),
-    }
-
-    // A removal also revokes the machine's mesh peer id, in the snapshot's own epoch. The device
-    // id and the mesh peer id are one key only under the node identity check (P2-2), so without
-    // `SUMMRISE_NODE=1` the console cannot know the peer key and appends nothing rather than
-    // revoking the wrong id. A live device learns the snapshot now; a reconnect is owed it.
-    let workspace_id = app.workspace_id();
-    if node_mode_enabled() && is_canonical_peer_id(&device_id) {
-        match app.revocations().revoke(
-            &device_id,
-            (app.now)(),
-            &app.grant_key,
-            &workspace_id.to_string(),
-        ) {
-            Ok(Some(epoch)) => {
-                if let Some(frame) = app.revocations().frame() {
-                    app.channels
-                        .broadcast_revocation(&workspace_id, epoch, frame);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => eprintln!(
-                "summrise-console: the peer revocation was not recorded for {device_id}: {error}"
-            ),
-        }
-    } else if !node_mode_enabled() {
-        eprintln!(
-            "summrise-console: not revoking {device_id}'s peer id: SUMMRISE_NODE is not 1, so the \
-             device id and the mesh peer id are not known to be one key"
-        );
-    }
-
-    // The registration is gone, so the device's next connect is refused; closing the live channel
-    // makes the revocation immediate instead of waiting for a disconnect.
-    app.channels.disconnect(&device_id);
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Whether this deployment runs the node identity check (`SUMMRISE_NODE=1`), the rule that makes
-/// the console's device id and the mesh peer id one key (P2-2).
-fn node_mode_enabled() -> bool {
-    std::env::var_os("SUMMRISE_NODE").is_some_and(|value| value == "1")
-}
-
-/// Whether a value is a canonical mesh peer id: 64 lowercase hex characters.
-fn is_canonical_peer_id(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
 
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.

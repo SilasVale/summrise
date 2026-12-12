@@ -4303,6 +4303,309 @@ pub fn session_activity_derive_json(
     ))
 }
 
+// ── Update card (updateCard.ts) ────────────────────────────────────────────────────────────
+//
+// The card's decisions are here; the local calendar conversion is not. A moment row answers
+// `{key, label, atMs}` and the shell spells its date, clock and exact instant with the JS `Date`
+// it alone can read.
+
+/// The numeric parts of a dotted version, or `None` when the text is not one (`parseVersion`).
+fn parse_version_text(value: &str) -> Option<Vec<f64>> {
+    let trimmed = js_trim(value);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    for part in trimmed.split('.') {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let number: f64 = part.parse().ok()?;
+        // `Number.isSafeInteger`
+        if !number.is_finite() || number.fract() != 0.0 || number.abs() > 9_007_199_254_740_991.0 {
+            return None;
+        }
+        numbers.push(number);
+    }
+    Some(numbers)
+}
+
+fn parse_version_value(value: Option<&Value>) -> Option<Vec<f64>> {
+    match value {
+        Some(Value::String(text)) => parse_version_text(text),
+        _ => None,
+    }
+}
+
+/// `-1`, `0` or `1` for two parsed versions; missing trailing zeroes are equal.
+fn compare_parsed(left: Option<Vec<f64>>, right: Option<Vec<f64>>) -> Option<i32> {
+    let a = left?;
+    let b = right?;
+    let length = a.len().max(b.len());
+    for index in 0..length {
+        let left_part = a.get(index).copied().unwrap_or(0.0);
+        let right_part = b.get(index).copied().unwrap_or(0.0);
+        if left_part != right_part {
+            return Some(if left_part < right_part { -1 } else { 1 });
+        }
+    }
+    Some(0)
+}
+
+/// `versionEqual` over two optional texts.
+fn version_equal_text(left: Option<&str>, right: Option<&str>) -> bool {
+    compare_parsed(
+        left.and_then(parse_version_text),
+        right.and_then(parse_version_text),
+    ) == Some(0)
+}
+
+/// A non-blank string, trimmed, or `None` (`trimmed`).
+fn trimmed(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) if !js_trim(text).is_empty() => Some(js_trim(text).to_string()),
+        _ => None,
+    }
+}
+
+/// The running version plus the card's one comparison with the release (`versionText`).
+fn version_text(running: &str, release: Option<&Value>) -> String {
+    let Some(target) = release else {
+        return running.to_string();
+    };
+    if target.is_null() {
+        return format!("{running} · release unknown");
+    }
+    let version = target.get("version");
+    let relation = compare_parsed(parse_version_text(running), parse_version_value(version));
+    let from_installer = target.get("from").and_then(Value::as_str) == Some("installer");
+    let whose = if from_installer {
+        "the release"
+    } else {
+        "the fleet's"
+    };
+    let current = if from_installer {
+        "current (the release)"
+    } else {
+        "current (the newest build in the fleet)"
+    };
+    let named = js_value_string(version);
+    match relation {
+        Some(0) => format!("{running} · {current}"),
+        Some(n) if n < 0 => format!("{running} · behind {whose} {named}"),
+        Some(_) => format!("{running} · ahead of {whose} {named}"),
+        // A value that is not a dotted version cannot be compared; name it rather than claim a side.
+        None => format!("{running} · release {named}"),
+    }
+}
+
+/// A row for a moment, left for the shell to spell in the operator's timezone (`momentRow`).
+fn moment_row(key: &str, label: &str, at_ms: Option<&Value>) -> Value {
+    if let Some(at) = at_ms
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite() && *at > 0.0)
+    {
+        return json!({ "key": key, "label": label, "atMs": num_value(at) });
+    }
+    json!({ "key": key, "label": label, "text": "not recorded", "absent": true })
+}
+
+/// The check row, with the one qualification a missing record needs (`checkRow`).
+fn check_row(check_at: Option<&Value>, result_at: Option<&Value>) -> Value {
+    let row = moment_row("check", "Last check", check_at);
+    if row.get("absent") != Some(&Value::Bool(true)) {
+        return row;
+    }
+    if result_at
+        .and_then(Value::as_f64)
+        .is_some_and(|at| at.is_finite() && at > 0.0)
+    {
+        return json!({
+            "key": "check",
+            "label": "Last check",
+            "text": "not recorded before this update",
+            "absent": true,
+        });
+    }
+    row
+}
+
+/// The device's outcome word, with `rolled_back` spelled the way the page reads it (`outcomeWord`).
+fn outcome_word(outcome: Option<&Value>) -> String {
+    match outcome {
+        Some(Value::String(text)) if text == "rolled_back" => "rolled back".to_string(),
+        other => js_value_string(other),
+    }
+}
+
+/// The rows of the Machine tab's update card, in reading order (`updateRows`). `release` is
+/// `None` for "not read yet" and `Some(Value::Null)` for a console that knows it has none.
+fn update_rows(device: &Value, now_ms: f64, release: Option<&Value>) -> Vec<Value> {
+    let update = device.get("update").filter(|item| !item.is_null());
+    let last = update
+        .and_then(|update| update.get("last_update"))
+        .filter(|item| !item.is_null());
+    let verdict = update
+        .and_then(|update| update.get("verdict"))
+        .filter(|item| !item.is_null());
+    let detail = verdict
+        .and_then(|verdict| verdict.get("detail"))
+        .and_then(Value::as_str)
+        .map(js_trim)
+        .unwrap_or("");
+    let running = trimmed(update.and_then(|update| update.get("current")));
+    let target = trimmed(last.and_then(|last| last.get("to")));
+    let outcome = last.and_then(|last| last.get("outcome"));
+    let applied = if outcome.and_then(Value::as_str) == Some("applied") {
+        target.clone()
+    } else {
+        None
+    };
+    let started_at_ms = process_start_value(device);
+    let rolled_back = if outcome.and_then(Value::as_str) == Some("rolled_back") {
+        trimmed(update.and_then(|update| update.get("rolled_back_to")))
+    } else {
+        None
+    };
+    let before_start = match (started_at_ms, last) {
+        (Some(start), Some(last)) => last
+            .get("at_ms")
+            .and_then(Value::as_f64)
+            .is_some_and(|at| at.is_finite() && at < start),
+        _ => false,
+    };
+    let mut rows: Vec<Value> = Vec::new();
+
+    if let Some(last) = last {
+        let applied_row = match (&applied, &running) {
+            (Some(applied), Some(running)) => version_equal_text(Some(applied), Some(running)),
+            _ => false,
+        };
+        if applied_row {
+            // The applied version is the one running: the answer leads, and nothing repeats it.
+            rows.push(json!({
+                "key": "applied",
+                "label": "Applied",
+                "text": version_text(running.as_deref().unwrap_or(""), release),
+            }));
+        } else {
+            if let Some(running) = &running {
+                let rollback_is_running = rolled_back
+                    .as_ref()
+                    .is_some_and(|back| version_equal_text(Some(running), Some(back)));
+                if !rollback_is_running {
+                    rows.push(json!({
+                        "key": "running",
+                        "label": "Running",
+                        "text": version_text(running, release),
+                    }));
+                }
+            }
+            if let Some(target) = &target {
+                rows.push(json!({ "key": "target", "label": "Last target", "text": target }));
+            }
+        }
+        // An applied row that leads already says the outcome.
+        if !(applied_row && outcome.and_then(Value::as_str) == Some("applied") && !before_start) {
+            let mut text = outcome_word(outcome);
+            if before_start {
+                text.push_str(" · before this start");
+            }
+            rows.push(json!({ "key": "outcome", "label": "Last outcome", "text": text }));
+        }
+        if let Some(rolled_back) = &rolled_back {
+            let rollback_is_running = running
+                .as_ref()
+                .is_some_and(|running| version_equal_text(Some(running), Some(rolled_back)));
+            let text = if rollback_is_running {
+                version_text(rolled_back, release)
+            } else {
+                rolled_back.clone()
+            };
+            rows.push(json!({ "key": "rolled_back_to", "label": "Rolled back to", "text": text }));
+        }
+        rows.push(moment_row("result", "Last result", last.get("at_ms")));
+    } else if verdict.is_some() && !detail.is_empty() {
+        // The verdict is the result when no swap answer was folded in.
+        let verdict = verdict.expect("checked above");
+        if let Some(running) = &running {
+            rows.push(json!({
+                "key": "running",
+                "label": "Running",
+                "text": version_text(running, release),
+            }));
+        }
+        let mut context = Map::new();
+        context.insert(
+            "startedAtMs".to_string(),
+            started_at_ms.map_or(Value::Null, num_value),
+        );
+        if let Some(version) = device.get("version") {
+            context.insert("shownVersion".to_string(), version.clone());
+        }
+        context.insert("nowMs".to_string(), num_value(now_ms));
+        let story = started_story_value(update.unwrap_or(&Value::Null), &Value::Object(context));
+        let line = story
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| detail.to_string());
+        rows.push(json!({
+            "key": "verdict",
+            "label": "Result",
+            "text": format!("{} · {}", js_value_string(verdict.get("outcome")), line),
+        }));
+    } else {
+        // A story with no record: the panel's rows still say what is absent.
+        if let Some(running) = &running {
+            rows.push(json!({
+                "key": "running",
+                "label": "Running",
+                "text": version_text(running, release),
+            }));
+        }
+        rows.push(json!({ "key": "target", "label": "Last target", "text": "not recorded", "absent": true }));
+        rows.push(json!({ "key": "outcome", "label": "Last outcome", "text": "not recorded", "absent": true }));
+        rows.push(json!({ "key": "result", "label": "Last result", "text": "not recorded", "absent": true }));
+    }
+
+    rows.push(check_row(
+        update
+            .and_then(|update| update.get("last_check"))
+            .and_then(|check| check.get("at_ms")),
+        last.and_then(|last| last.get("at_ms")),
+    ));
+    let channel = update_channel_value(device);
+    rows.push(json!({
+        "key": "channel",
+        "label": "Channel",
+        "text": channel.clone().unwrap_or_else(|| "not reported".to_string()),
+        "absent": channel.is_none(),
+    }));
+    rows
+}
+
+/// The Machine tab's update card rows (`updateRows`), from the device JSON, the shell's clock,
+/// the release JSON and whether the release was read at all (`undefined` vs `null`).
+#[wasm_bindgen]
+pub fn update_card_rows_json(
+    device_json: &str,
+    now_ms: f64,
+    release_json: &str,
+    release_read: bool,
+) -> String {
+    let release = if release_read {
+        Some(parse_json_or_null(release_json))
+    } else {
+        None
+    };
+    to_json_string(&Value::Array(update_rows(
+        &parse_json_or_null(device_json),
+        now_ms,
+        release.as_ref(),
+    )))
+}
+
 // ── Principal canonical bytes (the pure half of principal.ts) ─────────────────────────────────
 //
 // The TypeScript shell stringifies the typed claims/proof/value (the same JSON-text seam as
@@ -8043,5 +8346,150 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["actor"]["label"], json!("Token Name"));
         assert_eq!(rows[0]["title"], json!("x"));
+    }
+
+    const CARD_NOW: f64 = 2_000_000.0;
+
+    fn card_value(text: &str) -> Value {
+        serde_json::from_str(text).expect("test card value is JSON")
+    }
+
+    fn card_keys(rows: &[Value]) -> Vec<String> {
+        rows.iter()
+            .map(|row| {
+                row.get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn update_card_version_text_names_its_comparison() {
+        assert_eq!(version_text("0.3.290", None), "0.3.290");
+        assert_eq!(
+            version_text("0.3.290", Some(&Value::Null)),
+            "0.3.290 · release unknown"
+        );
+        let fleet = card_value(r#"{"version":"0.3.292","from":"fleet"}"#);
+        assert_eq!(
+            version_text("0.3.290", Some(&fleet)),
+            "0.3.290 · behind the fleet's 0.3.292"
+        );
+        // Missing trailing zeroes name the same release.
+        let installer = card_value(r#"{"version":"0.3.290.0","from":"installer"}"#);
+        assert_eq!(
+            version_text("0.3.290", Some(&installer)),
+            "0.3.290 · current (the release)"
+        );
+        let ahead = card_value(r#"{"version":"0.3.289","from":"installer"}"#);
+        assert_eq!(
+            version_text("0.3.290", Some(&ahead)),
+            "0.3.290 · ahead of the release 0.3.289"
+        );
+        let nightly = card_value(r#"{"version":"nightly","from":"fleet"}"#);
+        assert_eq!(
+            version_text("0.3.290", Some(&nightly)),
+            "0.3.290 · release nightly"
+        );
+    }
+
+    #[test]
+    fn update_card_leads_with_the_applied_running_version() {
+        let device = card_value(
+            r#"{"version":"0.3.290","update":{"current":"0.3.290","last_update":{"outcome":"applied","to":"0.3.290","at_ms":900},"last_check":{"at_ms":950}},"host":{"restarts":[{"at_ms":800}]}}"#,
+        );
+        let rows = update_rows(&device, CARD_NOW, None);
+        assert_eq!(
+            card_keys(&rows),
+            vec!["applied", "result", "check", "channel"]
+        );
+        assert_eq!(rows[0]["text"], json!("0.3.290"));
+        assert_eq!(rows[1]["atMs"].as_f64(), Some(900.0));
+        assert_eq!(rows[2]["atMs"].as_f64(), Some(950.0));
+        assert_eq!(rows[3]["text"], json!("not reported"));
+        assert_eq!(rows[3]["absent"], json!(true));
+
+        // A record from before this start keeps its outcome row, qualified.
+        let after = card_value(
+            r#"{"update":{"current":"0.3.290","last_update":{"outcome":"applied","to":"0.3.290","at_ms":900}},"host":{"restarts":[{"at_ms":1000}]}}"#,
+        );
+        let rows = update_rows(&after, CARD_NOW, None);
+        let outcome = rows
+            .iter()
+            .find(|row| row["key"] == json!("outcome"))
+            .expect("outcome row");
+        assert_eq!(outcome["text"], json!("applied · before this start"));
+    }
+
+    #[test]
+    fn update_card_splits_running_and_target_when_they_differ() {
+        let device = card_value(
+            r#"{"update":{"current":"0.3.280","last_update":{"outcome":"applied","to":"0.3.290","at_ms":900}},"host":{"restarts":[{"at_ms":800}]}}"#,
+        );
+        let rows = update_rows(&device, CARD_NOW, None);
+        assert_eq!(
+            card_keys(&rows),
+            vec!["running", "target", "outcome", "result", "check", "channel"]
+        );
+        assert_eq!(rows[0]["text"], json!("0.3.280"));
+        assert_eq!(rows[1]["text"], json!("0.3.290"));
+        // The result row bounds the missing check: the record is absent before this update.
+        assert_eq!(rows[4]["text"], json!("not recorded before this update"));
+        assert_eq!(rows[4]["absent"], json!(true));
+    }
+
+    #[test]
+    fn update_card_rollback_to_running_replaces_the_running_row() {
+        let device = card_value(
+            r#"{"update":{"current":"0.3.280","rolled_back_to":"0.3.280","last_update":{"outcome":"rolled_back","to":"0.3.291","at_ms":900}}}"#,
+        );
+        let rows = update_rows(&device, CARD_NOW, None);
+        assert!(!card_keys(&rows).contains(&"running".to_string()));
+        let back = rows
+            .iter()
+            .find(|row| row["key"] == json!("rolled_back_to"))
+            .expect("rollback row");
+        assert_eq!(back["text"], json!("0.3.280"));
+        let outcome = rows
+            .iter()
+            .find(|row| row["key"] == json!("outcome"))
+            .expect("outcome row");
+        assert_eq!(outcome["text"], json!("rolled back"));
+        // The result row dates the answer, so the missing check says which order it proves.
+        let check = rows
+            .iter()
+            .find(|row| row["key"] == json!("check"))
+            .expect("check row");
+        assert_eq!(check["text"], json!("not recorded before this update"));
+    }
+
+    #[test]
+    fn update_card_draws_the_verdict_when_no_swap_answer_was_folded_in() {
+        let device = card_value(
+            r#"{"version":"0.3.280","update":{"current":"0.3.280","verdict":{"outcome":"started","detail":"started 0.3.280"}},"host":{"restarts":[{"at_ms":800}]}}"#,
+        );
+        let rows = update_rows(&device, CARD_NOW, None);
+        assert_eq!(
+            card_keys(&rows),
+            vec!["running", "verdict", "check", "channel"]
+        );
+        assert_eq!(rows[1]["text"], json!("started · started 33m ago"));
+    }
+
+    #[test]
+    fn update_card_states_absence_rather_than_an_empty_grid() {
+        let rows = update_rows(&card_value("{}"), CARD_NOW, None);
+        assert_eq!(
+            card_keys(&rows),
+            vec!["target", "outcome", "result", "check", "channel"]
+        );
+        for row in rows.iter().take(4) {
+            assert_eq!(row["text"], json!("not recorded"));
+            assert_eq!(row["absent"], json!(true));
+        }
+        assert_eq!(rows[4]["text"], json!("not reported"));
+        assert_eq!(rows[4]["absent"], json!(true));
     }
 }
