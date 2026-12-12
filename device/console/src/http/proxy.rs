@@ -1,38 +1,11 @@
-//! The proxy and forward path: who the request is, the origin gate in front of writes, the
-//! Access sign-in, and the MCP exchange forwarded over a device channel.
+//! The proxy path: who the request is, the origin gate in front of writes, the Access sign-in,
+//! and the one device exchange (`/mcp`) the MCP transports share.
 //!
-//! Split from `http.rs` as the proxy/forward execution cluster: `proxy_operator`, `origin_gate`,
-//! `access_sign_in`, `proxy_reply`, `forward` and `proxy_mcp`. The router in `http.rs` still owns
-//! every path registration and the middleware wiring; this module owns the request's identity,
-//! the exchange and the reply's translation back to HTTP.
+//! Split from `http.rs` as the proxy cluster: `proxy_operator`, `origin_gate`, `access_sign_in`
+//! and `proxy_reply`. The router in `http.rs` still owns every path registration and the
+//! middleware wiring; `http/mcp.rs` owns the handlers that send an exchange through here.
 
-use std::net::IpAddr;
-use std::time::Instant;
-
-use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde_json::{json, Value};
-use summrise_core::session_arg;
-
-use super::forwarded::{csrf_origin_ok, secure_cookie, session_cookie};
-use super::runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
-use super::workspace;
-use super::{
-    add_refusal_next_hint, attach_one_shot_ids, audit_device_id, bounded_detail, call_wait,
-    close_session_txn, cookie_session, copy_transaction_answer, ensure_registered, error_code,
-    error_message, exchange_tagged, failure_for, forget_session_txn, is_poll_read, jsonrpc_error,
-    local_workspace, new_session, operator_scope, reply_detail, requested_arguments,
-    requested_tool, resolve_device, screen_png, terminal_close_reports_txn_cleanup, tool_failure,
-    verify_presented, ApiError, AppState, AuditFacts, CallIdentity, Inner, LiveCall, McpProxy,
-    Operator, OperatorSession, TaggedExchange, TaggedFailure, TxnUnavailable,
-    PROXY_IDENTITY_HEADER, SESSION_COOKIE, TOOL_REFUSED_STATUS,
-};
-use crate::audit::Caller;
-use crate::channels::{Reply, RequestAuth};
-use crate::hex;
-use crate::workspace::{PrincipalId, Role};
+use super::*;
 
 impl Inner {
     /// The operator the reverse proxy named, when it is the proxy that is asking.
@@ -585,21 +558,8 @@ pub(super) async fn proxy_reply(
         // in the console's memory, and the event names the path and the moment. A device answer
         // that is not a PNG is still the device's result, but it gets no `shot` it cannot serve.
         if ok && tool.as_deref() == Some("screen.capture") {
-            if let (Some(device), Some(encoded)) = (audit_id.as_deref(), screen_png(&reply)) {
-                let captured_at_ms = (app.now)();
-                if let Some(image_id) =
-                    app.captures
-                        .remember_for(device, &encoded, &app.principal().workspace)
-                {
-                    let evidence = evidence.get_or_insert_with(|| json!({}));
-                    if let Some(object) = evidence.as_object_mut() {
-                        object.insert(
-                            "shot".to_owned(),
-                            json!(format!("/activity/shot/{device}/{image_id}")),
-                        );
-                        object.insert("captured_at_ms".to_owned(), json!(captured_at_ms));
-                    }
-                }
+            if let Some(device) = audit_id.as_deref() {
+                remember_capture(app, device, &reply, &mut evidence);
             }
         }
         // **THE DEVICE'S VERDICT IS NOT THE TRANSPORT'S `ok`.** An `unknown` replay still answered,
@@ -654,158 +614,4 @@ pub(super) async fn proxy_reply(
         }
         Ok(reply)
     }
-}
-
-/// Forward one MCP exchange and turn the reply into the HTTP response.
-///
-/// A device `error` envelope is HTTP 200 with the JSON-RPC body unchanged: an MCP client treats a
-/// non-2xx as a transport failure and would lose the error's code and message.
-pub(super) async fn forward(
-    app: &AppState,
-    device_id: &str,
-    auth: &RequestAuth<'_>,
-    identity: CallIdentity<'_>,
-    request: Value,
-    invalid_params_status: StatusCode,
-    filter: Option<&[String]>,
-) -> Response {
-    match proxy_reply(
-        app,
-        device_id,
-        auth,
-        identity,
-        request,
-        invalid_params_status,
-        filter,
-    )
-    .await
-    {
-        Ok(Reply::Result(result)) => (StatusCode::OK, Json(result)).into_response(),
-        Ok(Reply::Error(error)) => (StatusCode::OK, Json(error)).into_response(),
-        Err(response) => *response,
-    }
-}
-
-/// `POST /mcp`: verify the operator's grant, enforce the tool it permits, then forward one MCP
-/// exchange over the device channel.
-///
-/// The console verifies its own signature, which is what makes this route refuse a grant altered in
-/// transit. It also enforces the grant's tools before the frame leaves: a `tools/call` naming a tool
-/// the grant does not cover is a 403 JSON-RPC error, audited with the tool name and `denied`. The
-/// verified grant itself travels with every frame, so the device can re-verify the same bytes offline
-/// and apply its own authorization rules as well; the proxy's check is defence in depth, not the
-/// only one.
-///
-/// A device `error` envelope is an MCP-level answer, not a transport failure: it is returned as HTTP
-/// 200 with the JSON-RPC body unchanged, because an MCP client treats a non-2xx as a transport
-/// failure and would lose the error's `code`/`message`/`data`.
-///
-/// A device that is between connections (the request waits [`crate::channels::RECONNECT_WAIT`] for
-/// the next one) returns 503, because nothing was written and the operator's client can retry. The
-/// sentence and the retry hint come from [`LinkState`]: "reconnecting" (with `retry_after_ms`) while
-/// the last frame is recent, otherwise "not connected since <age>" with no hint. A request whose
-/// channel closed after the frame was written returns 502 with no retry hint: the outcome is
-/// unknown, and a retry could execute it twice. 504 remains the request the device took and did not
-/// answer.
-///
-/// This route's refusals are audited: the operator session has already proved a credential. The
-/// standard route (`/mcp/:id`) shares the same three pieces and sends its pre-authentication refusals
-/// to the denial log instead.
-pub(super) async fn proxy_mcp(
-    State(app): State<AppState>,
-    session: OperatorSession,
-    headers: HeaderMap,
-    Json(body): Json<McpProxy>,
-) -> Response {
-    if let Err(error) = workspace::require_operator(&app, &session.principal).await {
-        return error.into_response();
-    }
-    let audit_id = audit_device_id(&body.device_id);
-
-    if let Err(error) = ensure_registered(&app, &body.device_id) {
-        return app
-            .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
-            .await
-            .into_response();
-    }
-    if let Err(error) = resolve_device(&app, &body.device_id) {
-        return app
-            .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
-            .await
-            .into_response();
-    }
-    // C1: a portable principal credential is a whole authority of its own, forwarded unverified.
-    // The console has no workspace pin, so it never treats the claims as authority here; the
-    // device's one authorize pass is the decision. The page session still authenticates the HTTP
-    // request, but the frame carries one authority: the credential, never a grant or token beside
-    // it. With the flag off the header is not read at all and this is today's path exactly.
-    let principal = if app.c1_assertions {
-        match crate::mcp::principal_from_headers(&headers) {
-            Ok(principal) => principal,
-            Err(problem) => {
-                return app
-                    .deny_from(
-                        Some(Caller::Console),
-                        audit_id.as_deref(),
-                        ApiError::bad_request(problem.code()),
-                    )
-                    .await
-                    .into_response()
-            }
-        }
-    } else {
-        None
-    };
-    if principal.is_some() && (body.grant.is_some() || crate::mcp::bearer_value(&headers).is_some())
-    {
-        return app
-            .deny_from(
-                Some(Caller::Console),
-                audit_id.as_deref(),
-                ApiError::bad_request("multiple_authorities"),
-            )
-            .await
-            .into_response();
-    }
-    // The operator's session is the credential. A legacy client may still present a grant, verified
-    // exactly as before; a client that presents none gets the operator's own authority: every tool on
-    // the named device, destructive allowed. "I have a token" means "I may do everything".
-    let legacy = match &body.grant {
-        Some(grant) => {
-            if let Err(error) = verify_presented(&app, &body.device_id, grant) {
-                return app
-                    .deny_from(Some(Caller::Console), audit_id.as_deref(), error)
-                    .await
-                    .into_response();
-            }
-            Some(grant)
-        }
-        None => None,
-    };
-    let operator_scope = operator_scope(&body.device_id);
-    // A grant on this route is a client still using the operator transport: it is not the console's
-    // own page, so the console opens no transaction for it. The page never presents one.
-    let auto_txn = body.grant.is_none();
-    let auth = match (&legacy, &principal) {
-        (_, Some(credential)) => RequestAuth::Principal(credential),
-        (Some(grant), None) => RequestAuth::Grant(grant),
-        (None, None) => RequestAuth::Token(&operator_scope),
-    };
-    forward(
-        &app,
-        &body.device_id,
-        &auth,
-        CallIdentity {
-            caller: Caller::Console,
-            token_id: None,
-            // The page's own automatic reads say so. A legacy grant on this route is a client that
-            // still uses the operator transport; it must not be able to hide behind the marker.
-            poll: body.poll && body.grant.is_none(),
-            auto_txn,
-        },
-        body.request,
-        StatusCode::BAD_REQUEST,
-        None,
-    )
-    .await
 }

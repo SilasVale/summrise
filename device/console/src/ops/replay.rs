@@ -127,6 +127,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::super::capability::{authorize, Refusal};
+    use super::super::GapEvent;
     use super::*;
 
     fn row(seq: u64, device: &str) -> Value {
@@ -162,6 +163,20 @@ mod tests {
             .iter()
             .map(|r| r["seq"].as_u64().unwrap())
             .collect()
+    }
+
+    fn gap(from: u64, to: u64) -> GapEvent {
+        GapEvent {
+            from,
+            to,
+            count: (to - from + 1) as usize,
+            reason: "broadcast_lag",
+            source: "device_journal".to_owned(),
+            boot: None,
+            reread: None,
+            coalesced: 0,
+            prior_reasons: Vec::new(),
+        }
     }
 
     #[tokio::test]
@@ -327,6 +342,127 @@ mod tests {
         assert_eq!(value["gaps"][0]["from"], 5);
         assert_eq!(value["gaps"][0]["to"], 7);
         assert!(value["gaps"][0]["reread"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn remembered_gaps_merge_and_ride_along_only_when_they_overlap_the_slice() {
+        let mut buffer = buffer_with(&[1, 2, 3], "dev-a");
+        buffer.push_gap(gap(1, 2));
+        // Adjacent gaps from the same source fold into one range instead of two.
+        buffer.push_gap(gap(3, 4));
+        let gap_ranges = |value: &Value| -> Vec<(u64, u64)> {
+            value["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|gap| (gap["from"].as_u64().unwrap(), gap["to"].as_u64().unwrap()))
+                .collect()
+        };
+
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &ReplayParams {
+                from_seq: Some(2),
+                to_seq: Some(3),
+                ..ReplayParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(gap_ranges(&value), vec![(1, 4)]);
+
+        // A window that starts after the remembered gap keeps it out.
+        let (_, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &ReplayParams {
+                from_seq: Some(40),
+                ..ReplayParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(gap_ranges(&value), Vec::<(u64, u64)>::new());
+
+        let (_, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &ReplayParams::default(),
+        ))
+        .await;
+        assert_eq!(gap_ranges(&value), vec![(1, 4)]);
+    }
+
+    #[tokio::test]
+    async fn a_window_entirely_before_the_buffer_is_the_exact_gap_and_no_events() {
+        let buffer = buffer_with(&[8, 9, 10], "dev-a");
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &ReplayParams {
+                from_seq: Some(2),
+                to_seq: Some(3),
+                ..ReplayParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seqs(&value), Vec::<u64>::new());
+        assert_eq!(value["count"], 0);
+        assert!(value["last_cursor"].is_null());
+        assert_eq!(value["gaps"].as_array().unwrap().len(), 1);
+        assert_eq!(value["gaps"][0]["from"], 2);
+        assert_eq!(value["gaps"][0]["to"], 3);
+    }
+
+    #[tokio::test]
+    async fn the_boundary_gap_is_measured_against_the_scoped_stream() {
+        let mut buffer = OpsBuffer::new();
+        buffer.push(&row(5, "dev-b"));
+        buffer.push(&row(8, "dev-a"));
+        buffer.push(&row(9, "dev-a"));
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &ReplayParams {
+                device: Some("dev-a".to_owned()),
+                from_seq: Some(6),
+                ..ReplayParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seqs(&value), vec![8, 9]);
+        // dev-b's seq 5 is not dev-a's stream: the gap stops at dev-a's first retained seq - 1.
+        assert_eq!(value["gaps"][0]["from"], 6);
+        assert_eq!(value["gaps"][0]["to"], 7);
+    }
+
+    #[tokio::test]
+    async fn more_is_false_when_the_slice_exactly_fills_the_limit() {
+        let mut buffer = buffer_with(&[1, 2, 3], "dev-a");
+        buffer.push_gap(gap(40, 42));
+        let (status, value) = body(answer(
+            &buffer,
+            OpsMode::Relay,
+            &Viewer::default(),
+            &ReplayParams {
+                limit: Some(3),
+                ..ReplayParams::default()
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seqs(&value), vec![1, 2, 3]);
+        // `more` is a strict cut, not "the limit was reached".
+        assert_eq!(value["more"], false);
+        // A gap that sorts after the last event never moves the paging cursor.
+        assert_eq!(value["last_cursor"], "ops:device_journal:-:b1:dev-a:3");
     }
 
     #[tokio::test]
