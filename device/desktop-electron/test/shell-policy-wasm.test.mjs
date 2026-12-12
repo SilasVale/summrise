@@ -1,7 +1,7 @@
 // THE SHELL POLICY'S WASM, LOADED IN NODE — the artifact `main.js` requires, executed by a suite.
 //
 // WHAT THIS FILE IS FOR, AND WHAT IT DELIBERATELY IS NOT. It is NOT a second copy of the policy's cases:
-// those are `agent/summrise-shell-policy/src/tests.rs` (55 `#[test]` functions), and a JavaScript copy
+// those are `device/summrise-shell-policy/src/tests.rs` (55 `#[test]` functions), and a JavaScript copy
 // would be a second oracle for one decision — which is how two oracles come to disagree. What NOTHING
 // else in this repository can check is that the COMMITTED BYTES load and answer: the shell's main process
 // imports electron and no suite here can start it, so a missing export, a stale `.wasm` or a glue/module
