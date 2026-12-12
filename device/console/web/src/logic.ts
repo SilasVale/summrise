@@ -75,6 +75,16 @@ import init, {
   api_encode_component,
   api_query_json,
   retry_sentence,
+  run_bytes,
+  run_command_line_json,
+  run_exit_chip_json,
+  run_exit_sentence_json,
+  run_is_terminal,
+  run_short_command,
+  run_spell_duration,
+  run_state_chip,
+  run_state_of_json,
+  run_state_sentence,
   short_id,
   terminal_classify_body_json,
   terminal_default_delivery,
@@ -1233,4 +1243,71 @@ export type ApiQueryEntry = readonly [string, ApiQueryValue];
 /** One route's query string: "" when nothing is left, else "?key=value&…". */
 export function apiQuery(entries: readonly ApiQueryEntry[]): string {
   return api_query_json(JSON.stringify(entries));
+}
+
+// ── The runs vocabulary ──────────────────────────────────────────────────────────────────────
+//
+// The Rust side (`run_*` in device/console-logic) reads one device answer into the closed run
+// vocabulary and spells every fixed sentence, chip and size. The shell keeps the fetch, the
+// `runs.*` tool names and the React that draws them. The shapes below are structural copies of
+// runFormat.ts's types on purpose: logic.ts must not import from a module that imports it.
+
+/** The closed run vocabulary, ordered by honesty; `unknown` is never a success word. */
+export type RunStateName =
+  | "accepted"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "unknown"
+  | "no_such_run";
+
+/** Read one device answer into the vocabulary (the JSON round-trip is lossless for JSON answers). */
+export function runStateOf(value: unknown): RunStateName {
+  const text = JSON.stringify(value);
+  return (text === undefined ? "unknown" : run_state_of_json(text)) as RunStateName;
+}
+
+/** Only an observed result, or the device saying the id does not exist, ends the search. */
+export function runIsTerminal(state: RunStateName): boolean {
+  return run_is_terminal(state);
+}
+
+/** Fixed copy: no command, argument, path, secret, output body or invented exit code. */
+export function runStateSentence(state: RunStateName): string {
+  return run_state_sentence(state);
+}
+
+/** The matching chip: only an observed exit may claim `chip-ok`. */
+export function runStateChip(state: RunStateName): string {
+  return run_state_chip(state);
+}
+
+/** A row's command, shortened for the table (whitespace collapsed, 110 UTF-16 units). */
+export function runShortCommand(line: string): string {
+  return run_short_command(line);
+}
+
+/** A history row's command line, from the row's JSON text. */
+export function runCommandLine(rowJson: string): string {
+  return run_command_line_json(rowJson);
+}
+
+/** The exit as one phrase, from a run's JSON text. */
+export function runExitSentence(runJson: string): string {
+  return run_exit_sentence_json(runJson);
+}
+
+/** The chip that colours the same phrase, from a run's JSON text. */
+export function runExitChip(runJson: string): string {
+  return run_exit_chip_json(runJson);
+}
+
+/** "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count. */
+export function runSpellDuration(ms: number): string {
+  return run_spell_duration(ms);
+}
+
+/** "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary. */
+export function runBytes(count: number): string {
+  return run_bytes(count);
 }
