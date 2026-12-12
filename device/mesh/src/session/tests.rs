@@ -14,8 +14,8 @@ use super::*;
 use crate::broker::Broker;
 use crate::frame::{Frame, Kind};
 use crate::hello::{Challenge, Hello};
-use crate::relay::RelayServer;
-use crate::rendezvous::{now_ms, Candidate, CandidateKind};
+use crate::relay::{RelayError, RelayServer};
+use crate::rendezvous::{now_ms, BrokerTrust, Candidate, CandidateKind};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const DIRECT_TIMEOUT_MS: u64 = 2_000;
@@ -68,9 +68,7 @@ async fn start_stalling_broker() -> String {
                         Ok(read) => read,
                     };
                     request.extend_from_slice(&buffer[..read]);
-                    if let Some(end) =
-                        request.windows(4).position(|window| window == b"\r\n\r\n")
-                    {
+                    if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
                         break end + 4;
                     }
                 };
@@ -127,11 +125,7 @@ fn config(broker: &str, relay: Option<SocketAddr>, punch_timeout_ms: u64) -> Mes
 }
 
 /// The same config with an explicit relay set, in preference order.
-fn config_with_relays(
-    broker: &str,
-    relays: Vec<SocketAddr>,
-    punch_timeout_ms: u64,
-) -> MeshConfig {
+fn config_with_relays(broker: &str, relays: Vec<SocketAddr>, punch_timeout_ms: u64) -> MeshConfig {
     MeshConfig {
         relays,
         ..config(broker, None, punch_timeout_ms)
@@ -194,9 +188,7 @@ fn binding_response_for(
     value.extend_from_slice(
         &(address.port() ^ (crate::stun::MAGIC_COOKIE >> 16) as u16).to_be_bytes(),
     );
-    value.extend_from_slice(
-        &(u32::from(*address.ip()) ^ crate::stun::MAGIC_COOKIE).to_be_bytes(),
-    );
+    value.extend_from_slice(&(u32::from(*address.ip()) ^ crate::stun::MAGIC_COOKIE).to_be_bytes());
 
     let mut response = Vec::with_capacity(20 + 4 + value.len());
     response.extend_from_slice(&0x0101u16.to_be_bytes()); // binding success
@@ -571,10 +563,9 @@ async fn a_serving_session_can_dial_on_the_same_identity() {
     let (dialer_identity, listener_identity) = dialer_and_listener();
     let listener_peer = listener_identity.public_hex();
 
-    let mut dialer =
-        MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
-            .await
-            .expect("the dialer joins");
+    let mut dialer = MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+        .await
+        .expect("the dialer joins");
     // Detaching the serve half is what leaves the session free for `connect`.
     let dialer_half = dialer.serve_half();
     let dialer_serving = tokio::spawn(async move {
@@ -730,8 +721,7 @@ async fn a_serve_loop_at_its_session_cap_refuses_a_new_peer() {
         .endpoint
         .local_addr()
         .expect("the listener's bound address");
-    let probe =
-        MeshEndpoint::client(Identity::generate(), loopback()).expect("a probe endpoint");
+    let probe = MeshEndpoint::client(Identity::generate(), loopback()).expect("a probe endpoint");
     let connected = timeout(
         PATIENCE,
         probe.connect(listener_addr, Some(listener_identity.public_bytes())),
@@ -852,8 +842,8 @@ async fn a_refused_hello_does_not_stop_serve() {
 
     // The raw client names the real dialer but signs with another key, so
     // the pin resolves and the signature does not verify.
-    let forger = MeshEndpoint::client(Identity::generate(), loopback())
-        .expect("a forged-hello endpoint");
+    let forger =
+        MeshEndpoint::client(Identity::generate(), loopback()).expect("a forged-hello endpoint");
     let connection = timeout(PATIENCE, forger.connect(listener_addr, Some(listener_key)))
         .await
         .expect("the transport handshake timed out")
@@ -1009,10 +999,9 @@ async fn a_connect_dropped_at_the_punch_does_not_wedge_the_next_one() {
     .await
     .expect("the black hole is registered");
 
-    let mut dialer =
-        MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
-            .await
-            .expect("the dialer joins");
+    let mut dialer = MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+        .await
+        .expect("the dialer joins");
 
     // `timeout` drops the connect future inside the punch — the same thing
     // a caller's own deadline does.
@@ -1449,11 +1438,10 @@ async fn a_refused_relay_request_does_not_stop_the_serve_loop() {
 
     // A request that names this session to itself: `for_peer` can never
     // pair a key with itself, so `serve` must refuse it and keep polling.
-    let self_request =
-        Rendezvous::new(listener_identity.clone(), Vec::new(), REGISTRATION_TTL_MS)
-            .request(&broker, &listener_peer, "self-session", REQUEST_TTL_MS)
-            .await
-            .expect("the broker accepts a self-addressed request");
+    let self_request = Rendezvous::new(listener_identity.clone(), Vec::new(), REGISTRATION_TTL_MS)
+        .request(&broker, &listener_peer, "self-session", REQUEST_TTL_MS)
+        .await
+        .expect("the broker accepts a self-addressed request");
     assert_eq!(self_request.requester_id, listener_peer);
 
     let dead = UdpSocket::bind(loopback()).await.expect("a dead UDP port");
@@ -1855,10 +1843,9 @@ async fn an_expired_registration_is_a_typed_error_not_a_hang() {
     let (dialer_identity, expired_identity) = dialer_and_listener();
     let expired = expired_identity.public_hex();
 
-    let mut dialer =
-        MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
-            .await
-            .expect("the dialer joins");
+    let mut dialer = MeshSession::join(dialer_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+        .await
+        .expect("the dialer joins");
     // A one-millisecond ttl and a minute between refreshes: by the time the
     // dialer looks, the broker's answer is a 404.
     let _expired = MeshSession::join_with_ttl(
@@ -2005,11 +1992,7 @@ async fn a_dead_broker() -> String {
     format!("http://{address}")
 }
 
-fn config_set(
-    brokers: &[&str],
-    relay: Option<SocketAddr>,
-    punch_timeout_ms: u64,
-) -> MeshConfig {
+fn config_set(brokers: &[&str], relay: Option<SocketAddr>, punch_timeout_ms: u64) -> MeshConfig {
     config_set_with_lookup(brokers, relay, punch_timeout_ms, LOOKUP_TIMEOUT_MS)
 }
 
@@ -2502,10 +2485,9 @@ async fn a_single_broker_session_keeps_the_legacy_behaviour() {
     let broker = start_broker().await;
     let listener_identity = Identity::generate();
     let listener_peer = listener_identity.public_hex();
-    let _listener =
-        MeshSession::join(listener_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
-            .await
-            .expect("the listener joins");
+    let _listener = MeshSession::join(listener_identity, config(&broker, None, DIRECT_TIMEOUT_MS))
+        .await
+        .expect("the listener joins");
     let dialer = MeshSession::join(
         Identity::generate(),
         config(&broker, None, DIRECT_TIMEOUT_MS),
