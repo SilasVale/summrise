@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 
 pub use summrise_core::grant::GrantEnvelope;
 
+pub mod directory;
+
 pub mod service;
 
 pub mod enrollment;
@@ -51,6 +53,11 @@ pub use route::{
 
 pub use revocations::{
     PeerRevocationsV1, RevocationsError, MAX_REVOKED_PEERS, REVOCATIONS_VERSION,
+};
+
+pub use directory::{
+    DirectoryError, DirectoryQuery, DirectoryRegistration, DirectoryResolution, DIRECTORY_VERSION,
+    MAX_DIRECTORY_CANDIDATES,
 };
 
 pub use service::{
