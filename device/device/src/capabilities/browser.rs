@@ -84,17 +84,23 @@ use nix::unistd::Pid;
 mod broker;
 mod cast;
 mod cdp;
+mod chrome;
 mod launch;
 mod page;
 mod registry;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod types;
 
 use broker::BrokerSupervisor;
 pub use broker::{BrowseHealth, BrowseMode};
 use cast::{now_unix_ms, run_cast, CAST_POLL_MS, CAST_WAIT_MS};
 use cdp::{commit_of, event_name, CdpClient, Commit};
+pub use chrome::discover_chrome;
+#[cfg(test)]
+use chrome::{managed_chrome, CHROME_CANDIDATES};
+use chrome::{profile_name, sweep_profiles};
 #[cfg(test)]
 use launch::{is_headless_shell, looks_like_bind_failure, visible_from, LaunchOutcome};
 use launch::{
@@ -109,6 +115,7 @@ pub(crate) use tests::{chrome_or_skip, launch_gate};
 pub use tools::names;
 pub use tools::{call, owns};
 use tools::{BrowserEvalArgs, BrowserNavigateArgs, BrowserOpenArgs, BrowserTargetArgs};
+pub use types::{BrowserError, CastFrame, EvalValue, Screenshot, TargetInfo};
 
 /// The flag that selects the browse path. Absent or unrecognized values mean `off`.
 pub const BROWSE_BROKER_ENV: &str = "SUMMRISE_BROWSE_BROKER";
@@ -132,19 +139,6 @@ pub const CAST_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// How long a screencast may go unpolled before its task stops Chrome's stream: a console tab that
 /// was closed or navigated away should not leave Chrome encoding frames nobody reads.
 pub const CAST_IDLE_MS: u64 = 60_000;
-
-/// One screencast frame: a base64 JPEG Chrome produced for a page, with its size and arrival time.
-#[derive(Clone)]
-pub struct CastFrame {
-    /// The base64-encoded JPEG.
-    pub data: String,
-    /// The page's width in device pixels, as the frame's metadata reports it.
-    pub width: u64,
-    /// The page's height in device pixels.
-    pub height: u64,
-    /// When the device received the frame, in Unix milliseconds.
-    pub at_ms: u64,
-}
 
 /// How long one CDP command, one HTTP target-list read, or one CDP connect may take.
 pub const COMMAND_TIMEOUT_MS: u64 = 10_000;
@@ -180,9 +174,6 @@ const PROBE_REQUEST_TIMEOUT_MS: u64 = 1_000;
 /// parsed, which is the first state in which the title is guaranteed.
 const READY_STATE_POLL_MS: u64 = 50;
 
-/// How old a leftover profile directory must be before a launch sweeps it.
-const PROFILE_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
-
 /// Chrome's stderr log inside a launch's profile directory.
 const CHROME_STDERR: &str = "chrome.stderr";
 
@@ -217,282 +208,6 @@ const MAX_URL_IN_ERROR_BYTES: usize = 512;
 /// Chrome says `format: "png"` in the request, and this checks the reply is what was asked for.
 /// Comparing the encoded prefix avoids decoding a megabyte only to throw it away.
 const PNG_BASE64_PREFIX: &str = "iVBORw0KGgo";
-
-/// The Chromium executables [`discover_chrome`] tries, in order, when `SUMMRISE_CHROME` names none.
-///
-/// Edge is Chromium: it takes the same `--headless=new` flags and the same CDP, and Windows 11
-/// carries it without Chrome. A machine with only Edge used to answer ChromeNotFound; that is a
-/// missing candidate, not a missing browser.
-///
-/// Paths for both platforms are listed unconditionally: a path for the other platform simply does
-/// not exist, so the check stays one `is_file` per candidate and the function is not a `cfg` maze.
-const CHROME_CANDIDATES: &[&str] = &[
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/snap/bin/chromium",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-];
-
-/// One target, as `browser.list` reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TargetInfo {
-    /// The target id every other browser tool takes.
-    pub id: String,
-    /// The document title Chrome reports; empty while a page is still loading.
-    pub title: String,
-    /// The document URL.
-    pub url: String,
-    /// Chrome's target type: `page`, `background_page`, `service_worker`, ...
-    pub kind: String,
-}
-
-/// The value one `browser.eval` produced.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EvalValue {
-    /// The JavaScript type name Chrome reports (`string`, `number`, `object`, `undefined`, ...).
-    pub kind: String,
-    /// The value itself when `returnByValue` could produce one; `None` for `undefined`, a function
-    /// or a value that has no JSON form.
-    pub value: Option<Value>,
-}
-
-/// One captured screenshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Screenshot {
-    /// The base64-encoded PNG Chrome returned.
-    pub data: String,
-    /// The decoded PNG's length in bytes.
-    pub bytes: usize,
-}
-
-/// Why a browser operation was refused or failed.
-///
-/// These are typed rather than stringly so the MCP surface can render them and a test can name the
-/// rule it proves.
-#[derive(Debug)]
-pub enum BrowserError {
-    /// No browser is live, or an explicit Stop ended it. Reads must not relaunch it.
-    Stopped,
-    /// Neither `SUMMRISE_CHROME` nor a conventional path names a Chrome executable.
-    ChromeNotFound,
-    /// The executable exists but the process could not be started.
-    Spawn {
-        /// The executable that was tried.
-        path: String,
-        /// The operating system's message.
-        message: String,
-    },
-    /// Chrome started but did not open its debugger endpoint in time.
-    Launch(String),
-    /// A command did not answer within [`COMMAND_TIMEOUT_MS`].
-    Timeout {
-        /// The command that was waiting.
-        method: &'static str,
-        /// The bound that elapsed.
-        timeout_ms: u64,
-    },
-    /// Chrome answered a command with an error.
-    Protocol {
-        /// The command that failed.
-        method: &'static str,
-        /// Chrome's message.
-        message: String,
-    },
-    /// The WebSocket transport failed or closed.
-    WebSocket {
-        /// The transport's message.
-        message: String,
-    },
-    /// The HTTP side of CDP (the target list) failed.
-    Http {
-        /// The status code, when a response arrived.
-        status: Option<u16>,
-        /// What went wrong.
-        message: String,
-    },
-    /// One CDP message exceeded [`MAX_MESSAGE_BYTES`].
-    MessageTooLarge {
-        /// The message's size.
-        bytes: usize,
-        /// The cap.
-        max: usize,
-    },
-    /// Chrome's HTTP reply exceeded the capability's read bound.
-    ResponseTooLarge {
-        /// The body's size.
-        bytes: usize,
-        /// The cap.
-        max: usize,
-    },
-    /// The browser already holds [`MAX_TABS`] pages.
-    TooManyTabs {
-        /// The cap.
-        max: usize,
-    },
-    /// The target id names no open page.
-    UnknownTarget,
-    /// The target belongs to another work Session, or to Machine work.
-    TargetSessionMismatch,
-    /// The requested URL did not produce a loaded document: Chrome refused it, showed its error
-    /// page, or no commit arrived within [`COMMAND_TIMEOUT_MS`].
-    Navigation {
-        /// The URL that was asked for, bounded for the message.
-        url: String,
-        /// Chrome's error text, or the deadline that elapsed.
-        message: String,
-    },
-    /// The expression threw.
-    Eval {
-        /// The exception's description, bounded.
-        message: String,
-    },
-    /// The evaluation result exceeded [`EVAL_MAX_BYTES`].
-    ResultTooLarge {
-        /// The serialized result's size.
-        bytes: usize,
-        /// The cap.
-        max: usize,
-    },
-    /// The screenshot exceeded [`SCREENSHOT_MAX_BYTES`].
-    ScreenshotTooLarge {
-        /// The decoded PNG's size.
-        bytes: usize,
-        /// The cap.
-        max: usize,
-    },
-    /// Chrome returned something that is not a PNG.
-    Screenshot(String),
-    /// The profile directory could not be created or used.
-    Io(io::Error),
-}
-
-impl fmt::Display for BrowserError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            BrowserError::Stopped => {
-                write!(f, "the browser is stopped; open a tab to start it")
-            }
-            BrowserError::ChromeNotFound => write!(
-                f,
-                "no Chrome, Chromium or Edge was found; install one or set SUMMRISE_CHROME to its executable"
-            ),
-            BrowserError::Spawn { path, message } => {
-                write!(f, "cannot start {path}: {message}")
-            }
-            BrowserError::Launch(message) => write!(f, "the browser did not start: {message}"),
-            BrowserError::Timeout { method, timeout_ms } => {
-                write!(f, "{method} did not answer within {timeout_ms} ms")
-            }
-            BrowserError::Protocol { method, message } => {
-                write!(f, "{method} failed: {message}")
-            }
-            BrowserError::WebSocket { message } => {
-                write!(f, "the browser's CDP connection failed: {message}")
-            }
-            BrowserError::Http { status, message } => match status {
-                Some(status) => {
-                    write!(
-                        f,
-                        "cannot read the browser's target list (HTTP {status}): {message}"
-                    )
-                }
-                None => write!(f, "cannot read the browser's target list: {message}"),
-            },
-            BrowserError::MessageTooLarge { bytes, max } => {
-                write!(f, "a CDP message is {bytes} bytes; the cap is {max}")
-            }
-            BrowserError::ResponseTooLarge { bytes, max } => {
-                write!(f, "Chrome's reply is {bytes} bytes; the cap is {max}")
-            }
-            BrowserError::TooManyTabs { max } => {
-                write!(f, "the browser already holds {max} tabs; close one first")
-            }
-            BrowserError::UnknownTarget => {
-                write!(
-                    f,
-                    "the target is not an open page in this browser; use browser.list"
-                )
-            }
-            BrowserError::TargetSessionMismatch => {
-                write!(f, "the target belongs to another work session")
-            }
-            BrowserError::Navigation { url, message } => {
-                write!(f, "the page {url} did not load: {message}")
-            }
-            BrowserError::Eval { message } => write!(f, "the expression failed: {message}"),
-            BrowserError::ResultTooLarge { bytes, max } => {
-                write!(f, "the result is {bytes} bytes; the cap is {max}")
-            }
-            BrowserError::ScreenshotTooLarge { bytes, max } => {
-                write!(f, "the screenshot is {bytes} bytes; the cap is {max}")
-            }
-            BrowserError::Screenshot(message) => write!(f, "the screenshot was refused: {message}"),
-            BrowserError::Io(error) => {
-                write!(f, "the browser profile could not be used: {error}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for BrowserError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            BrowserError::Io(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-/// The Chrome binary this device would start: `SUMMRISE_CHROME`, then the conventional paths.
-///
-/// The environment variable wins only when it names an existing file; otherwise the search falls
-/// through, so a stale variable on an operator's shell does not hide an installed browser.
-pub fn discover_chrome(install: Option<&Path>) -> Option<PathBuf> {
-    if let Some(configured) = std::env::var_os("SUMMRISE_CHROME") {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    if let Some(install) = install {
-        if let Some(managed) = managed_chrome(install) {
-            return Some(managed);
-        }
-    }
-    CHROME_CANDIDATES
-        .iter()
-        .map(PathBuf::from)
-        .find(|path| path.is_file())
-}
-
-/// The browser the installer put under `<install>rowser\current`.
-///
-/// The pack is the product's own browser: it does not depend on what the machine happens to have
-/// installed, and on a service account it is the only Chromium that can be trusted to start. The
-/// installer preserves `current` across upgrades; a missing pack is a fallback, not an error here.
-fn managed_chrome(install: &Path) -> Option<PathBuf> {
-    let current = install.join("browser").join("current");
-    // The Windows pack carries `.exe`; the Unix packs do not. Both spellings are listed on every
-    // platform (a name that is not there costs one `is_file`), so the same resolver serves all three
-    // and an installer that lays down either layout is found.
-    [
-        "chrome-headless-shell.exe",
-        "chrome.exe",
-        "chrome-headless-shell",
-        "chrome",
-        "Chromium",
-    ]
-    .into_iter()
-    .map(|name| current.join(name))
-    .find(|path| path.is_file())
-}
 
 /// One target as `/json/list` spells it.
 #[derive(Clone, Debug, Deserialize)]
@@ -577,83 +292,6 @@ async fn wait_for_ready_state(
         }
         tokio::time::sleep(Duration::from_millis(READY_STATE_POLL_MS)).await;
     }
-}
-
-/// A fresh profile directory name for one launch.
-///
-/// The pid and nanosecond stamp make it unique across processes and restarts; the counter makes it
-/// unique within a process even if two launches start in the same clock tick.
-fn profile_name() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    format!(
-        "run-{}-{nanos}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-/// Remove profile directories a previous process could not remove itself.
-///
-/// This runs **before** the current launch picks its directory, so it can never remove that one. A
-/// directory is removed when it is a day old, or when its `SingletonLock` names no live process.
-/// On Unix a directory whose lock names a live process is never touched: that is a Chrome the
-/// killed device left running, and deleting its profile would break a browser this device can still
-/// observe. Windows cannot read a pid from the lock, so only the age rule applies there.
-fn sweep_profiles(profiles: &Path) {
-    let Ok(entries) = fs::read_dir(profiles) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
-        }
-        let path = entry.path();
-        let owner = lock_owner_running(&path);
-        if owner == Some(true) {
-            continue;
-        }
-        let old = entry
-            .metadata()
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age >= Duration::from_millis(PROFILE_MAX_AGE_MS));
-        let stale_lock = owner == Some(false);
-        if old || stale_lock {
-            let _ = fs::remove_dir_all(&path);
-        }
-    }
-}
-
-/// Whether the profile's `SingletonLock` names a process this host still has.
-///
-/// `None` means the platform cannot tell (no `SingletonLock`, or Windows, where only the age rule
-/// applies). Chrome writes the lock as a symlink to `<hostname>-<pid>`.
-#[cfg(unix)]
-fn lock_owner_running(profile: &Path) -> Option<bool> {
-    let target = fs::read_link(profile.join("SingletonLock")).ok()?;
-    let pid = target
-        .to_string_lossy()
-        .rsplit('-')
-        .next()
-        .and_then(|pid| pid.parse::<i32>().ok())?;
-    if pid <= 1 {
-        return Some(false);
-    }
-    Some(kill(Pid::from_raw(pid), None).is_ok())
-}
-
-/// Windows: the lock format is not a pid, so removal is left to the age rule, the safe direction.
-#[cfg(not(unix))]
-fn lock_owner_running(_profile: &Path) -> Option<bool> {
-    None
 }
 
 /// The number of bytes a canonical base64 string decodes to.
