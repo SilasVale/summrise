@@ -1065,11 +1065,11 @@ exports.zoomFactor = zoomFactor;
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg_Number_13c622b652a70404: function(arg0) {
+        __wbg_Number_a26fd37a14f9d62d: function(arg0) {
             const ret = Number(getObject(arg0));
             return ret;
         },
-        __wbg_String_a45bd2b9b9b48f70: function(arg0) {
+        __wbg_String_2338fdb1dae7ee7c: function(arg0) {
             const ret = String(getObject(arg0));
             return addHeapObject(ret);
         },

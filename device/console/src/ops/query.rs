@@ -4,6 +4,7 @@
 //! to [`answer`], which is pure over the shared buffer so paging and gap behaviour are testable
 //! without a socket or a console configuration.
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Extension, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -150,9 +151,13 @@ pub(crate) fn answer(
 
 pub(crate) async fn handle(
     State(app): State<AppState>,
-    Query(params): Query<QueryParams>,
+    params: Result<Query<QueryParams>, QueryRejection>,
     Extension(viewer): Extension<Viewer>,
 ) -> Response {
+    let Query(params) = match params {
+        Ok(params) => params,
+        Err(_) => return super::invalid_query(),
+    };
     let buffer = app.ops.buffer.lock().unwrap_or_else(|p| p.into_inner());
     answer(&buffer, app.ops.mode, &viewer, &params)
 }

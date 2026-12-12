@@ -1,7 +1,7 @@
 // THE WASM POLICY, LOADED IN NODE — the artifact `main.js` requires, executed by a suite.
 //
 // WHAT THIS FILE IS FOR, AND WHAT IT DELIBERATELY IS NOT. It is NOT a second copy of the policy's cases:
-// those moved to `agent/summrise-url-policy/src/tests.rs` when `url-policy.ts` was deleted (11 `#[test]`
+// those moved to `device/summrise-url-policy/src/tests.rs` when `url-policy.ts` was deleted (11 `#[test]`
 // functions, one per `test(...)` block of the old `.mjs`), and a JavaScript copy of them would be a second
 // oracle for one decision — which is how two oracles come to disagree. What NOTHING else in this
 // repository can check is that the COMMITTED BYTES load and answer: the shell's main process imports
