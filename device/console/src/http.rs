@@ -66,13 +66,15 @@ use summrise_protocol::{
     AssertionEnvelope, ControlStateV1, Frame as ProtocolFrame, ServiceUri, UriScheme,
 };
 
-use capture::remember_capture;
 use access::{create_grant, create_token, list_tokens, revoke_token, rotate_token};
+use capture::remember_capture;
 use fleet::{list_connections, remove_connection, rename_device, save_connection};
 use mcp::{aggregate_mcp, proxy_mcp, standard_mcp};
 use mesh::{device_mesh_readiness, mesh_status};
+use registration::{device_channel, register_device};
 use reply::{reply_detail, tool_failure, tool_text, TOOL_REFUSED_STATUS};
 use runs::{run_detail, run_evidence, run_verdict, NO_ERROR_KIND};
+use tools::{live_tool_catalogue, tool_catalogue};
 
 use self::forwarded::{
     clear_session_cookie, csrf_origin_ok, login_link_cross_site, parse_allowed_origins,
@@ -88,14 +90,14 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
-/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
-/// `http/fleet.rs`.
-mod fleet;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
+/// The fleet device administration routes (`/fleet/:id/connections*`, `/fleet/:id/name`):
+/// `http/fleet.rs`.
+mod fleet;
 /// The release-installer routes (`/installer`, `/installer/download`): `http/installer.rs`.
 /// The forwarded-request metadata and CSRF-1 gate (`forwarded_https` .. `clear_session_cookie`):
 /// `http/forwarded.rs`.
@@ -105,6 +107,8 @@ mod installer;
 mod mcp;
 /// The mesh routes (`/mesh`, `/fleet/:id/mesh`): `http/mesh.rs`.
 mod mesh;
+/// The device-facing routes (`/devices`, `/devices/:id/channel`): `http/registration.rs`.
+mod registration;
 // The whole `/ops/*` surface lives in namespaced modules. The path attribute keeps the console
 // router the single registration owner without adding a crate-root module another task might edit.
 #[path = "ops/mod.rs"]
@@ -120,6 +124,8 @@ mod reply;
 mod runs;
 /// The terminal stream (`/terminal/:device/:session/stream`): `http/terminal_stream.rs`.
 mod terminal_stream;
+/// The tool catalogue routes (`/tools`, `/fleet/:id/tools`): `http/tools.rs`.
+mod tools;
 /// The transport-failure mapping (status, sentence, audit detail): `http/transport.rs`.
 mod transport;
 /// The console's own transaction book, its begin/commit/forget lifecycle and the terminal close
@@ -2752,329 +2758,6 @@ async fn enroll_status(State(app): State<AppState>, _: OperatorSession) -> Json<
     Json(lock(&app.codes).status(now))
 }
 
-/// `POST /devices`: a device proves possession of a key and a one-time code, then receives the token
-/// its channel uses.
-///
-/// The checks run in this order, and the code is spent only after the signature verifies:
-///
-/// 1. `public_key` is a valid Ed25519 point and `id` decodes to the same 32 bytes (400);
-/// 2. `ts_ms` is within five minutes of the console's clock (403 `stale_timestamp`);
-/// 3. the signature verifies over exactly `register\n{id}\n{code}\n{ts_ms}` (403 `bad_signature`);
-/// 4. the code exists and has not expired (403 `unknown_code`), and is consumed atomically.
-///
-/// The id is canonicalised to lowercase hex, but the signed message uses the id exactly as the
-/// device presented it, so a device that signs its canonical id always matches.
-async fn register_device(
-    State(app): State<AppState>,
-    Json(request): Json<RegisterDevice>,
-) -> Result<Json<RegisterResponse>, ApiError> {
-    let now = (app.now)();
-    let presented_id = audit_device_id(&request.id);
-
-    let verifying = match devices::verifying_key(&request.public_key) {
-        Some(verifying) => verifying,
-        None => {
-            return Err(app
-                .refuse(
-                    presented_id.as_deref(),
-                    ApiError::bad_request("invalid_public_key"),
-                )
-                .await)
-        }
-    };
-    let key_bytes = verifying.to_bytes();
-    if hex::decode_32(&request.id) != Some(key_bytes) {
-        return Err(app
-            .refuse(
-                presented_id.as_deref(),
-                ApiError::bad_request("id_mismatch"),
-            )
-            .await);
-    }
-
-    if request.ts_ms.abs_diff(now) > REGISTRATION_SKEW_MS {
-        return Err(app
-            .refuse(
-                presented_id.as_deref(),
-                ApiError::forbidden("stale_timestamp"),
-            )
-            .await);
-    }
-
-    let signature =
-        match hex::decode_64(&request.signature).map(|bytes| Signature::from_bytes(&bytes)) {
-            Some(signature) => signature,
-            None => {
-                return Err(app
-                    .refuse(
-                        presented_id.as_deref(),
-                        ApiError::bad_request("invalid_signature"),
-                    )
-                    .await)
-            }
-        };
-    let message = format!(
-        "register\n{}\n{}\n{}",
-        request.id, request.code, request.ts_ms
-    );
-    if verifying
-        .verify_strict(message.as_bytes(), &signature)
-        .is_err()
-    {
-        return Err(app
-            .refuse(
-                presented_id.as_deref(),
-                ApiError::forbidden("bad_signature"),
-            )
-            .await);
-    }
-
-    // A revoked identity cannot re-register under the same key: re-enrolling a removed device
-    // needs a new identity key (the F3 rotation rule), so a peer id in the signed snapshot is
-    // refused here, after the key's signature proved the holder and before its code is spent.
-    // The caller proved possession of the key above, so naming the refusal costs no oracle.
-    if app.revocations().is_revoked(&request.id) {
-        return Err(app
-            .refuse(presented_id.as_deref(), ApiError::forbidden("revoked_peer"))
-            .await);
-    }
-
-    // Device enrollment is unauthenticated: the one-time code IS the issuer's proof. Spend it in
-    // the verified local workspace only, so a code minted by another workspace stays pending there.
-    let consumed = lock(&app.codes).consume_for(&request.code, now, &app.principal().workspace);
-    match consumed {
-        Ok(()) => {}
-        Err(ConsumeError::Unknown) => {
-            return Err(app
-                .refuse(presented_id.as_deref(), ApiError::forbidden("unknown_code"))
-                .await)
-        }
-        // A code from another workspace is refused by wire code alone: no workspace id enters the
-        // answer, the audit or the device, and the code is left pending for its real issuer.
-        Err(ConsumeError::WorkspaceDenied(code)) => {
-            return Err(app
-                .refuse(presented_id.as_deref(), ApiError::forbidden(code))
-                .await)
-        }
-        Err(ConsumeError::Storage) => {
-            return Err(app
-                .refuse(presented_id.as_deref(), ApiError::internal())
-                .await)
-        }
-    }
-
-    let token = random_32();
-    // `register` stamps the registry's load-time workspace, which is the same persisted id the
-    // principal carries, and is the only path that stores the channel token hash (Task 3 M3).
-    // The ownership decision already happened at the code spend above; no request data names an
-    // owner here.
-    let registered =
-        lock(&app.devices).register(&request.id, &request.public_key, request.name, &token, now);
-    let device = match registered {
-        Ok(device) => device,
-        Err(error) => {
-            let refusal = match error {
-                RegisterError::InvalidPublicKey => ApiError::bad_request("invalid_public_key"),
-                RegisterError::IdMismatch => ApiError::bad_request("id_mismatch"),
-                RegisterError::Conflict => ApiError::bad_request("device_conflict"),
-                RegisterError::Storage => ApiError::internal(),
-                RegisterError::WorkspaceDenied(code) => ApiError::forbidden(code),
-            };
-            return Err(app.refuse(presented_id.as_deref(), refusal).await);
-        }
-    };
-
-    app.record("register", Some(&device.id), StatusCode::OK, None)
-        .await;
-
-    let enrollment = if control_plane::claims_enabled() {
-        let workspace = app.principal().workspace.as_hex();
-        let epoch = app.workspace().grant_epoch;
-        match control_plane::mint(
-            &app.grant_key,
-            &workspace,
-            &device.id,
-            &device.id,
-            epoch,
-            now,
-        ) {
-            Ok(envelope) => Some(envelope),
-            // The id was proved to be this key above and the workspace id is internally minted;
-            // a mint failure can only be a local fault, never a caller-facing reason.
-            Err(_) => {
-                return Err(app
-                    .refuse(presented_id.as_deref(), ApiError::internal())
-                    .await)
-            }
-        }
-    } else {
-        None
-    };
-
-    Ok(Json(RegisterResponse {
-        device,
-        token: hex::encode(&token),
-        enrollment,
-        mesh: app.workspace().mesh.as_ref().map(MeshTrust::stored),
-    }))
-}
-
-
-/// `GET /devices/{id}/channel`: the device dials in, and this socket becomes its one live channel.
-///
-/// Authentication is the token registration returned. An unregistered id and a wrong token are the
-/// same 401 on purpose: the route does not confirm which devices exist to someone without a token.
-/// A second channel for the same device replaces this one; `channels` owns that rule.
-async fn device_channel(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    if !app.device_authorized(&device_id, &headers) {
-        let audited = audit_device_id(&device_id);
-        return app
-            .refuse_as(
-                audited.as_deref(),
-                ApiError::unauthorized(),
-                "bad_device_token",
-            )
-            .await
-            .into_response();
-    }
-
-    // Record the verified owner at connect, from the registry row only — never from the URL or a
-    // query parameter. Both the stream registry and the journal replay gate use this one fact; a
-    // later cursor or subscribe from another workspace is then refused before any bytes are moved.
-    let owner = lock(&app.devices)
-        .get_for(&device_id, &app.principal().workspace)
-        .map(|device| device.owner);
-    if let Some(owner) = owner {
-        app.channels.admit_for(&device_id, &owner);
-        app.audit.admit_for(&device_id, &owner);
-    }
-
-    lock(&app.devices).touch(&device_id, (app.now)());
-
-    // `?v=` is the device volunteering its version, so the operator's device list can name it
-    // without asking the device for a grant first. Bounded and character-checked: it is displayed.
-    if let Some(version) = params.get("v") {
-        let plausible = !version.is_empty()
-            && version.len() <= 32
-            && version
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
-        if plausible {
-            app.channels.announce_version(&device_id, version);
-            // The channel is live memory; the registry is what survives a restart, and an offline
-            // device is read from the registry.
-            let _ = lock(&app.devices).record_version(&device_id, version);
-        }
-    }
-    // How the attempt before this one ended. A device cannot report a failure over the connection that
-    // failed, so it tells the console on the next success — the note is one attempt behind by nature.
-    let attempts = params
-        .get("a")
-        .and_then(|value| value.parse::<u8>().ok())
-        .unwrap_or(0);
-    let reason = params
-        .get("e")
-        .filter(|value| value.len() <= 200 && !value.chars().any(|c| c.is_control()))
-        .cloned()
-        .unwrap_or_default();
-    if attempts > 0 || !reason.is_empty() {
-        app.channels
-            .announce_retry(&device_id, crate::channels::RetryNote { attempts, reason });
-    }
-
-    if let Some(name) = params.get("n") {
-        let plausible =
-            !name.is_empty() && name.len() <= 64 && !name.chars().any(|c| c.is_control());
-        if plausible {
-            app.channels.announce_name(&device_id, name);
-            // A machine that has never been renamed should be called what it calls itself, not by a
-            // digest the operator cannot read. An operator's rename always wins: the announcement
-            // only fills a name that is absent.
-            let has_name = lock(&app.devices)
-                .get_for(&device_id, &app.principal().workspace)
-                .map(|device| device.name.is_some())
-                .unwrap_or(true);
-            if !has_name {
-                let _ = lock(&app.devices).rename_for(
-                    &device_id,
-                    Some(name.to_owned()),
-                    &app.principal().workspace,
-                );
-            }
-        }
-    }
-
-    // Owe this join the current epoch. It is written as soon as the device's status frame
-    // advertises `features.control_state`; an old device never receives the unknown frame.
-    let workspace = app.workspace();
-    if let Some(frame) =
-        signed_control_frame(&app, &workspace.id.to_string(), workspace.grant_epoch)
-    {
-        app.channels
-            .offer_epoch(&device_id, workspace.grant_epoch, frame);
-    }
-    // Owe this join the current revocation snapshot too. It is written once the device's status
-    // frame advertises `features.revocations`; an old device never receives the unknown frame.
-    if let Some(frame) = app.revocations().frame() {
-        app.channels
-            .offer_revocation(&device_id, app.revocations().epoch(), frame);
-    }
-    start_control_retry(&app);
-
-    upgrade.on_upgrade(move |socket| async move {
-        app.channels.serve(device_id, socket).await;
-    })
-}
-
-/// Start this process's one control-retry task, if it is not running.
-///
-/// The task is the delivery obligation's clock: it ticks once a second and
-/// [`ChannelRegistry::retry_pending_control`] decides per device whether ten seconds have passed.
-/// One task per process is enough because the ledger lives in the one registry; the first device
-/// join starts it and it lives as long as the process.
-fn start_control_retry(app: &AppState) {
-    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
-    let app = app.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut last_stuck = 0;
-        let mut last_revocation_stuck = 0;
-        loop {
-            tick.tick().await;
-            let now = (app.now)();
-            app.channels.retry_pending_control(now);
-            app.channels.retry_pending_revocations(now);
-            // Until the observability slice serves these on /health, the console's own log is
-            // where a stuck fact is visible: one line when the count changes, not one a second.
-            let stuck = app.channels.control_stuck(now);
-            if stuck != last_stuck {
-                eprintln!(
-                    "summrise-console: control delivery: {} pending, {stuck} stuck past the gate",
-                    app.channels.control_pending()
-                );
-                last_stuck = stuck;
-            }
-            let revocation_stuck = app.channels.revocation_stuck(now);
-            if revocation_stuck != last_revocation_stuck {
-                eprintln!(
-                    "summrise-console: revocation delivery: {} pending, {revocation_stuck} stuck past the gate",
-                    app.channels.revocation_pending()
-                );
-                last_revocation_stuck = revocation_stuck;
-            }
-        }
-    });
-}
-
 /// The console's signed current-epoch fact for its one local workspace, as a control-only frame.
 ///
 /// The workspace comes from the verified record, never the request; the signature is over the
@@ -3680,222 +3363,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-/// `POST /devices/:id/name`: the operator's label for a machine, or `null` to clear it.
-
-/// `GET /devices`: the registry, for the operator.
-/// `GET /tools`: the registry, as the grant form reads it.
-async fn tool_catalogue(_: OperatorSession) -> Json<Vec<ToolView>> {
-    let tools = summrise_core::registry::CAPABILITIES
-        .iter()
-        .flat_map(|capability| capability.tools)
-        .map(|tool| ToolView {
-            name: tool.name,
-            destructive: tool.destructive,
-            description: tool.description,
-        })
-        .collect();
-    Json(tools)
-}
-
-/// One tool as `/tools` serves it.
-#[derive(serde::Serialize)]
-struct ToolView {
-    name: &'static str,
-    destructive: bool,
-    description: &'static str,
-}
-
-/// `GET /fleet/:id/tools`: the selected device's live `tools/list`, classified by the console.
-///
-/// The device is the authority on what it advertises. The console adds only the two facts a page
-/// cannot derive: where the tool comes from (`builtin`, or the plugin namespace) and, for a
-/// built-in, the capability group the registry declares it under. A read never falls back to the
-/// static registry: an offline device is an offline state, not a shorter list. The refusal's
-/// sentence is the MCP door's own [`LinkState`] sentence, so one silence reads one way everywhere.
-async fn live_tool_catalogue(
-    State(app): State<AppState>,
-    Path(device_id): Path<String>,
-    _: OperatorSession,
-) -> Response {
-    if let Err(error) = app.device_for(&app.principal(), &device_id, WS_DEVICE_DENIED) {
-        return error.into_response();
-    }
-    match read_live_tools(&app, &device_id).await {
-        Ok(tools) => match catalogue_from_tools(&tools) {
-            Ok(tools) => (StatusCode::OK, Json(json!({ "tools": tools }))).into_response(),
-            Err(()) => LiveToolsError::Malformed
-                .refusal(&app, &device_id)
-                .into_response(),
-        },
-        Err(error) => error.refusal(&app, &device_id).into_response(),
-    }
-}
-
-/// One tool as `GET /fleet/:id/tools` serves it: the device's advertisement, plus the console's
-/// source/capability classification. Field names are the fixed wire contract the page reads.
-#[derive(Debug, PartialEq, serde::Serialize)]
-struct LiveToolView {
-    name: String,
-    description: String,
-    #[serde(rename = "inputSchema")]
-    input_schema: Value,
-    source: String,
-    capability: String,
-    destructive: bool,
-}
-
-/// Why a live `tools/list` read produced no list.
-#[derive(Debug, PartialEq, Eq)]
-enum LiveToolsError {
-    /// No channel, a queue at its cap, or a channel that closed: nothing was read.
-    Unavailable,
-    /// The device took the frame and did not answer inside the console's bound.
-    Timeout,
-    /// The device answered with something that is not a tool list.
-    Malformed,
-}
-
-impl LiveToolsError {
-    /// The catalogue route's answer: 503 offline, 504 timeout, 500 malformed, each with a sentence.
-    ///
-    /// The offline sentence comes from the same [`LinkState`] the MCP door uses, so the operator's
-    /// read and an AI client's refused call never describe one silence two ways.
-    fn refusal(self, app: &AppState, device_id: &str) -> ApiError {
-        match self {
-            LiveToolsError::Unavailable => {
-                let now = (app.now)();
-                LinkRefusal::from_state(app.link_state(device_id, now), now).into_api_error()
-            }
-            LiveToolsError::Timeout => ApiError::gateway_timeout("device timeout")
-                .saying("the device did not answer; it may still be working, so try again"),
-            LiveToolsError::Malformed => ApiError::internal_code("malformed_tools").saying(
-                "the device sent a tool list this console cannot read; update the device, then try again",
-            ),
-        }
-    }
-}
-
-/// Send `tools/list` over the device's channel with the operator's own scope and return the raw
-/// tool objects. The same helper answers the token form's plugin-tool check, so both read the one
-/// list the device actually advertises.
-async fn read_live_tools(app: &AppState, device_id: &str) -> Result<Vec<Value>, LiveToolsError> {
-    // A registered but disconnected device is offline now; asking the channel would wait out the
-    // reconnect bound before saying the same thing.
-    if !app
-        .channels
-        .online_for(&app.principal().workspace, device_id)
-    {
-        return Err(LiveToolsError::Unavailable);
-    }
-
-    let scope = operator_scope(device_id);
-    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
-    // `tools/list` is not a call: no capability runs, and no journal pair is written for it. The
-    // frame still carries a trace, so every frame this console sends has one shape.
-    let trace = app.channels.mint_trace();
-    let answer = tokio::time::timeout(
-        app.mcp_timeout,
-        app.channels
-            .request(device_id, request, &RequestAuth::Token(&scope), &trace),
-    )
-    .await;
-
-    let reply = match answer {
-        Err(_) => return Err(LiveToolsError::Timeout),
-        Ok(Err(RequestError::Offline | RequestError::Busy | RequestError::Disconnected)) => {
-            return Err(LiveToolsError::Unavailable)
-        }
-        Ok(Err(RequestError::SendTimeout | RequestError::ReplyTimeout)) => {
-            return Err(LiveToolsError::Timeout)
-        }
-        Ok(Ok(reply)) => reply,
-    };
-
-    let Reply::Result(response) = reply else {
-        // A JSON-RPC error envelope for `tools/list` is not a list. It is the device's answer, so
-        // it is malformed upstream rather than a transport failure.
-        return Err(LiveToolsError::Malformed);
-    };
-    response
-        .get("result")
-        .and_then(|result| result.get("tools"))
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or(LiveToolsError::Malformed)
-}
-
-/// Map the device's advertised tools onto the catalogue contract, or `Err(())` when one entry is
-/// not a tool object with a non-empty name.
-fn catalogue_from_tools(tools: &[Value]) -> Result<Vec<LiveToolView>, ()> {
-    tools
-        .iter()
-        .map(|tool| live_tool_view(tool).ok_or(()))
-        .collect()
-}
-
-/// One advertised tool, classified. `None` when the entry cannot be a tool.
-fn live_tool_view(tool: &Value) -> Option<LiveToolView> {
-    let name = tool.get("name")?.as_str()?;
-    if name.is_empty() {
-        return None;
-    }
-    let description = tool
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    // MCP requires `inputSchema`; a device that omits it still advertises a callable object, so
-    // the contract's field gets the empty object schema rather than disappearing.
-    let input_schema = tool
-        .get("inputSchema")
-        .cloned()
-        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-    let (source, capability, destructive) = match summrise_core::registry::tool(name) {
-        Some(definition) => (
-            "builtin".to_owned(),
-            registry_capability(name).unwrap_or_default().to_owned(),
-            definition.destructive,
-        ),
-        None => {
-            // A plugin tool is `<namespace>.<X>` (spec §8.2). The first segment is the capability
-            // the page groups it under and the source the row carries.
-            let namespace = name.split('.').next().unwrap_or(name);
-            (
-                format!("plugin:{namespace}"),
-                namespace.to_owned(),
-                plugin_tool_destructive(tool),
-            )
-        }
-    };
-    Some(LiveToolView {
-        name: name.to_owned(),
-        description,
-        input_schema,
-        source,
-        capability,
-        destructive,
-    })
-}
-
-/// The capability whose registry entry declares `name`.
-fn registry_capability(name: &str) -> Option<&'static str> {
-    summrise_core::registry::CAPABILITIES
-        .iter()
-        .find(|capability| capability.tools.iter().any(|tool| tool.name == name))
-        .map(|capability| capability.name)
-}
-
-/// A plugin tool's destructive flag: the plugin's `destructiveHint`, and MCP's destructive default
-/// when the plugin says nothing. A self-reported `readOnlyHint` never downgrades it — a plugin that
-/// claims both hints is asking for the destructive path, not avoiding it. This is the device's rule,
-/// restated here because the console classifies the row the device advertises.
-fn plugin_tool_destructive(tool: &Value) -> bool {
-    tool.get("annotations")
-        .and_then(|annotations| annotations.get("destructiveHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
-
 /// One pass over the audit's newest lines, shared by every row: the file is read once per fleet
 /// call, and the boundary maps and day counts are built after the read returns, so the writer is not
 /// held while the answer is serialised.
@@ -4192,6 +3659,7 @@ fn system_now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::runs::run_body;
+    use super::tools::catalogue_from_tools;
     use super::transport::{age_sentence, LinkState};
     use super::*;
 

@@ -369,7 +369,7 @@ describe("S5 light layout contract", () => {
     expect(panel).toContain("summrise_ui::style(&format!(");
     expect(panel).toContain("\"{COMPONENTS}{}\"");
     expect(panel).toContain("panel_workspace::WORKSPACE_COMPONENTS");
-    expect(readRepo("device/device/src/activity.rs")).toContain('summrise_ui::style(&format!("{STYLES}{}", panel::S5_DEVICE))');
+    expect(readRepo("device/device/src/activity/render.rs")).toContain('summrise_ui::style(&format!("{STYLES}{}", panel::S5_DEVICE))');
     expect(() => rustConstant("", "TOKENS")).toThrow("Missing Rust raw constant TOKENS");
   });
 
