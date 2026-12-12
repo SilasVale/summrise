@@ -34,6 +34,8 @@ ghapi(){ p=$1; shift; curl -fsS -H "Authorization: Bearer $TOKEN" \
   -H 'Accept: application/vnd.github+json' "https://api.github.com$p" "$@"; }
 ```
 
+> **2026-12-12 注记（L3027）**：上面 Notation 是 2.0.49 发布时的实例值（`VERSION=2.0.49`、worktree 名 `release-2048`）。下一版发布时请按 Lead 定版号填写并核对实际 release worktree 路径，勿照抄 `2.0.49`——该版本 tag 已存在。
+
 `E/` is local draft evidence, not part of the published docs tree (the same convention as the release
 records in `RELEASE.md`). The finalizer reads the token from `~/.git-credentials` in-process; nothing in
 this procedure passes it on a command line.
