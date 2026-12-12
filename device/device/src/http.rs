@@ -130,11 +130,14 @@ fn router_with(
         txn_boot,
         None,
         None,
+        None,
     )
 }
 
 /// The same router with an optional explicit Browser registry. Production always passes `None`;
-/// tests use a headless-only registry pinned to a fixture executable.
+/// tests use a headless-only registry pinned to a fixture executable. A test may also pin the
+/// console-auth facts (device id, root key, C1 flag, replay log) the same way, so a panel
+/// principal credential can be verified against a test root; production always passes `None`.
 #[allow(clippy::too_many_arguments)]
 fn router_with_browser(
     config: &Config,
@@ -150,6 +153,7 @@ fn router_with_browser(
     txn_boot: &str,
     browser_override: Option<Arc<browser::BrowserRegistry>>,
     baselines_override: Option<Arc<Baselines>>,
+    console_auth_override: Option<crate::ops_console::ConsoleAuth>,
 ) -> (
     Router,
     Arc<browser::BrowserRegistry>,
@@ -220,13 +224,13 @@ fn router_with_browser(
         txns: Arc::clone(&txns),
         baselines,
         bus,
-        console_auth: crate::ops_console::ConsoleAuth {
+        console_auth: console_auth_override.unwrap_or_else(|| crate::ops_console::ConsoleAuth {
             device_id: crate::identity::peer_id(&config.data).ok().flatten(),
             key: crate::console::pinned_console_key().ok(),
-            nonces,
+            nonces: nonces.clone(),
             c1_verify: crate::remote::c1_verify_enabled(),
-            principal_replay,
-        },
+            principal_replay: principal_replay.clone(),
+        }),
     };
 
     // `/mcp` is the same secret as `/api/state`: the gate runs before the MCP service sees the
@@ -721,6 +725,58 @@ impl AppState {
 
         constant_time_eq(&presented, &expected)
     }
+
+    /// Whether the request carries a verified C1 principal credential for the panel door.
+    ///
+    /// The same dual-read `/api/activity` already runs: the credential is the
+    /// `x-summrise-principal-credential` header (the bearer form the entry browser door and the
+    /// ops door read, never the entry session cookie, whose proof the entry door builds for its
+    /// own `page:` audience with its own holder key), verified against exactly this request in
+    /// the one pass ([`authorize_page_api`] -> `admit_principal` ->
+    /// `verify_with_key_for_request`), against the `panel:<device id>` target, this device's
+    /// pinned workspace and the process's shared replay log - so a proof admitted at the panel
+    /// cannot be replayed at the MCP door or vice versa. Only a principal admission counts: the
+    /// legacy frames-only console grant is not a panel credential. Flag off
+    /// (`SUMMRISE_C1_VERIFY` unset) admits nothing here, exactly as at the other doors. No audit
+    /// field changes: this check writes no row and the handlers audit as before.
+    fn panel_principal_admitted(
+        &self,
+        headers: &HeaderMap,
+        request: &crate::principal::RequestBinding<'_>,
+    ) -> bool {
+        let target = format!(
+            "panel:{}",
+            self.console_auth.device_id.as_deref().unwrap_or("")
+        );
+        let door = crate::remote::PrincipalDoor {
+            target: &target,
+            pin: crate::node::current_pin(),
+            replay: &self.console_auth.principal_replay,
+            root_key: self.console_auth.key,
+        };
+        matches!(
+            authorize_page_api(
+                self.console_auth.c1_verify.then_some(&door),
+                &self.console_auth,
+                headers,
+                request,
+                now_ms().max(0) as u64,
+            ),
+            Ok(crate::ops_console::Admission::Principal(_))
+        )
+    }
+
+    /// The panel gate: this boot's panel token, or a verified principal for this request.
+    ///
+    /// The token is checked first and short-circuits, so a request carrying both never burns the
+    /// holder proof's nonce on a call the token already authorized.
+    fn panel_authorized_or_principal(
+        &self,
+        headers: &HeaderMap,
+        request: &crate::principal::RequestBinding<'_>,
+    ) -> bool {
+        self.panel_authorized(headers) || self.panel_principal_admitted(headers, request)
+    }
 }
 
 /// Readiness, not liveness: the answer follows the state document on every probe.
@@ -951,12 +1007,23 @@ fn authorize_page_api(
 /// sender wrote it (query included, since that is what it hashed), and the parsed body - which a
 /// GET has none of. Nothing else identifies the call.
 fn page_api_binding<'a>(method: &'a Method, uri: &'a Uri) -> crate::principal::RequestBinding<'a> {
+    page_api_binding_body(method, uri, None)
+}
+
+/// The same binding for a call that carries a parsed JSON (or form-fields) body: the holder
+/// signs the canonical form of exactly this value, so a proof captured from one call cannot
+/// authorize another body at the same path.
+fn page_api_binding_body<'a>(
+    method: &'a Method,
+    uri: &'a Uri,
+    body: Option<&'a serde_json::Value>,
+) -> crate::principal::RequestBinding<'a> {
     crate::principal::RequestBinding::PageApi {
         method: method.as_str(),
         path: uri
             .path_and_query()
             .map_or_else(|| uri.path(), |path| path.as_str()),
-        body: None,
+        body,
     }
 }
 
@@ -1217,12 +1284,15 @@ async fn journal_read_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Query(query): Query<JournalReadQuery>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let limit = match query.limit.as_deref() {
@@ -1280,11 +1350,14 @@ async fn ops_frame(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let (code, label) = activity::EMPTY_STATE_KEYS[5];
@@ -1311,13 +1384,16 @@ async fn ops_frames_ws(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    _method: Method,
+    uri: Uri,
     Query(params): Query<OpsFramesParams>,
     upgrade: Option<WebSocketUpgrade>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = crate::principal::RequestBinding::WsOpen(uri.path());
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     if !ops_frames_enabled() {
@@ -1423,12 +1499,15 @@ async fn panel_workspace_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Query(query): Query<WorkspaceQuery>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -1455,12 +1534,15 @@ async fn panel_ops_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -1522,12 +1604,15 @@ async fn panel_files_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -1736,12 +1821,15 @@ async fn panel_files_preview_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -1905,12 +1993,15 @@ async fn panel_files_diff_api(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -2453,12 +2544,15 @@ async fn panel_run(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
     let runs = crate::capabilities::runs::Runs::new(&app.data, &app.data.join("workspace"));
@@ -2499,9 +2593,12 @@ async fn panel_session_end(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if !peer.ip().is_loopback() || !app.panel_authorized(&headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !peer.ip().is_loopback() || !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     if !panel_session_known(&app, &id) {
@@ -2629,6 +2726,8 @@ async fn panel_txn_abort(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
     body: Bytes,
 ) -> Response {
@@ -2642,8 +2741,16 @@ async fn panel_txn_abort(
     let confirmed = fields
         .iter()
         .any(|(name, value)| *name == "confirm" && *value == "yes");
+    let form_value = serde_json::Value::Object(
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), serde_json::json!(*value)))
+            .collect(),
+    );
+    let binding = page_api_binding_body(&method, &uri, Some(&form_value));
     let authorized = app.panel_authorized(&headers)
-        || form_token.is_some_and(|presented| app.panel_token_matches(presented));
+        || form_token.is_some_and(|presented| app.panel_token_matches(presented))
+        || app.panel_principal_admitted(&headers, &binding);
     if !authorized {
         return abort_error_page(
             StatusCode::FORBIDDEN,
@@ -2941,9 +3048,16 @@ struct PanelTerminalRead {
     wait_ms: Option<u64>,
 }
 
-/// The one gate every panel terminal operation passes: a loopback peer and this boot's token.
-fn panel_terminal_allowed(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    peer.ip().is_loopback() && app.panel_authorized(headers)
+/// The one gate every panel terminal operation passes: a loopback peer and this boot's panel
+/// token, or a verified C1 principal bound to this request (see
+/// [`AppState::panel_principal_admitted`]).
+fn panel_terminal_allowed(
+    app: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    request: &crate::principal::RequestBinding<'_>,
+) -> bool {
+    peer.ip().is_loopback() && app.panel_authorized_or_principal(headers, request)
 }
 
 // Per-request, positive test checkpoints; production builds contain neither hooks nor waits.
@@ -3386,9 +3500,22 @@ async fn panel_terminal_create(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<PanelTerminalCreate>,
+    method: Method,
+    uri: Uri,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_terminal_allowed(&app, peer, &headers) {
+    let body: PanelTerminalCreate = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let kind = match terminal::Kind::parse(&body.kind) {
@@ -3459,10 +3586,23 @@ async fn panel_terminal_write(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
-    Json(body): Json<PanelTerminalWrite>,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_terminal_allowed(&app, peer, &headers) {
+    let body: PanelTerminalWrite = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(id) = terminal::SessionId::parse(&id) else {
@@ -3493,10 +3633,23 @@ async fn panel_terminal_resize(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
-    Json(body): Json<PanelTerminalResize>,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_terminal_allowed(&app, peer, &headers) {
+    let body: PanelTerminalResize = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(id) = terminal::SessionId::parse(&id) else {
@@ -3545,10 +3698,13 @@ async fn panel_terminal_read(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(query): Query<PanelTerminalRead>,
 ) -> Response {
-    if !panel_terminal_allowed(&app, peer, &headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(id) = terminal::SessionId::parse(&id) else {
@@ -3583,9 +3739,12 @@ async fn panel_terminal_close(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if !panel_terminal_allowed(&app, peer, &headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !panel_terminal_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(id) = terminal::SessionId::parse(&id) else {
@@ -3637,9 +3796,15 @@ struct PanelBrowserTarget {
 }
 
 /// The Browser gate is deliberately identical to Terminal's: the listener is loopback, and a
-/// request that reached this handler another way still needs this boot's panel token.
-fn panel_browser_allowed(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    peer.ip().is_loopback() && app.panel_authorized(headers)
+/// request that reached this handler another way still needs this boot's panel token or a
+/// verified C1 principal bound to this request.
+fn panel_browser_allowed(
+    app: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    request: &crate::principal::RequestBinding<'_>,
+) -> bool {
+    peer.ip().is_loopback() && app.panel_authorized_or_principal(headers, request)
 }
 
 fn panel_browser_value(value: Option<&str>) -> Option<&str> {
@@ -3846,9 +4011,12 @@ async fn panel_browser(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let session = match panel_browser_scope(&app, query.session.as_deref()) {
@@ -3868,9 +4036,22 @@ async fn panel_browser_open(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<PanelBrowserOpen>,
+    method: Method,
+    uri: Uri,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let body: PanelBrowserOpen = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(url) = panel_browser_value(body.url.as_deref()) else {
@@ -3904,9 +4085,22 @@ async fn panel_browser_navigate(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<PanelBrowserNavigate>,
+    method: Method,
+    uri: Uri,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let body: PanelBrowserNavigate = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(target) = panel_browser_value(body.target.as_deref()) else {
@@ -3947,9 +4141,22 @@ async fn panel_browser_close(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<PanelBrowserTarget>,
+    method: Method,
+    uri: Uri,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let body: PanelBrowserTarget = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(target) = panel_browser_value(body.target.as_deref()) else {
@@ -3982,8 +4189,11 @@ async fn panel_browser_stop(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let call = match panel_call_begin(&app, "browser.shutdown", None).await {
@@ -3999,9 +4209,12 @@ async fn panel_browser_cast(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(target) = panel_browser_value(query.target.as_deref()) else {
@@ -4024,9 +4237,12 @@ async fn panel_browser_screenshot(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Query(query): Query<PanelBrowserTarget>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let binding = page_api_binding(&method, &uri);
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(target) = panel_browser_value(query.target.as_deref()) else {
@@ -4054,9 +4270,22 @@ async fn panel_browser_cast_stop(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<PanelBrowserTarget>,
+    method: Method,
+    uri: Uri,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
-    if !panel_browser_allowed(&app, peer, &headers) {
+    let body: PanelBrowserTarget = match serde_json::from_value(raw_body.clone()) {
+        Ok(body) => body,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !panel_browser_allowed(&app, peer, &headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "panel_only", None);
     }
     let Some(target) = panel_browser_value(body.target.as_deref()) else {
@@ -4096,12 +4325,25 @@ async fn enroll_from_panel(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(request): Json<PanelEnroll>,
+    method: Method,
+    uri: Uri,
+    Json(raw_body): Json<serde_json::Value>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
-    if !app.panel_authorized(&headers) {
+    let request: PanelEnroll = match serde_json::from_value(raw_body.clone()) {
+        Ok(request) => request,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                Some(error.to_string()),
+            )
+        }
+    };
+    let binding = page_api_binding_body(&method, &uri, Some(&raw_body));
+    if !app.panel_authorized_or_principal(&headers, &binding) {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
 
@@ -4136,7 +4378,7 @@ async fn enroll_from_panel(
 /// The rendered panel's enrollment form. A browser form cannot set the JSON route's header, so the
 /// token travels in a hidden field; `force` and `allow_plaintext` are checkboxes, whose submitted
 /// value is `on` (or absent), not a JSON boolean.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PanelEnrollForm {
     /// Optional so a missing field is the page's `usage` banner, not axum's plain 422: every
     /// failure of this form has a redirect to explain it.
@@ -4150,7 +4392,7 @@ struct PanelEnrollForm {
 
 /// The rendered panel's "Check for updates now" form. Only the panel token travels; the source and
 /// the release policy stay in the scheduler.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PanelUpdateForm {
     /// This boot's panel token, rendered into the form. A cross-site page cannot read it.
     panel_token: Option<String>,
@@ -4168,16 +4410,21 @@ async fn panel_update(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Form(form): Form<PanelUpdateForm>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
+    let form_value = serde_json::to_value(&form).unwrap_or(serde_json::Value::Null);
+    let binding = page_api_binding_body(&method, &uri, Some(&form_value));
     let authorized = app.panel_authorized(&headers)
         || form
             .panel_token
             .as_deref()
-            .is_some_and(|presented| app.panel_token_matches(presented));
+            .is_some_and(|presented| app.panel_token_matches(presented))
+        || app.panel_principal_admitted(&headers, &binding);
     if !authorized {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
@@ -4217,16 +4464,21 @@ async fn enroll_from_panel_form(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     Form(form): Form<PanelEnrollForm>,
 ) -> Response {
     if !peer.ip().is_loopback() {
         return error_response(StatusCode::FORBIDDEN, "loopback_only", None);
     }
+    let form_value = serde_json::to_value(&form).unwrap_or(serde_json::Value::Null);
+    let binding = page_api_binding_body(&method, &uri, Some(&form_value));
     let authorized = app.panel_authorized(&headers)
         || form
             .panel_token
             .as_deref()
-            .is_some_and(|presented| app.panel_token_matches(presented));
+            .is_some_and(|presented| app.panel_token_matches(presented))
+        || app.panel_principal_admitted(&headers, &binding);
     if !authorized {
         return error_response(StatusCode::FORBIDDEN, "unauthorized", None);
     }
@@ -4747,7 +4999,30 @@ mod tests {
                 "test",
                 Some(browser),
                 None,
+                None,
             )
+        }
+
+        /// The same router with pinned console-auth facts, for the C3 panel-principal tests:
+        /// a test root key and the C1 flag on, so a credential signed by that root verifies.
+        fn app_with_console_auth(&self, auth: crate::ops_console::ConsoleAuth) -> Router {
+            router_with_browser(
+                &self.config,
+                self.store.clone(),
+                terminal::Limits::default(),
+                None,
+                None,
+                None,
+                restart::none(),
+                Arc::new(PluginHost::load(&self.config.data)),
+                None,
+                None,
+                "test",
+                None,
+                None,
+                Some(auth),
+            )
+            .0
         }
 
         /// The same router with a helper identity, for the registration test.
@@ -7693,6 +7968,7 @@ mod tests {
                     "test",
                     None,
                     Some(Arc::clone(&baselines)),
+                    None,
                 )
                 .0;
                 let (status, html) = send_raw(app.clone(), loopback(get("/panel", None))).await;
@@ -11979,6 +12255,292 @@ mod tests {
                 Ok(crate::ops_console::Admission::Principal(_))
             ),
             "a mismatch consumes no nonce: the proof is still good for its own call"
+        );
+    }
+
+    // ---- C3: panel routes accept a verified principal beside the panel token ----
+
+    fn principal_panel_device() -> String {
+        "ab".repeat(32)
+    }
+
+    fn principal_panel_app(fixture: &Fixture) -> Router {
+        fixture.app_with_console_auth(crate::ops_console::ConsoleAuth {
+            device_id: Some(principal_panel_device()),
+            key: Some(ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]).verifying_key()),
+            c1_verify: true,
+            ..crate::ops_console::ConsoleAuth::default()
+        })
+    }
+
+    fn principal_panel_credential(
+        role: summrise_protocol::Role,
+        binding: &crate::principal::RequestBinding<'_>,
+    ) -> String {
+        let target = format!("panel:{}", principal_panel_device());
+        let now = now_ms().max(0) as u64;
+        serde_json::to_string(&crate::remote::tests::signed_principal_with_epoch_bound_to(
+            &target,
+            role,
+            None,
+            now,
+            1,
+            now + 60_000,
+            binding,
+        ))
+        .expect("a credential value")
+    }
+
+    fn principal_panel_request(
+        method: &str,
+        path: &str,
+        credential: Option<&str>,
+        panel_token: Option<&str>,
+        body: Option<Value>,
+    ) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(credential) = credential {
+            builder = builder.header(crate::ops_console::PRINCIPAL_CREDENTIAL_HEADER, credential);
+        }
+        if let Some(token) = panel_token {
+            builder = builder.header("x-summrise-panel", token);
+        }
+        let payload = if let Some(body) = body {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(body.to_string())
+        } else {
+            Body::empty()
+        };
+        let mut request = builder.body(payload).expect("the request builds");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 23_456))));
+        request
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_verified_principal_opens_the_panel_page_and_api_without_the_panel_token() {
+        use crate::principal::RequestBinding;
+        use summrise_protocol::Role;
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &"07".repeat(16),
+            1,
+        ));
+        let fixture = fixture("panel-principal-ok", None);
+        fixture.store.save(&fixture.store.initial()).expect("state");
+        let app = principal_panel_app(&fixture);
+
+        // The panel page itself: loopback, carrying the boot token in its meta tag, and a
+        // principal presented with the request changes nothing about that answer.
+        let page_binding = RequestBinding::PageApi {
+            method: "GET",
+            path: "/panel",
+            body: None,
+        };
+        let page_credential = principal_panel_credential(Role::Admin, &page_binding);
+        let (status, html) = send_raw(
+            app.clone(),
+            principal_panel_request("GET", "/panel", Some(&page_credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "principal reaches the panel page");
+        let panel_token =
+            panel_meta(&html).expect("the panel supplies its boot token in its meta tag");
+
+        // A protected API read with only the principal header: admitted, 200.
+        let workspace_binding = RequestBinding::PageApi {
+            method: "GET",
+            path: "/api/panel/workspace",
+            body: None,
+        };
+        let credential = principal_panel_credential(Role::Admin, &workspace_binding);
+        let (status, value) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+
+        // The proof is single-use: presenting it again is a replay.
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/panel/workspace", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a replayed proof is refused");
+
+        // The token path does not regress beside the new one.
+        let (status, _) = send(
+            app,
+            principal_panel_request(
+                "GET",
+                "/api/panel/workspace",
+                None,
+                Some(&panel_token),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the panel token still opens the API"
+        );
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_bad_member_or_absent_principal_is_refused_at_the_panel() {
+        use crate::principal::RequestBinding;
+        use summrise_protocol::Role;
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &"07".repeat(16),
+            1,
+        ));
+        let fixture = fixture("panel-principal-refused", None);
+        fixture.store.save(&fixture.store.initial()).expect("state");
+        let app = principal_panel_app(&fixture);
+
+        let binding = RequestBinding::PageApi {
+            method: "GET",
+            path: "/api/panel/workspace",
+            body: None,
+        };
+        let credential = principal_panel_credential(Role::Admin, &binding);
+
+        // A proof made for one call never authorizes another.
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/panel/ops", Some(&credential), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a proof for another call");
+
+        // A tampered root signature is refused before anything in the claim is believed.
+        let mut tampered: Value =
+            serde_json::from_str(&credential).expect("the credential is JSON");
+        tampered["assertion"]["signature"] = json!("00".repeat(64));
+        let tampered = tampered.to_string();
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/panel/workspace", Some(&tampered), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a bad signature");
+
+        // The panel door is an administrative door: a member's assertion is not enough.
+        let member = principal_panel_credential(Role::Member, &binding);
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request("GET", "/api/panel/workspace", Some(&member), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a member at the panel door");
+
+        // No principal and no panel token: still refused, with the same generic answer.
+        let (status, value) = send(
+            app,
+            principal_panel_request("GET", "/api/panel/workspace", None, None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(value["error"], "unauthorized");
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_verified_principal_opens_panel_posts_bound_to_their_body() {
+        use crate::principal::RequestBinding;
+        use summrise_protocol::Role;
+
+        let _guard = crate::node::EPOCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::node::seed_pin(crate::node::WorkspacePin::from_credential(
+            &"07".repeat(16),
+            1,
+        ));
+        let fixture = fixture("panel-principal-post", None);
+        fixture.store.save(&fixture.store.initial()).expect("state");
+        let app = principal_panel_app(&fixture);
+
+        // A no-body POST bound to method and path: admitted, and the handler runs (200).
+        let stop_binding = RequestBinding::PageApi {
+            method: "POST",
+            path: "/api/panel/browser/stop",
+            body: None,
+        };
+        let stop_credential = principal_panel_credential(Role::Admin, &stop_binding);
+        let (status, value) = send(
+            app.clone(),
+            principal_panel_request(
+                "POST",
+                "/api/panel/browser/stop",
+                Some(&stop_credential),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+
+        // A JSON POST: the proof is bound to the parsed body, so the same credential under a
+        // different body is refused, and the correctly bound one passes the gate (the handler
+        // itself may then accept or refuse the create on its own terms).
+        let sent = json!({ "kind": "pty" });
+        let other = json!({ "kind": "serial", "port": "COM3" });
+        let create_binding = RequestBinding::PageApi {
+            method: "POST",
+            path: "/api/terminal/create",
+            body: Some(&other),
+        };
+        let create_credential = principal_panel_credential(Role::Admin, &create_binding);
+        let (status, _) = send(
+            app.clone(),
+            principal_panel_request(
+                "POST",
+                "/api/terminal/create",
+                Some(&create_credential),
+                None,
+                Some(sent.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a proof for another body");
+
+        // A fresh app (hence a fresh replay log): the stop above consumed this holder's
+        // one proof nonce, and the test signer reuses it.
+        let app = principal_panel_app(&fixture);
+        let create_binding = RequestBinding::PageApi {
+            method: "POST",
+            path: "/api/terminal/create",
+            body: Some(&sent),
+        };
+        let create_credential = principal_panel_credential(Role::Admin, &create_binding);
+        let (status, value) = send(
+            app,
+            principal_panel_request(
+                "POST",
+                "/api/terminal/create",
+                Some(&create_credential),
+                None,
+                Some(sent),
+            ),
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::FORBIDDEN,
+            "a correctly bound proof passes the panel gate: {value}"
         );
     }
 
