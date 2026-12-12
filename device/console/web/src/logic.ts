@@ -72,6 +72,8 @@ import init, {
   api_audit_export_error_json,
   api_audit_export_filename,
   api_call_decision_json,
+  api_encode_component,
+  api_query_json,
   retry_sentence,
   short_id,
   terminal_classify_body_json,
@@ -1217,4 +1219,18 @@ export function principalCredentialGate(
   now: number,
 ): PrincipalCredentialGate {
   return json(principal_credential_gate_json(holderKind, assertionPresent, expiresAtMs, now));
+}
+
+/** One route path segment or query value, encoded as JS `encodeURIComponent`. */
+export function apiEncodeComponent(value: string): string {
+  return api_encode_component(value);
+}
+
+/** One query entry `[key, value]`: null omits it, a number is truncated, an array is comma-joined. */
+export type ApiQueryValue = string | number | readonly string[] | null;
+export type ApiQueryEntry = readonly [string, ApiQueryValue];
+
+/** One route's query string: "" when nothing is left, else "?key=value&…". */
+export function apiQuery(entries: readonly ApiQueryEntry[]): string {
+  return api_query_json(JSON.stringify(entries));
 }

@@ -19,7 +19,9 @@ import {
   apiAuditDayGuard,
   apiAuditExportError,
   apiAuditExportFilename,
-  apiCallDecision
+  apiCallDecision,
+  apiEncodeComponent,
+  apiQuery
 } from "./logic";
 
 export type Session = {
@@ -848,20 +850,24 @@ export const api = {
   // plugin tools but still has built-ins); 503 means the device is offline, and the body carries the
   // recovery sentence beside its code.
   liveTools: (id: string) =>
-    call<{ tools: LiveTool[] }>(`/fleet/${encodeURIComponent(id)}/tools`),
+    call<{ tools: LiveTool[] }>(`/fleet/${apiEncodeComponent(id)}/tools`),
   // `device` narrows the read on the server, during the scan: the newest `limit` lines for that
   // machine, not the fleet's newest `limit` filtered afterwards. Omitting it keeps the fleet window.
   audit: (limit = 20, device?: string) =>
     call<AuditLine[]>(
-      `/audit?limit=${limit}${device ? `&device=${encodeURIComponent(device)}` : ""}`
+      `/audit${apiQuery([["limit", String(limit)], ["device", device ?? null]])}`
     ),
   // A chosen range, `[from, to)`, answered by the same backwards scan `/audit/day` uses. The
   // page's Time control is the only caller: no range is the newest window above, and a chosen one
   // is this request. `device` narrows the answer, and `limit` is the page's draw size.
   auditRange: (range: { from: number; to: number }, device?: string, limit = 1000) =>
     call<AuditRangeAnswer>(
-      `/audit?from=${Math.trunc(range.from)}&to=${Math.trunc(range.to)}&limit=${limit}` +
-        `${device ? `&device=${encodeURIComponent(device)}` : ""}`
+      `/audit${apiQuery([
+        ["from", range.from],
+        ["to", range.to],
+        ["limit", String(limit)],
+        ["device", device ?? null]
+      ])}`
     ),
   // A chosen range as a file: the same lines `/audit?from=&to=` serves, oldest first, with the
   // console's filename in `Content-Disposition`. This is the one read that is not JSON, so it does
@@ -870,9 +876,11 @@ export const api = {
     range: { from: number; to: number },
     device?: string
   ): Promise<AuditExport> => {
-    const path =
-      `/audit/export?from=${Math.trunc(range.from)}&to=${Math.trunc(range.to)}` +
-      `${device ? `&device=${encodeURIComponent(device)}` : ""}`;
+    const path = `/audit/export${apiQuery([
+      ["from", range.from],
+      ["to", range.to],
+      ["device", device ?? null]
+    ])}`;
     const response = await fetch(path);
     const body = await response.text();
     if (!response.ok) {
@@ -900,7 +908,7 @@ export const api = {
   // the header makes no claim and the page's own notice names the failure.
   auditDay: async (device?: string): Promise<AuditDay> => {
     const day = await call<AuditDay>(
-      `/audit/day${device ? `?device=${encodeURIComponent(device)}` : ""}`
+      `/audit/day${apiQuery([["device", device ?? null]])}`
     );
     // The guard is the wasm's: a 200 carrying no counts is not an answer.
     const guard = apiAuditDayGuard(JSON.stringify(day));
@@ -923,8 +931,10 @@ export const api = {
   // A device that keeps no journal answers `journal: false`, which is a fact, not a rotation.
   auditJoin: (device: string, traces: readonly string[]) =>
     call<JoinAnswer>(
-      `/audit/join?device=${encodeURIComponent(device)}` +
-        `&traces=${traces.map((trace) => encodeURIComponent(trace)).join(",")}`
+      `/audit/join${apiQuery([
+        ["device", device],
+        ["traces", traces]
+      ])}`
     ),
   // **THE MACHINE'S OWN RECORD, ASKED FOR ONE WINDOW AT A TIME.** The console's audit holds what came
   // through the proxy; this is what the machine ran, including the calls that never reached the
@@ -933,14 +943,19 @@ export const api = {
   // The machine's own count of a day: the aggregate the day sentence cannot compute from its audit.
   journalDay: (device: string, from: number, to: number) =>
     call<MachineDayAnswer>(
-      `/journal/day?device=${encodeURIComponent(device)}` +
-        `&from=${Math.trunc(from)}&to=${Math.trunc(to)}`
+      `/journal/day${apiQuery([
+        ["device", device],
+        ["from", from],
+        ["to", to]
+      ])}`
     ),
   journalRead: (device: string, options: { before?: number; limit?: number } = {}) =>
     call<MachineReadAnswer>(
-      `/journal/read?device=${encodeURIComponent(device)}` +
-        (options.limit === undefined ? "" : `&limit=${options.limit}`) +
-        (options.before === undefined ? "" : `&before=${options.before}`)
+      `/journal/read${apiQuery([
+        ["device", device],
+        ["limit", options.limit === undefined ? null : String(options.limit)],
+        ["before", options.before === undefined ? null : String(options.before)]
+      ])}`
     ),
   // The release's own installer, when the deployment staged one. The download is a plain
   // same-origin link (`/installer/download`) that sends the session cookie; this read is only the
