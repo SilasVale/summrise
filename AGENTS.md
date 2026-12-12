@@ -44,9 +44,9 @@ is no Node at runtime. A page change is a change in that tree followed by `scrip
 — CI's `console-web` job runs the same freshness check and fails on a stale committed bundle. The
 console is the React page at `/` and `/app`; `/next` survives only as the one route that redeems a
 `--login-link` code and lands on `/` (`login_link` in `device/console/src/http.rs`). The maud pages
-behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the server-rendered
-shell that still exists sits behind `SUMMRISE_CONSOLE_RUST_PAGE=1` (`device/console/src/http/shell.rs`),
-off by default, and is not the console surface. The device's own pages (the panel, the gated Ops
+behind it were deleted on 2026-11-04 (`docs/OPERATIONS.md`); do not resurrect them — the flag-gated
+server-rendered shell that briefly sat behind `SUMMRISE_CONSOLE_RUST_PAGE=1` was removed when the
+React page became the only operator surface. The device's own pages (the panel, the gated Ops
 workspace) are separate.
 
 **THE PAGE'S LOOK IS TESTED, NOT ARGUED.** A styling change that skips these is a guess:

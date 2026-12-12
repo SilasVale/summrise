@@ -1,8 +1,8 @@
 # Console HTTP routes
 
-The console's complete HTTP surface, one row per method and path: **70 pairs** — 65 registered
-by the control role in `device/console/src/http.rs` (`router()`) and 5 by the page role in
-`device/console-page/src/lib.rs` (`router()`). One of the 70 is flag-gated: the C1 mint row is
+The console's complete HTTP surface, one row per method and path: **72 pairs** — 65 registered
+by the control role in `device/console/src/http.rs` (`router()`) and 7 by the page role in
+`device/console-page/src/lib.rs` (`router()`). One of the 72 is flag-gated: the C1 mint row is
 mounted only when `SUMMRISE_C1_ASSERTIONS=1` (it is not a route at all when its flag is off).
 The server-rendered Rust shell rows were removed; the React page is the only operator surface.
 
@@ -48,6 +48,8 @@ authenticated principal and the server's ops policy, checked against the route
 | GET | `/app` | public | Same page HTML, without the `?code` special case. | HTML |
 | GET | `/favicon.ico` | public | The console icon at the path a browser asks for. | PNG |
 | GET | `/assets/icon.png` | public | The same icon. | PNG (`no-store`, like every answer) |
+| GET | `/assets/icon-16.png` | public | The same icon at tab size. | PNG (`no-store`, like every answer) |
+| GET | `/assets/icon-32.png` | public | The same icon at tab size. | PNG (`no-store`, like every answer) |
 
 ### Authentication and session (4)
 
