@@ -4456,6 +4456,305 @@ pub fn api_query_json(entries_json: &str) -> String {
     }
 }
 
+// ── The runs vocabulary (the pure decisions of runFormat.ts) ────────────────────────────────
+//
+// The exec form and the history page are two readers of the same three tools, so the answer
+// parsing, the fixed sentences and the chip colours live once here. What stays in TypeScript is
+// the fetch, the `runs.*` tool names and the React that draws the strings.
+
+const RUN_STATES: [&str; 6] = [
+    "accepted",
+    "running",
+    "succeeded",
+    "failed",
+    "unknown",
+    "no_such_run",
+];
+
+fn run_state_sentence_of(state: &str) -> &'static str {
+    match state {
+        "accepted" => "The machine accepted this run; the result is not recorded yet",
+        "running" => "The run is still running",
+        "succeeded" => "The run completed with exit 0",
+        "failed" => "The run failed with a non-zero exit",
+        "no_such_run" => "No run has that id",
+        _ => "The result is not confirmed",
+    }
+}
+
+fn run_state_chip_of(state: &str) -> &'static str {
+    match state {
+        "succeeded" => "chip chip-ok",
+        "failed" => "chip chip-bad",
+        _ => "chip chip-warn",
+    }
+}
+
+/// JS `Number.isSafeInteger`: an integer whose magnitude a double holds exactly.
+fn is_safe_integer(value: f64) -> bool {
+    value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
+}
+
+/// Read one device answer into the closed vocabulary. Strict: a shape that cannot be fully
+/// confirmed becomes `unknown`, never `succeeded`. `None` is JS `undefined` (not an object).
+#[wasm_bindgen]
+pub fn run_state_of_json(value_json: Option<String>) -> String {
+    let Some(text) = value_json else {
+        return "unknown".to_string();
+    };
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let Value::Object(map) = &value else {
+        return "unknown".to_string();
+    };
+    if matches!(map.get("code"), Some(Value::String(code)) if code == "no_such_run") {
+        return "no_such_run".to_string();
+    }
+    match map.get("id") {
+        Some(Value::String(id)) if !id.is_empty() => {}
+        _ => return "unknown".to_string(),
+    }
+    let Some(Value::String(state)) = map.get("state") else {
+        return "unknown".to_string();
+    };
+    if !RUN_STATES.contains(&state.as_str()) {
+        return "unknown".to_string();
+    }
+    if state == "accepted" {
+        return if matches!(map.get("accepted"), Some(Value::Bool(true))) {
+            "accepted".to_string()
+        } else {
+            "unknown".to_string()
+        };
+    }
+    if state == "no_such_run" {
+        return "no_such_run".to_string();
+    }
+    // A missing `exit_code` is not `null`: the old strict `!== null` read it as an unusable field.
+    let exit = map.get("exit_code");
+    match exit {
+        Some(Value::Null) => {}
+        Some(Value::Number(number)) if number.as_f64().is_some_and(is_safe_integer) => {}
+        _ => return "unknown".to_string(),
+    }
+    // A result state with no observed exit would let the fixed copy claim an exit nobody saw.
+    if matches!(state.as_str(), "succeeded" | "failed") && matches!(exit, Some(Value::Null)) {
+        return "unknown".to_string();
+    }
+    if !matches!(map.get("output"), Some(Value::String(_))) {
+        return "unknown".to_string();
+    }
+    // Byte offsets are u64 JSON integers; a negative cursor is not a resumable page.
+    match map.get("cursor") {
+        Some(Value::Number(number))
+            if number
+                .as_f64()
+                .is_some_and(|value| is_safe_integer(value) && value >= 0.0) => {}
+        _ => return "unknown".to_string(),
+    }
+    // Absent is not `null` here either: only an explicit null or a safe integer passes.
+    match map.get("next_cursor") {
+        Some(Value::Null) => {}
+        Some(Value::Number(number)) if number.as_f64().is_some_and(is_safe_integer) => {}
+        _ => return "unknown".to_string(),
+    }
+    for key in ["truncated", "pruned", "history_recorded"] {
+        if !matches!(map.get(key), Some(Value::Bool(_))) {
+            return "unknown".to_string();
+        }
+    }
+    state.clone()
+}
+
+/// Only an observed result, or the device saying the id does not exist, ends the search.
+#[wasm_bindgen]
+pub fn run_is_terminal(state: &str) -> bool {
+    matches!(state, "succeeded" | "failed" | "no_such_run")
+}
+
+/// Fixed copy: no command, argument, path, secret, output body or invented exit code.
+#[wasm_bindgen]
+pub fn run_state_sentence(state: &str) -> String {
+    run_state_sentence_of(state).to_string()
+}
+
+/// The matching chip: only an observed exit may claim `chip-ok`.
+#[wasm_bindgen]
+pub fn run_state_chip(state: &str) -> String {
+    run_state_chip_of(state).to_string()
+}
+
+/// A row's command, shortened for the table: whitespace runs collapse to one space, the line is
+/// trimmed, and past 110 UTF-16 units it is cut at 109 with an ellipsis.
+#[wasm_bindgen]
+pub fn run_short_command(line: &str) -> String {
+    let mut one = String::with_capacity(line.len());
+    let mut pending_space = false;
+    for c in line.chars() {
+        if is_js_whitespace(c) {
+            pending_space = true;
+        } else {
+            if pending_space && !one.is_empty() {
+                one.push(' ');
+            }
+            pending_space = false;
+            one.push(c);
+        }
+    }
+    let units: Vec<u16> = one.encode_utf16().collect();
+    if units.len() <= 110 {
+        one
+    } else {
+        // A cut that splits a surrogate pair loses a half the JS string would keep; the page
+        // cannot draw it either way, and Rust cannot hold a lone surrogate (see `short_id`).
+        let mut out = String::from_utf16_lossy(&units[..109]);
+        out.push('…');
+        out
+    }
+}
+
+/// A history row's command line: the shell line as it was, or the argv array with each word
+/// quoted only where it would otherwise split (`/[\s"']/`).
+#[wasm_bindgen]
+pub fn run_command_line_json(row_json: &str) -> String {
+    let row: Value = serde_json::from_str(row_json).unwrap_or(Value::Null);
+    let Some(Value::String(command)) = row.get("command") else {
+        return String::new();
+    };
+    let Some(Value::Array(args)) = row.get("args") else {
+        // Typed edge: the row type says `args: string[]`; the old code threw on anything else.
+        return command.clone();
+    };
+    if args.is_empty() {
+        return command.clone();
+    }
+    let mut parts = vec![command.clone()];
+    for arg in args {
+        let text = js_value_string(Some(arg));
+        let needs_quotes = text
+            .chars()
+            .any(|c| is_js_whitespace(c) || c == '"' || c == '\'');
+        parts.push(if needs_quotes {
+            serde_json::to_string(&text).unwrap_or_else(|_| text.clone())
+        } else {
+            text
+        });
+    }
+    parts.join(" ")
+}
+
+/// The exit as one phrase: a timeout is named, a signal leaves no exit status.
+#[wasm_bindgen]
+pub fn run_exit_sentence_json(run_json: &str) -> String {
+    let run: Value = serde_json::from_str(run_json).unwrap_or(Value::Null);
+    if js_truthy(run.get("timed_out")) {
+        return "timed out".to_string();
+    }
+    match run.get("exit_code") {
+        Some(Value::Null) => "no exit status".to_string(),
+        exit => format!("exit {}", js_value_string(exit)),
+    }
+}
+
+/// The chip that colours the same phrase: 0 is success, any other exit is a failure, and a run
+/// with no exit status is neither.
+#[wasm_bindgen]
+pub fn run_exit_chip_json(run_json: &str) -> String {
+    let run: Value = serde_json::from_str(run_json).unwrap_or(Value::Null);
+    if js_truthy(run.get("timed_out")) || matches!(run.get("exit_code"), Some(Value::Null)) {
+        return "chip chip-warn".to_string();
+    }
+    let exit = run.get("exit_code").and_then(Value::as_f64);
+    if exit == Some(0.0) {
+        "chip chip-ok".to_string()
+    } else {
+        "chip chip-bad".to_string()
+    }
+}
+
+/// JS `Number.prototype.toFixed(fraction_digits)` for a finite `value` in `[0, 1e21)`.
+///
+/// The spec picks the integer `n` closest to `value * 10^f`, ties to the larger `n`; Rust's
+/// `{:.f}` rounds ties to even, which disagrees at exactly-representable halves like 1.125. The
+/// exact double is `mantissa * 2^exponent`, so the scaling is integer arithmetic on that.
+fn js_to_fixed(value: f64, fraction_digits: usize) -> String {
+    debug_assert!(value.is_finite() && (0.0..1e21).contains(&value));
+    let bits = value.to_bits();
+    let raw_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, exponent) = if raw_exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), raw_exponent - 1023 - 52)
+    };
+    let numerator = mantissa as u128 * 10u128.pow(fraction_digits as u32);
+    let rounded: u128 = if exponent >= 0 {
+        numerator << exponent as u32
+    } else {
+        let shift = (-exponent) as u32;
+        if shift >= 128 {
+            // The value is below half of one unit in the last place; nothing rounds up.
+            0
+        } else {
+            let denominator = 1u128 << shift;
+            let quotient = numerator >> shift;
+            let remainder = numerator & (denominator - 1);
+            if remainder >= denominator / 2 {
+                quotient + 1
+            } else {
+                quotient
+            }
+        }
+    };
+    let digits = rounded.to_string();
+    if fraction_digits == 0 {
+        return digits;
+    }
+    let padded = if digits.len() <= fraction_digits {
+        format!("{}{}", "0".repeat(fraction_digits - digits.len() + 1), digits)
+    } else {
+        digits
+    };
+    let split = padded.len() - fraction_digits;
+    format!("{}.{}", &padded[..split], &padded[split..])
+}
+
+/// "42 ms", "1.5 s", "2m 03s" — a duration, read at a glance next to a byte count.
+#[wasm_bindgen]
+pub fn run_spell_duration(ms: f64) -> String {
+    if ms < 1000.0 {
+        return format!("{} ms", js_number_string(ms));
+    }
+    if ms < 60_000.0 {
+        // `.replace(/\.?0+$/, "")`: the fixed form always has a dot here, so strip zeros then it.
+        let fixed = js_to_fixed(ms / 1000.0, 2);
+        let mut trimmed = fixed.as_str();
+        while let Some(stripped) = trimmed.strip_suffix('0') {
+            trimmed = stripped;
+        }
+        let trimmed = trimmed.strip_suffix('.').unwrap_or(trimmed);
+        return format!("{trimmed} s");
+    }
+    let seconds = (ms / 1000.0).floor();
+    let minutes = (seconds / 60.0).floor();
+    format!(
+        "{}m {}s",
+        js_number_string(minutes),
+        js_pad_start(seconds % 60.0, 2)
+    )
+}
+
+/// "0 B", "812 B", "4.2 KiB", "1.0 MiB" — binary units, the console's one size vocabulary.
+#[wasm_bindgen]
+pub fn run_bytes(count: f64) -> String {
+    if count < 1024.0 {
+        return format!("{} B", js_number_string(count));
+    }
+    if count < 1024.0 * 1024.0 {
+        return format!("{} KiB", js_to_fixed(count / 1024.0, 1));
+    }
+    format!("{} MiB", js_to_fixed(count / (1024.0 * 1024.0), 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7451,5 +7750,143 @@ mod tests {
         // Malformed input is no entries, never a panic.
         assert_eq!(query("not json"), "");
         assert_eq!(query("null"), "");
+    }
+
+    #[test]
+    fn run_state_of_reads_only_a_fully_confirmed_answer() {
+        let state = |text: &str| run_state_of_json(Some(text.to_string()));
+        assert_eq!(run_state_of_json(None), "unknown");
+        assert_eq!(state("null"), "unknown");
+        assert_eq!(state("[]"), "unknown");
+        assert_eq!(state("not json"), "unknown");
+        // The code names a missing run before the id is read.
+        assert_eq!(state(r#"{"code":"no_such_run"}"#), "no_such_run");
+        // `accepted` needs the strict boolean proof.
+        assert_eq!(state(r#"{"id":"r1","state":"accepted","accepted":true}"#), "accepted");
+        assert_eq!(state(r#"{"id":"r1","state":"accepted","accepted":"yes"}"#), "unknown");
+        assert_eq!(state(r#"{"id":"r1","state":"accepted"}"#), "unknown");
+        assert_eq!(state(r#"{"id":"r1","state":"no_such_run"}"#), "no_such_run");
+        // A window state is only readable with the whole shape.
+        let window = r#""id":"r1","output":"","cursor":0,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{window},"state":"running","exit_code":null}}"#)), "running");
+        assert_eq!(state(&format!(r#"{{{window},"state":"unknown","exit_code":null}}"#)), "unknown");
+        assert_eq!(state(&format!(r#"{{{window},"state":"succeeded","exit_code":0}}"#)), "succeeded");
+        // A result state with no observed exit is not a result.
+        assert_eq!(state(&format!(r#"{{{window},"state":"succeeded","exit_code":null}}"#)), "unknown");
+        // A missing exit is not an explicit null.
+        assert_eq!(state(&format!(r#"{{{window},"state":"failed"}}"#)), "unknown");
+        // A negative or fractional cursor is not a page anyone can resume from.
+        let negative = r#""id":"r1","output":"","cursor":-1,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{negative},"state":"running","exit_code":null}}"#)), "unknown");
+        let fractional = r#""id":"r1","output":"","cursor":0.5,"next_cursor":null,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{fractional},"state":"running","exit_code":null}}"#)), "unknown");
+        // A missing next_cursor is not an explicit null.
+        let no_next = r#""id":"r1","output":"","cursor":0,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{no_next},"state":"running","exit_code":null}}"#)), "unknown");
+        let next = r#""id":"r1","output":"","cursor":0,"next_cursor":5,"truncated":false,"pruned":false,"history_recorded":false"#;
+        assert_eq!(state(&format!(r#"{{{next},"state":"running","exit_code":null}}"#)), "running");
+        // An empty id is no id, and a bad state word is not coerced.
+        assert_eq!(state(r#"{"id":"","state":"running"}"#), "unknown");
+        assert_eq!(state(r#"{"id":"r1","state":"done"}"#), "unknown");
+    }
+
+    #[test]
+    fn run_vocabulary_sentences_and_chips_are_closed() {
+        for state in RUN_STATES {
+            assert_eq!(run_state_sentence(state), run_state_sentence_of(state));
+            assert_eq!(run_state_chip(state), run_state_chip_of(state));
+        }
+        assert_eq!(run_state_sentence("bogus"), "The result is not confirmed");
+        assert_eq!(run_state_chip("bogus"), "chip chip-warn");
+        assert_eq!(run_state_chip("succeeded"), "chip chip-ok");
+        assert_eq!(run_state_chip("failed"), "chip chip-bad");
+        assert!(run_is_terminal("succeeded"));
+        assert!(run_is_terminal("failed"));
+        assert!(run_is_terminal("no_such_run"));
+        for state in ["accepted", "running", "unknown", "bogus"] {
+            assert!(!run_is_terminal(state), "state={state}");
+        }
+    }
+
+    #[test]
+    fn run_short_command_collapses_trims_and_cuts_at_110_utf16_units() {
+        assert_eq!(run_short_command("  a   b\t\n c  "), "a b c");
+        assert_eq!(run_short_command(""), "");
+        assert_eq!(run_short_command(&"x".repeat(110)), "x".repeat(110));
+        assert_eq!(run_short_command(&"x".repeat(111)), format!("{}…", "x".repeat(109)));
+        // 60 astral scalars are 120 units; the cut at 109 splits one, which the lossy read replaces.
+        let astral = "😀".repeat(60);
+        assert_eq!(run_short_command(&astral), format!("{}�…", "😀".repeat(54)));
+    }
+
+    #[test]
+    fn run_command_line_quotes_only_words_that_would_split() {
+        let line = |text: &str| run_command_line_json(text);
+        assert_eq!(line(r#"{"command":"ls","args":[]}"#), "ls");
+        assert_eq!(
+            line(r#"{"command":"ls","args":["-la","a b","q\"x","it's"]}"#),
+            r#"ls -la "a b" "q\"x" "it's""#
+        );
+        // Typed edge: a row without args is the command alone (the old code threw).
+        assert_eq!(line(r#"{"command":"ls"}"#), "ls");
+        assert_eq!(line("null"), "");
+    }
+
+    #[test]
+    fn run_exit_sentence_and_chip_name_only_observed_exits() {
+        let sentence = |text: &str| run_exit_sentence_json(text);
+        let chip = |text: &str| run_exit_chip_json(text);
+        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":false}"#), "exit 0");
+        assert_eq!(sentence(r#"{"exit_code":7,"timed_out":false}"#), "exit 7");
+        assert_eq!(sentence(r#"{"exit_code":null,"timed_out":false}"#), "no exit status");
+        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":true}"#), "timed out");
+        // Truthiness, as the old `if (run.timed_out)` had it.
+        assert_eq!(sentence(r#"{"exit_code":0,"timed_out":"yes"}"#), "timed out");
+        assert_eq!(chip(r#"{"exit_code":0,"timed_out":false}"#), "chip chip-ok");
+        assert_eq!(chip(r#"{"exit_code":7,"timed_out":false}"#), "chip chip-bad");
+        assert_eq!(chip(r#"{"exit_code":null,"timed_out":false}"#), "chip chip-warn");
+        assert_eq!(chip(r#"{"exit_code":0,"timed_out":true}"#), "chip chip-warn");
+        // A missing exit is not an explicit null: neither proves anything, so it is a failure chip.
+        assert_eq!(chip("{}"), "chip chip-bad");
+    }
+
+    #[test]
+    fn js_to_fixed_rounds_ties_to_the_larger_integer_like_js() {
+        assert_eq!(js_to_fixed(1.005, 2), "1.00");
+        assert_eq!(js_to_fixed(1.125, 2), "1.13");
+        assert_eq!(js_to_fixed(0.5, 0), "1");
+        assert_eq!(js_to_fixed(8.575, 2), "8.57");
+        assert_eq!(js_to_fixed(0.0, 2), "0.00");
+        assert_eq!(js_to_fixed(2.5, 2), "2.50");
+    }
+
+    #[test]
+    fn run_spellings_match_the_js_formatters() {
+        for (ms, want) in [
+            (0.0, "0 ms"),
+            (999.0, "999 ms"),
+            (1000.0, "1 s"),
+            (1125.0, "1.13 s"),
+            (1500.0, "1.5 s"),
+            (1005.0, "1 s"),
+            (2675.0, "2.67 s"),
+            (59999.0, "60 s"),
+            (60000.0, "1m 00s"),
+            (61000.0, "1m 01s"),
+            (125000.0, "2m 05s"),
+        ] {
+            assert_eq!(run_spell_duration(ms), want, "ms={ms}");
+        }
+        for (count, want) in [
+            (0.0, "0 B"),
+            (1023.0, "1023 B"),
+            (1024.0, "1.0 KiB"),
+            (1536.0, "1.5 KiB"),
+            (1048575.0, "1024.0 KiB"),
+            (1048576.0, "1.0 MiB"),
+            (1234567.0, "1.2 MiB"),
+        ] {
+            assert_eq!(run_bytes(count), want, "count={count}");
+        }
     }
 }
