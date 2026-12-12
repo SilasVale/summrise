@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const sourceUrl = new URL('../device/device/src/activity/render.rs', import.meta.url);
+const sourceUrl = new URL('../device/device/src/activity/render/script.rs', import.meta.url);
 const rust = readFileSync(sourceUrl, 'utf8');
 const script = rust.match(/pub\(crate\) const VIEW_SCRIPT: &str = r##"([\s\S]*?)"##;/)?.[1];
 assert.ok(script, 'the current Rust page must supply its production VIEW_SCRIPT');
