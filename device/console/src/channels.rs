@@ -565,36 +565,6 @@ impl ChannelRegistry {
         lock(&self.caps).insert(device_id.to_owned(), caps);
     }
 
-    /// Whether a frame arrived on the live channel within [`PRESENCE_WINDOW`].
-    ///
-    /// **A SOCKET IS A CONNECTION, NOT PRESENCE.** The console used to answer this by asking whether
-    /// a channel existed, so a half-open TCP connection to a sleeping machine kept claiming it was
-    /// there (measured on DESKTOP-14RJCR8, offline on the tailnet for 7+ minutes while `/fleet`
-    /// served `"online": true`). The device reports every [`DEVICE_REPORT_INTERVAL`], so a channel
-    /// that has sent nothing for 2.5 reports is offline even though its socket still exists.
-    fn online(&self, device_id: &str) -> bool {
-        let now = (self.now)();
-        let window_ms = PRESENCE_WINDOW.as_millis() as u64;
-        lock(&self.live).get(device_id).is_some_and(|channel| {
-            channel
-                .last_frame_ms
-                .is_some_and(|at| now.saturating_sub(at) <= window_ms)
-        })
-    }
-
-    /// Whether the channel owned by `workspace` sent a frame within [`PRESENCE_WINDOW`].
-    ///
-    /// Presence is one fact per (workspace, device): a channel's owner is recorded at connect from
-    /// the device registry row, never from a frame, so a workspace that does not own the channel
-    /// reads it exactly like an unknown device. A channel with no recorded owner is the legacy
-    /// in-memory case and is adopted into this store's own namespace, the rule [`Self::open`] uses.
-    pub(crate) fn online_for(&self, workspace: &WorkspaceId, device_id: &str) -> bool {
-        let owner = *lock(&self.owners)
-            .entry(device_id.to_owned())
-            .or_insert(self.local);
-        owner == *workspace && self.online(device_id)
-    }
-
     /// The service names the device's live channel registered in `workspace`, sorted.
     ///
     /// Empty when the channel is not online: a socket silent past [`PRESENCE_WINDOW`] is not

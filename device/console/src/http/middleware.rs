@@ -165,7 +165,10 @@ pub(super) async fn ops_capability_gate(
 /// The one exception is a screen capture: it answers its own `private, max-age=60`, because the image
 /// is the operator's own and a minute of browser cache saves the second fetch that opening the same
 /// row again would cost.
-pub(super) async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+pub(super) async fn no_store(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     let is_shot = request.uri().path().starts_with("/activity/shot/");
     let mut response = next.run(request).await;
     // Only a served image keeps its own header. A 401 or a 404 on the same path is no-store like
