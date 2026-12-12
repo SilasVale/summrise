@@ -1,6 +1,130 @@
 /* @ts-self-types="./console_logic.d.ts" */
 
 /**
+ * Whether an exchange failed. `ok_false` is the shell's strict `line.ok === false`.
+ * @param {number} status
+ * @param {boolean} ok_false
+ * @param {string | null} [detail]
+ * @returns {boolean}
+ */
+export function activity_audit_failed(status, ok_false, detail) {
+    var ptr0 = isLikeNone(detail) ? 0 : passStringToWasm0(detail, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_audit_failed(status, ok_false, ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * A day's window counted into the four buckets, as JSON (the shape of `ActivityCounts`).
+ *
+ * `lines_json` is `JSON.stringify` of the audit lines and `start_ms` is local midnight. Text that
+ * is not an array counts as no lines: the page has nothing to count, never a guessed bucket.
+ * @param {string} lines_json
+ * @param {number} start_ms
+ * @returns {string}
+ */
+export function activity_counts_json(lines_json, start_ms) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.activity_counts_json(ptr0, len0, start_ms);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Whether a tool name is one of the console's channel boundaries (`device.left` / `device.joined`).
+ * @param {string | null} [tool]
+ * @returns {boolean}
+ */
+export function activity_is_channel_boundary(tool) {
+    var ptr0 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_channel_boundary(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line is a client's call. `token_present` is the shell's `line.token_id != null`.
+ * @param {string | null | undefined} caller
+ * @param {boolean} token_present
+ * @param {string | null} [tool]
+ * @param {string | null} [kind]
+ * @param {string | null} [door]
+ * @returns {boolean}
+ */
+export function activity_is_client_call(caller, token_present, tool, kind, door) {
+    var ptr0 = isLikeNone(caller) ? 0 : passStringToWasm0(caller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    var ptr1 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    var ptr3 = isLikeNone(door) ? 0 : passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len3 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_client_call(ptr0, len0, token_present, ptr1, len1, ptr2, len2, ptr3, len3);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line is the console's own read of a machine.
+ * @param {string | null} [caller]
+ * @param {string | null} [kind]
+ * @param {string | null} [tool]
+ * @returns {boolean}
+ */
+export function activity_is_console_read(caller, kind, tool) {
+    var ptr0 = isLikeNone(caller) ? 0 : passStringToWasm0(caller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    var ptr1 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_console_read(ptr0, len0, ptr1, len1, ptr2, len2);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line's kind is the console's failed poll.
+ * @param {string | null} [kind]
+ * @returns {boolean}
+ */
+export function activity_is_poll(kind) {
+    var ptr0 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_poll(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * Whether a line belongs to neither the AI nor the console, and is not a poll.
+ * @param {string | null | undefined} caller
+ * @param {boolean} token_present
+ * @param {string | null} [tool]
+ * @param {string | null} [kind]
+ * @param {string | null} [door]
+ * @returns {boolean}
+ */
+export function activity_is_unattributed(caller, token_present, tool, kind, door) {
+    var ptr0 = isLikeNone(caller) ? 0 : passStringToWasm0(caller, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len0 = WASM_VECTOR_LEN;
+    var ptr1 = isLikeNone(tool) ? 0 : passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len1 = WASM_VECTOR_LEN;
+    var ptr2 = isLikeNone(kind) ? 0 : passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len2 = WASM_VECTOR_LEN;
+    var ptr3 = isLikeNone(door) ? 0 : passStringToWasm0(door, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    var len3 = WASM_VECTOR_LEN;
+    const ret = wasm.activity_is_unattributed(ptr0, len0, token_present, ptr1, len1, ptr2, len2, ptr3, len3);
+    return ret !== 0;
+}
+
+/**
  * How long ago a device was last seen, in the fleet's one vocabulary.
  *
  * `ms` is NaN for "never" (the page maps its null to NaN at the seam), because a wasm-bindgen
@@ -501,6 +625,334 @@ export function format_span_text(span_ms) {
 }
 
 /**
+ * The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
+ * @param {string} traces_json
+ * @param {string} kinds_json
+ * @returns {string}
+ */
+export function join_counts_json(traces_json, kinds_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(traces_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(kinds_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.join_counts_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * What one answer says about one trace: `"one"`, `"console"` or `"unknown"`.
+ * @param {string} answer_json
+ * @param {string} trace
+ * @returns {string}
+ */
+export function join_kind(answer_json, trace) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(answer_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(trace, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.join_kind(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The sentence under the window as JSON text (`null` when there is nothing to say).
+ *
+ * Text that is not an object says nothing: the page has no counts to describe, never a guessed
+ * sentence.
+ * @param {string} counts_json
+ * @param {string | null} [error]
+ * @returns {string}
+ */
+export function join_sentence_json(counts_json, error) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(counts_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        var ptr1 = isLikeNone(error) ? 0 : passStringToWasm0(error, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len1 = WASM_VECTOR_LEN;
+        const ret = wasm.join_sentence_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The traces a window asks about, as a JSON array.
+ * @param {string} lines_json
+ * @param {number} cap
+ * @returns {string}
+ */
+export function join_traces_json(lines_json, cap) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(lines_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.join_traces_json(ptr0, len0, cap);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One relayed device event from a frame JSON value (`"null"` when unreadable).
+ * @param {string} frame_json
+ * @returns {string}
+ */
+export function live_activity_as_device_event_json(frame_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(frame_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_as_device_event_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One activity line from a frame JSON value (`"null"` when it is not one).
+ * @param {string} value_json
+ * @returns {string}
+ */
+export function live_activity_as_line_json(value_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_as_line_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One journal reset from a frame JSON value (`"null"` when unreadable).
+ * @param {string} frame_json
+ * @returns {string}
+ */
+export function live_activity_as_reset_json(frame_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(frame_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_as_reset_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * One started call from a frame JSON value and its caller JSON value.
+ * @param {string} value_json
+ * @param {string} caller_json
+ * @returns {string}
+ */
+export function live_activity_as_started_json(value_json, caller_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(caller_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_as_started_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The sentence one call's outcome earns, over the wasm scalar seam.
+ * @param {string} device
+ * @param {string} ty
+ * @param {string} tool
+ * @param {string | null} [reason]
+ * @returns {string}
+ */
+export function live_activity_call_sentence(device, ty, tool, reason) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const ptr0 = passStringToWasm0(device, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(ty, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        var ptr3 = isLikeNone(reason) ? 0 : passStringToWasm0(reason, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_call_sentence(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        deferred5_0 = ret[0];
+        deferred5_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
+ * One device event as a row, from the device name, the event JSON and the shell's `ts_ms`.
+ * @param {string} device
+ * @param {string} event_json
+ * @param {number} ts_ms
+ * @returns {string}
+ */
+export function live_activity_device_line_json(device, event_json, ts_ms) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(device, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(event_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_device_line_json(ptr0, len0, ptr1, len1, ts_ms);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The dropped-line count a `lagged` frame carries, from a frame JSON value.
+ * @param {string} frame_json
+ * @returns {string}
+ */
+export function live_activity_dropped_count_json(frame_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(frame_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_dropped_count_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The id a `finished` frame clears, from a frame JSON value (a JSON string or `"null"`).
+ * @param {string} frame_json
+ * @returns {string}
+ */
+export function live_activity_finished_id_json(frame_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(frame_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.live_activity_finished_id_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Whether a started call has not outlived the proxy's cut at `now` (`runningAt`).
+ * @param {number} at_ms
+ * @param {number} now_ms
+ * @returns {boolean}
+ */
+export function live_activity_running_not_outlived(at_ms, now_ms) {
+    const ret = wasm.live_activity_running_not_outlived(at_ms, now_ms);
+    return ret !== 0;
+}
+
+/**
+ * The moment the running process started as JSON (`null` when the journal has no entry).
+ * @param {string} device_json
+ * @returns {string}
+ */
+export function process_start_ms_json(device_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.process_start_ms_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The recovery line's decision as JSON text: `null` when no gap is proven, else
+ * `{"kind":"restart"|"outage"|"journal","title_ms":N,"source":S,…}` with `away_ms` or `gap_ms`.
+ *
+ * `device_json` is `JSON.stringify` of the fleet row's recovery fields (`null` for no row):
+ * `last_outage`, `last_frame_ms` and `host.{restarts,uptime_s}`. `console_started_at` is
+ * `/health`'s uptime turned into the moment the console process began, absent when that read
+ * failed; `now_ms` is the shell's clock, used only when the row carries no frame moment.
+ * @param {string} device_json
+ * @param {number | null | undefined} console_started_at
+ * @param {number} now_ms
+ * @returns {string}
+ */
+export function recovery_story_json(device_json, console_started_at, now_ms) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.recovery_story_json(ptr0, len0, !isLikeNone(console_started_at), isLikeNone(console_started_at) ? 0 : console_started_at, now_ms);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * The one sentence both surfaces use for a link that came back.
  * @param {number} attempts
  * @param {string} reason
@@ -513,6 +965,119 @@ export function retry_sentence(attempts, reason) {
         const ptr0 = passStringToWasm0(reason, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.retry_sentence(attempts, ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Build the session document from the rows JSON text. Answers the `buildSessionSpine`
+ * result with rows and groups referenced by index (see `spine_build`).
+ * @param {string} rows_json
+ * @returns {string}
+ */
+export function session_spine_build_json(rows_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(rows_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_spine_build_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The drift sentence, from the group JSON text (a JSON string, or `"null"`).
+ * @param {string} group_json
+ * @returns {string}
+ */
+export function session_spine_drift_json(group_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(group_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_spine_drift_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The sentence under a group, from the group JSON text.
+ * @param {string} group_json
+ * @returns {string}
+ */
+export function session_spine_group_end_json(group_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(group_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_spine_group_end_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * What one group's header says, from the group JSON text.
+ * @param {string} group_json
+ * @returns {string}
+ */
+export function session_spine_group_header_json(group_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(group_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_spine_group_header_json(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Whether the spine cannot place this row (`isUnknownRow`).
+ * @param {string} row_json
+ * @returns {boolean}
+ */
+export function session_spine_is_unknown_row_json(row_json) {
+    const ptr0 = passStringToWasm0(row_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.session_spine_is_unknown_row_json(ptr0, len0);
+    return ret !== 0;
+}
+
+/**
+ * The receipt's two parts, from the group JSON text (`"null"` when no receipt retained).
+ * @param {string} group_json
+ * @returns {string}
+ */
+export function session_spine_receipt_parts_json(group_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(group_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.session_spine_receipt_parts_json(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);
@@ -537,6 +1102,53 @@ export function short_id(id) {
         const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.short_id(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The start/update line as JSON: `null`, or `{"text":S,"title_ms":N|null}`.
+ *
+ * `update_json` is `JSON.stringify` of the device's update section (`null` for none);
+ * `context_json` carries `startedAtMs`, `shownVersion`, `versionElsewhere`, `nowMs` (the shell's
+ * clock) and `updateShown`.
+ * @param {string} update_json
+ * @param {string} context_json
+ * @returns {string}
+ */
+export function started_story_json(update_json, context_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(update_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(context_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.started_story_json(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The channel the running process started from as JSON (`null` when neither fact names one).
+ * @param {string} device_json
+ * @returns {string}
+ */
+export function update_channel_json(device_json) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(device_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.update_channel_json(ptr0, len0);
         deferred2_0 = ret[0];
         deferred2_1 = ret[1];
         return getStringFromWasm0(ret[0], ret[1]);

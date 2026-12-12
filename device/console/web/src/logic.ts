@@ -10,8 +10,30 @@
  * compiles once at startup; the bundle waits for it, as it waits for its own code.
  */
 import init, {
+  activity_audit_failed,
+  activity_counts_json,
+  activity_is_channel_boundary,
+  activity_is_client_call,
+  activity_is_console_read,
+  activity_is_poll,
+  activity_is_unattributed,
   age as wasmAge,
   entry_identity_canonical_message,
+  live_activity_as_device_event_json,
+  live_activity_as_line_json,
+  live_activity_as_reset_json,
+  live_activity_as_started_json,
+  live_activity_call_sentence,
+  live_activity_device_line_json,
+  live_activity_dropped_count_json,
+  live_activity_finished_id_json,
+  live_activity_running_not_outlived,
+  session_spine_build_json,
+  session_spine_drift_json,
+  session_spine_group_end_json,
+  session_spine_group_header_json,
+  session_spine_is_unknown_row_json,
+  session_spine_receipt_parts_json,
   entry_identity_nonce_decision,
   entry_identity_normalize_host,
   entry_identity_parse_pin,
@@ -33,8 +55,16 @@ import init, {
   format_seen_ago,
   format_short_device_name,
   format_span_text,
+  join_counts_json,
+  join_kind,
+  join_sentence_json,
+  join_traces_json,
+  process_start_ms_json,
+  recovery_story_json,
   retry_sentence,
   short_id,
+  started_story_json,
+  update_channel_json,
 } from "./wasm/console_logic";
 import { CONSOLE_LOGIC_WASM_BASE64 } from "./wasm/console_logic_bg";
 
@@ -205,6 +235,261 @@ export function spanText(spanMs: number): string {
   return format_span_text(spanMs);
 }
 
+// ── Activity channel buckets (activitySummary.ts / auditFilter.ts pure halves) ─────────────────
+//
+// The Rust side decides one line's bucket and a day's counts; this seam maps the page's line
+// shapes onto the wasm's primitives. `activitySummary.ts` keeps the local-midnight conversion (a
+// JS `Date` calendar fact) and the sentences, and `auditFilter.ts` keeps its filter.
+
+/** The fields the Activity buckets read from one audit line (structural copy of api.ts's AuditLine). */
+export interface ActivityLineData {
+  ts_ms?: number;
+  kind?: string | null;
+  caller?: "console" | "client" | null;
+  token_id?: string | null;
+  tool?: string | null;
+  detail?: string | null;
+  status?: number;
+  ok?: boolean;
+  door?: string | null;
+}
+
+/** The four buckets and their failures (structural copy of activitySummary.ts's ActivityCounts). */
+export interface ActivityCountsData {
+  client: number;
+  clientFailed: number;
+  console: number;
+  consoleFailed: number;
+  poll: number;
+  pollFailed: number;
+  unattributed: number;
+  unattributedFailed: number;
+}
+
+/** Whether a tool name is the console's channel boundary (`device.left` / `device.joined`). */
+export function isChannelBoundaryDecision(tool: string | null | undefined): boolean {
+  return activity_is_channel_boundary(tool ?? undefined);
+}
+
+/** Whether a line's kind is the console's failed poll. */
+export function isPollDecision(kind: string | null | undefined): boolean {
+  return activity_is_poll(kind ?? undefined);
+}
+
+/** Whether a line is a client's call (caller, token, or the machine's loopback door). */
+export function isClientCallDecision(line: ActivityLineData): boolean {
+  return activity_is_client_call(
+    line.caller ?? undefined,
+    line.token_id != null,
+    line.tool ?? undefined,
+    line.kind ?? undefined,
+    line.door ?? undefined,
+  );
+}
+
+/** Whether a line is the console's own read of a machine. */
+export function isConsoleReadDecision(line: ActivityLineData): boolean {
+  return activity_is_console_read(
+    line.caller ?? undefined,
+    line.kind ?? undefined,
+    line.tool ?? undefined,
+  );
+}
+
+/** Whether a line belongs to neither the AI nor the console, and is not a poll. */
+export function isUnattributedDecision(line: ActivityLineData): boolean {
+  return activity_is_unattributed(
+    line.caller ?? undefined,
+    line.token_id != null,
+    line.tool ?? undefined,
+    line.kind ?? undefined,
+    line.door ?? undefined,
+  );
+}
+
+/** Whether the exchange failed (status, the device's `ok: false`, or a JSON-RPC error). */
+export function auditFailedDecision(
+  line: Pick<ActivityLineData, "status" | "ok" | "detail">,
+): boolean {
+  return activity_audit_failed(
+    line.status ?? Number.NaN,
+    line.ok === false,
+    line.detail ?? undefined,
+  );
+}
+
+/** A day's window counted into the four buckets; `startMs` is the shell's local midnight. */
+export function activityCountsDecision(
+  lines: readonly ActivityLineData[],
+  startMs: number,
+): ActivityCountsData {
+  return json<ActivityCountsData>(activity_counts_json(JSON.stringify(lines), startMs));
+}
+
+// ── Join marks decisions ──────────────────────────────────────────────────────────────────
+//
+// The Rust side decides which traces a window asks about, what one answer says about one trace,
+// the counts and the sentence; this seam maps the page's shapes onto the wasm's JSON.
+// `joinMarks.ts` keeps the public types, the wording constants and the map lookup the rows read.
+
+/** The fields `joinTraces` reads from one audit line (structural copy of api.ts's AuditLine). */
+export interface JoinLineData {
+  kind?: string;
+  trace?: string | null;
+}
+
+/** One join answer as the decision reads it (structural copy of api.ts's JoinAnswer fields). */
+export interface JoinAnswerData {
+  joined?: readonly string[] | null;
+  missing?: readonly string[] | null;
+  unknown?: boolean;
+  journal?: boolean;
+  bounded?: boolean;
+}
+
+/** The join's three counts and how many calls were asked about. */
+export interface JoinCountsData {
+  one: number;
+  console: number;
+  unknown: number;
+  asked: number;
+}
+
+/** The traces a window asks about: `mcp` rows' own, in draw order, deduplicated, capped. */
+export function joinTracesDecision(lines: readonly JoinLineData[], cap: number): string[] {
+  return json<string[]>(join_traces_json(JSON.stringify(lines), cap));
+}
+
+/** What one answer says about one trace: `one`, `console` or `unknown`. */
+export function joinKindDecision(
+  answer: JoinAnswerData | null,
+  trace: string,
+): "one" | "console" | "unknown" {
+  return join_kind(JSON.stringify(answer), trace) as "one" | "console" | "unknown";
+}
+
+/** The window's counts from its traces and the trace-to-kind map. */
+export function joinCountsDecision(
+  traces: readonly string[],
+  kinds: ReadonlyMap<string, string>,
+): JoinCountsData {
+  return json<JoinCountsData>(
+    join_counts_json(JSON.stringify(traces), JSON.stringify(Object.fromEntries(kinds))),
+  );
+}
+
+/** The sentence under the window, or `null` when there is nothing to say. */
+export function joinSentenceDecision(
+  counts: JoinCountsData,
+  error: string | null = null,
+): string | null {
+  return json<string | null>(join_sentence_json(JSON.stringify(counts), error ?? undefined));
+}
+
+// ── Start/update story decisions ─────────────────────────────────────────────────────────────
+//
+// The Rust side decides the start line, the channel the running process started from and the
+// process start; this seam parses its JSON. `updateStory.ts` keeps the public types and the
+// `exactMoment` title (a JS `Date` conversion), and `Date.now()`'s default.
+
+/** The start story's context as the decision reads it (structural copy of updateStory.ts's). */
+export interface StartStoryContextData {
+  startedAtMs?: number | null;
+  shownVersion?: string | null;
+  versionElsewhere?: boolean;
+  /** The clock the age is read against; the adapter supplies `Date.now()` when absent. */
+  nowMs: number;
+  updateShown?: boolean;
+}
+
+/** The line the start story draws, before the page turns its moment into a title. */
+export interface StartStoryData {
+  text: string;
+  title_ms: number | null;
+}
+
+/** The device's update section as the decision reads it (structural copy of api.ts's DeviceUpdate). */
+export interface DeviceUpdateData {
+  verdict?: { outcome?: string; detail?: string | null } | null;
+  last_update?: { to?: string | null; outcome?: string; at_ms?: number } | null;
+  rolled_back_to?: string | null;
+}
+
+/** The fields `updateChannel` reads from a device (structural copy of updateStory.ts's input). */
+export interface UpdateChannelDeviceData {
+  host?: {
+    restarts?: Array<{ channel?: string | null } | null> | null;
+    update?: { current?: { channel?: string | null } | null } | null;
+  } | null;
+}
+
+/** The fields `processStartMs` reads from a device (structural copy of updateStory.ts's input). */
+export interface ProcessStartDeviceData {
+  host?: { restarts?: Array<{ at_ms?: number } | null> | null } | null;
+}
+
+/** The start/update line, or `null` when the device gave nothing to draw. */
+export function startedStoryDecision(
+  update: DeviceUpdateData | null | undefined,
+  context: StartStoryContextData,
+): StartStoryData | null {
+  return json<StartStoryData | null>(
+    started_story_json(JSON.stringify(update ?? null), JSON.stringify(context)),
+  );
+}
+
+/** The channel the running process started from, or `null` when neither fact names one. */
+export function updateChannelDecision(device: UpdateChannelDeviceData): string | null {
+  return json<string | null>(update_channel_json(JSON.stringify(device)));
+}
+
+/** The moment the running process started, or `null` when the journal has no entry. */
+export function processStartDecision(device: ProcessStartDeviceData): number | null {
+  return json<number | null>(process_start_ms_json(JSON.stringify(device)));
+}
+
+// ── Recovery line decisions ────────────────────────────────────────────────────────────────
+//
+// The Rust side (`recovery_story_json`) decides which record proves a machine's absence and how
+// long it was; this seam parses its JSON. The sentence's time spellings are the wasm-backed
+// exports above (`spanText`, `clockTime`, `exactMoment`), so recovery.ts keeps only the assembly
+// and `Date.now()`'s default.
+
+/** The recovery fields of a fleet row (structural copy of recovery.ts's `RecoveryDevice`). */
+export interface RecoveryDeviceData {
+  last_outage?:
+    | { away_ms: number; back_at_ms: number; source?: "console" | "device" | null }
+    | null;
+  last_frame_ms?: number | null;
+  host?: {
+    restarts?: Array<{ at_ms?: number } | null> | null;
+    uptime_s?: number | null;
+  } | null;
+}
+
+/** The recovery decision as the wasm reports it: no gap, a restart, an outage pair or a journal gap. */
+export type RecoveryDecisionData =
+  | null
+  | { kind: "restart"; title_ms: number; source: "console" | "device" | "journal" }
+  | { kind: "outage"; title_ms: number; source: "console" | "device"; away_ms: number }
+  | { kind: "journal"; title_ms: number; source: "journal"; gap_ms: number };
+
+/**
+ * Which record proves a machine's absence, and how long it was: the pure half of `recoveryStory`.
+ *
+ * `consoleStartedAt` is the moment this console process began (from `/health`'s uptime); `nowMs`
+ * is the shell's clock, used only when the row carries no frame moment.
+ */
+export function recoveryStoryDecision(
+  device: RecoveryDeviceData | null | undefined,
+  consoleStartedAt: number | null | undefined,
+  nowMs: number,
+): RecoveryDecisionData {
+  return json<RecoveryDecisionData>(
+    recovery_story_json(JSON.stringify(device ?? null), consoleStartedAt ?? undefined, nowMs),
+  );
+}
+
 // ── Entry identity decisions ────────────────────────────────────────────────────────────────
 //
 // The Rust side (`entry_identity_*` in device/console-logic) answers with JSON text; this seam
@@ -314,4 +599,276 @@ export function entryIdentityPinDecision(
   spkiSha256: string | null,
 ): EntryIdentityPinDecisionData {
   return json(entry_identity_pin_decision(storedRaw, deviceId, spkiSha256));
+}
+
+// ── Session spine & live activity merges ───────────────────────────────────────────────────
+//
+// The Rust side (`session_spine_*` / `live_activity_*` in device/console-logic) decides the
+// merges: the spine document (classify/group/adopt/count), the group header, receipt parts,
+// drift and group-end sentences, and every live frame parser (`asLine`, `asStarted`, the
+// device-event envelope, resets, finished ids, dropped counts, the device line). The shell
+// stringifies the JSON-shaped value it already held and parses the JSON text back; absent vs
+// `null` survives because JSON keeps the distinction the TypeScript read. The shapes below
+// are structural copies of sessionSpine.ts's / liveActivity.ts's types on purpose: logic.ts
+// must not import from the modules that import it. What stays TypeScript-side is only the
+// platform the wasm cannot own — `EventSource` wiring, `JSON.parse` of the frame text, and
+// `Date.parse`/`Date.now` for a device line's clock.
+
+/** An actor as the wasm reports it (structural copy of sessionActivity's `Actor`). */
+export interface ActorData {
+  label: string;
+  kind: "you" | "client" | "session" | "unknown";
+  title: string;
+}
+
+/** A group as the wasm reports it: `callRows` are indexes into the rows it was given. */
+export interface SpineGroupData {
+  txn: string | null;
+  purpose: string | null;
+  author: ActorData;
+  state: "working" | "committed" | "aborted" | "unrecorded";
+  open: boolean;
+  beginsHere: boolean;
+  endsHere: boolean;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  goalAtStart: { text: string } | null;
+  callRows: number[];
+  receipt: unknown;
+}
+
+/** A divider as the wasm reports it. */
+export interface SpineDividerData {
+  id: string;
+  atMs: number;
+  goal: { text: string } | null;
+  author: ActorData;
+}
+
+/** One entry of the document, with groups/rows/dividers referenced by index. */
+export type SpineEntryData =
+  | { kind: "txn"; group: number }
+  | { kind: "goal"; divider: number }
+  | { kind: "row"; row: number; neutral: boolean };
+
+/** The spine document as the wasm reports it (rows referenced, never copied). */
+export interface SessionSpineData {
+  entries: SpineEntryData[];
+  groups: SpineGroupData[];
+  dividers: SpineDividerData[];
+  goalNow: { text: string } | null;
+  counts: { rows: number; calls: number; groups: number; unknown: number; open: number };
+}
+
+/** A group header as the wasm reports it. */
+export interface GroupHeaderData {
+  purpose: string;
+  author: string | null;
+  authorKind: "you" | "client" | "session" | "unknown" | null;
+  owner: "you" | "client" | "session" | "unattributed";
+  badge: "claim" | "unattributed";
+  claim: string;
+  state: "working" | "committed" | "aborted" | "unrecorded";
+  open: boolean;
+}
+
+/** A receipt's two parts as the wasm reports them. */
+export interface ReceiptPartsData {
+  declared: string;
+  observed: string;
+}
+
+/** Build the session document from the rows (indexes back into `rows`). */
+export function sessionSpineBuildData(rows: readonly unknown[]): SessionSpineData {
+  return json<SessionSpineData>(session_spine_build_json(JSON.stringify(rows)));
+}
+
+/** What a group's header says. */
+export function sessionSpineGroupHeaderData(group: unknown): GroupHeaderData {
+  return json<GroupHeaderData>(session_spine_group_header_json(JSON.stringify(group)));
+}
+
+/** The receipt's two parts, or `null` when the group retained no receipt. */
+export function sessionSpineReceiptPartsData(group: unknown): ReceiptPartsData | null {
+  return json<ReceiptPartsData | null>(session_spine_receipt_parts_json(JSON.stringify(group)));
+}
+
+/** The drift sentence, or `null` when the ending and the observation agree. */
+export function sessionSpineDriftData(group: unknown): string | null {
+  return json<string | null>(session_spine_drift_json(JSON.stringify(group)));
+}
+
+/** The sentence under a group. */
+export function sessionSpineGroupEndData(group: unknown): { open: boolean; sentence: string } {
+  return json(session_spine_group_end_json(JSON.stringify(group)));
+}
+
+/** Whether the spine cannot place this row. */
+export function sessionSpineIsUnknownRow(row: unknown): boolean {
+  return session_spine_is_unknown_row_json(JSON.stringify(row) ?? "null");
+}
+
+/** A holder a row names (structural copy of liveActivity's `HolderRef`). */
+export interface HolderRefData {
+  kind?: string;
+  token_id?: string | null;
+}
+
+/** A goal claim (structural copy of liveActivity's `GoalClaim`). */
+export interface GoalClaimData {
+  text: string;
+  by?: HolderRefData;
+  at_ms?: number;
+}
+
+/** A transaction receipt (structural copy of liveActivity's `TxnReceipt`). */
+export interface TxnReceiptData {
+  txn?: string;
+  session?: string | null;
+  purpose?: string;
+  by?: HolderRefData;
+  state?: string;
+  reason?: string | null;
+  started_at_ms?: number;
+  ended_at_ms?: number | null;
+  observed?: { calls?: number; failures?: number; refusals?: number; duration_ms?: number };
+  goal_at_start?: GoalClaimData | null;
+  goal_at_end?: GoalClaimData | null;
+}
+
+/** One activity line (structural copy of liveActivity's `LiveLine`). */
+export interface LiveLineData {
+  ts_ms: number;
+  kind: string;
+  device_id?: string;
+  session?: string;
+  status: number;
+  caller?: "console" | "client";
+  token_id?: string;
+  tool?: string;
+  detail?: string;
+  ok?: boolean;
+  error_kind?: string;
+  outcome?: string;
+  live?: boolean;
+  ms?: number;
+  sentence: string;
+  trace?: string;
+  machine_seq?: number;
+  evidence?: Record<string, unknown>;
+  row_kind?: string;
+  txn?: string;
+  purpose?: string;
+  goal?: GoalClaimData | null;
+  receipt?: TxnReceiptData;
+}
+
+/** One announced running call (structural copy of liveActivity's `StartedCall`). */
+export interface StartedCallData {
+  id: string;
+  tool: string;
+  at_ms: number;
+  device_id?: string;
+  caller?: "console" | "client";
+  evidence?: Record<string, unknown>;
+  token_id?: string;
+  txn?: string;
+}
+
+/** A device payload's read facts (structural copy of liveActivity's `DevicePayload`). */
+export interface DevicePayloadData {
+  id?: string;
+  kind?: string;
+  tool?: string;
+  ok?: boolean;
+  error_kind?: string;
+  outcome?: string;
+  reason?: string;
+  row_kind?: string;
+  txn?: string;
+  purpose?: string;
+  goal?: GoalClaimData | null;
+  receipt?: TxnReceiptData;
+  door?: string;
+}
+
+/** One relayed device event (structural copy of liveActivity's `DeviceEvent`). */
+export interface DeviceEventData {
+  v: number;
+  plane: "control" | "data";
+  seq: number;
+  ts: string;
+  type: string;
+  subject?: unknown;
+  trace?: { call?: string };
+  payload: DevicePayloadData;
+}
+
+/** One journal reset (structural copy of liveActivity's `DeviceReset`). */
+export interface DeviceResetData {
+  device: string;
+  snapshot_seq: number;
+  lost: { from: number; to: number };
+}
+
+function frameJson(value: unknown): string {
+  return value === undefined ? "null" : (JSON.stringify(value) ?? "null");
+}
+
+/** The sentence one call's outcome earns. */
+export function liveActivityCallSentence(
+  device: string,
+  type: "call.finished" | "call.denied",
+  tool: string,
+  reason: string | undefined,
+): string {
+  return live_activity_call_sentence(device, type, tool, reason);
+}
+
+/** Whether a started call has not outlived the proxy's cut at `now`. */
+export function liveActivityRunningNotOutlived(atMs: number, nowMs: number): boolean {
+  return live_activity_running_not_outlived(atMs, nowMs);
+}
+
+/** One activity line, or `null` when the value is not one. */
+export function liveActivityAsLine(value: unknown): LiveLineData | null {
+  return json<LiveLineData | null>(live_activity_as_line_json(frameJson(value)));
+}
+
+/** One started call, or `null` when the payload lacks the band's facts. */
+export function liveActivityAsStarted(value: unknown, caller: unknown): StartedCallData | null {
+  return json<StartedCallData | null>(
+    live_activity_as_started_json(frameJson(value), frameJson(caller)),
+  );
+}
+
+/** One relayed device event with its machine, or `null` when unreadable. */
+export function liveActivityAsDeviceEvent(
+  frame: unknown,
+): { device: string; event: DeviceEventData } | null {
+  return json(live_activity_as_device_event_json(frameJson(frame)));
+}
+
+/** One journal reset, or `null` when the frame cannot size its gap. */
+export function liveActivityAsReset(frame: unknown): DeviceResetData | null {
+  return json<DeviceResetData | null>(live_activity_as_reset_json(frameJson(frame)));
+}
+
+/** The id a `finished` frame clears, or `null`. */
+export function liveActivityFinishedId(frame: unknown): string | null {
+  return json<string | null>(live_activity_finished_id_json(frameJson(frame)));
+}
+
+/** The number of lines a `lagged` frame says the server dropped (at least one). */
+export function liveActivityDroppedCount(frame: unknown): number {
+  return json<number>(live_activity_dropped_count_json(frameJson(frame)));
+}
+
+/** One device event as a row, at the shell-decided `tsMs`, or `null`. */
+export function liveActivityDeviceLine(
+  device: string,
+  event: unknown,
+  tsMs: number,
+): LiveLineData | null {
+  return json<LiveLineData | null>(live_activity_device_line_json(device, frameJson(event), tsMs));
 }

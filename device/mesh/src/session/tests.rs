@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,12 +11,17 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use super::brokers::{poll_requests, should_log_failure, NoteDedupe, NOTE_DEDUPE_CAP};
+use super::connect::{candidate_slice_ms, Lookup};
+use super::relay::{choose_relay, relay_session_id, relay_set_enabled_from};
 use super::*;
 use crate::broker::Broker;
-use crate::frame::{Frame, Kind};
+use crate::frame::{self, Frame, Kind};
 use crate::hello::{Challenge, Hello};
 use crate::relay::{RelayError, RelayServer};
-use crate::rendezvous::{now_ms, BrokerEndpoint, BrokerTrust, Candidate, CandidateKind};
+use crate::rendezvous::{
+    now_ms, BrokerEndpoint, BrokerTrust, Candidate, CandidateKind, RendezvousError,
+};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 const DIRECT_TIMEOUT_MS: u64 = 2_000;

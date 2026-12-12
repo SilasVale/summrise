@@ -27,9 +27,10 @@ use summrise_core::WORKING_TXN_ARG;
 
 use super::begin::begin_refusal;
 use super::reply::{error_code, error_message, tool_result, tool_text};
+use super::tools::LiveToolsError;
 use super::{
     audit_device_id, device_txn, forget_console_txn, operator_scope, owned_address,
-    request_arguments_mut, transaction_gone, unknown_device, ApiError, AppState, LiveToolsError,
+    request_arguments_mut, transaction_gone, unknown_device, ApiError, AppState,
     OperatorSession, TxnUnavailable,
 };
 

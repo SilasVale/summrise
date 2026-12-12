@@ -18,6 +18,7 @@
 //! derived — the same division of labour as `query`, `events` and `replay`. Redaction likewise
 //! follows the viewer, never a request toggle.
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -110,9 +111,13 @@ pub(crate) fn answer(
 
 pub(crate) async fn handle(
     State(app): State<AppState>,
-    Query(params): Query<PackParams>,
+    params: Result<Query<PackParams>, QueryRejection>,
     Extension(viewer): Extension<Viewer>,
 ) -> Response {
+    let Query(params) = match params {
+        Ok(params) => params,
+        Err(_) => return super::invalid_query(),
+    };
     let buffer = app.ops.buffer.lock().unwrap_or_else(|p| p.into_inner());
     answer(&buffer, app.ops.mode, &viewer, &params)
 }

@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::activity_contract::{
-    CallStatus, CanonicalActivityRecordV1, ResourceGroup, TimeFormatter,
-    WorkspaceProfileAdapter,
+    CallStatus, CanonicalActivityRecordV1, ResourceGroup, TimeFormatter, WorkspaceProfileAdapter,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -537,8 +536,8 @@ fn canonical_records_use_the_real_boot_identity_without_changing_activity_wire()
         .expect("first boot's canonical call");
     let second = canonical_call_record(&begin, None, 10, None, NOW, BOOT + 1)
         .expect("second boot's canonical call");
-    let first_orphan = canonical_orphan_record(&end, 20, Some(20), BOOT)
-        .expect("first boot's canonical orphan");
+    let first_orphan =
+        canonical_orphan_record(&end, 20, Some(20), BOOT).expect("first boot's canonical orphan");
     let second_orphan = canonical_orphan_record(&end, 20, Some(20), BOOT + 1)
         .expect("second boot's canonical orphan");
 
@@ -1575,8 +1574,7 @@ fn counts_are_printed_at_one_scale_unless_the_window_differs() {
         "a clean working transaction reads calm: {html}"
     );
     assert!(
-        !html.contains(r#"class="receipt-pending""#)
-            && !html.contains("Observed in this window:"),
+        !html.contains(r#"class="receipt-pending""#) && !html.contains("Observed in this window:"),
         "zero is not an alarm and the summary is not repeated: {html}"
     );
 
@@ -2016,7 +2014,9 @@ fn an_unknown_row_is_visible_and_counted() {
     let html = page(&ledger(audit, vec![], vec![], None)).into_string();
 
     assert!(
-        html.contains(r#"class="older-activity" data-group="older" data-transactions="0" data-unknown="1""#),
+        html.contains(
+            r#"class="older-activity" data-group="older" data-transactions="0" data-unknown="1""#
+        ),
         "the unknown row is counted in the section that draws it: {html}"
     );
     assert!(
@@ -2522,8 +2522,7 @@ fn the_ledger_has_a_focus_ring_on_every_control() {
         );
     }
     assert!(
-        focus.contains("outline: 2px solid var(--accent)")
-            && focus.contains("outline-offset: 2px"),
+        focus.contains("outline: 2px solid var(--accent)") && focus.contains("outline-offset: 2px"),
         "the focus ring is the shipped accent outline: {focus}"
     );
     assert!(
@@ -2819,9 +2818,8 @@ fn the_header_names_the_host_the_release_and_the_live_state() {
         "the host pill and the release are drawn: {header}"
     );
     assert!(
-        header.contains(
-            r#"<span id="activity-state" role="status" aria-live="polite">live</span>"#
-        ),
+        header
+            .contains(r#"<span id="activity-state" role="status" aria-live="polite">live</span>"#),
         "the live state is the span the view script rewrites: {header}"
     );
     assert!(

@@ -30,6 +30,20 @@ whole minutes, so local time is never reconstructed from an offset. Equivalence 
 three ways: Rust unit tests, the pre-existing `format.test.ts`/`age.test.ts` suites now running
 through wasm, and `formatAgeWasm.test.ts` running the verbatim pre-migration logic as an oracle.
 
+The fourth family is the session/live-activity merges: the `session_spine_*` functions mirror
+`sessionSpine.ts` whole — row classification (published kind first, legacy fields second),
+grouping with orphan adoption, goal dividers, counts, and the header/receipt-parts/drift/
+group-end sentences — and the `live_activity_*` functions mirror the pure halves of
+`liveActivity.ts`: line/started/device-event/reset frame parsing, the dropped-line count, the
+finished id, the device-line derivation and the running-call cut. Both speak JSON text across
+the seam (absent vs `null` included); the spine answers with row/group indexes so the shell
+returns the caller's own row objects. The TypeScript keeps only the subscription: `EventSource`
+wiring, `JSON.parse` of frame text, and `Date.parse`/`Date.now` where a device line's clock
+falls back to the page's. Equivalence is pinned the same three ways: Rust unit tests, the
+pre-existing `sessionSpine.test.ts`/`liveActivity.test.ts` suites now running through wasm, and
+`sessionSpineWasm.test.ts`/`liveActivityWasm.test.ts` running the verbatim pre-migration logic
+as an oracle over the same tables.
+
 ## Build
 
 ```bash

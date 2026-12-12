@@ -13,9 +13,9 @@ const USAGE_LINE: &str =
 const SELF_TEST_LINE: &str =
     "self-test: ok \u{2014} clean graph accepted (exit 0); core -> bus rejected (exit 1)\n";
 const OK_LINE: &str =
-    "architecture: ok \u{2014} 19 workspace packages, 4 workspace dependency edges, 0 upward\n";
+    "architecture: ok \u{2014} 21 workspace packages, 4 workspace dependency edges, 0 upward\n";
 
-const ALL_PACKAGES: [&str; 19] = [
+const ALL_PACKAGES: [&str; 21] = [
     "summrise-core",
     "summrise-protocol",
     "summrise-record",
@@ -35,6 +35,8 @@ const ALL_PACKAGES: [&str; 19] = [
     "summrise-console",
     "summrise-console-page",
     "summrise-shell",
+    "summrise-shell-policy",
+    "summrise-url-policy",
 ];
 
 fn repo_root() -> PathBuf {
@@ -79,7 +81,7 @@ fn pkg(name: &str, deps: Vec<serde_json::Value>) -> serde_json::Value {
     })
 }
 
-/// A clean 19-package metadata document: every RULES crate present, a few
+/// A clean 21-package metadata document: every RULES crate present, a few
 /// allowed edges (bus->core twice, mesh->core, release->core, plus the
 /// dev-only release->launch), and a registry dep from core that happens to
 /// share a workspace crate's name (must not become an edge).
