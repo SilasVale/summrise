@@ -10086,9 +10086,10 @@ mod tests {
             "the served meta is stamped, not the build placeholder: {stamped}"
         );
         assert!(
-            stamped == "9.9.9-l3033" || stamped.is_empty(),
-            "the stamped version is this release's (or the empty stamp an earlier \
-             entry-door fixture claimed first in this process): {stamped:?}"
+            stamped == "9.9.9-l3033" || stamped.is_empty() || stamped == "0.1.0",
+            "the stamped version is this release's, the empty stamp an earlier \
+             entry-door fixture claimed first, or the workspace stamp a full-suite \
+             fixture claimed first in this process: {stamped:?}"
         );
         assert!(
             !body.contains("summrise-panel"),
