@@ -24,9 +24,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, SigningKey};
 #[cfg(test)]
 use ed25519_dalek::Signer;
+use ed25519_dalek::{Signature, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -109,10 +109,10 @@ mod aggregate_resolution;
 /// The audit/journal read routes (`/audit*`, `/journal*`, `/denials`, `/activity/shot`):
 /// `http/audit.rs`.
 mod audit;
-/// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
-mod c4;
 /// Reading a `txn.begin` answer: an id, no tools, an open record, or a refusal: `http/begin.rs`.
 mod begin;
+/// The C4 control fact on the wire (the signed epoch frame and its broadcast): `http/c4.rs`.
+mod c4;
 /// The screen-capture evidence: reading a `screen.capture` answer and remembering it for
 /// `/activity/shot`: `http/capture.rs`.
 mod capture;
@@ -2316,7 +2316,6 @@ async fn not_found(uri: axum::http::Uri) -> Response {
     }
 }
 
-
 #[derive(Deserialize)]
 struct McpProxy {
     device_id: String,
@@ -2442,7 +2441,6 @@ fn is_canonical_peer_id(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
-
 
 /// Lock a mutex, ignoring poisoning: a panic in one handler must not stop the process from serving
 /// the rest, and every value guarded here is replaced rather than repaired.

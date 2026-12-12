@@ -46,4 +46,3 @@ pub(super) fn broadcast_epoch(app: &AppState, workspace_id: &str, epoch: u64) {
             .broadcast_epoch(&app.workspace_id(), epoch, frame);
     }
 }
-
