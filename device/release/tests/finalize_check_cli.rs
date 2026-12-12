@@ -15,7 +15,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
-use summrise_release::finalize_validate::{TRUSTED_CLI, TRUSTED_HELPER};
+use summrise_release::finalize_validate::{
+    TRUSTED_CLI, TRUSTED_CLI_BYTES, TRUSTED_CLI_SHA, TRUSTED_HELPER, TRUSTED_HELPER_SHA,
+};
 
 const ORIGIN: &str = "https://console.saisi.online/installers/releases";
 const A40: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -338,6 +340,105 @@ fn corpus_mutual_recognition() {
         "corpus mismatches:\n{}",
         failures.join("\n")
     );
+}
+
+// --------------------------------------------------------- trusted pins --
+
+/// One top-level `NAME=value` assignment from the Python finalizer. Only a
+/// line that starts with `NAME=` counts, so the comments that quote older pin
+/// values cannot satisfy the lookup. `scripts/finalize-release.py` is the
+/// single authority for the trusted pins; the Rust constants are its port.
+fn python_assignment<'a>(source: &'a str, name: &str) -> &'a str {
+    let prefix = format!("{name}=");
+    let found: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{name} is assigned exactly once in scripts/finalize-release.py"
+    );
+    found[0]
+}
+
+fn unquote(value: &str) -> &str {
+    value
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+        .unwrap_or_else(|| panic!("not a single-quoted literal: {value}"))
+}
+
+/// The `E=Path('...')` root every trusted path is relative to.
+fn python_trusted_root(source: &str) -> String {
+    let raw = python_assignment(source, "E");
+    let inner = raw
+        .strip_prefix("Path(")
+        .and_then(|value| value.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("E is Path('...'): {raw}"));
+    unquote(inner).to_string()
+}
+
+/// A path pin written as `NAME=E/'<relative>'`.
+fn python_path_pin(source: &str, name: &str, root: &str) -> String {
+    let raw = python_assignment(source, name);
+    let relative = raw
+        .strip_prefix("E/")
+        .unwrap_or_else(|| panic!("{name} is E/<relative>: {raw}"));
+    format!("{root}/{}", unquote(relative))
+}
+
+#[test]
+fn trusted_pins_match_python_finalizer() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/finalize-release.py");
+    let source = fs::read_to_string(path).expect("the Python finalizer is present");
+    let root = python_trusted_root(&source);
+
+    assert_eq!(
+        TRUSTED_HELPER,
+        python_path_pin(&source, "TRUSTED_HELPER", &root),
+        "TRUSTED_HELPER must be the Python finalizer's pin"
+    );
+    assert_eq!(
+        TRUSTED_HELPER_SHA,
+        unquote(python_assignment(&source, "TRUSTED_HELPER_SHA")),
+        "TRUSTED_HELPER_SHA must be the Python finalizer's pin"
+    );
+    assert_eq!(
+        TRUSTED_CLI,
+        python_path_pin(&source, "TRUSTED_CLI", &root),
+        "TRUSTED_CLI must be the Python finalizer's pin"
+    );
+    assert_eq!(
+        TRUSTED_CLI_SHA,
+        unquote(python_assignment(&source, "TRUSTED_CLI_SHA")),
+        "TRUSTED_CLI_SHA must be the Python finalizer's pin"
+    );
+    let python_bytes: u64 = python_assignment(&source, "TRUSTED_CLI_BYTES")
+        .parse()
+        .expect("TRUSTED_CLI_BYTES is an integer");
+    assert_eq!(
+        TRUSTED_CLI_BYTES, python_bytes,
+        "TRUSTED_CLI_BYTES must be the Python finalizer's pin"
+    );
+
+    // The pinned signer is evidence on a developer machine only: CI has no
+    // copy of it, so the on-disk check runs only when the file exists.
+    let signer = Path::new(TRUSTED_CLI);
+    if signer.is_file() {
+        let raw = fs::read(signer).expect("the pinned CLI is readable");
+        assert_eq!(
+            raw.len() as u64,
+            TRUSTED_CLI_BYTES,
+            "the on-disk CLI's byte length"
+        );
+        assert_eq!(
+            summrise_release::sha256_hex(&raw),
+            TRUSTED_CLI_SHA,
+            "the on-disk CLI's sha256"
+        );
+    }
 }
 
 // ------------------------------------------------------------- argv/help --
