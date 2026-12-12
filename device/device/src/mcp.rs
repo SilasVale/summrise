@@ -27,21 +27,14 @@ use crate::plugins::host::PluginHost;
 use crate::restart;
 use crate::store::Store;
 use crate::txns::{Receipt, TxnRegistry, TXN_IDLE_TIMEOUT_MS, TXN_REAP_INTERVAL_MS};
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-    Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
-    ServerConfig, Tool, ToolAnnotations, ToolsCapability,
-};
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::model::CallToolResult;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData as McpError, ServerHandler};
-use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use summrise_core::grant::Grant as ConsoleGrant;
 use summrise_core::{
-    registry, Holder, HolderKind, RowKind, SessionRef, ToolDef, Transport, TxnId, TxnPolicy,
-    WORKING_TXN_ARG,
+    registry as core_registry, Holder, HolderKind, RowKind, SessionRef, Transport, TxnId,
+    TxnPolicy, WORKING_TXN_ARG,
 };
 
 mod audit;
@@ -49,15 +42,22 @@ mod audit_summary;
 mod body_limit;
 mod call_failure;
 mod dispatch;
+mod registry;
 
 pub(crate) use audit::Audit;
 use audit_summary::audit_tool;
 #[cfg(test)]
 use audit_summary::forward_list_keys;
 pub(crate) use audit_summary::{end_line_facts, summarize_args};
-pub(crate) use body_limit::{limit_request_body, MAX_BODY_BYTES};
+pub(crate) use body_limit::limit_request_body;
+#[cfg(test)]
+pub(crate) use body_limit::MAX_BODY_BYTES;
 pub(crate) use call_failure::CallFailure;
 use call_failure::{jsonrpc_error, jsonrpc_result, named_field};
+use registry::alias_target;
+#[cfg(test)]
+use registry::{input_schema, registry_tools, with_working_txn_arg};
+pub(crate) use registry::{parse, ToolError};
 
 /// The base64 engine the file tools use: the standard alphabet, padded, as every client library emits.
 pub(crate) const BASE64: base64::engine::general_purpose::GeneralPurpose =
@@ -919,8 +919,8 @@ impl DeviceServer {
         arguments: &Map<String, Value>,
         holder: &Holder,
     ) -> Result<TxnResolution, (&'static str, String)> {
-        let policy = registry::txn_policy(name).unwrap_or(TxnPolicy::Required);
-        let session = registry::session_arg(name)
+        let policy = core_registry::txn_policy(name).unwrap_or(TxnPolicy::Required);
+        let session = core_registry::session_arg(name)
             .and_then(|argument| arguments.get(argument))
             .and_then(Value::as_str)
             .map(SessionRef::new);
@@ -1121,287 +1121,6 @@ impl DeviceServer {
             }),
         )
     }
-}
-
-impl ServerHandler for DeviceServer {
-    fn get_info(&self) -> ServerConfig {
-        let mut tools_capability = ToolsCapability::default();
-        // The registry is a compile-time table: the list cannot change while the process serves.
-        tools_capability.list_changed = Some(false);
-
-        let mut info = ServerConfig::default();
-        // The negotiated initialize answer must name a revision that still has the
-        // handshake; rmcp 3's default is the sessionless LATEST, so pin explicitly.
-        info.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
-        info.instructions = Some(
-            "Summrise device: files inside the device's files root, its append-only memory, \
-             terminal sessions (local PTY or SSH), a headless browser, reachability monitors, one-shot
-             command runs with a short history, and plugins that add tools under their own namespace."
-                .into(),
-        );
-        info.capabilities = ServerCapabilities::builder()
-            .enable_tools_with(tools_capability)
-            .build();
-        let mut server_info = Implementation::default();
-        server_info.name = "summrise-device".into();
-        server_info.title = Some("Summrise Device".into());
-        server_info.version = env!("CARGO_PKG_VERSION").into();
-        info.server_info = server_info;
-        info
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(self.advertised_tools()))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        let name = request.name.as_ref().to_owned();
-        let arguments = request.arguments.unwrap_or_default();
-        match self.execute_call(&name, arguments, Caller::Owner).await {
-            (Ok(result), _) => Ok(result.into()),
-            (Err(CallFailure::Refused(message)), _) => {
-                Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
-            }
-            (Err(CallFailure::RefusedNamed(message, data)), _) => {
-                let mut result = CallToolResult::error(vec![ContentBlock::text(message)]);
-                result.structured_content = Some(data);
-                Ok(result.into())
-            }
-            (Err(failure), _) => Err(failure.into_mcp_error()),
-        }
-    }
-}
-
-/// The registry tool a stable alias names, when it names exactly one.
-///
-/// `runs.exec` is advertised to harnesses as `runs_exec` as well, because a dot makes the
-/// normalized model-facing name carry a hash. An exact registry name is never an alias
-/// (`system.net_test` stays itself), and a flattened name two tools would share resolves to
-/// neither: the caller's unknown-tool refusal is safer than a guess.
-fn alias_target(name: &str) -> Option<&'static str> {
-    if registry::tool(name).is_some() {
-        return None;
-    }
-    let mut found = None;
-    for capability in registry::CAPABILITIES {
-        for tool in capability.tools {
-            if tool.name == name || tool.name.replace('.', "_") != name {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            found = Some(tool.name);
-        }
-    }
-    found
-}
-
-/// Every tool the registry declares, in registry order: the whole MCP surface.
-fn registry_tools() -> Vec<Tool> {
-    registry::CAPABILITIES
-        .iter()
-        .flat_map(|capability| capability.tools)
-        .map(|definition| {
-            let mut tool = Tool::default();
-            tool.name = definition.name.into();
-            tool.description = Some(definition.description.into());
-            tool.input_schema = Arc::new(
-                input_schema(definition)
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-            // **THE DESTRUCTIVE FLAG IS PART OF WHAT A CLIENT IS TOLD, NOT JUST WHAT IT IS
-            // AUTHORIZED BY.** `authorize` reads `registry::is_destructive(name)` and refuses a
-            // token that did not consent; a client reading `tools/list` sees the same tool with no
-            // hint at all, so its first knowledge of the flag is a refusal. The MCP annotations
-            // carry it: `destructiveHint` true for the tools that change the machine, and
-            // `readOnlyHint` for the ones that cannot. A plugin's tools already do this
-            // (`advertised_tools`), which is what made the gap visible.
-            let mut annotations = ToolAnnotations::default();
-            annotations.destructive_hint = Some(definition.destructive);
-            annotations.read_only_hint = Some(!definition.destructive);
-            tool.annotations = Some(annotations);
-            tool
-        })
-        .collect()
-}
-
-impl DeviceServer {
-    /// The catalogue: the registry's tools in registry order, then every running plugin's tools,
-    /// sorted by namespace and then tool name (the host guarantees the order).
-    ///
-    /// A plugin that is not `Running` contributes nothing, so a crashed plugin's tools leave
-    /// `tools/list` at once, as the spec's lifecycle says. Built-in tools keep the registry's schema;
-    /// a plugin tool carries the schema and annotation hints the plugin advertised.
-    fn advertised_tools(&self) -> Vec<Tool> {
-        let mut tools = registry_tools();
-        for view in self.plugins.tools() {
-            let mut tool = Tool::default();
-            tool.name = view.name.into();
-            tool.title = view.title;
-            tool.description = view.description.map(Into::into);
-            // A plugin tool is `Required` too (no registry policy row means the gate's default),
-            // so its advertised schema names the override the gate accepts and strips.
-            let mut plugin_schema = view.input_schema.as_object().cloned().unwrap_or_default();
-            if let Some(properties) = plugin_schema
-                .entry("properties")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-            {
-                properties.insert(
-                    WORKING_TXN_ARG.to_owned(),
-                    json!({
-                        "type": "string",
-                        "description": TXN_ARG_DESCRIPTION
-                    }),
-                );
-            }
-            tool.input_schema = Arc::new(plugin_schema);
-            let mut annotations = ToolAnnotations::default();
-            annotations.read_only_hint = view.read_only;
-            annotations.destructive_hint = view.destructive_hint;
-            annotations.idempotent_hint = view.idempotent;
-            annotations.open_world_hint = view.open_world;
-            tool.annotations = Some(annotations);
-            tools.push(tool);
-        }
-        tools
-    }
-
-    /// The destructive fact for one of a running plugin's tools, or `None` when no running plugin
-    /// advertises it. `None` is a denial, exactly as it is for a name outside the registry.
-    ///
-    /// The plugin's annotations are hints, never an authorization: `destructiveHint` decides, and a
-    /// tool that omits it is destructive by MCP's default. `readOnlyHint` is deliberately not
-    /// consulted — a self-report must never lower the flag that asks for destructive consent.
-    fn plugin_tool_destructive(&self, name: &str) -> Option<bool> {
-        self.plugins
-            .tools()
-            .into_iter()
-            .find(|tool| tool.name == name)
-            .map(|tool| tool.destructive_hint.unwrap_or(true))
-    }
-}
-
-/// The input schema for one registry tool, as the wire advertises it.
-///
-/// Keyed by the registry's name and never by a list of its own: a tool the registry does not declare
-/// is never asked for a schema, and a declared tool with no entry gets the empty object schema
-/// rather than disappearing from the list.
-fn input_schema(definition: &ToolDef) -> Value {
-    with_working_txn_arg(
-        definition.name,
-        (definition
-            .schema
-            .expect("every declared tool has a schema beside it"))(),
-    )
-}
-
-/// The transaction override every `Required` tool's advertised schema names.
-///
-/// The gate reads `txn` from the arguments and strips it before the capability's parser, but the
-/// schema said `additionalProperties: false` and never listed it: a client validating its own
-/// arguments against the advertised schema would not learn that it may override inheritance. The
-/// property is the surface's, not any capability's declaration, so it is added here — and it is
-/// deliberately not `required`: an inherited transaction needs no argument.
-///
-/// **A CLIENT MUST PASS IT ON A CALL THAT NAMES NO SESSION (round 27).** The property is the one
-/// sentence a client reads about this argument, so it says the rule: work is session-bound, a
-/// session's transaction is inherited by the calls that name that session, and a call that names
-/// none takes its id here.
-///
-/// The sentence is written once because it is served once per tool: it is the largest repeated
-/// string in `tools/list`, so a copy per call site is both a context cost and a chance to drift.
-const TXN_ARG_DESCRIPTION: &str = "The transaction this call rides, overriding the session's or caller's: working, of the right scope. A client credential's work is session-bound: begin it with txn.begin {session, purpose} in a terminal.create session and pass it on calls that name no session; a different named session is a mismatch. Console operator, panel and install door may ride a device-scope one.";
-
-fn with_working_txn_arg(name: &str, mut schema: Value) -> Value {
-    if registry::txn_policy(name) != Some(TxnPolicy::Required) {
-        return schema;
-    }
-    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.insert(
-            WORKING_TXN_ARG.to_owned(),
-            json!({
-                "type": "string",
-                "description": TXN_ARG_DESCRIPTION
-            }),
-        );
-    }
-    schema
-}
-
-pub(crate) enum ToolError {
-    Arguments(String),
-    Refused(String),
-    /// A child process ran and returned a nonzero, timed-out or unavailable exit status. It keeps
-    /// the client's tool-error envelope while the existing audit error kind records execution.
-    ExecutedFailure {
-        message: String,
-        data: Value,
-    },
-    /// A typed refusal: the kind is a closed name the audit row and the live event both carry, so a
-    /// reader groups a decline without parsing the sentence. The transaction gate uses it for
-    /// `txn_required`/`txn_unknown`/…; a capability uses it for a rule of its own
-    /// (`not_goal_writer`, `txn_already_open`, `txn_unknown` on a commit).
-    Declined {
-        kind: &'static str,
-        message: String,
-        /// Structured facts the refusal names, when the client needs them to act: a taken
-        /// transaction slot names the open record (`{"txn", "purpose"}`), so a console that
-        /// restarted can adopt or end it instead of being locked out by an id it cannot learn.
-        data: Option<Value>,
-    },
-    Internal(String),
-}
-
-/// Parse a call's arguments, naming the argument schema rather than echoing a value.
-///
-/// **A REFUSAL THAT CANNOT NAME THE FIELD TEACHES THE CALLER NOTHING (the ninety-first list).** Measured
-/// 2026-11-11 on the live console's own audit: **8 of 102 failures in 1,000 lines were the same mistake** —
-/// `runs.exec`'s schema declares `timeout_ms`, the caller sent `timeoutMs`, and the answer was *"the arguments
-/// do not match the tool's input schema"*. The refusal is correct and unhelpful: a client that invented a key
-/// from the camelCase tools around it has no way to learn WHICH of six keys was wrong, so it retries the same
-/// call. A sentence that names the schema is a sentence that says "one of these is wrong".
-///
-/// The field name is safe to name; the VALUE is not. `serde_json` writes three shapes that carry the key and
-/// never a value — `unknown field \`X\`, expected one of …`, `missing field \`X\``, and
-/// `invalid type: string, expected …` (which names the type, not the bytes) — and this rule KEEPS those three
-/// and DROPS everything else, because a `DataError` on a nested type can quote a value (`invalid value: string
-/// "SENTINELVALUE"`). The categories that are not about a field keep their sentence.
-pub(crate) fn parse<T: DeserializeOwned>(
-    arguments: Map<String, Value>,
-    tool: &str,
-) -> Result<T, ToolError> {
-    serde_json::from_value(Value::Object(arguments)).map_err(|error| {
-        let reason = match error.classify() {
-            serde_json::error::Category::Data => {
-                // `serde_json`'s message is the only place the key exists. Naming it is safe by
-                // construction: every message this layer passes takes its key from the SCHEMA and its
-                // (absent) value text from nowhere.
-                let named = named_field(&error);
-                match named {
-                    Some(field) => format!("the argument `{field}` is not what this tool takes"),
-                    // A `DataError` this rule cannot pin to a key may quote a value, so it falls back
-                    // to the category sentence — the same words as before, and never a value.
-                    None => "the arguments do not match the tool's input schema".to_owned(),
-                }
-            }
-            serde_json::error::Category::Syntax => "the arguments are not valid JSON".to_owned(),
-            serde_json::error::Category::Eof => "the arguments are incomplete JSON".to_owned(),
-            serde_json::error::Category::Io => "the arguments could not be read".to_owned(),
-        };
-        ToolError::Arguments(format!("{tool}: {reason}"))
-    })
 }
 
 #[cfg(test)]
@@ -8788,7 +8507,7 @@ mod tests {
             "loading the registry starts nothing; start_all is the boot decision"
         );
         assert!(server.plugins.tools().is_empty());
-        assert!(super::registry::tool("plugins.list").is_some());
+        assert!(summrise_core::registry::tool("plugins.list").is_some());
     }
 
     // ---- the gate: a machine call needs a working transaction --------------------------------
