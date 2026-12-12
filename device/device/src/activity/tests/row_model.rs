@@ -514,7 +514,10 @@ fn empty_state_keys_are_a_closed_seven() {
         EMPTY_STATE_KEYS.iter().map(|(_, value)| *value).collect();
     assert_eq!(values.len(), 7, "no key is a duplicate");
     let forbidden = format!("{}-key", 8);
-    for source in [include_str!("../../activity.rs"), include_str!("../../mcp.rs")] {
+    for source in [
+        include_str!("../../activity.rs"),
+        include_str!("../../mcp.rs"),
+    ] {
         assert!(
             !source.contains(&forbidden),
             "no eighth empty-state key vocabulary"
