@@ -3,7 +3,6 @@
 //!
 //! Declared as `#[cfg(test)] mod render` by the parent, so none of this reaches the binary.
 
-
 use super::*;
 
 mod header;

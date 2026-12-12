@@ -4,8 +4,8 @@
 //! Split from `http.rs` (R1 fifth cut) as the generic Reply-reading seam every proxied tool
 //! shares. `runs.rs` reads a run's own facts through it, `audit.rs` reads journal answers through
 //! it, and the proxy in `http.rs` writes the audit line from it. Its reach into the rest of the
-//! parent is read-only: the bounded-detail helpers kept there for other messages
-//! (`bounded_detail`, `error_message`) and the run facts (`run_detail`, `run_failed`).
+//! parent is read-only: the bounded-detail helper kept there for other messages
+//! (`bounded_detail`) and the run facts (`run_detail`, `run_failed`).
 
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::channels::Reply;
 
 use super::runs::{run_detail, run_failed};
-use super::{bounded_detail, error_message};
+use super::bounded_detail;
 
 /// The only fact about a device answer the audit may keep: its numeric JSON-RPC error code.
 ///
@@ -34,6 +34,32 @@ pub(super) fn reply_detail(reply: &Reply) -> Option<String> {
             },
         ),
     }
+}
+
+/// The JSON-RPC code a device's error envelope carries, when it is one.
+pub(super) fn error_code(reply: &Reply) -> Option<i64> {
+    match reply {
+        Reply::Error(error) => error
+            .get("error")
+            .and_then(|body| body.get("code"))
+            .and_then(Value::as_i64),
+        Reply::Result(_) => None,
+    }
+}
+
+/// The message a device's JSON-RPC error carries, when it is one.
+///
+/// The console forwards the error envelope whole, so the message sits under `error`; the direct
+/// shape is accepted too, because a caller reading only the message should not depend on the wrap.
+pub(super) fn error_message(reply: &Reply) -> Option<&str> {
+    let Reply::Error(error) = reply else {
+        return None;
+    };
+    error
+        .get("error")
+        .and_then(|body| body.get("message"))
+        .or_else(|| error.get("message"))
+        .and_then(Value::as_str)
 }
 
 /// The tool result inside a device answer: MCP's `{content, isError}`.

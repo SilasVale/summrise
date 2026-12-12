@@ -1,9 +1,11 @@
-//! How long a proxied call may hold the operator's request open: the general bound's exceptions.
+//! The page's own polling: how long a poll may park, and which poll answers stay silent.
 //!
 //! Split from `http.rs` (terminal cap): the two tools that park by design, `runs.exec` and
 //! `terminal.read`, each get a bound that follows the argument the client sent plus a grace for the
 //! frame and the answer. The constants mirror the device's own caps so the console never waits
-//! longer than an answer can take.
+//! longer than an answer can take. The same five read-only tools the page polls decide whether a
+//! finished poll is the console redrawing what it already shows, which is neither an audit line nor
+//! a live event.
 
 use std::time::Duration;
 
@@ -80,3 +82,25 @@ const TERMINAL_WAIT_GRACE: Duration = Duration::from_secs(10);
 /// The proxy's backstop around a call that parks: the channel's bound plus room for the frame's
 /// round trip and the answer's write.
 pub(super) const WAIT_BACKSTOP_GRACE: Duration = Duration::from_secs(10);
+
+/// Whether a tool's answer is the screen or facts the console already shows.
+///
+/// A poll of one of these is not a new fact about the machine: the terminal stream already draws
+/// the same bytes, the Session card the same list, and the System page the same facts. The five are
+/// the read-only tools the page polls; a call that a person makes with the same tool is recorded
+/// because the page does not mark it `poll`. `terminal.create`, `terminal.write`, `terminal.close`
+/// and every other tool stay work even when they come from the page.
+fn is_poll_read(tool: Option<&str>) -> bool {
+    matches!(
+        tool,
+        Some("terminal.read" | "terminal.screen" | "terminal.list" | "state.get" | "host.facts")
+    )
+}
+
+/// Whether a finished call is the console's own successful poll of a screen it already draws.
+///
+/// Such an answer is neither an audit line nor a live event; a failed poll is still written as a
+/// `poll` line, so the operator can find the machine's silence in the record.
+pub(super) fn poll_is_silent(poll: bool, ok: bool, tool: Option<&str>) -> bool {
+    poll && ok && is_poll_read(tool)
+}
