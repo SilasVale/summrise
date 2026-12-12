@@ -890,3 +890,29 @@ pub(super) async fn exchange_tagged(
         }
     }
 }
+
+/// Copy the fields only a transaction's own answer knows into the row the page draws: the id a
+/// `txn.begin` minted, and the receipt a `commit`/`abort` answered. Returns the id the row joins.
+pub(super) fn copy_transaction_answer(
+    tool: Option<&str>,
+    reply: &Reply,
+    evidence: &mut Option<Value>,
+) -> Option<String> {
+    let tool = tool?;
+    if !tool.starts_with("txn.") {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(tool_text(reply)?).ok()?;
+    let txn = answer
+        .get("txn")
+        .and_then(Value::as_str)
+        .map(str::to_owned)?;
+    let evidence = evidence.get_or_insert_with(|| json!({}));
+    if let Some(object) = evidence.as_object_mut() {
+        object.insert("txn".to_owned(), json!(txn));
+        if matches!(tool, "txn.commit" | "txn.abort") {
+            object.insert("receipt".to_owned(), answer);
+        }
+    }
+    Some(txn)
+}
