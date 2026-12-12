@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[tokio::test]
 async fn the_dispatch_seam_is_one_path_for_every_door() {
@@ -37,7 +38,7 @@ async fn the_dispatch_seam_is_one_path_for_every_door() {
             arguments: serde_json::Map::new(),
             caller: Caller::Granted {
                 grant: &grant,
-                arrival: super::super::Arrival::Mesh,
+                arrival: Arrival::Mesh,
                 peer: Some("peer-seam"),
                 trace: Some("seam-mesh"),
             },
@@ -159,7 +160,7 @@ async fn an_assertion_frame_is_one_policy_pass_and_one_call_record() {
     .expect("a signed principal is admitted once");
     let caller = Caller::Principal {
         principal: &admitted,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: Some("principal-1"),
     };
 
@@ -293,11 +294,11 @@ async fn a_refused_call_is_one_pair_never_two() {
 async fn a_console_token_scope_authorizes_without_a_grant() {
     let (server, config, _dir) = console_server("console-token");
     let scopes: Vec<String> = Vec::new();
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-1",
         scopes: &scopes,
         allow_destructive: false,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let reply = server
@@ -333,7 +334,7 @@ async fn a_console_token_scope_authorizes_without_a_grant() {
 #[tokio::test]
 async fn the_console_operator_and_the_install_door_keep_device_scope() {
     let (server, config, _dir) = console_server("mcp-gate-machine-doors");
-    let owner = super::super::Caller::Owner;
+    let owner = Caller::Owner;
     let install_txn = txn_id_of(
         &call_as(
             &server,
@@ -357,11 +358,11 @@ async fn the_console_operator_and_the_install_door_keep_device_scope() {
     assert_eq!(wrote["result"]["isError"], false, "{wrote}");
 
     let scopes = vec!["txn.begin".to_owned(), "files.write".to_owned()];
-    let operator = super::super::Caller::Console {
+    let operator = Caller::Console {
         token_id: "operator",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let operator_txn = txn_id_of(

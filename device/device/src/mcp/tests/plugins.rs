@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[tokio::test]
 async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent() {
@@ -34,11 +35,11 @@ async fn a_plugin_tool_that_claims_both_hints_still_asks_for_destructive_consent
                     "arguments": { "name": "Bob", "txn": txn }
                 }
             }),
-            super::super::Caller::Console {
+            Caller::Console {
                 token_id: "tok-plugin-ask",
                 scopes: &scopes,
                 allow_destructive: false,
-                arrival: super::super::Arrival::Loopback,
+                arrival: Arrival::Loopback,
                 trace: None,
             },
         )
@@ -81,11 +82,11 @@ async fn a_console_token_must_name_the_plugin_tool_and_an_unknown_plugin_tool_is
     let reply = server
         .handle(
             &call(10, "hello.greet"),
-            super::super::Caller::Console {
+            Caller::Console {
                 token_id: "tok-7",
                 scopes: &scopes,
                 allow_destructive: false,
-                arrival: super::super::Arrival::Loopback,
+                arrival: Arrival::Loopback,
                 trace: None,
             },
         )
@@ -111,11 +112,11 @@ async fn a_console_token_must_name_the_plugin_tool_and_an_unknown_plugin_tool_is
                 "method": "tools/call",
                 "params": { "name": "hello.greet", "arguments": { "name": "Bob", "txn": txn } }
             }),
-            super::super::Caller::Console {
+            Caller::Console {
                 token_id: "tok-8",
                 scopes: &scopes,
                 allow_destructive: false,
-                arrival: super::super::Arrival::Loopback,
+                arrival: Arrival::Loopback,
                 trace: None,
             },
         )
@@ -128,11 +129,11 @@ async fn a_console_token_must_name_the_plugin_tool_and_an_unknown_plugin_tool_is
     let reply = server
         .handle(
             &call(12, "hello.nope"),
-            super::super::Caller::Console {
+            Caller::Console {
                 token_id: "tok-9",
                 scopes: &scopes,
                 allow_destructive: false,
-                arrival: super::super::Arrival::Loopback,
+                arrival: Arrival::Loopback,
                 trace: None,
             },
         )
@@ -181,7 +182,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.inspect",
                 json!({ "path": source.display().to_string() }),
             ),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -201,7 +202,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.add",
                 json!({ "path": source.display().to_string(), "txn": txn }),
             ),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -211,10 +212,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
     assert_eq!(added["plugin"]["state"], "running");
 
     let reply = server
-        .handle(
-            &call(22, "plugins.list", json!({})),
-            super::super::Caller::Owner,
-        )
+        .handle(&call(22, "plugins.list", json!({})), Caller::Owner)
         .await;
     let listed: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
     assert_eq!(listed[0]["namespace"], "hello");
@@ -227,7 +225,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.logs",
                 json!({ "namespace": "hello", "lines": 10, "txn": txn }),
             ),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     let logged: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
@@ -241,7 +239,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.remove",
                 json!({ "namespace": "hello", "txn": txn }),
             ),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     let removed: Value = serde_json::from_str(text_of(&reply)).expect("JSON");
@@ -259,7 +257,7 @@ async fn plugins_add_list_inspect_logs_and_remove_are_the_same_tools_over_the_en
                 "plugins.remove",
                 json!({ "namespace": "hello", "txn": txn }),
             ),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert_eq!(reply["result"]["isError"], true, "{reply}");
@@ -289,7 +287,7 @@ async fn the_server_loads_the_plugin_registry_from_config_data() {
     )
     .expect("the registry is written");
 
-    let server = super::super::DeviceServer::new(&config, terminal::Limits::default());
+    let server = DeviceServer::new(&config, terminal::Limits::default());
 
     let listed = server.plugins.list().await;
     assert_eq!(listed.len(), 1, "the host read config.data/plugins.json");

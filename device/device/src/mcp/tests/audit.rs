@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[test]
 fn the_pty_registry_writes_its_state_rows_under_the_audits_lock() {
@@ -33,7 +34,7 @@ fn the_pty_registry_writes_its_state_rows_under_the_audits_lock() {
         entry: crate::entry::EntryConfig::default(),
     };
 
-    let server = super::super::DeviceServer::new(&config, terminal::Limits::default());
+    let server = DeviceServer::new(&config, terminal::Limits::default());
 
     assert!(
         server
@@ -98,7 +99,7 @@ async fn a_begin_call_key_is_additive_and_backward_compatible() {
                 100,
                 "state.get",
                 "allow",
-                super::super::Arrival::Loopback,
+                Arrival::Loopback,
                 None,
                 None,
                 None,
@@ -114,7 +115,7 @@ async fn a_begin_call_key_is_additive_and_backward_compatible() {
                 200,
                 "state.get",
                 "allow",
-                super::super::Arrival::Loopback,
+                Arrival::Loopback,
                 None,
                 None,
                 None,
@@ -358,7 +359,7 @@ async fn a_begin_line_survives_a_call_that_never_wrote_its_end() {
             123,
             "files.write",
             "allow",
-            super::super::Arrival::Loopback,
+            Arrival::Loopback,
             None,
             None,
             None,
@@ -401,7 +402,7 @@ async fn an_unwritable_audit_returns_false_for_begin() {
                 1,
                 "files.write",
                 "allow",
-                super::super::Arrival::Loopback,
+                Arrival::Loopback,
                 None,
                 None,
                 None,
@@ -424,7 +425,7 @@ async fn the_audit_rotates_once_at_its_cap_and_replaces_the_previous_generation(
                 id as i64,
                 "files.read",
                 "allow",
-                super::super::Arrival::Loopback,
+                Arrival::Loopback,
                 None,
                 None,
                 None,
@@ -438,7 +439,7 @@ async fn the_audit_rotates_once_at_its_cap_and_replaces_the_previous_generation(
                 id as i64,
                 true,
                 None,
-                super::super::Arrival::Loopback,
+                Arrival::Loopback,
                 None,
                 None,
                 None,

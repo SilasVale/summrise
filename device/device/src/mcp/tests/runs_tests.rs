@@ -1,5 +1,6 @@
 use super::super::*;
-use super::*;
+use super::fixture::*;
+use super::helpers::*;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -80,11 +81,11 @@ async fn a_run_that_exits_non_zero_is_a_tool_level_failure() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "run-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(
@@ -237,11 +238,11 @@ async fn a_run_killed_by_its_timeout_is_a_tool_level_failure() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "run-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(
@@ -372,11 +373,11 @@ async fn a_failed_run_keeps_bounded_capture_without_history_through_the_console_
         "txn.begin".to_owned(),
         "txn.commit".to_owned(),
     ];
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "run-diagnostics",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(
@@ -524,11 +525,11 @@ async fn r27_run_not_started_has_no_capture_and_reports_not_started() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "run-not-started",
         scopes: &scopes,
         allow_destructive: true,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
     let created = call_as(
@@ -610,11 +611,11 @@ async fn a_malformed_run_request_keeps_the_error_envelope() {
 async fn a_denied_call_is_call_denied_naming_the_reason_and_no_capability_runs() {
     let (server, _config, bus, _dir) = journaled_server("mcp-call-denied");
     let scopes: Vec<String> = Vec::new();
-    let caller = super::super::Caller::Console {
+    let caller = Caller::Console {
         token_id: "tok-1",
         scopes: &scopes,
         allow_destructive: false,
-        arrival: super::super::Arrival::Console,
+        arrival: Arrival::Console,
         trace: None,
     };
 
@@ -676,9 +677,9 @@ async fn a_granted_destructive_call_asks_before_it_runs() {
                     "arguments": { "path": "asked.txt", "content": "not yet" }
                 }
             }),
-            super::super::Caller::Granted {
+            Caller::Granted {
                 grant: &grant,
-                arrival: super::super::Arrival::Console,
+                arrival: Arrival::Console,
                 peer: None,
                 trace: None,
             },
@@ -732,9 +733,9 @@ async fn a_grant_that_consents_runs_the_destructive_call() {
                     "arguments": { "path": "consented.txt", "content": "written", "txn": txn }
                 }
             }),
-            super::super::Caller::Granted {
+            Caller::Granted {
                 grant: &grant,
-                arrival: super::super::Arrival::Console,
+                arrival: Arrival::Console,
                 peer: None,
                 trace: None,
             },
@@ -762,7 +763,7 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
     let reply = server
         .handle(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     let tools = reply["result"]["tools"]
@@ -824,7 +825,7 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
                 "method": "tools/call",
                 "params": { "name": "hello.greet", "arguments": { "name": "Bob", "txn": fixture_txn(&server) } }
             }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
@@ -854,7 +855,7 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
     let reply = server
         .handle(
             &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
-            super::super::Caller::Owner,
+            Caller::Owner,
         )
         .await;
     let names: Vec<&str> = reply["result"]["tools"]
@@ -867,4 +868,91 @@ async fn a_running_plugins_tools_are_advertised_after_the_built_ins_and_route_a_
         !names.contains(&"hello.greet"),
         "a stopped plugin advertises nothing: {names:?}"
     );
+}
+
+mod capabilities {
+    mod runs {
+        use super::super::*;
+        use summrise_core::capabilities::runs::LIMITATION_SENTENCES;
+
+        #[tokio::test]
+        async fn the_runs_exec_description_on_the_wire_carries_the_limit_sentences() {
+            let device = start("mcp-runs-limit-wire").await;
+            let mut client = Client::authorized(&device);
+            client.initialize().await;
+
+            let response = client.request("tools/list", json!({})).await;
+            assert_eq!(response.status(), 200);
+            let message = message_json(response).await;
+            let tools = message["result"]["tools"]
+                .as_array()
+                .unwrap_or_else(|| panic!("tools/list answers tools: {message}"));
+            let exec = tools
+                .iter()
+                .find(|tool| tool["name"] == "runs.exec")
+                .expect("runs.exec is served");
+            let description = exec["description"]
+                .as_str()
+                .expect("runs.exec has a description");
+
+            // The four sentences T2 assigns to the exec description.
+            for sentence in [
+                LIMITATION_SENTENCES[0],
+                LIMITATION_SENTENCES[1],
+                LIMITATION_SENTENCES[4],
+                LIMITATION_SENTENCES[5],
+            ] {
+                assert!(
+                    description.contains(sentence),
+                    "runs.exec wire description is missing: {sentence}"
+                );
+            }
+
+            assert_eq!(
+                exec["annotations"]["destructiveHint"].as_bool(),
+                Some(true),
+                "runs.exec stays destructive on the wire: {exec}"
+            );
+
+            let properties = exec["inputSchema"]["properties"]
+                .as_object()
+                .expect("the exec schema has properties");
+            let mut keys = properties.keys().cloned().collect::<Vec<_>>();
+            keys.sort();
+
+            // The declared keys, plus the pre-existing wire-level transaction override
+            // that `with_working_txn_arg` injects for Required-policy tools. Nothing else
+            // (in particular no limitation key) may appear in the advertised schema.
+            let declared = summrise_core::registry::tool("runs.exec")
+                .expect("runs.exec is declared")
+                .schema
+                .expect("runs.exec has a schema")();
+            let mut expected = declared["properties"]
+                .as_object()
+                .expect("the declared schema has properties")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            if summrise_core::registry::txn_policy("runs.exec")
+                == Some(summrise_core::registry::TxnPolicy::Required)
+            {
+                expected.push(summrise_core::registry::WORKING_TXN_ARG.to_owned());
+            }
+            expected.sort();
+            assert_eq!(
+                keys, expected,
+                "the disclosure adds no schema property: {exec}"
+            );
+
+            let guide = summrise_core::registry::guide();
+            assert!(
+                guide.contains(LIMITATION_SENTENCES[0]),
+                "the guide carries the accepted limitation"
+            );
+            assert!(
+                guide.contains(LIMITATION_SENTENCES[4]),
+                "the guide carries the dedupe limitation"
+            );
+        }
+    }
 }
