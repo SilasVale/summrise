@@ -24,6 +24,17 @@ use super::{
     DeviceServer, ToolError,
 };
 
+/// The per-call fields every audit row repeats.
+struct CallAudit<'a> {
+    id: u64,
+    name: &'a str,
+    arrival: Arrival,
+    peer: Option<&'a str>,
+    token_id: Option<&'a str>,
+    args_summary: Option<&'a str>,
+    trace: &'a str,
+}
+
 impl DeviceServer {
     /// One tool call, after the door has parsed whatever carried it.
     ///
@@ -188,6 +199,20 @@ impl DeviceServer {
             _ => format!("call-{id}"),
         };
         let subject = caller.subject();
+        // The record id of the permanent token that authenticated this call, when one did. It is
+        // what an operator revokes and what the console's own audit names; without it a token call
+        // is indistinguishable from a console-signed grant in the device's log.
+        let token_id = token_id_of(caller);
+        // The per-call fields every audit row below repeats, gathered once.
+        let call_audit = CallAudit {
+            id,
+            name,
+            arrival,
+            peer,
+            token_id,
+            args_summary,
+            trace: &trace,
+        };
         // **RESOLUTION COMES BEFORE `authorize`.** The explicit argument, the named session's
         // working transaction and the caller's device-scope transaction are looked up first, so a
         // call the grant denies, a call the gate refuses and a call that never reaches a capability
@@ -208,28 +233,11 @@ impl DeviceServer {
                     }),
                 );
                 let seq = self
-                    .audit_denial(
-                        id,
-                        name,
-                        "deny",
-                        kind,
-                        arrival,
-                        peer,
-                        token_id_of(caller),
-                        args_summary,
-                        None,
-                        None,
-                        &trace,
-                        subject,
-                    )
+                    .deny(&call_audit, "deny", kind, None, None, subject)
                     .await;
                 return (Err(CallFailure::Refused(message)), seq);
             }
         };
-        // The record id of the permanent token that authenticated this call, when one did. It is
-        // what an operator revokes and what the console's own audit names; without it a token call
-        // is indistinguishable from a console-signed grant in the device's log.
-        let token_id = token_id_of(caller);
         // §4.2: every call is a pair, and the started half is written before anything can have a
         // side effect. A crash between the halves leaves a started event with no outcome, which is
         // the honest record of a call whose answer was never written.
@@ -255,18 +263,12 @@ impl DeviceServer {
                 None => {
                     let message = format!("unknown tool: {name}");
                     let seq = self
-                        .audit_denial(
-                            id,
-                            name,
+                        .deny(
+                            &call_audit,
                             "deny",
                             "unknown_tool",
-                            arrival,
-                            peer,
-                            token_id,
-                            args_summary,
                             resolution.counted.as_ref(),
                             resolution.carried.as_ref(),
-                            &trace,
                             subject,
                         )
                         .await;
@@ -285,18 +287,12 @@ impl DeviceServer {
             Decision::Deny { reason } => {
                 let detail = reason.to_string();
                 let seq = self
-                    .audit_denial(
-                        id,
-                        name,
+                    .deny(
+                        &call_audit,
                         "deny",
                         "denied",
-                        arrival,
-                        peer,
-                        token_id,
-                        args_summary,
                         resolution.counted.as_ref(),
                         resolution.carried.as_ref(),
-                        &trace,
                         subject,
                     )
                     .await;
@@ -304,18 +300,12 @@ impl DeviceServer {
             }
             Decision::Ask { prompt } => {
                 let seq = self
-                    .audit_denial(
-                        id,
-                        name,
+                    .deny(
+                        &call_audit,
                         "ask",
                         "approval_required",
-                        arrival,
-                        peer,
-                        token_id,
-                        args_summary,
                         resolution.counted.as_ref(),
                         resolution.carried.as_ref(),
-                        &trace,
                         subject,
                     )
                     .await;
@@ -331,18 +321,12 @@ impl DeviceServer {
             Ok(admitted) => admitted,
             Err((kind, message)) => {
                 let seq = self
-                    .audit_denial(
-                        id,
-                        name,
+                    .deny(
+                        &call_audit,
                         "deny",
                         kind,
-                        arrival,
-                        peer,
-                        token_id,
-                        args_summary,
                         resolution.counted.as_ref(),
                         resolution.carried.as_ref(),
-                        &trace,
                         subject,
                     )
                     .await;
@@ -679,6 +663,33 @@ impl DeviceServer {
             "txn": txn.map(TxnId::as_str),
             "row_kind": row_kind_name(RowKind::of_row(name, action, "call.denied")),
         })
+    }
+
+    /// Write the refusal pair for a call that never reached its capability.
+    async fn deny(
+        &self,
+        audit: &CallAudit<'_>,
+        decision: &str,
+        kind: &'static str,
+        counted: Option<&TxnId>,
+        carried: Option<&TxnId>,
+        subject: Option<Value>,
+    ) -> Option<u64> {
+        self.audit_denial(
+            audit.id,
+            audit.name,
+            decision,
+            kind,
+            audit.arrival,
+            audit.peer,
+            audit.token_id,
+            audit.args_summary,
+            counted,
+            carried,
+            audit.trace,
+            subject,
+        )
+        .await
     }
 
     /// The audit end line and transaction bookkeeping one failed capability call shares.

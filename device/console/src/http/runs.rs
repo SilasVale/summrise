@@ -218,3 +218,266 @@ pub(super) fn run_verdict(reply: &Reply) -> Option<(&'static str, &'static str)>
         None => Some(("unknown_result", "not confirmed")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::bounded_detail;
+    use super::super::reply::tool_failure;
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_outcomes_structured_failed_run_keeps_detail_and_bounded_evidence() {
+        let run = json!({
+            "id": "run-failed", "exit_code": 7, "timed_out": false, "duration_ms": 19,
+            "stdout": "current partial output", "stderr": "current failure details",
+            "truncated": false, "history_recorded": true
+        });
+        let reply = Reply::Result(json!({ "jsonrpc": "2.0", "id": 1, "result": {
+            "isError": true,
+            "content": [{ "type": "text", "text": "runs.exec: run run-failed exited 7" }],
+            "structuredContent": run
+        }}));
+        assert_eq!(run_body(&reply), Some(run.clone()));
+        assert_eq!(
+            run_detail(&reply).as_deref(),
+            Some("run run-failed exited 7 in 19 ms")
+        );
+        assert!(tool_failure(&reply, Some("runs.exec")).is_some());
+        let evidence = run_evidence(&reply).expect("a completed failure still has output evidence");
+        assert_eq!(evidence.exit_code, Some(7));
+        assert_eq!(evidence.timed_out, Some(false));
+        assert_eq!(
+            evidence.tail.as_deref(),
+            Some("current partial output\ncurrent failure details")
+        );
+
+        let tail = format!("{}last", "界".repeat(1700));
+        let reply = Reply::Result(json!({ "result": {
+            "isError": true, "content": [{ "type": "text", "text": "the command timed out" }],
+            "structuredContent": { "stdout": tail, "stderr": "", "exit_code": null, "timed_out": true }
+        }}));
+        let evidence = run_evidence(&reply).unwrap();
+        let output = evidence.tail.unwrap();
+        assert_eq!(
+            output.chars().count(),
+            1601,
+            "ellipsis plus 1600 retained characters"
+        );
+        assert!(output.ends_with("last"));
+        assert_eq!(evidence.timed_out, Some(true));
+    }
+
+    #[test]
+    fn tool_outcomes_structured_run_wins_and_invalid_shapes_keep_legacy_compatibility() {
+        let legacy =
+            r#"{"id":"legacy","exit_code":0,"timed_out":false,"stdout":"old","stderr":""}"#;
+        let current = json!({ "id": "current", "exit_code": 9, "timed_out": false, "stdout": "new", "stderr": "" });
+        let result = |data: Value| {
+            Reply::Result(
+                json!({ "content": [{ "type": "text", "text": legacy }], "structuredContent": data }),
+            )
+        };
+        assert_eq!(run_body(&result(current.clone())), Some(current));
+        assert_eq!(
+            run_evidence(&result(json!([]))).unwrap().tail.as_deref(),
+            Some("old")
+        );
+        assert_eq!(run_body(&result(Value::Null)).unwrap()["id"], "legacy");
+        let refusal = Reply::Result(json!({ "result": { "isError": true,
+            "content": [{ "type": "text", "text": "run not started" }], "structuredContent": [1, 2] } }));
+        assert!(run_body(&refusal).is_none());
+        assert!(run_evidence(&refusal).is_none());
+    }
+
+    /// A service name is a routing hint only after ids and device names: one in-scope device that
+    /// registered it is the answer, and none stays the unknown-device refusal.
+    /// Several machines offering one service are never resolved by order: the candidates are
+    /// carried back so the refusal can name them, and the sentence stays bounded.
+    #[test]
+    fn a_run_records_its_outcome_in_the_audit_detail() {
+        // The wire shape: the tool result is inside the device's JSON-RPC response.
+        let result = |text: &str| {
+            Reply::Result(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"content": [{"type": "text", "text": text}]},
+            }))
+        };
+        assert_eq!(
+            run_detail(&result(
+                r#"{"id":"r-1","exit_code":0,"timed_out":false,"duration_ms":42}"#
+            ))
+            .as_deref(),
+            Some("run r-1 exited 0 in 42 ms")
+        );
+        assert_eq!(
+            run_detail(&result(
+                r#"{"id":"r-2","exit_code":null,"timed_out":true,"duration_ms":60000}"#
+            ))
+            .as_deref(),
+            Some("run r-2 timed out after 60000 ms")
+        );
+        assert_eq!(
+            run_detail(&result(
+                r#"{"id":"r-3","exit_code":null,"timed_out":false,"duration_ms":7}"#
+            ))
+            .as_deref(),
+            Some("run r-3 ended without an exit code")
+        );
+        // The bare result is still read, for a forwarding path that does not wrap it.
+        assert_eq!(
+            run_detail(&Reply::Result(json!({
+                "content": [{"type": "text", "text": r#"{"id":"r-4","exit_code":0}"#}],
+            })))
+            .as_deref(),
+            Some("run r-4 exited 0")
+        );
+        // An error keeps the existing sentence; a reply that is not a run stays detail-less.
+        assert_eq!(
+            run_detail(&Reply::Error(json!({"error": {"code": -32603}}))).as_deref(),
+            Some("jsonrpc error -32603")
+        );
+        assert_eq!(run_detail(&result("not json")), None);
+    }
+
+    /// A restart replay answers `unknown` with no exit fact. The transport still answered, so `ok`
+    /// stays the transport fact; the device's verdict is the separate `unknown_result` pair.
+    #[test]
+    fn an_unknown_run_answer_yields_the_unknown_result_verdict() {
+        let replay = Reply::Result(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{ "type": "text", "text": r#"{"id":"r","state":"unknown","replayed":true}"# }],
+                "structuredContent": { "id": "r", "state": "unknown", "replayed": true },
+                "isError": false,
+            },
+        }));
+        assert_eq!(
+            run_verdict(&replay),
+            Some(("unknown_result", "not confirmed"))
+        );
+        // An error envelope names no run body and so names no verdict either.
+        assert_eq!(
+            run_verdict(&Reply::Error(json!({"error": {"code": -32603}}))),
+            None
+        );
+    }
+
+    /// Malformed text and a string shaped like an exit are not observed facts: neither may borrow
+    /// a success word from the answer. The transport's `ok` is untouched by the verdict.
+    #[test]
+    fn a_malformed_run_answer_is_unknown_not_success() {
+        let malformed_text = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": "the command may have run" }],
+                "structuredContent": { "id": "r", "state": "unknown", "replayed": true },
+            },
+        }));
+        assert_eq!(
+            run_verdict(&malformed_text),
+            Some(("unknown_result", "not confirmed"))
+        );
+        // The device did not mark this a tool failure, so the transport's `ok` is still true while
+        // the verdict says the result is unconfirmed: the two facts are deliberately independent.
+        assert!(tool_failure(&malformed_text, Some("runs.exec")).is_none());
+
+        let string_exit = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": r#"{"id":"r","exit_code":"0"}"# }],
+            },
+        }));
+        assert_eq!(
+            run_verdict(&string_exit),
+            Some(("unknown_result", "not confirmed"))
+        );
+    }
+
+    /// Another tool's answer never carries the run pair, not even when its text parses as JSON.
+    #[test]
+    fn a_non_runs_tool_answer_has_no_verdict_fields() {
+        let files_read = Reply::Result(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{ "type": "text", "text": "line one\nline two" }],
+                "isError": false,
+            },
+        }));
+        assert_eq!(run_verdict(&files_read), None);
+
+        let structured_other = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": "ignored" }],
+                "structuredContent": { "path": "/tmp/f", "lines": 2 },
+            },
+        }));
+        assert_eq!(run_verdict(&structured_other), None);
+    }
+
+    /// An observed exit is the only success fact; its phrase is closed and bounded, never answer
+    /// text. `NO_ERROR_KIND` is the sentinel the live frame turns into an absent key.
+    #[test]
+    fn run_verdict_maps_an_observed_exit_to_a_bounded_outcome_phrase() {
+        let run = |exit: Value| {
+            Reply::Result(json!({
+                "result": {
+                    "content": [{ "type": "text", "text": "ignored" }],
+                    "structuredContent": { "id": "r", "exit_code": exit },
+                },
+            }))
+        };
+        assert_eq!(run_verdict(&run(json!(0))), Some((NO_ERROR_KIND, "exit 0")));
+        assert_eq!(
+            run_verdict(&run(json!(7))),
+            Some(("executed_failure", "exit 7"))
+        );
+        // Outside the bounded phrase family the fixed spelling still names the observed fact.
+        assert_eq!(
+            run_verdict(&run(json!(70_000))),
+            Some(("executed_failure", "exit non-zero"))
+        );
+        // A named state without an exit fact is never upgraded to success by its own spelling.
+        let no_exit = Reply::Result(json!({
+            "result": {
+                "content": [{ "type": "text", "text": r#"{"id":"r","state":"succeeded"}"# }],
+            },
+        }));
+        assert_eq!(
+            run_verdict(&no_exit),
+            Some(("unknown_result", "not confirmed"))
+        );
+    }
+
+    #[test]
+    fn a_run_carries_its_exit_facts_and_output_tail_as_evidence() {
+        let result = |text: &str| {
+            Reply::Result(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"content": [{"type": "text", "text": text}]},
+            }))
+        };
+        let evidence = run_evidence(&result(
+            r#"{"id":"r-1","exit_code":3,"timed_out":false,"stdout":"boom\n","stderr":""}"#,
+        ))
+        .expect("a run answer parses");
+        assert_eq!(evidence.exit_code, Some(3));
+        assert_eq!(evidence.timed_out, Some(false));
+        assert_eq!(evidence.tail.as_deref(), Some("boom\n"));
+
+        // A run that printed nothing is still a fact: its exit code is what the panel says.
+        let quiet = run_evidence(&result(
+            r#"{"id":"r-2","exit_code":null,"timed_out":true,"stdout":"","stderr":""}"#,
+        ))
+        .expect("a run answer parses");
+        assert_eq!(quiet.exit_code, None);
+        assert_eq!(quiet.timed_out, Some(true));
+        assert_eq!(quiet.tail, None);
+
+        // A device error carries no run body, and a message is bounded for one row.
+        assert!(run_evidence(&Reply::Error(json!({"error": {"code": -32001}}))).is_none());
+        assert_eq!(bounded_detail(&"x".repeat(100)), "x".repeat(64));
+    }
+}

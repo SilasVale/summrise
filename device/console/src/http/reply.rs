@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::channels::Reply;
 
-use super::runs::{run_detail, run_failed};
 use super::bounded_detail;
+use super::runs::{run_detail, run_failed};
 
 /// The only fact about a device answer the audit may keep: its numeric JSON-RPC error code.
 ///
@@ -144,4 +144,126 @@ pub(super) fn tool_failure(reply: &Reply, tool: Option<&str>) -> Option<String> 
     .or_else(|| tool_text(reply).map(bounded_detail))
     .unwrap_or_else(|| "the tool refused".to_owned());
     Some(bounded_detail(&reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_tool_result_that_failed_is_read_from_iserror_or_the_run_exit() {
+        let tool = |text: &str, is_error: bool| {
+            Reply::Result(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": is_error,
+                },
+            }))
+        };
+        // MCP's own marker: the device says the tool refused, and its text is the reason.
+        assert_eq!(
+            tool_failure(
+                &tool("runs.exec: program not found", true),
+                Some("runs.exec")
+            )
+            .as_deref(),
+            Some("runs.exec: program not found")
+        );
+        assert_eq!(
+            tool_failure(&tool("files: no such file", true), Some("files.read")).as_deref(),
+            Some("files: no such file")
+        );
+        // A run's exit code is the fact an older device still answers with.
+        assert_eq!(
+            tool_failure(
+                &tool(
+                    r#"{"id":"r-2","exit_code":2,"timed_out":false,"duration_ms":7}"#,
+                    false
+                ),
+                Some("runs.exec")
+            )
+            .as_deref(),
+            Some("run r-2 exited 2 in 7 ms")
+        );
+        assert_eq!(
+            tool_failure(
+                &tool(
+                    r#"{"id":"r-3","exit_code":null,"timed_out":true,"duration_ms":10}"#,
+                    false
+                ),
+                Some("runs.exec")
+            )
+            .as_deref(),
+            Some("run r-3 timed out after 10 ms")
+        );
+        // Zero is the only success, and a result that is not a tool failure stays detail-less.
+        assert_eq!(
+            tool_failure(
+                &tool(r#"{"id":"r-1","exit_code":0,"timed_out":false}"#, false),
+                Some("runs.exec")
+            ),
+            None
+        );
+        assert_eq!(
+            tool_failure(&tool(r#"{"content":"hi"}"#, false), Some("files.read")),
+            None
+        );
+        // A reason is bounded like every other detail: the audit never carries a body.
+        let long = "x".repeat(200);
+        assert_eq!(
+            tool_failure(&tool(&long, true), Some("files.read"))
+                .expect("a failure")
+                .chars()
+                .count(),
+            64
+        );
+    }
+
+    /// **THE FALLBACK THE FLEET NEEDS.** A device that predates `isError` refuses a `tools/call`
+    /// with a JSON-RPC error envelope. That is a refusal, not a green answer; its message is the
+    /// reason and its `data` is not the audit's. A protocol error on ping/initialize/tools/list is
+    /// not a tool call at all, so it is not a tool refusal.
+    #[test]
+    fn a_tool_call_error_envelope_is_a_refusal_with_its_bounded_message() {
+        let envelope = |message: &str| {
+            Reply::Error(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": { "code": -32603, "message": message, "data": {"detail": "SECRET DATA"} },
+            }))
+        };
+        assert_eq!(
+            tool_failure(&envelope("runs.exec: program not found"), Some("runs.exec")).as_deref(),
+            Some("runs.exec: program not found")
+        );
+        assert_eq!(
+            tool_failure(&envelope("files: no such file"), Some("files.read")).as_deref(),
+            Some("files: no such file")
+        );
+        // Not a tool call: ping, initialize and tools/list keep their own 200 answer.
+        assert_eq!(
+            tool_failure(&envelope("runs.exec: program not found"), None),
+            None
+        );
+        // The message is bounded exactly like a tool result's text.
+        assert_eq!(
+            tool_failure(&envelope(&"y".repeat(200)), Some("files.read"))
+                .expect("a refusal")
+                .chars()
+                .count(),
+            64
+        );
+        // A message-less envelope still names a refusal rather than returning None.
+        assert_eq!(
+            tool_failure(
+                &Reply::Error(json!({"error": {"code": -32603}})),
+                Some("files.read")
+            )
+            .as_deref(),
+            Some("jsonrpc error -32603")
+        );
+    }
 }

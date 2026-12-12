@@ -93,6 +93,14 @@ export function api_query_json(entries_json: string): string;
 export function cap_activity_json(lines_json: string, limit: number): string;
 
 /**
+ * The cap sentence: the window, the rows withheld from it, and the filter's count.
+ *
+ * `machine` names the window's machine when it is one machine's; `fact` is `"capped"` or
+ * `"at-limit"`; `counts_json` and `match_json` are the page's objects or `null`.
+ */
+export function cap_sentence(limit: number, machine: string | null | undefined, fact: string, counts_json: string, match_json: string): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -210,6 +218,11 @@ export function format_short_device_name(name: string, fleet_names: string[]): s
 export function format_span_text(span_ms: number): string;
 
 /**
+ * The hub's one window sentence from its bucket counts.
+ */
+export function hub_window_sentence(counts_json: string): string;
+
+/**
  * The window's join counts as JSON; `kinds_json` is the trace-to-kind map as an object.
  */
 export function join_counts_json(traces_json: string, kinds_json: string): string;
@@ -276,6 +289,11 @@ export function live_activity_finished_id_json(frame_json: string): string;
  * Whether a started call has not outlived the proxy's cut at `now` (`runningAt`).
  */
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
+
+/**
+ * The filter's count beside the window's as JSON text (`null` when every line matches).
+ */
+export function match_clause_json(match_json: string): string;
 
 /**
  * The merged window as JSON: `{"lines":[…],"repeats":N}`.
@@ -476,6 +494,36 @@ export function update_card_rows_json(device_json: string, now_ms: number, relea
  */
 export function update_channel_json(device_json: string): string;
 
+/**
+ * `versionBelow` from two version JSON values (`null` for absent).
+ */
+export function versions_below_json(left_json: string, right_json: string): boolean;
+
+/**
+ * `versionEqual` from two version JSON values.
+ */
+export function versions_equal_json(left_json: string, right_json: string): boolean;
+
+/**
+ * `fleetNewestVersion` from the devices JSON (`null` when none reports a version).
+ */
+export function versions_fleet_newest_json(devices_json: string): string;
+
+/**
+ * `versionRelation` from two version JSON values (`null` or the relation word).
+ */
+export function versions_relation_json(left_json: string, right_json: string): string;
+
+/**
+ * `releaseTarget` from the devices JSON and the installer JSON.
+ */
+export function versions_release_target_json(devices_json: string, installer_json: string): string;
+
+/**
+ * The line shown while a scope change's window is being read; `machine` is null for the fleet.
+ */
+export function window_loading_sentence(machine?: string | null): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -495,6 +543,7 @@ export interface InitOutput {
     readonly api_encode_component: (a: number, b: number) => [number, number];
     readonly api_query_json: (a: number, b: number) => [number, number];
     readonly cap_activity_json: (a: number, b: number, c: number) => [number, number];
+    readonly cap_sentence: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -517,6 +566,7 @@ export interface InitOutput {
     readonly format_seen_ago: (a: number, b: number) => [number, number];
     readonly format_short_device_name: (a: number, b: number, c: number, d: number) => [number, number];
     readonly format_span_text: (a: number) => [number, number];
+    readonly hub_window_sentence: (a: number, b: number) => [number, number];
     readonly join_counts_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly join_kind: (a: number, b: number, c: number, d: number) => [number, number];
     readonly join_sentence_json: (a: number, b: number, c: number, d: number) => [number, number];
@@ -530,6 +580,7 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly match_clause_json: (a: number, b: number) => [number, number];
     readonly merge_activity_report_json: (a: number, b: number, c: number, d: number) => [number, number];
     readonly merge_activity_window_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly principal_accept_assertion_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
@@ -562,6 +613,12 @@ export interface InitOutput {
     readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly update_card_rows_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
+    readonly versions_below_json: (a: number, b: number, c: number, d: number) => number;
+    readonly versions_equal_json: (a: number, b: number, c: number, d: number) => number;
+    readonly versions_fleet_newest_json: (a: number, b: number) => [number, number];
+    readonly versions_relation_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly versions_release_target_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly window_loading_sentence: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;

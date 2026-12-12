@@ -14,37 +14,12 @@ use std::sync::atomic::Ordering;
 use axum::extract::ws::{Message, WebSocket};
 use tokio::sync::mpsc;
 
-use crate::audit::DeviceGapClaim;
-
-use super::{lock, ChannelRegistry, PumpItem, StreamRegistration, CHANNEL_CAPACITY};
+use super::{ChannelRegistry, PumpItem, StreamRegistration, CHANNEL_CAPACITY};
 
 mod read;
 mod write;
 
 impl ChannelRegistry {
-    /// The host facts the device last sent, if it has sent any.
-    pub(crate) fn host(&self, device_id: &str) -> Option<serde_json::Value> {
-        lock(&self.hosts).get(device_id).cloned()
-    }
-
-    /// The update story the device last sent, if it has sent one.
-    pub(crate) fn update(&self, device_id: &str) -> Option<serde_json::Value> {
-        lock(&self.updates).get(device_id).cloned()
-    }
-
-    /// The sequence a reopening subscription should ask the device for: one after the last row
-    /// this console saw, or [`u64::MAX`] when it has seen none (a first connect is live-only).
-    pub(super) fn events_from(&self, device_id: &str) -> u64 {
-        lock(&self.event_seqs)
-            .get(device_id)
-            .map_or(u64::MAX, |seq| seq.saturating_add(1))
-    }
-
-    /// The current device claims, for a fleet read to merge with the audit's own pairs.
-    pub(crate) fn device_gaps(&self) -> HashMap<String, DeviceGapClaim> {
-        lock(&self.device_gaps).clone()
-    }
-
     /// Serve one upgraded socket until it closes or is replaced.
     pub(crate) async fn serve(&self, device_id: String, mut socket: WebSocket) {
         let mut open = self.open(&device_id).await;

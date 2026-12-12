@@ -1,0 +1,150 @@
+//! The MCP service wiring: the streamable-HTTP service and the registries behind it.
+
+use super::*;
+
+/// The MCP service the HTTP router mounts at `/mcp`.
+///
+/// Stateful sessions and SSE responses: the standard streamable-HTTP shape, which an rmcp client
+/// speaks without configuration. The allowed hosts are rmcp's loopback default, matching the only
+/// address this device listens on. `limits` is the terminal capability's; production passes
+/// [`terminal::Limits::default`], and an in-process test shortens the write bound. `restart` is the
+/// router's one hook: the same closure the panel's enrollment asks, so both supervised paths exit by
+/// the same code.
+/// The service and the registries the device owns behind it. Named so the run loop can take the
+/// runs handle without another long tuple in every caller's signature.
+pub(crate) type ServiceWithRegistries = (
+    StreamableHttpService<DeviceServer, LocalSessionManager>,
+    Arc<terminal::PtyRegistry>,
+    Arc<browser::BrowserRegistry>,
+    Arc<TxnRegistry>,
+    Arc<runs::Runs>,
+);
+
+/// The MCP service plus the terminal, browser, transaction and run registries behind it, so the
+/// device's own panel can list the live sessions without a second registry, and the run loop can
+/// shut the browser down and drain accepted workers before the process ends: one machine, one set
+/// of terminals, one browser.
+#[cfg(test)] // only the terminal wiring test calls the 10-argument form; the router shares a store
+#[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
+pub(crate) fn service_with_terminal(
+    config: &Config,
+    limits: terminal::Limits,
+    audit: Arc<Audit>,
+    console: Option<crate::console::ConsoleEndpoint>,
+    mesh: Option<crate::mesh::MeshLink>,
+    restart: restart::Hook,
+    plugins: Arc<PluginHost>,
+    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
+    bus: Option<Arc<summrise_bus::Bus>>,
+    boot: &str,
+) -> ServiceWithRegistries {
+    // A caller with no panel (an in-process test) gets its own fresh store; it never has to share
+    // captures with anything. The router uses the `_and_baselines` form below so one store is shared
+    // by the MCP capture seam and the panel's read side.
+    service_with_terminal_and_baselines(
+        config,
+        limits,
+        audit,
+        console,
+        mesh,
+        restart,
+        plugins,
+        update_check,
+        bus,
+        boot,
+        Arc::new(Baselines::new()),
+        crate::remote::NonceLog::new(),
+        crate::principal::ReplayLog::new(),
+    )
+}
+
+/// Arm the shared revocation pin from disk, unconditionally, before any spawn.
+///
+/// A pin file this boot cannot verify (no pinned key, no workspace pin, or no console link
+/// at all) must fail closed from the first admission, not only when `spawn_with_key` happens
+/// to run its verified load. A later verified load still installs the snapshot and clears
+/// the mark; with no file on disk the mark is a no-op and a never-pinned device is unchanged.
+pub(super) fn arm_revocation_pin_from_disk(server: &DeviceServer) {
+    server.revocations().mark_unreadable_if_file_present();
+}
+
+/// The same service, with the caller's one boot-scoped baseline store shared into it.
+#[allow(clippy::too_many_arguments)] // one argument per capability the process owns, like `router_with`
+pub(crate) fn service_with_terminal_and_baselines(
+    config: &Config,
+    limits: terminal::Limits,
+    audit: Arc<Audit>,
+    console: Option<crate::console::ConsoleEndpoint>,
+    mesh: Option<crate::mesh::MeshLink>,
+    restart: restart::Hook,
+    plugins: Arc<PluginHost>,
+    update_check: Option<Arc<crate::update_check::UpdateChecker>>,
+    bus: Option<Arc<summrise_bus::Bus>>,
+    boot: &str,
+    baselines: Arc<Baselines>,
+    nonces: crate::remote::NonceLog,
+    principal_replay: crate::principal::ReplayLog,
+) -> ServiceWithRegistries {
+    let server = DeviceServer::new_with_plugins(config, limits, plugins)
+        .with_txn_boot(boot)
+        .with_restart(restart)
+        .with_audit(audit)
+        .with_update_check(update_check)
+        .with_bus(bus.clone())
+        .with_baselines(baselines)
+        .with_nonces(nonces)
+        .with_principal_replay(principal_replay);
+    // The revocation pin is armed before either spawn below: console and mesh are
+    // independently optional, so hanging this on the console's verified-load path would
+    // leave the mesh doors open whenever the console link is absent.
+    arm_revocation_pin_from_disk(&server);
+    let terminal = Arc::clone(&server.terminal);
+    let browser = Arc::clone(&server.browser);
+    let txns = Arc::clone(&server.txns);
+    // The run loop owns the last act too: the same registry the MCP service serves is the one
+    // whose still-live workers must be bounded at shutdown.
+    let runs = Arc::clone(&server.runs);
+    terminal.attach_txn_cleanup(Arc::clone(&txns), Arc::clone(&server.audit));
+    terminal.attach_browser_cleanup(Arc::clone(&browser));
+    spawn_txn_reaper(
+        Arc::clone(&txns),
+        Arc::clone(&server.audit),
+        Arc::clone(&browser),
+    );
+    if let Some(bus) = &bus {
+        terminal.attach_bus(Arc::clone(bus));
+        server.plugins.attach_bus(Arc::clone(bus));
+    }
+    // A rule created in an earlier boot must be LISTENING before any client asks about it, so the
+    // executors start with the device rather than with the first `forward.list`.
+    server.forwards.start();
+    // The sweeper is the device's, not a client's: it holds a weak reference, so the children are
+    // closed when the service (and its registry) is dropped.
+    server.terminal.spawn_sweeper();
+    // The monitors' probe loops belong to the registry, not to an MCP session; a loaded watch
+    // starts probing at startup, before any client asks for its status.
+    server.monitor.spawn();
+    // The console link reaches the same handler the loopback surface does, so a call and its audit
+    // line are the same code whichever transport delivered it.
+    if let Some(endpoint) = console {
+        crate::console::spawn(endpoint, server.clone());
+    }
+    // A mesh peer reaches the same handler too, over the device's own identity instead of the
+    // console's WebSocket. Both are armed only when the operator configured them.
+    if let Some(link) = mesh {
+        // The slot the serving session publishes its `DialHandle` into, by join
+        // generation; entry target forwarding (C3-5 S3) reads the same slot.
+        crate::mesh::spawn(link, server.clone(), crate::mesh::DialSlot::new());
+    }
+    (
+        StreamableHttpService::new(
+            move || Ok(server.clone()),
+            Default::default(),
+            StreamableHttpServerConfig::default(),
+        ),
+        terminal,
+        browser,
+        txns,
+        runs,
+    )
+}
