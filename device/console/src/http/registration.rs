@@ -1,13 +1,14 @@
 //! The device-facing routes (`/devices`, `/devices/:id/channel`): a device registers with a
-//! one-time code and then holds its channel, plus the control-retry task the channel starts.
+//! one-time code and then holds its channel, and starts the control-retry task it
+//! hands to `http/c4.rs`.
 //!
 //! Split from `http.rs` as one contiguous section. The router in `http.rs` still owns the path
 //! registration; this module owns the handler bodies and the shapes on their wire. Its reach into
 //! the parent is the shared seams the device routes use: `AppState`, the registration request and
 //! response shapes, and the channel/audit vocabulary.
 
-use super::*;
 use super::c4::signed_control_frame;
+use super::*;
 
 /// `POST /devices`: a device proves possession of a key and a one-time code, then receives the token
 /// its channel uses.
@@ -281,52 +282,9 @@ pub(super) async fn device_channel(
         app.channels
             .offer_revocation(&device_id, app.revocations().epoch(), frame);
     }
-    start_control_retry(&app);
+    c4::start_control_retry(&app);
 
     upgrade.on_upgrade(move |socket| async move {
         app.channels.serve(device_id, socket).await;
     })
-}
-
-/// Start this process's one control-retry task, if it is not running.
-///
-/// The task is the delivery obligation's clock: it ticks once a second and
-/// [`ChannelRegistry::retry_pending_control`] decides per device whether ten seconds have passed.
-/// One task per process is enough because the ledger lives in the one registry; the first device
-/// join starts it and it lives as long as the process.
-fn start_control_retry(app: &AppState) {
-    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
-    let app = app.clone();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut last_stuck = 0;
-        let mut last_revocation_stuck = 0;
-        loop {
-            tick.tick().await;
-            let now = (app.now)();
-            app.channels.retry_pending_control(now);
-            app.channels.retry_pending_revocations(now);
-            // Until the observability slice serves these on /health, the console's own log is
-            // where a stuck fact is visible: one line when the count changes, not one a second.
-            let stuck = app.channels.control_stuck(now);
-            if stuck != last_stuck {
-                eprintln!(
-                    "summrise-console: control delivery: {} pending, {stuck} stuck past the gate",
-                    app.channels.control_pending()
-                );
-                last_stuck = stuck;
-            }
-            let revocation_stuck = app.channels.revocation_stuck(now);
-            if revocation_stuck != last_revocation_stuck {
-                eprintln!(
-                    "summrise-console: revocation delivery: {} pending, {revocation_stuck} stuck past the gate",
-                    app.channels.revocation_pending()
-                );
-                last_revocation_stuck = revocation_stuck;
-            }
-        }
-    });
 }

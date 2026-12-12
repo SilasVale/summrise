@@ -48,6 +48,7 @@ mod control;
 mod guards;
 mod inbound;
 mod lifecycle;
+mod reads;
 mod request;
 mod serve;
 mod status;
@@ -541,11 +542,6 @@ impl ChannelRegistry {
         lock(&self.owners).insert(device_id.to_owned(), *workspace);
     }
 
-    /// The deepest any outbound queue has been since the console started.
-    pub(crate) fn peak_queued_frames(&self) -> usize {
-        self.peak_queued.load(Ordering::Relaxed)
-    }
-
     /// Record the version a device announced on its channel URL.
     ///
     /// The version is metadata the device volunteers; a device that sends none simply has none, which
@@ -559,36 +555,14 @@ impl ChannelRegistry {
         lock(&self.retries).insert(device_id.to_owned(), note);
     }
 
-    /// How the attempt before the last one ended, if the device has said.
-    pub(crate) fn retry(&self, device_id: &str) -> Option<RetryNote> {
-        lock(&self.retries).get(device_id).cloned()
-    }
-
     /// Record the name the device announced on its channel URL, when the registry has none.
     pub(crate) fn announce_name(&self, device_id: &str, name: &str) {
         lock(&self.names).insert(device_id.to_owned(), name.to_owned());
     }
 
-    /// The name the device announced, if it did.
-    pub(crate) fn name(&self, device_id: &str) -> Option<String> {
-        lock(&self.names).get(device_id).cloned()
-    }
-
-    /// The version the device announced, if it did.
-    pub(crate) fn version(&self, device_id: &str) -> Option<String> {
-        lock(&self.versions).get(device_id).cloned()
-    }
-
     /// Record the capabilities a device announced in its host frame.
     pub(crate) fn announce_caps(&self, device_id: &str, caps: Vec<String>) {
         lock(&self.caps).insert(device_id.to_owned(), caps);
-    }
-
-    /// Whether the device announced a capability by name.
-    pub(crate) fn has_cap(&self, device_id: &str, cap: &str) -> bool {
-        lock(&self.caps)
-            .get(device_id)
-            .is_some_and(|caps| caps.iter().any(|name| name == cap))
     }
 
     /// Whether a frame arrived on the live channel within [`PRESENCE_WINDOW`].
@@ -619,16 +593,6 @@ impl ChannelRegistry {
             .entry(device_id.to_owned())
             .or_insert(self.local);
         owner == *workspace && self.online(device_id)
-    }
-
-    /// When the console last saw a frame from this device, or `None` when it has seen none since it
-    /// started.
-    ///
-    /// This is the moment `/fleet` serves as `last_frame_ms`, and the page's "seen 7m ago" reads it.
-    /// A device the console never heard has no moment, so the key is omitted rather than defaulted
-    /// to zero or to the time the socket opened.
-    pub(crate) fn last_frame(&self, device_id: &str) -> Option<u64> {
-        lock(&self.last_frames).get(device_id).copied()
     }
 
     /// The service names the device's live channel registered in `workspace`, sorted.
