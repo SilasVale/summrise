@@ -21,6 +21,12 @@
 // shell history, never a log line. The assertion is a short-lived credential and
 // is never worth writing to disk: re-mint it instead.
 
+import {
+  canonicalJson as canonicalJsonWasm,
+  holderProofMessage as holderProofMessageWasm,
+  principalAssertionMessage as principalAssertionMessageWasm,
+} from "./logic";
+
 /// The one header a page request carries its principal credential in.
 export const PRINCIPAL_CREDENTIAL_HEADER = "x-summrise-principal-credential";
 
@@ -247,53 +253,28 @@ export async function rotateHolder(): Promise<HolderKeyState> {
 
 /// The exact bytes the workspace root signs for an assertion (Rust
 /// `PrincipalAssertion::canonical_message`): one field per line, no trailing newline.
+///
+/// The join is decided in Rust (`device/console-logic`, through the `logic.ts` seam); this
+/// shell keeps only the typed claims it was handed.
 export function principalAssertionMessage(claims: AssertionClaims): string {
-  return [
-    "principal-assertion",
-    String(claims.v),
-    claims.workspace,
-    claims.principal,
-    claims.role,
-    (claims.services ?? []).join(","),
-    String(claims.grant_epoch),
-    String(claims.issued_at_ms),
-    String(claims.expires_at_ms),
-    claims.audience,
-    claims.policy,
-    claims.holder,
-    String(claims.allow_destructive),
-    claims.nonce
-  ].join("\n");
+  return principalAssertionMessageWasm(claims);
 }
 
 /// The exact bytes the holder key signs for a proof (Rust
 /// `HolderProof::canonical_message`).
 export function holderProofMessage(proof: HolderProof): string {
-  return [
-    "holder-proof",
-    String(proof.v),
-    proof.assertion_hash,
-    proof.nonce,
-    String(proof.issued_at_ms),
-    proof.target,
-    proof.request_hash
-  ].join("\n");
+  return holderProofMessageWasm(proof);
 }
 
 /// The canonical JSON both ends of a holder proof hash.
 ///
 /// Object keys sort, arrays keep their order, no whitespace is written, and scalars
 /// use `JSON.stringify`'s spelling. It mirrors the Rust `canonical_json`; the two
-/// must agree or every proof fails verification.
+/// must agree or every proof fails verification. The sorting/spelling decision is
+/// Rust's; this shell forwards the value as JSON text (its domain is JSON values —
+/// `credentialFor` hashes a body `JSON.parse` produced).
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const object = value as Record<string, unknown>;
-  const members = Object.keys(object)
-    .filter((key) => object[key] !== undefined)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`);
-  return `{${members.join(",")}}`;
+  return canonicalJsonWasm(value);
 }
 
 async function sha256Hex(value: string): Promise<string> {

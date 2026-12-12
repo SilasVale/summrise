@@ -156,6 +156,7 @@ use channel::Transport;
 pub use channel::{Channel, DialHandle, ServeHalf};
 
 mod connect;
+mod direct;
 mod relay;
 
 /// A joined mesh session.

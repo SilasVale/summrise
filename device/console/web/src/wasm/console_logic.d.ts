@@ -48,6 +48,30 @@ export function activity_is_unattributed(caller: string | null | undefined, toke
 export function age(ms: number, now_ms: number): string;
 
 /**
+ * `/audit/day`'s guard: a 200 whose body carries no `client_calls` number is not an answer.
+ */
+export function api_audit_day_guard_json(day_json: string): string;
+
+/**
+ * `/audit/export`'s error split: the console's code and additive sentence when the refusal body is
+ * JSON, the status text alone when it is not. A JSON `null` body is the catch branch too, because
+ * the TS read `failure.error` on null and threw inside its own try.
+ */
+export function api_audit_export_error_json(status_text: string, body: string): string;
+
+/**
+ * `/audit/export`'s filename: the first `filename="…"` with a non-empty value, else the default.
+ */
+export function api_audit_export_filename(disposition: string): string;
+
+/**
+ * Classify one `call` answer: `ok` (the shell parses the body for `T`), `no_answer` (the body was
+ * not JSON; the shell raises `NoAnswer` with this sentence), or `http_error` (the shell raises
+ * `HttpError` with this status, code and additive message).
+ */
+export function api_call_decision_json(status: number, ok: boolean, status_text: string, text: string): string;
+
+/**
  * The canonical signed message for explicit fields; `issued_at_ms` is the JS-formatted number.
  */
 export function entry_identity_canonical_message(device_id: string, mode: string, spki_sha256: string | null | undefined, host: string, nonce: string, issued_at_ms: string): string;
@@ -233,6 +257,24 @@ export function live_activity_finished_id_json(frame_json: string): string;
 export function live_activity_running_not_outlived(at_ms: number, now_ms: number): boolean;
 
 /**
+ * The exact bytes the workspace root signs for an assertion (`PrincipalAssertion` claims as
+ * JSON text): one field per line, no trailing newline.
+ */
+export function principal_assertion_message_json(claims_json: string): string;
+
+/**
+ * The canonical JSON both ends of a holder proof hash, for a JSON value supplied as text
+ * (the shell's `JSON.stringify` output, `"null"` for a value JSON.stringify cannot spell).
+ * Object keys sort, arrays keep their order, no whitespace is written.
+ */
+export function principal_canonical_json(value_json: string): string;
+
+/**
+ * The exact bytes the holder key signs for a proof (`HolderProof` as JSON text).
+ */
+export function principal_holder_proof_message_json(proof_json: string): string;
+
+/**
  * The moment the running process started as JSON (`null` when the journal has no entry).
  */
 export function process_start_ms_json(device_json: string): string;
@@ -303,6 +345,40 @@ export function short_id(id: string): string;
 export function started_story_json(update_json: string, context_json: string): string;
 
 /**
+ * Classify one parsed `/mcp` answer body (supplied as its JSON text; the shell passes
+ * `"null"` for an empty body) at one HTTP status. Answers one of:
+ * `result` (the text to return, or null), `device_error` (the machine's own refusal
+ * sentence), `string_error` (a console stable code: recovery sentence + delivery),
+ * `object_error` (JSON-RPC code + string message or null for the shell's
+ * `JSON.stringify(error)` fallback + delivery), or `http_error` (`"{status} {statusText}"`).
+ *
+ * The shell has already `JSON.parse`d the same text successfully (a parse failure is the
+ * non-JSON branch, decided by `terminal_not_json`); a text serde rejects here — a
+ * lone-surrogate escape JS accepted — classifies as a null body rather than proceeding.
+ */
+export function terminal_classify_body_json(status: number, status_text: string, body_json: string): string;
+
+/**
+ * `ToolError`'s default delivery: the device's own refusal, or any 4xx answer, is
+ * definitive; anything else may still be in flight.
+ */
+export function terminal_default_delivery(from_device: boolean, status: number): string;
+
+/**
+ * The sentence for a non-JSON answer: a web page names who answered and the status (the
+ * page is never quoted); one short line of text is the proxy's own sentence, kept;
+ * anything else is bounded to the status.
+ */
+export function terminal_not_json(text: string, status: number): string;
+
+/**
+ * The sentence `toolFailure` draws for one classified failure: a proved not-sent call and
+ * an unknown-outcome call each get their prefix; a device refusal (or anything already
+ * answered) keeps its own sentence. The `instanceof` gate stays in the shell.
+ */
+export function terminal_tool_failure(from_device: boolean, delivery: string, sentence: string): string;
+
+/**
  * The channel the running process started from as JSON (`null` when neither fact names one).
  */
 export function update_channel_json(device_json: string): string;
@@ -319,6 +395,10 @@ export interface InitOutput {
     readonly activity_is_poll: (a: number, b: number) => number;
     readonly activity_is_unattributed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly age: (a: number, b: number) => [number, number];
+    readonly api_audit_day_guard_json: (a: number, b: number) => [number, number];
+    readonly api_audit_export_error_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly api_audit_export_filename: (a: number, b: number) => [number, number];
+    readonly api_call_decision_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly entry_identity_canonical_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly entry_identity_nonce_decision: (a: number, b: number) => [number, number];
     readonly entry_identity_normalize_host: (a: number, b: number) => [number, number];
@@ -354,6 +434,9 @@ export interface InitOutput {
     readonly live_activity_dropped_count_json: (a: number, b: number) => [number, number];
     readonly live_activity_finished_id_json: (a: number, b: number) => [number, number];
     readonly live_activity_running_not_outlived: (a: number, b: number) => number;
+    readonly principal_assertion_message_json: (a: number, b: number) => [number, number];
+    readonly principal_canonical_json: (a: number, b: number) => [number, number];
+    readonly principal_holder_proof_message_json: (a: number, b: number) => [number, number];
     readonly process_start_ms_json: (a: number, b: number) => [number, number];
     readonly recovery_story_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly retry_sentence: (a: number, b: number, c: number) => [number, number];
@@ -365,6 +448,10 @@ export interface InitOutput {
     readonly session_spine_receipt_parts_json: (a: number, b: number) => [number, number];
     readonly short_id: (a: number, b: number) => [number, number];
     readonly started_story_json: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly terminal_classify_body_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly terminal_default_delivery: (a: number, b: number) => [number, number];
+    readonly terminal_not_json: (a: number, b: number, c: number) => [number, number];
+    readonly terminal_tool_failure: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly update_channel_json: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
