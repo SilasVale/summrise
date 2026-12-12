@@ -92,7 +92,17 @@ const ICON_PNG = Buffer.from(
   'base64'
 );
 
-const FAVICON_PNG = await readFile(path.resolve(WEB, '../assets/icon.png'));
+// The page's favicon links are real requests: Chromium asks for the 16 and 32 px tab icons as
+// well as the 128 px one. The fixture serves the same files the console does, so a request the
+// browser makes is never reported as an unhandled fixture request.
+const ICON_FILES = {
+  '/favicon.ico': 'icon.png',
+  '/assets/icon.png': 'icon.png',
+  '/assets/icon-16.png': 'icon-16.png',
+  '/assets/icon-32.png': 'icon-32.png'
+};
+const ICONS = new Map(await Promise.all(Object.entries(ICON_FILES)
+  .map(async ([urlPath, file]) => [urlPath, await readFile(path.resolve(WEB, '../assets', file))])));
 
 const indexHtml = await readFile(DIST_INDEX).catch((error) => {
   console.error(`browser-gate: cannot read ${DIST_INDEX}: ${error.message}`);
@@ -1216,9 +1226,9 @@ const server = http.createServer((request, response) => {
     response.end(indexHtml);
     return;
   }
-  if (request.method === 'GET' && (url.pathname === '/assets/icon.png' || url.pathname === '/favicon.ico')) {
+  if (request.method === 'GET' && ICONS.has(url.pathname)) {
     response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
-    response.end(FAVICON_PNG);
+    response.end(ICONS.get(url.pathname));
     return;
   }
   // THE STREAM IS ANSWERED BY THIS SERVER, NOT BY Playwright's route stub: a stub response is one
@@ -1346,7 +1356,7 @@ page.on('response', (response) => {
 await page.route('**/*', async (route) => {
   const url = new URL(route.request().url());
   if (url.origin !== base) return route.continue();
-  if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/assets/icon.png' || url.pathname === '/favicon.ico') return route.continue();
+  if (url.pathname === '/' || url.pathname === '/index.html' || ICONS.has(url.pathname)) return route.continue();
   if (url.pathname === '/events') return route.continue();
   if (streamRoute.test(url.pathname)) return route.continue();
   const reply = apiReply(route.request(), url);
@@ -1778,7 +1788,13 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       return clipped;
     };
     const measuredShadowRegions = (node, kind) => {
-      const cs = getComputedStyle(node), zoom = shadowZoom(node), box = rectValue(node.getBoundingClientRect(), node, kind, 'measured border box');
+      const cs = getComputedStyle(node), zoom = shadowZoom(node);
+      const rawBox = node.getBoundingClientRect();
+      // A text node flexed/clipped to zero area paints nothing: there is no shadow region to
+      // prove, and the range-rects filter below already treats zero rects as absent. Only a
+      // zero-area TEXT node skips; controls/focus on an empty box stay hard errors.
+      if (kind === 'text' && Object.values(rawBox.toJSON()).every(Number.isFinite) && (rawBox.right <= rawBox.left || rawBox.bottom <= rawBox.top)) return [];
+      const box = rectValue(rawBox, node, kind, 'measured border box');
       let regions;
       if (kind === 'focus') {
         const width = cssPixels(cs.outlineWidth) * zoom, offset = cssPixels(cs.outlineOffset) * zoom;
@@ -2381,7 +2397,13 @@ async function renderedAcceptance(label, surface, density, { overlay = false, se
       return clipped;
     };
     const measuredShadowRegions = (node, kind) => {
-      const cs = getComputedStyle(node), zoom = shadowZoom(node), box = rectValue(node.getBoundingClientRect(), node, kind, 'measured border box');
+      const cs = getComputedStyle(node), zoom = shadowZoom(node);
+      const rawBox = node.getBoundingClientRect();
+      // A text node flexed/clipped to zero area paints nothing: there is no shadow region to
+      // prove, and the range-rects filter below already treats zero rects as absent. Only a
+      // zero-area TEXT node skips; controls/focus on an empty box stay hard errors.
+      if (kind === 'text' && Object.values(rawBox.toJSON()).every(Number.isFinite) && (rawBox.right <= rawBox.left || rawBox.bottom <= rawBox.top)) return [];
+      const box = rectValue(rawBox, node, kind, 'measured border box');
       let regions;
       if (kind === 'focus') {
         const width = cssPixels(cs.outlineWidth) * zoom, offset = cssPixels(cs.outlineOffset) * zoom;
@@ -9163,6 +9185,9 @@ try {
   {
     try {
       await o1LocalReady();
+      // The card mounts a beat after the ops workspace's wired attributes (the artifact pane is
+      // part of a later commit), so measuring it without waiting is a paint race, not a fact.
+      await page.locator('.ops-takeover-confirm').waitFor({ state: 'visible', timeout: 10_000 });
       const tokens = await page.evaluate(() => {
         const card = document.querySelector('.ops-takeover-confirm');
         const cs = card ? getComputedStyle(card) : null;

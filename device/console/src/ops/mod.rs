@@ -3,8 +3,7 @@
 //! This is a child module of [`crate::http`] (declared with a `#[path]` there so the console router
 //! stays the single owner of route registration). Every route in the table below is registered once
 //! by `Console::router` and its handler lives in exactly one sibling module. M0 registers the whole
-//! table; the indexed frame-pack module still returns an explicit `not_implemented` rather than a
-//! silently empty answer, and later stages replace only their own module.
+//! table; later stages replace only their own module.
 //!
 //! Wire shapes match `ai-ops-backend-design.md` §2/§11 and the reviewed M0-T3 substrate: the
 //! six-part cursor is `ops:<source>:<epoch|->:<boot|->:<device|->:<seq>`, a gap is
@@ -100,7 +99,7 @@ pub(crate) const OPS_ROUTES: &[OpsRoute] = &[
         path: "/ops/frames/pack",
         methods: &["GET"],
         handler: "ops::frames_pack",
-        status: "M2 stub",
+        status: "M2",
     },
     OpsRoute {
         path: "/ops/health",

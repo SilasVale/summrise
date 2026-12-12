@@ -160,7 +160,7 @@ takeover grant, not just a read grant.
 | POST | `/ops/heartbeat` | verified bearer + heartbeat grant | A host pushes its heartbeat. | JSON ack |
 | GET | `/ops/frames` | `OperatorSession` + ops view grant | Live device frame feed (`?mode=live`). | WebSocket upgrade; 501 JSON `not_implemented` without one |
 | GET | `/ops/replay` | `OperatorSession` + ops view grant | Replay a recorded seq slice of the ops buffer (`?from_seq=&to_seq=`, optional `?device=&limit=`), redacted per viewer. | JSON frames + gaps; 400 `invalid_range` |
-| GET | `/ops/frames/pack` | `OperatorSession` + ops view grant | Registered in M0; indexed frame packs are an M2 feature. | 501 JSON `not_implemented` |
+| GET | `/ops/frames/pack` | `OperatorSession` + ops view grant | Pack a recorded seq slice of the ops buffer as frames (`?from_seq=&to_seq=`, optional `?device=&limit=`), redacted per viewer. | JSON frames + gaps; 400 `invalid_range` |
 | GET | `/ops/health` | **public** (diagnostic exemption) | Whether the ops stream is deliberately dark; see [below](#opshealth). | JSON diagnostic |
 | POST | `/ops/takeover` | `OperatorSession` + takeover grant | Operator takeover action. | JSON result or refusal |
 
