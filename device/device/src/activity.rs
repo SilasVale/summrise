@@ -22,15 +22,15 @@ use serde_json::Value;
 use crate::panel;
 
 mod page;
-mod rows;
 #[cfg(test)]
 mod render;
+mod rows;
 
-#[cfg(test)]
-pub(crate) use render::*;
 #[cfg(test)]
 pub(crate) use page::cursor_string;
 pub(crate) use page::{page_of, parse_cursor, DEFAULT_LIMIT, MAX_ROWS};
+#[cfg(test)]
+pub(crate) use render::*;
 // `group_counts` is used inside `page` only; keeping the re-export preserves the old
 // `crate::activity::group_counts` path.
 #[allow(unused_imports)]
